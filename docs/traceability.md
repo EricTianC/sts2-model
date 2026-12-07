@@ -293,7 +293,10 @@
 
 ## 4. `.NET 9` ↔ Lean 4 差分对拍覆盖与关键发现
 
+`RelicGrabBag.cs:184–190` 的 `Remove` 只删除四个稀有度队列里的同 ID 遗物，保留独立多人回退队列；`GetAvailableDeque` 在稀有度队列都不可用时才用它（`:218–242`）。`uv run python scripts/check_relic_bag.py` 独立校验两端的删除结果与回退队列前后取值。
+
 由 [scripts/run_diff_test.py](../scripts/run_diff_test.py) 生成 **16 族 1110 条** TSV 向量，逐行全串比对 `sts2sim --diff` 与 `dotnet .../Sts2Oracle.dll --diff`。固定向量还将两端各自与源码预期比较，最后验证双向 v1 JSON Trace 文件交接。
+由 [scripts/run_diff_test.py](../scripts/run_diff_test.py) 生成 **19 族 2397 条** TSV 向量，逐行全串比对 `sts2sim --diff` 与 `dotnet .../Sts2Oracle.dll --diff`。固定向量将两端各自与源码预期比较，最后验证双向 v1 JSON Trace 文件交接。
 
 | 族 ID | 向量数 | 对拍目标与精度要求 |
 |---|---:|---|

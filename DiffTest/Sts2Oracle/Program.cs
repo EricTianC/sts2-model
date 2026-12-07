@@ -1983,6 +1983,7 @@ public static partial class Program
             "RNG_SHUFFLE"   => EvalRngShuffle(f[1], f.Length > 2 ? f[2] : ""),
             "DMG_PIPE"      => EvalDmgPipe(f),
             "BLK_PIPE"      => EvalBlkPipe(f),
+            "RELIC_BAG_REMOVE" => EvalRelicBagRemove(),
             "CREATURE_DMG"  => EvalCreatureDmg(f),
             "POWER_STACK"   => EvalPowerStack(f),
             "CARD_COST"     => EvalCardCost(f),

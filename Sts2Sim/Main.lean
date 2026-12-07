@@ -68,6 +68,19 @@ private def evalRngShuffle (seedStr listStr : String) : String :=
   let (out, _) := Rng.unstableShuffle xs (Rng.ofSeed seed)
   String.intercalate "," (out.map toString)
 
+private def evalRelicBagRemove : String :=
+  let relic := ModelId.mkRelic
+  let a := relic "A"
+  let b := relic "B"
+  let bag : RelicGrabBag := {
+    common := [a, b, a, b], uncommon := [relic "C", a], rare := [a, a],
+    shop := [relic "D", a], fallback := [a, b] }
+  let next := bag.removeRelic a
+  let ids := fun xs : List ModelId => String.intercalate "," (xs.map (·.entry))
+  let front := (next.pullFromFront .rare).2
+  let back := (next.pullFromBack .rare).2
+  s!"{String.intercalate ";" ([next.common, next.uncommon, next.rare, next.shop].map ids)}|{ids next.fallback}|{front.elim "-" (·.entry)}|{back.elim "-" (·.entry)}"
+
 private def evalDmgPipe (fields : List String) : String :=
   let base := parseInt! (fields[1]?.getD "0")
   let mask := parseNat! (fields[2]?.getD "0")
@@ -714,6 +727,7 @@ private def evalDiffLine (line : String) : String :=
     | some "RNG_SEQ"        => evalRngSeq (fields[1]?.getD "0") (fields[2]?.getD "0")
     | some "RNG_SHUFFLE"    => evalRngShuffle (fields[1]?.getD "0") (fields[2]?.getD "")
     | some "DMG_PIPE"       => evalDmgPipe fields
+    | some "RELIC_BAG_REMOVE" => evalRelicBagRemove
     | some "BLK_PIPE"       => evalBlkPipe fields
     | some "CREATURE_DMG"   => evalCreatureDmg fields
     | some "POWER_STACK"    => evalPowerStack fields

@@ -303,13 +303,16 @@ def pullFromBack (b : RelicGrabBag) (rarity : RelicRarity) : RelicGrabBag × Opt
       | [] => (b, none)
       | x :: revXs => ({ b with fallback := revXs.reverse }, some x)
 
+/-- `RelicGrabBag.Remove` visits the rarity deques, not the multiplayer fallback. -/
 def removeRelic (b : RelicGrabBag) (mid : ModelId) : RelicGrabBag :=
   { b with
     common   := b.common.filter (· != mid)
   , uncommon := b.uncommon.filter (· != mid)
   , rare     := b.rare.filter (· != mid)
-  , shop     := b.shop.filter (· != mid)
-  , fallback := b.fallback.filter (· != mid) }
+  , shop     := b.shop.filter (· != mid) }
+
+theorem removeRelic_leaves_fallback (b : RelicGrabBag) (mid : ModelId) :
+    (b.removeRelic mid).fallback = b.fallback := rfl
 
 end RelicGrabBag
 end Sts2Model.Run
