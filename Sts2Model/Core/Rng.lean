@@ -315,12 +315,16 @@ def RunRngSet.ofSeed (seed : UInt64) : RunRngSet :=
   , combatCardGeneration   := Rng.ofSeed (seed ^^^ 0x4444444444444444)
   , combatPotionGeneration := Rng.ofSeed (seed ^^^ 0x5555555555555555)
   , combatCardSelection    := Rng.ofSeed (seed ^^^ 0x6666666666666666)
-  , combatEnergyCosts      := Rng.ofSeed (seed ^^^ 0x7777777777777777)
+  , combatEnergyCosts      := Rng.ofSeed (seed + 0xb2aee0c22bb1887f) -- XXH64("combat_energy_costs", 0)
   , combatTargets          := Rng.ofSeed (seed ^^^ 0x8888888888888888)
   , monsterAi              := Rng.ofSeed (seed ^^^ 0x9999999999999999)
   , niche                  := Rng.ofSeed (seed ^^^ 0xAAAAAAAAAAAAAAAA)
   , combatOrbs             := Rng.ofSeed (seed ^^^ 0xBBBBBBBBBBBBBBBB)
   , treasureRoomRelics     := Rng.ofSeed (seed ^^^ 0xCCCCCCCCCCCCCCCC) }
+
+/-- Named child streams use modular seed addition, not XOR. -/
+theorem RunRngSet.combatEnergyCosts_at_maxSeed :
+    (RunRngSet.ofSeed 0xffffffffffffffff).combatEnergyCosts = Rng.ofSeed 0xb2aee0c22bb1887e := rfl
 
 /-- Per-player RNG streams. Ref: `Core.Random/PlayerRngSet.cs`. -/
 structure PlayerRngSet where

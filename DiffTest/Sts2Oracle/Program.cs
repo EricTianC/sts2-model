@@ -160,6 +160,14 @@ public static partial class Program
         return s == "-0" ? "0" : s;
     }
 
+    private static string EvalCombatCostSeed(string seedStr)
+    {
+        ulong seed = ulong.Parse(seedStr, CultureInfo.InvariantCulture);
+        // RunRngSet.CreateRng → Rng(seed, name); XXH64 of UTF-8 "combat_energy_costs", seed 0.
+        return new RngOracle(unchecked(seed + 0xB2AEE0C22BB1887FUL)).NextUnsignedLong()
+            .ToString(CultureInfo.InvariantCulture);
+    }
+
     private static string EvalRngSeq(string seedStr, string countStr)
     {
         ulong seed = ulong.Parse(seedStr, CultureInfo.InvariantCulture);
@@ -1980,6 +1988,7 @@ public static partial class Program
         return f[0] switch
         {
             "RNG_SEQ"       => EvalRngSeq(f[1], f[2]),
+            "COMBAT_COST_SEED" => EvalCombatCostSeed(f[1]),
             "RNG_SHUFFLE"   => EvalRngShuffle(f[1], f.Length > 2 ? f[2] : ""),
             "DMG_PIPE"      => EvalDmgPipe(f),
             "BLK_PIPE"      => EvalBlkPipe(f),

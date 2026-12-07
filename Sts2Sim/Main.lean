@@ -47,6 +47,9 @@ private def parseCsvStrings (s : String) : List String :=
   if s.trimAscii.isEmpty then []
   else (s.splitOn ",").map (fun tok => tok.trimAscii.toString)
 
+private def evalCombatCostSeed (seedStr : String) : String :=
+  toString ((RunRngSet.ofSeed (parseUInt64! seedStr)).combatEnergyCosts.nextULong).1
+
 private def evalRngSeq (seedStr countStr : String) : String :=
   let seed := parseUInt64! seedStr
   let count := parseNat! countStr
@@ -725,6 +728,7 @@ private def evalDiffLine (line : String) : String :=
     let fields := trimmed.splitOn "\t"
     match fields[0]? with
     | some "RNG_SEQ"        => evalRngSeq (fields[1]?.getD "0") (fields[2]?.getD "0")
+    | some "COMBAT_COST_SEED" => evalCombatCostSeed (fields[1]?.getD "0")
     | some "RNG_SHUFFLE"    => evalRngShuffle (fields[1]?.getD "0") (fields[2]?.getD "")
     | some "DMG_PIPE"       => evalDmgPipe fields
     | some "RELIC_BAG_REMOVE" => evalRelicBagRemove
