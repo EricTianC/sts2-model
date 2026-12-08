@@ -86,6 +86,7 @@
 |---|---|---|
 | [Sts2Model/Run/Map.lean](../Sts2Model/Run/Map.lean) | `Core.Map/{MapCoord,MapPoint,StandardActMap}.cs` | 坐标图、行单调递增路径 (`StrictlyRowIncreasing`) 与 `ActMap` DAG 拓扑结构 |
 | [Sts2Model/Run/Odds.lean](../Sts2Model/Run/Odds.lean) | `Core.Odds/{CardRarityOdds,PotionRewardOdds,UnknownMapPointOdds}.cs`, `Core.Runs/RelicGrabBag.cs` | 双轨建模：精确 `Dec` 版 `CardRarityOddsDec`（供内核定量/边界定理证明）+ bit-exact IEEE-754 `Float32` 版 `CardRarityOddsF32`（供 `.NET 9` 位级对拍）；未知房间保底负概率排除与 `RelicGrabBag` 前后抽取队列 |
+| `PotionRewardOdds` | `PotionRewardOdds.cs:54–72` | Float32 严格小于，精英奖励阈值加 `0.25 × 0.5`，成功减 `0.1`、失败加 `0.1`；强制掉落提前返回，不改赔率或 RNG。`uv run python scripts/check_potion_reward_odds.py` 独立核对阈值和补偿。 |
 | [Sts2Model/Run/RunLoop.lean](../Sts2Model/Run/RunLoop.lean) | `Core.Rewards/LinkedRewardSet.cs`, `Core.Runs/RunState.cs` | 地图跳转、`LinkedRewardSet` 互斥选取、切幕重置 `UnknownMapPointOdds` 与 Dread 领域状态刷新 |
 | [Sts2Model/Run/Expedition.lean](../Sts2Model/Run/Expedition.lean) | `RunManager.EnterMapCoord` / `EnterNextAct` / `WinRun`、`CombatRoom`、`Player.PopulateCombatState` / `AfterCombatEnd`、`RewardsSet` | 显式地图/房间输入，分离战斗实例与永久牌组，使用战斗引擎首次返回的结果；奖励处理、二 Boss 与最终事件分阶段 |
 

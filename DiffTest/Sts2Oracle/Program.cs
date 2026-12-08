@@ -1998,6 +1998,7 @@ public static partial class Program
             "POWER_STACK"   => EvalPowerStack(f),
             "CARD_COST"     => EvalCardCost(f),
             "RARITY_ODDS"   => EvalRarityOdds(f),
+            "POTION_REWARD_ODDS" => EvalPotionRewardOdds(f[1]),
             "MOD_SORT"      => EvalModSort(f),
             "QUEUE_SET"     => EvalQueueSet(f),
             "TIMELINE_SEEK" => EvalTimelineSeek(f),

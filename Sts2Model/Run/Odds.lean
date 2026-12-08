@@ -136,23 +136,28 @@ end CardRarityOddsF32
 -- ============================================================================
 
 structure PotionRewardOdds where
-  currentValue : Dec := Dec.ofScaled 4 1  -- 0.40
+  currentValue : Float32 := 0.4
   deriving Repr, DecidableEq, Inhabited
 
 namespace PotionRewardOdds
 
-def eliteBonus : Dec := Dec.ofScaled 25 2  -- 0.25
+def rollFromSample (odds : PotionRewardOdds) (room : RoomType) (sample : Float32) :
+    Bool × PotionRewardOdds :=
+  let eliteBonus : Float32 := if room == .elite then 0.25 else 0
+  let dropped := sample < odds.currentValue + eliteBonus * 0.5
+  if dropped then (true, { currentValue := odds.currentValue - 0.1 })
+  else (false, { currentValue := odds.currentValue + 0.1 })
 
-def rollFromSample (odds : PotionRewardOdds) (roomType : RoomType) (sample : Dec)
-    (forcePotion : Bool := false) : Bool × PotionRewardOdds :=
-  if forcePotion then (true, odds)
+def roll (odds : PotionRewardOdds) (room : RoomType) (rng : Rng) (forcePotion : Bool := false) :
+    Bool × PotionRewardOdds × Rng :=
+  if forcePotion then (true, odds, rng)
   else
-    let bonus := if roomType == .elite then Dec.mul eliteBonus (Dec.ofScaled 5 1) else Dec.zero
-    let thresh := Dec.add odds.currentValue bonus
-    if sample < thresh then
-      (true, { currentValue := Dec.sub odds.currentValue (Dec.ofScaled 1 1) })
-    else
-      (false, { currentValue := Dec.add odds.currentValue (Dec.ofScaled 1 1) })
+    let (sample, next) := CardRarityOddsF32.nextFloat rng
+    let (dropped, odds') := odds.rollFromSample room sample
+    (dropped, odds', next)
+
+theorem force_preserves_odds_and_stream (odds : PotionRewardOdds) (room : RoomType) (rng : Rng) :
+    odds.roll room rng true = (true, odds, rng) := rfl
 
 end PotionRewardOdds
 

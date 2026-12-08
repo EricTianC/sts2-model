@@ -241,6 +241,14 @@ private def evalCardCost (fields : List String) : String :=
   let (ok, _) := canPlay cs reg 1 card .none
   s!"{eff},{if ok then 1 else 0},{eReq},{sReq}"
 
+private def evalPotionRewardOdds (samples : String) : String :=
+  let format (sample : Float32) (room : RoomType) :=
+    let (dropped, after) := PotionRewardOdds.rollFromSample {} room sample
+    s!"{if dropped then 1 else 0},{after.currentValue.toBits}"
+  String.intercalate "|" <| (samples.splitOn ",").map fun word =>
+    let sample := Float32.ofBits (parseNat! word).toUInt32
+    s!"{format sample .monster}:{format sample .elite}"
+
 private def evalRarityOdds (fields : List String) : String :=
   let seed := parseUInt64! (fields[1]?.getD "1")
   let scarcity := parseNat! (fields[2]?.getD "0") == 1
@@ -747,6 +755,7 @@ private def evalDiffLine (line : String) : String :=
     | some "POWER_STACK"    => evalPowerStack fields
     | some "CARD_COST"      => evalCardCost fields
     | some "RARITY_ODDS"    => evalRarityOdds fields
+    | some "POTION_REWARD_ODDS" => evalPotionRewardOdds (fields[1]?.getD "")
     | some "MOD_SORT"       => evalModSort fields
     | some "QUEUE_SET"      => evalQueueSet fields
     | some "TIMELINE_SEEK"  => evalTimelineSeek fields
