@@ -250,6 +250,8 @@ structure RelicGrabBag where
   uncommon       : List ModelId := []
   rare           : List ModelId := []
   shop           : List ModelId := []
+  event          : List ModelId := []
+  ancient        : List ModelId := []
   fallback       : List ModelId := []
   refreshAllowed : Bool := false
   deriving Repr, DecidableEq, Inhabited
@@ -261,6 +263,8 @@ def getDeque (b : RelicGrabBag) : RelicRarity → List ModelId
   | .uncommon => b.uncommon
   | .rare     => b.rare
   | .shop     => b.shop
+  | .event    => b.event
+  | .ancient  => b.ancient
   | _         => []
 
 def setDeque (b : RelicGrabBag) (r : RelicRarity) (xs : List ModelId) : RelicGrabBag :=
@@ -269,19 +273,28 @@ def setDeque (b : RelicGrabBag) (r : RelicRarity) (xs : List ModelId) : RelicGra
   | .uncommon => { b with uncommon := xs }
   | .rare     => { b with rare := xs }
   | .shop     => { b with shop := xs }
+  | .event    => { b with event := xs }
+  | .ancient  => { b with ancient := xs }
   | _         => b
 
 def totalCount (b : RelicGrabBag) : Nat :=
-  b.common.length + b.uncommon.length + b.rare.length + b.shop.length + b.fallback.length
+  b.common.length + b.uncommon.length + b.rare.length + b.shop.length +
+    b.event.length + b.ancient.length + b.fallback.length
 
-def findNonEmptyRarity (b : RelicGrabBag) (r : RelicRarity) : Option RelicRarity :=
+private def findMatchingRarity (b : RelicGrabBag) (r : RelicRarity)
+    (available : List ModelId → Bool) : Option RelicRarity :=
   let order : List RelicRarity := match r with
     | .shop     => [.shop, .common, .uncommon, .rare]
     | .common   => [.common, .uncommon, .rare]
     | .uncommon => [.uncommon, .rare]
     | .rare     => [.rare]
+    | .event    => [.event]
+    | .ancient  => [.ancient]
     | _         => []
-  order.find? fun cand => !(b.getDeque cand).isEmpty
+  order.find? fun cand => available (b.getDeque cand)
+
+def findNonEmptyRarity (b : RelicGrabBag) (r : RelicRarity) : Option RelicRarity :=
+  findMatchingRarity b r (fun xs => !xs.isEmpty)
 
 /-- Pull relic from the front of `rarity`'s bucket (with `Shop → Common → Uncommon → Rare → Fallback` chain).
     Ref: `RelicGrabBag.PullFromFront` & `GetAvailableDeque`. -/
@@ -296,17 +309,27 @@ def pullFromFront (b : RelicGrabBag) (rarity : RelicRarity) : RelicGrabBag × Op
       | [] => (b, none)
       | x :: xs => ({ b with fallback := xs }, some x)
 
-/-- Pull relic from the back (used by Shops). Ref: `RelicGrabBag.PullFromBack`. -/
-def pullFromBack (b : RelicGrabBag) (rarity : RelicRarity) : RelicGrabBag × Option ModelId :=
-  match findNonEmptyRarity b rarity with
+/-- Shop filters skip an entire bucket if none of its relics qualify. Rejected
+    relics stay in the bag; permanent run-eligibility pruning happens before the pull. -/
+def pullFromBackMatching (b : RelicGrabBag) (rarity : RelicRarity) (eligible : ModelId → Bool) :
+    RelicGrabBag × Option ModelId :=
+  let pop (xs : List ModelId) := do
+    let rev := xs.reverse
+    let id ← rev.find? eligible
+    pure (id, (rev.erase id).reverse)
+  match findMatchingRarity b rarity (·.any eligible) with
   | some r =>
-      match (b.getDeque r).reverse with
-      | [] => (b, none)
-      | x :: revXs => (b.setDeque r revXs.reverse, some x)
+      match pop (b.getDeque r) with
+      | none => (b, none)
+      | some (id, rest) => (b.setDeque r rest, some id)
   | none =>
-      match b.fallback.reverse with
-      | [] => (b, none)
-      | x :: revXs => ({ b with fallback := revXs.reverse }, some x)
+      match pop b.fallback with
+      | none => (b, none)
+      | some (id, rest) => ({ b with fallback := rest }, some id)
+
+/-- Pull relic from the back with no additional eligibility filter. -/
+def pullFromBack (b : RelicGrabBag) (rarity : RelicRarity) : RelicGrabBag × Option ModelId :=
+  b.pullFromBackMatching rarity (fun _ => true)
 
 /-- `RelicGrabBag.Remove` visits the rarity deques, not the multiplayer fallback. -/
 def removeRelic (b : RelicGrabBag) (mid : ModelId) : RelicGrabBag :=
@@ -314,7 +337,9 @@ def removeRelic (b : RelicGrabBag) (mid : ModelId) : RelicGrabBag :=
     common   := b.common.filter (· != mid)
   , uncommon := b.uncommon.filter (· != mid)
   , rare     := b.rare.filter (· != mid)
-  , shop     := b.shop.filter (· != mid) }
+  , shop     := b.shop.filter (· != mid)
+  , event    := b.event.filter (· != mid)
+  , ancient  := b.ancient.filter (· != mid) }
 
 theorem removeRelic_leaves_fallback (b : RelicGrabBag) (mid : ModelId) :
     (b.removeRelic mid).fallback = b.fallback := rfl

@@ -85,13 +85,18 @@ private def evalRelicBagRemove : String :=
   let a := relic "A"
   let b := relic "B"
   let bag : RelicGrabBag := {
-    common := [a, b, a, b], uncommon := [relic "C", a], rare := [a, a],
-    shop := [relic "D", a], fallback := [a, b] }
+    common := [a, b, relic "H", a, b], uncommon := [relic "C", a], rare := [a, a],
+    shop := [relic "D", a], event := [a, relic "E"], ancient := [relic "F", a], fallback := [a, b] }
   let next := bag.removeRelic a
   let ids := fun xs : List ModelId => String.intercalate "," (xs.map (·.entry))
   let front := (next.pullFromFront .rare).2
   let back := (next.pullFromBack .rare).2
-  s!"{String.intercalate ";" ([next.common, next.uncommon, next.rare, next.shop].map ids)}|{ids next.fallback}|{front.elim "-" (·.entry)}|{back.elim "-" (·.entry)}"
+  let deques := [next.common, next.uncommon, next.rare, next.shop, next.event, next.ancient]
+  let item := fun (v : Option ModelId) => v.elim "-" (·.entry)
+  let event := (next.pullFromFront .event).2
+  let ancient := (next.pullFromBack .ancient).2
+  let (filtered, picked) := next.pullFromBackMatching .shop (fun id => id == b || id.entry == "C")
+  s!"{String.intercalate ";" (deques.map ids)}|{ids next.fallback}|{item front}|{item back}|{item event},{item ancient}|{item picked}:{ids filtered.common}:{ids filtered.shop}"
 
 private def evalDmgPipe (fields : List String) : String :=
   let base := parseInt! (fields[1]?.getD "0")
