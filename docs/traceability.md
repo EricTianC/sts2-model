@@ -297,6 +297,8 @@
 
 `uv run python scripts/check_combat_rng_seed.py` 固定核对零种子及 `UInt64` 回绕后的首个随机字。`RunRngSet.cs:139–143` → `Rng.cs:65–67`：`CombatEnergyCosts` 使用运行种子加 `XXH64("combat_energy_costs", 0)`。
 
+`RunManager.cs:576–595` 在生成房间前先填共享遗物袋，再填个人袋；`RelicGrabBag.cs:69–114` 和 `ListExtensions.cs:45–60` 按首次出现的稀有度依次洗牌，每个非空队列消耗一次 UpFront。`ColorlessCardPool.cs:24–121` 与 `CardPoolModel.cs:101–114` 保留 Epoch 过滤后的原版顺序并排除多人专用牌。[`SilentStartup.lean`](../Sts2Model/Run/SilentStartup.lean) 把这些规则与战斗和商店执行分开；`uv run python scripts/check_silent_startup.py` 对开局顺序、各 Epoch 与种子回绕独立核对两端的 12 条源码预期。
+
 `RelicGrabBag.cs:184–190` 的 `Remove` 删除各稀有度队列（含事件、古神）里的同 ID 遗物，保留独立多人回退队列；`GetAvailableDeque` 在稀有度队列不可用时才用它（`:218–242`）。`uv run python scripts/check_relic_bag.py` 独立校验两端的删除结果与回退队列前后取值。
 
 由 [scripts/run_diff_test.py](../scripts/run_diff_test.py) 生成 **16 族 1110 条** TSV 向量，逐行全串比对 `sts2sim --diff` 与 `dotnet .../Sts2Oracle.dll --diff`。固定向量还将两端各自与源码预期比较，最后验证双向 v1 JSON Trace 文件交接。

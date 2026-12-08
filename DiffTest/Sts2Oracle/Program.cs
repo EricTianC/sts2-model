@@ -1994,6 +1994,7 @@ public static partial class Program
             "DMG_PIPE"      => EvalDmgPipe(f),
             "BLK_PIPE"      => EvalBlkPipe(f),
             "RELIC_BAG_REMOVE" => EvalRelicBagRemove(),
+            "SILENT_STARTUP" => EvalSilentStartup(f),
             "CREATURE_DMG"  => EvalCreatureDmg(f),
             "POWER_STACK"   => EvalPowerStack(f),
             "CARD_COST"     => EvalCardCost(f),
