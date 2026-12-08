@@ -50,6 +50,15 @@ private def parseCsvStrings (s : String) : List String :=
 private def evalCombatCostSeed (seedStr : String) : String :=
   toString ((RunRngSet.ofSeed (parseUInt64! seedStr)).combatEnergyCosts.nextULong).1
 
+private def evalNativeRunStreams (seedStr slotStr : String) : String :=
+  let seed := parseUInt64! seedStr
+  let r := RunRngSet.fromNativeSeed seed
+  let p := PlayerRngSet.fromNativeSeed seed (parseNat! slotStr)
+  let streams := [r.upfront, r.shuffle, r.unknownMap, r.combatCardGeneration, r.combatPotionGeneration,
+    r.combatCardSelection, r.combatEnergyCosts, r.combatTargets, r.monsterAi, r.niche, r.combatOrbs,
+    r.treasureRoomRelics, p.rewards, p.shops, p.transformations, p.nonCombatGeneration]
+  String.intercalate "," (streams.map (fun rng => toString rng.nextULong.1))
+
 private def evalRngSeq (seedStr countStr : String) : String :=
   let seed := parseUInt64! seedStr
   let count := parseNat! countStr
@@ -729,6 +738,7 @@ private def evalDiffLine (line : String) : String :=
     match fields[0]? with
     | some "RNG_SEQ"        => evalRngSeq (fields[1]?.getD "0") (fields[2]?.getD "0")
     | some "COMBAT_COST_SEED" => evalCombatCostSeed (fields[1]?.getD "0")
+    | some "NATIVE_RUN_STREAMS" => evalNativeRunStreams (fields[1]?.getD "0") (fields[2]?.getD "0")
     | some "RNG_SHUFFLE"    => evalRngShuffle (fields[1]?.getD "0") (fields[2]?.getD "")
     | some "DMG_PIPE"       => evalDmgPipe fields
     | some "RELIC_BAG_REMOVE" => evalRelicBagRemove

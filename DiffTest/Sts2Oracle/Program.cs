@@ -1989,6 +1989,7 @@ public static partial class Program
         {
             "RNG_SEQ"       => EvalRngSeq(f[1], f[2]),
             "COMBAT_COST_SEED" => EvalCombatCostSeed(f[1]),
+            "NATIVE_RUN_STREAMS" => EvalNativeRunStreams(f[1], f[2]),
             "RNG_SHUFFLE"   => EvalRngShuffle(f[1], f.Length > 2 ? f[2] : ""),
             "DMG_PIPE"      => EvalDmgPipe(f),
             "BLK_PIPE"      => EvalBlkPipe(f),

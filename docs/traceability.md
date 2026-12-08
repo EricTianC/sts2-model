@@ -24,6 +24,7 @@
 | [Sts2Model/Core/Enums.lean](../Sts2Model/Core/Enums.lean) 的 `AscensionLevel` / `AscensionVal` | `AscensionHelper.GetValueIfAscension` / `AscensionLevel` | A8 Tough Enemies 与 A9 Deadly Enemies 等进阶阈值；`AscensionVal.eval` 选择基础值或进阶值 |
 | [Sts2Model/Core/Ids.lean](../Sts2Model/Core/Ids.lean) | `Core.Models/ModelId.cs`, `AbstractModel.cs`, `Core.Entities.Models/DeterministicModelComparer.cs`, `Core.Combat/CombatId.cs` | `ModelId (category, entry)`、`CreatureId` / `PlayerId` / `CardInstanceId` 等运行时 ID、`CanonicalModel α` vs 可变战斗实例区分，及字典序/确定性比较 |
 | [Sts2Model/Core/Rng.lean](../Sts2Model/Core/Rng.lean) | `Core.Random/MegaRandom.cs`, `Rng.cs`, `RunRngSet.cs`, `Core.Extensions/ListExtensions.cs` | **Bit-exact** `SplitMix64` + `Xoshiro256**`、`NextDouble` / `NextFloat` / `NextGaussian` 前进状态及子 RNG 派生的 Fisher-Yates `UnstableShuffle`；含长度保持与置换群 (`List.Perm`) 证明 |
+| 命名随机流：[`RunRngSet.fromNativeSeed`、`PlayerRngSet.fromNativeSeed`](../Sts2Model/Core/Rng.lean) | `RunRngSet.CreateRng`、`PlayerRngSet.CreateRng`、`Rng(ulong, string)`、`StringHelper.SnakeCase` / `GetDeterministicHashCode` | 输入已哈希的局种子，按 snake_case 流名的 XXH64 偏移派生；玩家流先加槽位，均以 UInt64 回绕。`uv run python scripts/check_combat_rng_seed.py` 分别核对两端流的首字与回绕向量。 |
 
 ### 1.2 `Sts2Model/Model/` 领域实体状态层
 

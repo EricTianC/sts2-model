@@ -322,9 +322,30 @@ def RunRngSet.ofSeed (seed : UInt64) : RunRngSet :=
   , combatOrbs             := Rng.ofSeed (seed ^^^ 0xBBBBBBBBBBBBBBBB)
   , treasureRoomRelics     := Rng.ofSeed (seed ^^^ 0xCCCCCCCCCCCCCCCC) }
 
+/-- Native streams from an already-hashed run seed. `StringHelper.SnakeCase` splits
+    `UpFront` and `MonsterAi` at the internal capital: `up_front` and `monster_ai`.
+    Offsets are XXH64 of the indicated names with hash seed 0. -/
+def RunRngSet.fromNativeSeed (seed : UInt64) : RunRngSet :=
+  { seed                   := seed
+  , upfront                := Rng.ofSeed (seed + 0x1a8a7b60da243e80) -- up_front
+  , shuffle                := Rng.ofSeed (seed + 0x2ad1d778c87c9714) -- shuffle
+  , unknownMap             := Rng.ofSeed (seed + 0x9800ef3164594356) -- unknown_map_point
+  , combatCardGeneration   := Rng.ofSeed (seed + 0xa2a21eef44216b8e) -- combat_card_generation
+  , combatPotionGeneration := Rng.ofSeed (seed + 0x9ea3163cfeb05ac2) -- combat_potion_generation
+  , combatCardSelection    := Rng.ofSeed (seed + 0x54a326ec000e7a0a) -- combat_card_selection
+  , combatEnergyCosts      := Rng.ofSeed (seed + 0xb2aee0c22bb1887f) -- combat_energy_costs
+  , combatTargets          := Rng.ofSeed (seed + 0x5ff62452ac6b3ac2) -- combat_targets
+  , monsterAi              := Rng.ofSeed (seed + 0x5aceec82dac3a1a7) -- monster_ai
+  , niche                  := Rng.ofSeed (seed + 0x1713d477d45afac5) -- niche
+  , combatOrbs             := Rng.ofSeed (seed + 0x917d243addb36d52) -- combat_orbs
+  , treasureRoomRelics     := Rng.ofSeed (seed + 0x5e4180a0a992aed6) } -- treasure_room_relics
+
 /-- Named child streams use modular seed addition, not XOR. -/
 theorem RunRngSet.combatEnergyCosts_at_maxSeed :
     (RunRngSet.ofSeed 0xffffffffffffffff).combatEnergyCosts = Rng.ofSeed 0xb2aee0c22bb1887e := rfl
+
+theorem RunRngSet.fromNativeSeed_combatEnergyCosts (seed : UInt64) :
+    (RunRngSet.fromNativeSeed seed).combatEnergyCosts = (RunRngSet.ofSeed seed).combatEnergyCosts := rfl
 
 /-- Per-player RNG streams. Ref: `Core.Random/PlayerRngSet.cs`. -/
 structure PlayerRngSet where
@@ -342,5 +363,18 @@ def PlayerRngSet.ofSeed (seed : UInt64) (slot : Nat := 0) : PlayerRngSet :=
   , shops               := Rng.ofSeed (s ^^^ 0x23456789ABCDEF01)
   , transformations     := Rng.ofSeed (s ^^^ 0x3456789ABCDEF012)
   , nonCombatGeneration := Rng.ofSeed (s ^^^ 0x456789ABCDEF0123) }
+
+/-- Native player streams add the slot index to the already-hashed run seed, then
+    add the stream's seed-0 XXH64 offset. Both additions wrap at 64 bits. -/
+def PlayerRngSet.fromNativeSeed (seed : UInt64) (slot : Nat := 0) : PlayerRngSet :=
+  let s := seed + UInt64.ofNat slot
+  { seed                := s
+  , rewards             := Rng.ofSeed (s + 0x20f3bf5504146bb3) -- rewards
+  , shops               := Rng.ofSeed (s + 0xda13890c3383cb6b) -- shops
+  , transformations     := Rng.ofSeed (s + 0xb8623d6522d877f5) -- transformations
+  , nonCombatGeneration := Rng.ofSeed (s + 0xb19cddd49c062d88) } -- non_combat_generation
+
+theorem PlayerRngSet.fromNativeSeed_slot_wrap :
+    PlayerRngSet.fromNativeSeed 0xffffffffffffffff 1 = PlayerRngSet.fromNativeSeed 0 := rfl
 
 end Sts2Model.Core
