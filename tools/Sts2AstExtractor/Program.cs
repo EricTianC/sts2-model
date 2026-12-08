@@ -157,7 +157,7 @@ internal sealed class DynamicVarEntry
     };
 }
 
-internal static class Program
+internal static partial class Program
 {
     private const int ChunkSize = 25;
 
@@ -200,13 +200,24 @@ internal static class Program
 
     public static int Main(string[] args)
     {
-        string repoRoot = args.Length > 0 ? Path.GetFullPath(args[0]) : FindRepoRoot(Directory.GetCurrentDirectory());
+        string mode = args.LastOrDefault() is "--card-upgrades" or "--check-card-upgrades" ? args[^1] : "";
+        int positionals = args.Length - (mode.Length == 0 ? 0 : 1);
+        if (positionals > 1 || (positionals == 1 && args[0].StartsWith("--", StringComparison.Ordinal)))
+        {
+            Console.Error.WriteLine("Usage: Sts2AstExtractor [repoRoot] [--card-upgrades | --check-card-upgrades]");
+            return 1;
+        }
+        string repoRoot = positionals == 1 ? Path.GetFullPath(args[0]) : FindRepoRoot(Directory.GetCurrentDirectory());
         string refRoot = Path.Combine(repoRoot, "reference", "sts2");
         if (!Directory.Exists(refRoot))
         {
             Console.Error.WriteLine($"Reference directory not found: {refRoot}");
             return 1;
         }
+
+        bool upgradesOk = GenerateCardUpgradeData(repoRoot, refRoot, check: mode == "--check-card-upgrades");
+        if (mode.Length != 0 || !upgradesOk)
+            return upgradesOk ? 0 : 1;
 
         var powers = LoadPowerMetadata(Path.Combine(refRoot, "MegaCrit.Sts2.Core.Models.Powers"));
         var cardMetas = LoadCardMetadata(Path.Combine(refRoot, "MegaCrit.Sts2.Core.Models.Cards"));

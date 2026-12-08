@@ -64,6 +64,8 @@ import Sts2Model.Proofs.MapTopology
 import Sts2Model.Proofs.ReplayTimeline
 
 import Sts2Model.Catalog.Types
+import Sts2Model.Catalog.CardUpgradeTypes
+import Sts2Model.Catalog.CardUpgrades
 import Sts2Model.Catalog.SilentRewardPoolData
 import Sts2Model.Catalog.SilentRelicPoolData
 import Sts2Model.Catalog.Cards

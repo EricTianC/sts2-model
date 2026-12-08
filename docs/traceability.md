@@ -297,6 +297,10 @@
 
 `uv run python scripts/check_combat_rng_seed.py` 固定核对零种子及 `UInt64` 回绕后的首个随机字。`RunRngSet.cs:139–143` → `Rng.cs:65–67`：`CombatEnergyCosts` 使用运行种子加 `XXH64("combat_energy_costs", 0)`。
 
+卡牌升级目录独立于可变 `CardInstance`。`CardModel.MaxUpgradeLevel` 给出上限；`MelodicShot.cs:58–62`、`Graveblast.cs:38–42` 保留 `OnUpgrade` 写入顺序；`DingyDagger.cs:47,78–81` 保留已知上限但将依赖当前等级的程序标为不支持。`Acrobatics.cs:31–34` 只改变出牌动态量，所以目录中没有实例字段写入，不能据此认定升级后行为不变。
+
+用 `dotnet run --project tools/Sts2AstExtractor/Sts2AstExtractor.csproj -- . --check-card-upgrades` 对照本地反编译源码校验 Lean/C# 目录（`--card-upgrades` 仅重生此目录）。`uv run python scripts/check_card_upgrade_catalog.py` 分别核对两端的源码固定预期；此检查不等同于出牌或升级命令的端到端验收。
+
 `RunManager.cs:576–595` 在生成房间前先填共享遗物袋，再填个人袋；`RelicGrabBag.cs:69–114` 和 `ListExtensions.cs:45–60` 按首次出现的稀有度依次洗牌，每个非空队列消耗一次 UpFront。`ColorlessCardPool.cs:24–121` 与 `CardPoolModel.cs:101–114` 保留 Epoch 过滤后的原版顺序并排除多人专用牌。[`SilentStartup.lean`](../Sts2Model/Run/SilentStartup.lean) 把这些规则与战斗和商店执行分开；`uv run python scripts/check_silent_startup.py` 对开局顺序、各 Epoch 与种子回绕独立核对两端的 12 条源码预期。
 
 `RelicGrabBag.cs:184–190` 的 `Remove` 删除各稀有度队列（含事件、古神）里的同 ID 遗物，保留独立多人回退队列；`GetAvailableDeque` 在稀有度队列不可用时才用它（`:218–242`）。`uv run python scripts/check_relic_bag.py` 独立校验两端的删除结果与回退队列前后取值。
