@@ -51,7 +51,7 @@ private def begin (ascension : Nat) : Except String Expedition := do
     { runState := { runSeed := 43, rngSet := RunRngSet.fromNativeSeed 43, players := [p],
                     currentActIndex := 1, ascensionLevel := ascension }, actMap, currentCoord := start }
   let before : Expedition := { nav, currentHp := 70, maxHp := 70, actCount := 3 }
-  let pael ← apply before (.enterPael (["PAELS_FLESH", "PAELS_WING", "PAELS_BLOOD"].map ModelId.mkRelic))
+  let pael ← before.enterPael (["PAELS_FLESH", "PAELS_WING", "PAELS_BLOOD"].map ModelId.mkRelic)
   let choice ← apply pael (.chooseAncientRelic 2)
   let next ← apply (← apply choice .leaveRoom) (.enterPoint room .monster)
   next.startTunnelerWeak vanillaEffectEnv [.independent (.gold 12)]

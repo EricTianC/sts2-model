@@ -139,19 +139,19 @@ def replayStartup : Except String String := do
   let opening ← resetNative shopCourse 43 u
   let entered ← step (← step opening (.takeNeow 0)) .proceed
   let shop ← go entered.run (.enterPoint (point 1) .shop)
-  let first ← go shop .stockSilentMerchant
+  let first ← go shop .stockCharacterMerchant
   let stock ← native first
   let some personal := first.personalRelicBag | throw "missing remaining personal bag"
   let some shops := (first.nav.rngsFor 1).shops | throw "missing Shops stream"
   let some initial := shop.personalRelicBag | throw "missing starter bag"
   let six := fun (b : RelicGrabBag) => b.totalCount
-  unless (← go shop .stockSilentMerchant) == first &&
+  unless (← go shop .stockCharacterMerchant) == first &&
       stock.cards.countP Option.isSome == 7 && stock.potions.countP Option.isSome == 3 &&
       stock.relics.countP Option.isSome == 3 && shops.counter == 42 &&
       six personal + 3 == six initial && six first.nav.grabBag + 3 == six shop.nav.grabBag &&
       shop.nav.runState.rngSet == first.nav.runState.rngSet &&
       (shop.nav.rngsFor 1).rewards == (first.nav.rngsFor 1).rewards &&
-      rejects (go first .stockSilentMerchant) "merchant stock already opened" &&
+      rejects (go first .stockCharacterMerchant) "merchant stock already opened" &&
       rejects (go shop (.stockMerchant [])) "native Silent shop requires its original candidate pools" do
     throw "native startup did not preserve deterministic independent shop state"
   let rules40 := silentMerchantRelicRules u.relics 40
@@ -162,7 +162,7 @@ def replayStartup : Except String String := do
   let leave ← go first .leaveRoom
   let entered ← go leave (.enterPoint (point 2) .treasure)
   let room ← go (← go entered .leaveRoom) (.enterPoint (point 3) .shop)
-  let next ← go room .stockSilentMerchant
+  let next ← go room .stockCharacterMerchant
   let some rng := (next.nav.rngsFor 1).shops | throw "missing Shops stream in the second shop"
   unless rng.counter == 84 do throw "second native shop did not continue the Shops stream"
   let names := fun (xs : List (Option MerchantItemQuote)) =>

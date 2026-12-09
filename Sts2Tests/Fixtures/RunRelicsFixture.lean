@@ -1,10 +1,10 @@
-import Sts2Model.Run.AncientRoom
-import Sts2Model.Run.EncounterMembers
+import Sts2Model.Run.Rooms
+import Sts2Model.Content.Encounters.Ancients
 import Sts2Model.Content.Registry
 
 namespace Sts2Tests.Fixtures.RunRelicsFixture
 
-open Sts2Model.Core Sts2Model.Model Sts2Model.Run
+open Sts2Model.Core Sts2Model.Model Sts2Model.Run Sts2Model.Content
 
 private def card (id : Nat) (defend : Bool := false) : CardInstance :=
   { instanceId := id, modelId := ModelId.mkCard (if defend then "DEFEND_SILENT" else "STRIKE_SILENT")

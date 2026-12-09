@@ -1,9 +1,9 @@
-import Sts2Model.Run.SilentStartup
+import Sts2Model.Content.Characters.Silent
 import Sts2Model.Replay.Timeline
 
 namespace Sts2Tests.Fixtures.SilentStartupFixture
 
-open Sts2Model.Core Sts2Model.Run
+open Sts2Model.Core Sts2Model.Run Sts2Model.Content
 
 private def idSignature (ids : List String) : String :=
   let hash := (String.intercalate "," ids).foldl

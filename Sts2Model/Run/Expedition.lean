@@ -1,8 +1,4 @@
-import Sts2Model.Run.AncientRoom
-import Sts2Model.Run.RoomActions
-import Sts2Model.Run.CombatRewards
-import Sts2Model.Run.SilentNativePools
-import Sts2Model.Combat.CardExec
+import Sts2Model.Run.Rooms
 
 namespace Sts2Model.Run
 
@@ -14,7 +10,7 @@ inductive ExpeditionOutcome where
   deriving Repr, DecidableEq, Inhabited
 
 inductive AncientRoomPhase where
-  | choosing (kind : AncientKind) (offers : List ModelId)
+  | choosing (ancientId : String) (offers : List ModelId) (supportedPickups : List ModelId)
   | settled
   deriving Repr, DecidableEq
 
@@ -82,10 +78,6 @@ inductive ExpeditionCombatInput where
 
 inductive ExpeditionAction where
   | enterPoint (coord : MapCoord) (resolvedRoom : RoomType)
-  /-- Start the second act's resolved Pael event; its source-ordered offers are already rolled. -/
-  | enterPael (offers : List ModelId)
-  /-- Start the third act's resolved Nonupeipe event. The displayed order is already rolled. -/
-  | enterNonupeipe (offers : List ModelId)
   | chooseAncientRelic (slot : Nat)
   | enterSubroom (room : RoomType)
   /-- An already resolved room pickup; includes confirmed deck choices when required. -/
@@ -93,7 +85,7 @@ inductive ExpeditionAction where
   | leaveRoom
   | stockMerchant (cards : List MerchantCardOffer)
   | stockNativeMerchant (pools : StandardMerchantPools)
-  | stockSilentMerchant
+  | stockCharacterMerchant
   | buyMerchantCard (slot : Nat)
   | buyMerchantPotion (slot : Nat)
   | buyMerchantRelic (slot : Nat)
@@ -132,7 +124,7 @@ structure Expedition where
   rewards : List ExpeditionReward := []
   /-- Optional ordinary A0 native rewards; callers resolve complete pools, not reward rolls. -/
   standardRewardPools : Option StandardCombatRewardPools := none
-  silentNativeUnlocks : Option SilentNativeUnlocks := none
+  nativeCharacterPools : Option CharacterPoolSpec := none
   resumeParent : Bool := false
   nextInstanceId : Nat := 1000
   choiceSync : PlayerChoiceSynchronizer := {}
@@ -171,31 +163,33 @@ private def checkStandardRun (s : Expedition) : Except String Unit := do
       s.nav.runState.badges.isEmpty && s.nav.runState.dominion.isNone do
     throw "unsupported run modifier for this room action"
 
-/-- Initialize new ordinary Silent run content before entering any resolved room.
+/-- Initialize new ordinary native run pools & relic grab bags before entering any resolved room.
     `UpFront` here stops after the relic bags, before native room generation. -/
-def initializeSilentNativePools (s : Expedition) (unlocks : SilentNativeUnlocks) : Except String Expedition := do
+def initializeNativeRunPools (s : Expedition) (spec : CharacterPoolSpec) : Except String Expedition := do
   checkStandardRun s
   let p ← s.singlePlayer
   let rs := s.nav.runState
   unless s.phase == .map && s.nav.visited.isEmpty && rs.totalFloors == 0 && rs.currentActIndex == 0 &&
-      rs.ascensionLevel == 0 && s.actCount == 3 && p.characterId == ModelId.mkCharacter "SILENT" do
-    throw "native Silent startup requires a new standard solo A0 Silent run"
-  unless s.silentNativeUnlocks.isNone && s.personalRelicBag.isNone && s.standardRewardPools.isNone &&
+      rs.ascensionLevel == 0 && s.actCount == 3 && p.characterId == spec.characterId do
+    throw s!"native {spec.label} startup requires a new standard solo A0 {spec.label} run"
+  unless s.nativeCharacterPools.isNone && s.personalRelicBag.isNone && s.standardRewardPools.isNone &&
       s.nav.grabBag == {} && rs.rngSet == RunRngSet.fromNativeSeed rs.runSeed do
-    throw "native Silent startup cannot replace existing pools or random state"
+    throw s!"native {spec.label} startup cannot replace existing pools or random state"
   let seeded := PlayerRngSet.fromNativeSeed rs.runSeed
   let streams : PlayerRunRngs :=
     { rewards := some seeded.rewards, shops := some seeded.shops, nonCombatGeneration := some seeded.nonCombatGeneration }
   let prior := s.nav.rngsFor p.playerId
-  unless prior == {} || prior == streams do throw "native Silent startup cannot replace advanced player streams"
-  let generated ← initializeSilentRelicBags unlocks.relics rs.rngSet.upfront
-  let rewards ← silentRewardPools unlocks.rewards
+  unless prior == {} || prior == streams do throw s!"native {spec.label} startup cannot replace advanced player streams"
+  let ids := fun rows : List NativeRelicRow => rows.map fun r => (r.rarity, ModelId.mkRelic r.id)
+  let (sharedBag, upfront) ← RelicGrabBag.fromOrderedStartupPool (ids spec.sharedRelics) rs.rngSet.upfront
+  let personal := (ids (spec.sharedRelics ++ spec.classRelics)).filter (fun (rarity, _) => RelicGrabBag.isPersonalRarity rarity)
+  let (personalBag, upfront) ← RelicGrabBag.fromOrderedStartupPool personal upfront
   let nav := s.nav.setPlayerRngs p.playerId streams
   pure { s with
-    nav := { nav with grabBag := generated.shared, runState.rngSet.upfront := generated.upfront }
-    personalRelicBag := some generated.personal
-    standardRewardPools := some rewards
-    silentNativeUnlocks := some unlocks }
+    nav := { nav with grabBag := sharedBag, runState.rngSet.upfront := upfront }
+    personalRelicBag := some personalBag
+    standardRewardPools := some spec.combatRewardPools
+    nativeCharacterPools := some spec }
 
 private def setRoom (s : Expedition) (room : RoomType) : Expedition :=
   { s with nav.runState.currentRoom := room }
@@ -492,19 +486,20 @@ private def stockNative (s : Expedition) (pools : StandardMerchantPools) : Excep
   let nav := { s.nav with grabBag := shared }.setPlayerRngs p.playerId { rngs with shops := some after }
   pure { s with nav, personalRelicBag := some personal, merchantStock := some { native := some native } }
 
-private def enterResolvedAncient (s : Expedition) (kind : AncientKind) (offers : List ModelId) :
+def enterAncient (s : Expedition) (spec : AncientSpec) (offers : List ModelId) :
     Except String Expedition := do
+  unless s.phase == .map do throw "action is not allowed in the current expedition phase"
   let start := s.nav.actMap.startPoint
-  unless s.nav.runState.currentActIndex == kind.actIndex && s.nav.visited.isEmpty &&
+  unless s.nav.runState.currentActIndex == spec.actIndex && s.nav.visited.isEmpty &&
       (s.nav.actMap.getPoint start).any (·.pointType == .ancient) do
     throw "ancient must be entered at the start of its act"
   checkStandardRun s
   let entered ← enterPoint s start .event
   let p ← entered.singlePlayer
-  unless kind.validOffers p offers do throw "invalid resolved ancient offers"
+  unless spec.validOffers p offers do throw "invalid resolved ancient offers"
   pure { entered with
     currentHp := ancientEntryHp s.nav.runState.ascensionLevel entered.currentHp entered.maxHp
-    phase := .ancient (.choosing kind offers) }
+    phase := .ancient (.choosing spec.id offers spec.supportedPickups) }
 
 /-- The sole transition entry point. An error carries no successor state. -/
 def step (env : EffectEnv) (s : Expedition) (action : ExpeditionAction) : Except String Expedition := do
@@ -512,11 +507,9 @@ def step (env : EffectEnv) (s : Expedition) (action : ExpeditionAction) : Except
   | .terminal _, _ => throw "expedition already ended"
   | _, .abandon => pure { s with phase := .terminal .abandoned, combat := none, rewards := [], pendingCard := none }
   | .map, .enterPoint coord room => enterPoint s coord room
-  | .map, .enterPael offers => enterResolvedAncient s .pael offers
-  | .map, .enterNonupeipe offers => enterResolvedAncient s .nonupeipe offers
-  | .ancient (.choosing kind offers), .chooseAncientRelic slot =>
+  | .ancient (.choosing _ offers supported), .chooseAncientRelic slot =>
       let some mid := offers[slot]? | throw "ancient relic slot out of range"
-      unless kind.supportsPickup mid do throw s!"unsupported ancient relic effect: {mid.entry}"
+      unless supported.contains mid do throw s!"unsupported ancient relic effect: {mid.entry}"
       let p ← s.singlePlayer
       let nav ← obtainRunRelic s.nav p.playerId mid
       pure { s with nav, phase := .ancient .settled }
@@ -534,16 +527,18 @@ def step (env : EffectEnv) (s : Expedition) (action : ExpeditionAction) : Except
   | .room, .stockMerchant cards =>
       let p ← s.standardRoomPlayer .shop
       unless s.merchantStock.isNone do throw "merchant stock already opened"
-      unless s.silentNativeUnlocks.isNone do throw "native Silent shop requires its original candidate pools"
+      if let some spec := s.nativeCharacterPools then
+        throw s!"native {spec.label} shop requires its original candidate pools"
       let modified ← modifyRunCards env.upgradeSpec p .merchant (cards.map (·.card))
       let offers := List.zipWith (fun (o : MerchantCardOffer) c => some { o with card := c }) cards modified.cards
       pure { s with merchantStock := some { cards := offers } }
   | .room, .stockNativeMerchant pools =>
-      unless s.silentNativeUnlocks.isNone do throw "native Silent shop requires its original candidate pools"
+      if let some spec := s.nativeCharacterPools then
+        throw s!"native {spec.label} shop requires its original candidate pools"
       s.stockNative pools
-  | .room, .stockSilentMerchant => do
-      let some unlocks := s.silentNativeUnlocks | throw "missing initialized Silent epochs and relic bags"
-      s.stockNative (← silentMerchantPools unlocks s.nav.runState.totalFloors)
+  | .room, .stockCharacterMerchant => do
+      let some spec := s.nativeCharacterPools | throw "missing initialized native character pools"
+      s.stockNative (spec.merchantPoolsForFloor s.nav.runState.totalFloors)
   | .room, .buyMerchantCard slot =>
       let p ← s.standardRoomPlayer .shop
       let some stock := s.merchantStock | throw "missing merchant stock"
@@ -669,8 +664,9 @@ theorem lastAct_defaultBossRewards_rejected (env : EffectEnv) (s : Expedition) (
   simp [step, phase, startEncounter, isCombatRoom, room, parent, lastAct, defaults] <;> rfl
 
 /-- A fresh ancient visit must resolve a relic before reopening map travel. -/
-theorem pendingAncient_cannot_leave (env : EffectEnv) (s : Expedition) (kind : AncientKind) (offers : List ModelId)
-    (pending : s.phase = .ancient (.choosing kind offers)) :
+theorem pendingAncient_cannot_leave (env : EffectEnv) (s : Expedition)
+    (ancientId : String) (offers supported : List ModelId)
+    (pending : s.phase = .ancient (.choosing ancientId offers supported)) :
     s.step env .leaveRoom = .error "action is not allowed in the current expedition phase" := by
   simp only [step, pending] <;> rfl
 

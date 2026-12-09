@@ -184,7 +184,7 @@ def replay : Except String String := do
     (← loot (bossOffers "ADRENALINE") 100 "POISON_POTION")) vantom 47
   unless (← player firstBoss).potions == [none, none, none] do throw "Vantom did not consume the three carried potions"
   let act2 ← nextAct (← takeLoot firstBoss) second
-  let pael ← send act2 (.enterPael (relics ["PAELS_FLESH", "PAELS_CLAW", "PAELS_BLOOD"]))
+  let pael ← act2.enterPael (relics ["PAELS_FLESH", "PAELS_CLAW", "PAELS_BLOOD"])
   let arrived ← room (← send (← send pael (.chooseAncientRelic 2)) .leaveRoom) 1 .monster
   let won4 ← fight arrived (← arrived.startTunnelerWeak env
     (← loot ["BOUNCING_FLASK", "DEADLY_POISON", "BACKFLIP"] 14 "BEETLE_JUICE")) tunneler 65
@@ -193,7 +193,7 @@ def replay : Except String String := do
   let secondBoss ← fight arrived (← arrived.startInsatiableBoss env
     (← loot (bossOffers "AFTERIMAGE") 100 "POISON_POTION")) insatiable 38
   let act3 ← nextAct (← takeLoot secondBoss) third
-  let nonupeipe ← send act3 (.enterNonupeipe (relics ["DIAMOND_DIADEM", "BLESSED_ANTLER", "GLITTER"]))
+  let nonupeipe ← act3.enterNonupeipe (relics ["DIAMOND_DIADEM", "BLESSED_ANTLER", "GLITTER"])
   let stocked ← buy (← send (← send nonupeipe (.chooseAncientRelic 0)) .leaveRoom)
     1 [("ACCELERANT", 75), ("BUBBLE_BUBBLE", 37)]
   let arrived ← room stocked 2 .boss

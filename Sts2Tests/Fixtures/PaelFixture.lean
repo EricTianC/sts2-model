@@ -62,7 +62,7 @@ def paelVector (ascension : Nat) : Except String String := do
   let nav : RunNavigationState :=
     { runState := { currentActIndex := 1, ascensionLevel := ascension, players := [p] }, actMap, currentCoord := start }
   let before : Expedition := { nav, currentHp := 31, maxHp := 70, actCount := 3 }
-  let after ← apply before (.enterPael offers)
+  let after ← before.enterPael offers
   let claw ← apply after (.chooseAncientRelic 1)
   let blood ← apply after (.chooseAncientRelic 2)
   let clawPlayer ← player claw
@@ -89,10 +89,10 @@ def paelVector (ascension : Nat) : Except String String := do
   let goopyAmount := (persisted.deck.find? (·.instanceId == link)).bind (·.enchantment) |>.elim 0 (·.amount)
   let nextBlood ← apply bloodCombat (.combatInput .endTurn)
   let rejected := fun run action => !(apply run action).isOk
-  let rejects := [rejected { before with nav.runState.currentActIndex := 0 } (.enterPael offers),
+  let rejects := [!({ before with nav.runState.currentActIndex := 0 }.enterPael offers).isOk,
     rejected after .leaveRoom, rejected after (.chooseAncientRelic 0), rejected after (.chooseAncientRelic 3),
     rejected claw (.chooseAncientRelic 2), rejected claw (.obtainRelic (ModelId.mkRelic "PAELS_BLOOD")),
-    rejected (← apply blood .leaveRoom) (.enterPael offers)]
+    !((← apply blood .leaveRoom).enterPael offers).isOk]
   let exactly := fun (p : Player) => String.intercalate "," (p.relics.map (·.modelId.entry))
   return s!"{after.currentHp}:{after.currentHp - before.currentHp}:{after.nav.runState.totalFloors}|{bits (reportChoices p)}|{bits rejects}|{String.intercalate "," (ids.map toString)}:{goopyAmount}|{exactly clawPlayer};{exactly bloodPlayer}|{clawHand.length},{bloodHand.length},{(← hand nextBlood).length}"
 

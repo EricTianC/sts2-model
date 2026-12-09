@@ -2,7 +2,7 @@
   Room action invariants moved out of `Sts2Model.Run.RoomActions`
   to keep `Sts2Model` strictly acyclic and free of proof dependencies.
 -/
-import Sts2Model.Run.RoomActions
+import Sts2Model.Run.Rooms
 import Sts2Proofs.CardPiles
 
 namespace Sts2Proofs

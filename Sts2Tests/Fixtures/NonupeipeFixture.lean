@@ -33,7 +33,7 @@ private def toBoss (s : Expedition) : Except String Expedition := do
 private def victoryCheck : Except String Unit := do
   let deck ← Sts2Tests.Fixtures.AeonglassFixture.victoryDeck
   let third ← Sts2Tests.Fixtures.InsatiableFixture.winToThird deck Sts2Tests.Fixtures.AeonglassFixture.victoryRelics map
-  let arrived ← send third (.enterNonupeipe offers)
+  let arrived ← third.enterNonupeipe offers
   let selected ← send arrived (.chooseAncientRelic 0)
   let bossRoom ← toBoss selected
   let opening ← bossRoom.startAeonglassBoss env
@@ -84,11 +84,11 @@ def vector (ascension : Nat) : Except String String := do
                     ascensionLevel := ascension, players := [p] }, actMap := map, currentCoord := start }
   let nav := nav.setPlayerRngs 1 { nonCombatGeneration := some (Rng.ofSeed 9) }
   let initial : Expedition := { nav, currentHp := 31, maxHp := 70, actCount := 3 }
-  let entered ← send initial (.enterNonupeipe offers)
+  let entered ← initial.enterNonupeipe offers
   let silver ← send entered (.chooseAncientRelic 0)
   let swift ← send entered (.chooseAncientRelic 1)
   let energy ← send entered (.chooseAncientRelic 2)
-  let optional ← send initial (.enterNonupeipe more)
+  let optional ← initial.enterNonupeipe more
   let glossy ← send optional (.chooseAncientRelic 1)
   unless entered.nav.runState.rngSet == initial.nav.runState.rngSet &&
       entered.nav.playerRngs == initial.nav.playerRngs do throw "resolved offers consumed a random stream"
@@ -113,13 +113,13 @@ def vector (ascension : Nat) : Except String String := do
       c.hasKeyword .unplayable) do throw "Antler produced a non-temporary Dazed"
   let wrongAct := { initial with nav.runState.currentActIndex := 1 }
   let modified := { initial with nav.runState.modifiers := [⟨"MODIFIER", "UNMODELED"⟩] }
-  let noStream ← send { initial with nav.playerRngs := [] } (.enterNonupeipe offers)
+  let noStream ← ({ initial with nav.playerRngs := [] } : Expedition).enterNonupeipe offers
   let left ← send silver .leaveRoom
   let rejected := fun s a => !(send s a).isOk
-  let rejects := bits [rejected wrongAct (.enterNonupeipe offers), rejected initial (.enterNonupeipe [diadem, diadem, antler]),
+  let rejects := bits [!(wrongAct.enterNonupeipe offers).isOk, !(initial.enterNonupeipe [diadem, diadem, antler]).isOk,
     rejected entered .leaveRoom, rejected entered (.chooseAncientRelic 3), rejected optional (.chooseAncientRelic 0),
-    rejected silver (.chooseAncientRelic 1), rejected modified (.enterNonupeipe offers),
-    rejected left (.enterNonupeipe offers), rejected noStream (.chooseAncientRelic 1)]
+    rejected silver (.chooseAncientRelic 1), !(modified.enterNonupeipe offers).isOk,
+    !(left.enterNonupeipe offers).isOk, rejected noStream (.chooseAncientRelic 1)]
   let valid := bits [validNonupeipeOffers p offers, validNonupeipeOffers p offers.reverse,
     validNonupeipeOffers p [diadem, diadem, antler], validNonupeipeOffers { p with deck := cards.take 4 } offers,
     validNonupeipeOffers { p with deck := cards.take 3 } offers, validNonupeipeOffers p more]

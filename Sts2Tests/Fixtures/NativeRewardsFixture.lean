@@ -1,4 +1,4 @@
-import Sts2Model.Run.SilentRewardPools
+import Sts2Model.Content.Characters.Silent
 import Sts2Model.Replay.Timeline
 import Sts2Model.Content.Registry
 

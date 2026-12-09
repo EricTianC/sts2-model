@@ -1,20 +1,12 @@
-import Sts2Model.Run.RelicObtain
+/-
+  Concrete Ancient specifications (`paelAncient`, `nonupeipeAncient`) and `Expedition`
+  entry helpers (`enterPael`, `enterNonupeipe`), decoupled from `Sts2Model/Run/`.
+-/
+import Sts2Model.Run.Expedition
 
-namespace Sts2Model.Run
+namespace Sts2Model.Content
 
-open Core Model
-
-/-- Standard, non-Neow Ancient healing. Weary Traveler heals 80% of missing HP;
-    `HealInternal` caps and truncates the resulting decimal HP. -/
-def ancientEntryHp (ascension hp maxHp : Nat) : Nat :=
-  if ascension < 2 then maxHp else min maxHp (hp + (maxHp - hp) * 4 / 5)
-
-theorem ancientEntryHp_le_maxHp (ascension hp maxHp : Nat) :
-    ancientEntryHp ascension hp maxHp ≤ maxHp := by
-  unfold ancientEntryHp
-  split
-  · exact Nat.le_refl _
-  · exact Nat.min_le_left _ _
+open Sts2Model.Core Sts2Model.Model Sts2Model.Run
 
 private def hasEventPet (p : Player) : Bool :=
   p.relics.any (fun r => ["BYRDINE", "BYRDPIP", "PAELS_LEGION", "WUPPY"].contains r.modelId.entry) ||
@@ -45,23 +37,24 @@ def validNonupeipeOffers (p : Player) (offers : List ModelId) : Bool :=
   | [a, b, c] => a != b && a != c && b != c && allowed a && allowed b && allowed c
   | _ => false
 
-/-- Resolved standard ancient visits supported by the run model. -/
-inductive AncientKind where
-  | pael | nonupeipe
-  deriving Repr, DecidableEq
+def paelAncient : AncientSpec :=
+  { id := "PAEL"
+    actIndex := 1
+    validOffers := validPaelOffers
+    supportedPickups := ["PAELS_CLAW", "PAELS_BLOOD"].map ModelId.mkRelic }
 
-def AncientKind.actIndex : AncientKind → Nat
-  | .pael => 1
-  | .nonupeipe => 2
+def nonupeipeAncient : AncientSpec :=
+  { id := "NONUPEIPE"
+    actIndex := 2
+    validOffers := validNonupeipeOffers
+    supportedPickups := ["DIAMOND_DIADEM", "BLESSED_ANTLER", "BEAUTIFUL_BRACELET", "GLITTER"].map ModelId.mkRelic }
 
-def AncientKind.validOffers : AncientKind → Player → List ModelId → Bool
-  | .pael => validPaelOffers
-  | .nonupeipe => validNonupeipeOffers
+end Sts2Model.Content
 
-def AncientKind.supportsPickup (kind : AncientKind) (mid : ModelId) : Bool :=
-  let entries := match kind with
-    | .pael => ["PAELS_CLAW", "PAELS_BLOOD"]
-    | .nonupeipe => ["DIAMOND_DIADEM", "BLESSED_ANTLER", "BEAUTIFUL_BRACELET", "GLITTER"]
-  entries.any (fun id => mid == ModelId.mkRelic id)
+def Sts2Model.Run.Expedition.enterPael (s : Sts2Model.Run.Expedition) (offers : List Sts2Model.Core.ModelId) :
+    Except String Sts2Model.Run.Expedition :=
+  s.enterAncient Sts2Model.Content.paelAncient offers
 
-end Sts2Model.Run
+def Sts2Model.Run.Expedition.enterNonupeipe (s : Sts2Model.Run.Expedition) (offers : List Sts2Model.Core.ModelId) :
+    Except String Sts2Model.Run.Expedition :=
+  s.enterAncient Sts2Model.Content.nonupeipeAncient offers

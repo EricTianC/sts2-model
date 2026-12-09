@@ -1,9 +1,18 @@
-import Sts2Model.Run.CardAcquisition
-import Sts2Model.Run.MerchantStockRoll
+/-
+  Out-of-combat Run Room Services (`Merchant`, `RestSite`), Encounter Enemy Preparation,
+  and Character/Act-Agnostic Ancient Room Specifications.
+-/
+import Sts2Model.Run.Acquisition
+import Sts2Model.Run.Merchant
+import Sts2Model.Combat.CardExec
 
 namespace Sts2Model.Run
 
-open Sts2Model.Core Sts2Model.Model
+open Sts2Model.Core Sts2Model.Model Sts2Model.Combat
+
+-- ============================================================================
+-- Merchant & Rest Site Room Services
+-- ============================================================================
 
 structure MerchantCardOffer where
   card : CardInstance
@@ -74,5 +83,62 @@ def smithDeckCard (upgradeSpec : CardUpgradeLookup) (card : CardInstance) :
 def smithRestSiteCard (upgradeSpec : CardUpgradeLookup) (p : Player) (cid : CardInstanceId) :
     Except String Player :=
   (editDeckCard cid (smithDeckCard upgradeSpec) p.deck).map (fun deck => { p with deck })
+
+-- ============================================================================
+-- Encounter Member Preparation (`CombatState.CreateCreature`, Niche HP)
+-- ============================================================================
+
+/-- A resolved encounter member in native creation order. -/
+structure EncounterMember where
+  entry : String
+  minHp : Nat
+  maxHp : Nat
+  deriving Repr
+
+/-- `CombatState.CreateCreature` uses Niche even for singleton HP ranges.
+    `Creature.SetUniqueMonsterHpValue` samples the full range if all values are taken. -/
+def prepareEncounterEnemies (env : EffectEnv) (members : List EncounterMember) (rng : Rng)
+    (firstId : CreatureId) (openingMove : Nat → Option String := fun _ => none) :
+    Except String (List Creature × Rng) := do
+  let mut stream := rng
+  let mut rev := []
+  for (member, i) in members.zipIdx do
+    let modelId := ModelId.mkMonster member.entry
+    let some bp := env.monsterBlueprint modelId | throw s!"missing encounter creature: {member.entry}"
+    let initial := (openingMove i).getD bp.stateMachine.initialStateId
+    unless (bp.stateMachine.nodes initial).isSome do throw s!"missing or invalid opening move: {member.entry}"
+    let range := (List.range (member.maxHp + 1 - member.minHp)).map (member.minHp + ·)
+    let available := range.filter (fun hp => !rev.any (fun c : Creature => c.maxHp == hp))
+    let candidates := if available.isEmpty then range else available
+    let (idx, next) := stream.nextInt candidates.length
+    let some hp := candidates[idx]? | throw "empty enemy HP range"
+    rev := { id := firstId + i, modelId, currentHp := hp, maxHp := hp, side := .enemy
+             monster := some { modelId, currentMoveId := initial } } :: rev
+    stream := next
+  return (rev.reverse, stream)
+
+-- ============================================================================
+-- Generic Ancient Room Specification
+-- ============================================================================
+
+/-- Standard, non-Neow Ancient healing. Weary Traveler heals 80% of missing HP;
+    `HealInternal` caps and truncates the resulting decimal HP. -/
+def ancientEntryHp (ascension hp maxHp : Nat) : Nat :=
+  if ascension < 2 then maxHp else min maxHp (hp + (maxHp - hp) * 4 / 5)
+
+theorem ancientEntryHp_le_maxHp (ascension hp maxHp : Nat) :
+    ancientEntryHp ascension hp maxHp ≤ maxHp := by
+  unfold ancientEntryHp
+  split
+  · exact Nat.le_refl _
+  · exact Nat.min_le_left _ _
+
+/-- Data-driven specification of a resolved ancient visit.
+    Concrete ancient definitions live in `Sts2Model/Content/Encounters/Ancients.lean`. -/
+structure AncientSpec where
+  id               : String
+  actIndex         : Nat
+  validOffers      : Player → List ModelId → Bool
+  supportedPickups : List ModelId
 
 end Sts2Model.Run

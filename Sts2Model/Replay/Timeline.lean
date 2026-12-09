@@ -10,7 +10,6 @@
 -/
 import Sts2Model.Model.History
 import Sts2Model.Combat.CardExec
-import Sts2Model.Run.RunLoop
 
 namespace Sts2Model.Replay
 
@@ -18,7 +17,6 @@ open Sts2Model.Core
 open Sts2Model.Model
 open Sts2Model.Combat
 open Sts2Model.Multiplayer
-open Sts2Model.Run
 
 /-- Four recordable combat replay event types + `none` matching `CombatReplayEventType.cs`. -/
 inductive CombatReplayEventType where

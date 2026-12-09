@@ -128,7 +128,7 @@ def victoryCheck : Except String Unit := do
       next.nav.runState.rngSet == between.nav.runState.rngSet &&
       next.nav.runState.players.head?.any (fun p => p.deck == deck && p.combatState.isNone) do
     throw "wrong post-Vantom run state"
-  let pael ← next.step vanillaEffectEnv (.enterPael (["PAELS_FLESH", "PAELS_WING", "PAELS_BLOOD"].map ModelId.mkRelic))
+  let pael ← next.enterPael (["PAELS_FLESH", "PAELS_WING", "PAELS_BLOOD"].map ModelId.mkRelic)
   let obtained ← pael.step vanillaEffectEnv (.chooseAncientRelic 2)
   let left ← obtained.step vanillaEffectEnv .leaveRoom
   unless left.phase == .map && left.currentHp == 70 && left.nav.visited == [nextMap.startPoint] &&

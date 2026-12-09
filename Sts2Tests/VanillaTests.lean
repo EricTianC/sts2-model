@@ -11,7 +11,7 @@ import Sts2Model.Mechanics.Necrobinder
 import Sts2Model.Mechanics.Regent
 import Sts2Model.Mechanics.Fool
 import Sts2Model.Mechanics.Dread
-import Sts2Model.Run.RunLoop
+import Sts2Model.Run.Acquisition
 import Sts2Model.Catalog.Verify
 import Sts2Model.Content.Registry
 

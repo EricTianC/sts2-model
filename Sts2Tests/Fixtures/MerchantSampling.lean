@@ -1,4 +1,4 @@
-import Sts2Model.Run.SilentNativePools
+import Sts2Model.Run.Merchant
 
 namespace Sts2Tests.Fixtures.MerchantSampling
 

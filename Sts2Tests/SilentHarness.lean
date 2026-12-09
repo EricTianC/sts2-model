@@ -1,4 +1,6 @@
-import Sts2Model.Run.EncounterSetup
+import Sts2Model.Content.Characters.Silent
+import Sts2Model.Content.Encounters.Ancients
+import Sts2Model.Content.Encounters.Acts
 import Sts2Model.Content.Registry
 
 /-! No-save/load Silent policy interface over the ordinary Expedition executor. A course is

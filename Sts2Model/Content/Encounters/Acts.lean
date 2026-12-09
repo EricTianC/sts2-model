@@ -1,9 +1,20 @@
+/-
+  Concrete Act 1–3 resolved encounter setups moved out of `Sts2Model/Run/`.
+-/
 import Sts2Model.Run.Expedition
-import Sts2Model.Run.EncounterMembers
+
+namespace Sts2Model.Content
+
+inductive NibbitsFormation where
+  | weak | normal
+  deriving Repr, DecidableEq
+
+end Sts2Model.Content
 
 namespace Sts2Model.Run
 
 open Core Model Combat
+open Sts2Model.Content (NibbitsFormation)
 
 /-- A resolved Overgrowth weak encounter, outside Dread. The encounter ID selects the
     Overgrowth roster; this does not roll which first act or room the run gets. -/
@@ -38,10 +49,6 @@ def Expedition.startShrinkerBeetleWeak (s : Expedition) (env : EffectEnv) (rewar
     rs.rngSet.niche (p.creatureId + 1)
   let run := { s with nav.runState.rngSet.niche := niche }
   run.step env (.startEncounter { id := ⟨"ENCOUNTER", "SHRINKER_BEETLE_WEAK"⟩, enemies, rewards })
-
-inductive NibbitsFormation where
-  | weak | normal
-  deriving Repr, DecidableEq
 
 /-- The encounter fixes the initial branch before combat. The selected moves then
     drive the same cycle for all Nibbits, regardless of who survives. -/
