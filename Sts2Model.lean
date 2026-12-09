@@ -50,6 +50,9 @@ import Sts2Model.Run.Map
 import Sts2Model.Run.Odds
 import Sts2Model.Run.RelicBagStartup
 import Sts2Model.Run.SilentStartup
+import Sts2Model.Run.CardRewardRoll
+import Sts2Model.Run.CombatRewards
+import Sts2Model.Run.SilentRewardPools
 import Sts2Model.Run.RunLoop
 import Sts2Model.Run.Expedition
 

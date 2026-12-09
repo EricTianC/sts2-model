@@ -39,6 +39,8 @@ structure CardInstance where
   instanceId       : CardInstanceId
   modelId          : ModelId
   ownerId          : PlayerId
+  /-- Original permanent card, set only when populated from the run deck. -/
+  deckVersionId    : Option CardInstanceId := none
   cardType         : CardType
   rarity           : CardRarity
   targetType       : TargetType

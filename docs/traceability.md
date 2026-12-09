@@ -301,6 +301,8 @@
 
 用 `dotnet run --project tools/Sts2AstExtractor/Sts2AstExtractor.csproj -- . --check-card-upgrades` 对照本地反编译源码校验 Lean/C# 目录（`--card-upgrades` 仅重生此目录）。`uv run python scripts/check_card_upgrade_catalog.py` 分别核对两端的源码固定预期；此检查不等同于出牌或升级命令的端到端验收。
 
+普通 A0 小怪房和首领房的默认奖励按原版顺序推进同一 `Rewards` 随机流：`RewardsSet.cs:85–102,223–257` 先判药水掉落（末幕首领不生成默认奖励），再依次填充金币（`GoldReward.cs:69–73`）、药水（`PotionFactory.cs:76–95`：按含边界浮点阈值抽稀有度，再按角色池、共享池顺序抽取）及三张不重复卡牌（`CardFactory.cs:90–110,215–307`：先按抽出的稀有度更新保底，再回绕到有候选的稀有度；抽取升级随机值后转换为 `.NET decimal` 比较，不可升级的牌也消耗这次抽取）。[`CombatRewards.lean`](../Sts2Model/Run/CombatRewards.lean) 与 [`SilentRewardPools.lean`](../Sts2Model/Run/SilentRewardPools.lean) 只负责采样，不包含奖励领取。`uv run python scripts/check_native_rewards.py` 独立核对两端 23 条源码固定预期。
+
 `RunManager.cs:576–595` 在生成房间前先填共享遗物袋，再填个人袋；`RelicGrabBag.cs:69–114` 和 `ListExtensions.cs:45–60` 按首次出现的稀有度依次洗牌，每个非空队列消耗一次 UpFront。`ColorlessCardPool.cs:24–121` 与 `CardPoolModel.cs:101–114` 保留 Epoch 过滤后的原版顺序并排除多人专用牌。[`SilentStartup.lean`](../Sts2Model/Run/SilentStartup.lean) 把这些规则与战斗和商店执行分开；`uv run python scripts/check_silent_startup.py` 对开局顺序、各 Epoch 与种子回绕独立核对两端的 12 条源码预期。
 
 `RelicGrabBag.cs:184–190` 的 `Remove` 删除各稀有度队列（含事件、古神）里的同 ID 遗物，保留独立多人回退队列；`GetAvailableDeque` 在稀有度队列不可用时才用它（`:218–242`）。`uv run python scripts/check_relic_bag.py` 独立校验两端的删除结果与回退队列前后取值。
