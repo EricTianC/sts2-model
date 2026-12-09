@@ -243,6 +243,10 @@ private def executeHookEffectOne (acc : CombatState) (reg : BehaviorRegistry) (e
   | .discardHandCards .. => acc
   | .loseEnergy pid amount =>
       losePlayerEnergy acc reg pid amount modSubscribers
+  | .loseGold pid amount =>
+      losePlayerGold acc pid amount
+  | .patchCardData pid cid patches =>
+      modifyCardInPiles acc pid cid fun c => { c with internalData := c.internalData.patch patches }
 
 /-- Execute emitted hook commands in order. A card callback can attribute damage to its source. -/
 def executeHookEffects (cs : CombatState) (reg : BehaviorRegistry) (effects : List HookEffect)

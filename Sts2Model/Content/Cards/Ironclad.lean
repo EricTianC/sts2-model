@@ -367,7 +367,9 @@ def ironcladCardsChunk1 : List CardDef := [
   , baseCost := 1
   , cardType := .skill
   , rarity := .uncommon
-  , targetType := .self },
+  , targetType := .self
+  , onPlay := some (constSpec (do let _ ← EffectM.draw 2))
+  , hooks := some (fun _ => drumOfBattleBehavior) },
   { id := "EVIL_EYE"
   , className := "EvilEye"
   , baseCost := 1
@@ -929,7 +931,10 @@ def ironcladCardsChunk3 : List CardDef := [
   , rarity := .rare
   , targetType := .anyEnemy
   , baseDamage := Dec.ofInt 4
-  , upgradeOps := some [.damage (Dec.ofInt 2)] },
+  , upgradeOps := some [.damage (Dec.ofInt 2)]
+  , onPlay := some (constSpec (do
+      EffectM.attackWithSourceDamageHits 2
+      EffectM.exhaustRandomHandAttackAndAddDamage)) },
   { id := "THUNDERCLAP"
   , className := "Thunderclap"
   , baseCost := 1

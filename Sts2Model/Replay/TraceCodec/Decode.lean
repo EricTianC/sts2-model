@@ -379,6 +379,7 @@ def decodeCombatSnapshot (w : WireCombatSnapshot) (fallbackAsc : Nat := 0) : Exc
   validateCombatDeckVersions pl
   let combatEnergyCostsRng ← w.combatEnergyCostsRng.mapM decodeRng
   let combatCardSelectionRng ← w.combatCardSelectionRng.mapM decodeRng
+  let combatOrbsRng ← w.combatOrbsRng.mapM decodeRng
   if combatEnergyCostsRng.isNone &&
       ((al ++ en).any (·.hasPower (ModelId.mkPower "CONFUSED_POWER")) ||
        pl.any (fun p => p.potions.any (·.any (fun pot => pot.modelId == ModelId.mkPotion "SNECKO_OIL")))) then
@@ -429,6 +430,7 @@ def decodeCombatSnapshot (w : WireCombatSnapshot) (fallbackAsc : Nat := 0) : Exc
       , rng := rng
       , combatEnergyCostsRng
       , combatCardSelectionRng
+      , combatOrbsRng
       , allies := al
       , enemies := en
       , escapedCreatures := escaped.map fun c => { c with isHittableFlag := false }

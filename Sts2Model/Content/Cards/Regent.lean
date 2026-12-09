@@ -293,7 +293,10 @@ def regentCardsChunk0 : List CardDef := [
   , cardType := .skill
   , rarity := .rare
   , targetType := .self
-  , keywords := [.exhaust] },
+  , keywords := [.exhaust]
+  , onPlay := some (effSpec fun up => do
+      let _ ← EffectM.draw (if up then 5 else 3)
+      EffectM.choosePlayableSkillAndAutoPlay 3) },
   { id := "DEFEND_REGENT"
   , className := "DefendRegent"
   , baseCost := 1

@@ -111,6 +111,8 @@ inductive HookEffect where
   | discardHandCards (player : PlayerId) (cards : List CardInstanceId)
   | markArrowForDestruction (owner : PlayerId) (slot : Nat)
   | heal (target : CreatureId) (amount : Dec)
+  | loseGold (player : PlayerId) (amount : Nat)
+  | patchCardData (player : PlayerId) (card : CardInstanceId) (patches : List (String × Option InternalVal))
   deriving Repr, DecidableEq
 
 /-- Hooks that can re-enter card-pile commands run these steps at their listener's position. -/
@@ -119,6 +121,7 @@ inductive CardPileHookStep where
   | run (effect : HookEffect)
   | generateInHand (player : PlayerId) (entry : String)
   | cloneToHand (card : CardInstance)
+  | gainEnergyByPlayCount (player : PlayerId) (card : CardInstanceId) (amount : Nat)
   deriving Repr, DecidableEq
 
 /-- Effects at a completed shuffle, before a pending draw or autoplay reserves a card. -/
@@ -298,7 +301,7 @@ structure HookBehavior where
   tryModifyPowerAmountReceived :
     ListenerCtx → PowerInstance → Creature → Dec → Option Creature → Bool × Dec :=
     fun _ _ _ amt _ => (false, amt)
-  shouldPlay : ListenerCtx → CardInstance → AutoPlayType → Bool := fun _ _ _ => true
+  shouldPlay : ListenerCtx → CombatState → CardInstance → AutoPlayType → Bool := fun _ _ _ _ => true
   shouldDie : ListenerCtx → Creature → Bool := fun _ _ => true
   shouldDieLate : ListenerCtx → Creature → Bool := fun _ _ => true
   shouldClearBlock : ListenerCtx → Creature → Bool := fun _ _ => true

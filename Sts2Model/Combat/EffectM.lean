@@ -177,6 +177,8 @@ inductive CardChoiceFilter where
   | attackSkillOrPower
   | upgradable
   | colorless
+  | inIds (ids : List CardInstanceId)
+  | playableSkill
   deriving Repr, DecidableEq
 
 def CardChoiceFilter.matches (reg : BehaviorRegistry) (upgradeSpec : CardUpgradeLookup)
@@ -194,6 +196,8 @@ def CardChoiceFilter.matches (reg : BehaviorRegistry) (upgradeSpec : CardUpgrade
   | .attackSkillOrPower => card.cardType == .attack || card.cardType == .skill || card.cardType == .power
   | .upgradable => canOfferCardUpgradeWith upgradeSpec card
   | .colorless => (reg card.modelId).isColorlessCard
+  | .inIds ids => ids.contains card.instanceId
+  | .playableSkill => card.cardType == .skill && !card.hasKeyword .unplayable
 
 inductive RandomCardEffect where
   | exhaust
@@ -211,6 +215,7 @@ inductive CardChoiceAction where
   | giveSingleTurnSly
   | addHandReplay (count : Int) (combatCost : Int)
   | upgradeHand
+  | pickFromHand (filter : CardChoiceFilter)
   | transformFromPile (origin : PileType) (entry : String) (upgrade : ReplacementUpgrade)
   | storeInPower (powerId : ModelId) (amount : Int)
   deriving Repr, DecidableEq
@@ -218,7 +223,7 @@ inductive CardChoiceAction where
 def CardChoiceAction.cancelsOtherPlays : CardChoiceAction → Bool
   | .discardHand | .exhaustHand | .discardOrExhaustCurseHand | .cloneFromHand .. |
       .addKeywordToHand _ | .giveSingleTurnSly | .addHandReplay .. | .upgradeHand |
-      .storeInPower .. => true
+      .pickFromHand _ | .storeInPower .. => true
   | .moveFromPile origin _ _ _ => origin == .hand
   | .transformFromPile origin _ _ => origin == .hand
   | .exhaustFromPile _ => false
@@ -234,6 +239,7 @@ def CardChoiceAction.candidates (reg : BehaviorRegistry) (upgradeSpec : CardUpgr
     | .giveSingleTurnSly => (.hand, .skillWithoutSly)
     | .addHandReplay .. => (.hand, .all)
     | .upgradeHand => (.hand, .upgradable)
+    | .pickFromHand filter => (.hand, filter)
     | .transformFromPile origin _ _ => (origin, .all)
     | .storeInPower .. => (.hand, .all)
   let cards := ((cs.findPlayer pid).bind (·.combatState)).elim [] (·.piles.getPile pile)
@@ -502,6 +508,7 @@ def applyCardChoice (cs : CombatState) (behaviorReg : CombatState → BehaviorRe
       if ids.isEmpty then return (cs, [])
       let next ← upgradeCombatPileCards cs reg pid [.hand] (fun c => ids.contains c.instanceId)
       return (next, [])
+  | .pickFromHand _ => .ok (cs, [])
   | .transformFromPile _ entry upgrade => do
       let (next, history) ← ids.foldlM (fun (acc : CombatState × Array CombatHistoryEntryEx) cid => do
         let (state, history) := acc
@@ -1403,6 +1410,185 @@ def autoPlayFromPile (pile : PileType) (pred : CardInstance → Bool) : EffectM 
     some c.instanceId != sourceId && pred c
   autoPlayCards cards .default false none false
 
+def upgradeRandomInPile (pile : PileType) (count : Nat) : EffectM Unit := do
+  let ctx ← getCtx
+  let some pid := ctx.actorPid | return ()
+  let cs ← getCombat
+  let some pcs := (cs.findPlayer pid).bind (·.combatState) | return ()
+  let eligible := (pcs.piles.getPile pile).filter (canOfferCardUpgradeWith ctx.upgradeSpec)
+  match takeRandomCombatCards cs eligible count with
+  | .error e => throw e
+  | .ok (next, picked) =>
+      setCombat next
+      if !picked.isEmpty then
+        let chosenIds := picked.map (·.instanceId)
+        match upgradeCombatPileCards next (ctx.behaviorReg next) pid [pile] (fun c => chosenIds.contains c.instanceId) with
+        | .error e => throw e
+        | .ok upgraded => setCombat upgraded
+
+def moveRandomFromPileToHand (pile : PileType) (pred : CardInstance → Bool)
+    (maxCount : Option Nat := none) : EffectM Unit := do
+  let ctx ← getCtx
+  let some pid := ctx.actorPid | return ()
+  let cs ← getCombat
+  let reg := ctx.behaviorReg cs
+  if !cs.isInProgress || cs.isEnding || isCombatEnding cs reg then return ()
+  let some pcs := (cs.findPlayer pid).bind (·.combatState) | return ()
+  let space := PlayerPiles.maxCardsInHand - pcs.piles.hand.length
+  let count := maxCount.elim space (fun m => min m space)
+  if count == 0 then return ()
+  let eligible := (pcs.piles.getPile pile).filter pred
+  match takeRandomCombatCards cs eligible count with
+  | .error e => throw e
+  | .ok (next, picked) =>
+      let moved := picked.foldl (fun state card =>
+        state.updatePlayer pid fun p =>
+          { p with combatState := p.combatState.map fun st =>
+              let dest := if st.piles.hand.length ≥ PlayerPiles.maxCardsInHand then .discard else .hand
+              { st with piles := (moveCard st.piles card.instanceId dest .bottom).1 } }) next
+      setCombat moved
+
+def transformRandomInHand (pred : CardInstance → Bool) (entry : String) : EffectM Unit := do
+  let ctx ← getCtx
+  let some pid := ctx.actorPid | return ()
+  let cs ← getCombat
+  let some pcs := (cs.findPlayer pid).bind (·.combatState) | return ()
+  let matching := pcs.piles.hand.filter pred
+  if matching.isEmpty then return ()
+  match stableShuffleCombatCards cs matching with
+  | .error e => throw e
+  | .ok (shuffledCs, shuffled) =>
+      setCombat shuffledCs
+      if let some chosen := shuffled.head? then
+        match transformCombatCard ctx.behaviorReg shuffledCs pid chosen.instanceId entry .none with
+        | .error e => throw e
+        | .ok (next, replacement) =>
+            setCombat next
+            if let some id := replacement then
+              emitHistory [.cardGenerated next.roundNumber next.currentSide pid id (some pid)]
+
+def autoPlayRandomFromPile (pile : PileType) (pred : CardInstance → Bool)
+    (repeatCount : Nat := 1) : EffectM Unit := do
+  let ctx ← getCtx
+  let some pid := ctx.actorPid | return ()
+  let sourceId := ctx.cardSource.map (·.instanceId)
+  for _ in [:repeatCount] do
+    let cs ← getCombat
+    let reg := ctx.behaviorReg cs
+    if !cs.isInProgress || cs.isEnding || isCombatEnding cs reg then return ()
+    let some pcs := (cs.findPlayer pid).bind (·.combatState) | return ()
+    let candidates := (pcs.piles.getPile pile).filter fun c =>
+      some c.instanceId != sourceId && pred c
+    let playable := candidates.filter fun c => !c.hasKeyword .unplayable
+    match stableShuffleCombatCards cs playable with
+    | .error e => throw e
+    | .ok (cs1, shuffledPlayable) =>
+        match shuffledPlayable.head? with
+        | some card =>
+            setCombat cs1
+            autoPlayCards [card] .default false
+        | none =>
+            match stableShuffleCombatCards cs1 candidates with
+            | .error e => throw e
+            | .ok (cs2, shuffledAll) =>
+                setCombat cs2
+                if let some card := shuffledAll.head? then
+                  autoPlayCards [card] .default false
+
+def autoPlayRandomAttacksFromDiscard (count : Nat) : EffectM Unit := do
+  let ctx ← getCtx
+  let some pid := ctx.actorPid | return ()
+  let cs0 ← getCombat
+  let some pcs0 := (cs0.findPlayer pid).bind (·.combatState) | return ()
+  let eligible := pcs0.piles.discard.filter fun c =>
+    c.cardType == .attack && !c.hasKeyword .unplayable
+  match stableShuffleCombatCards cs0 eligible with
+  | .error e => throw e
+  | .ok (cs1, shuffled) =>
+      setCombat cs1
+      for cid in (shuffled.take count).map (·.instanceId) do
+        let cs ← getCombat
+        let reg := ctx.behaviorReg cs
+        if !cs.isInProgress || cs.isEnding || isCombatEnding cs reg then return ()
+        let some pcs := (cs.findPlayer pid).bind (·.combatState) | continue
+        let some card := pcs.piles.findCard cid | continue
+        if card.targetType == .anyEnemy then
+          let targets := cs.hittableEnemies
+          if targets.isEmpty then
+            autoPlayCards [card] .default false none
+          else
+            let (idx, nextRng) := cs.rng.nextInt targets.length
+            setCombat { cs with rng := nextRng }
+            autoPlayCards [card] .default false (targets[idx]?.map (·.id))
+        else
+          autoPlayCards [card] .default false none
+
+def chooseFromRandomInDrawToHand (sampleCount : Nat) : EffectM Unit := do
+  let some pid := (← getCtx).actorPid | return ()
+  let cs ← getCombat
+  let some pcs := (cs.findPlayer pid).bind (·.combatState) | return ()
+  match stableShuffleCombatCards cs pcs.piles.draw with
+  | .error e => throw e
+  | .ok (next, shuffled) =>
+      setCombat next
+      let opts := (shuffled.take sampleCount).map (·.instanceId)
+      if !opts.isEmpty then
+        let _ ← awaitChoice pid (.moveFromPile .draw .hand (.inIds opts) false) 1 1
+
+def scryTopDrawPickOneDiscardRest (count : Nat) : EffectM Unit := do
+  let ctx ← getCtx
+  let some pid := ctx.actorPid | return ()
+  let cs0 ← getCombat
+  let reg0 := ctx.behaviorReg cs0
+  let some pcs0 := (cs0.findPlayer pid).bind (·.combatState) | return ()
+  let prepared :=
+    if pcs0.piles.draw.isEmpty then
+      shuffleIfDrawEmpty cs0 reg0 pid
+    else if pcs0.piles.draw.length < count && !pcs0.piles.discard.isEmpty then
+      let already := pcs0.piles.draw.map (·.instanceId)
+      let shuffled := shufflePlayerDraw cs0 reg0 pid
+      shuffled.updatePlayer pid fun p =>
+        { p with combatState := p.combatState.map fun pcs =>
+            let piles := already.reverse.foldl (fun ps cid =>
+              if ps.draw.any (·.instanceId == cid) then (moveCard ps cid .draw .top).1 else ps) pcs.piles
+            { pcs with piles } }
+    else cs0
+  setCombat prepared
+  let some pcs1 := (prepared.findPlayer pid).bind (·.combatState) | return ()
+  let topIds := (pcs1.piles.draw.take count).map (·.instanceId)
+  if topIds.isEmpty then return ()
+  let picked ← awaitChoice pid (.moveFromPile .draw .hand (.inIds topIds) false) 1 1
+  let cs2 ← getCombat
+  let some pcs2 := (cs2.findPlayer pid).bind (·.combatState) | return ()
+  let restCards := topIds.filterMap fun cid =>
+    if picked.contains cid then none else pcs2.piles.draw.find? (·.instanceId == cid)
+  if !restCards.isEmpty then
+    let (next, hist, sly) := execDiscard cs2 ctx.behaviorReg restCards
+    setCombat next
+    emitHistory hist
+    autoPlayCards sly .slyDiscard false
+
+def choosePlayableSkillAndAutoPlay (repeatCount : Nat) : EffectM Unit := do
+  let some pid := (← getCtx).actorPid | return ()
+  let picked ← awaitChoice pid (.pickFromHand .playableSkill) 1 1
+  let some cid := picked.head? | return ()
+  let cs ← getCombat
+  let some pcs := (cs.findPlayer pid).bind (·.combatState) | return ()
+  if let some card := pcs.piles.findCard cid then
+    autoPlayCards (List.replicate repeatCount card) .default false
+
+def setTransformAfterPlayIfLast (entry : String) : EffectM Unit := do
+  let ctx ← getCtx
+  let some pid := ctx.actorPid | return ()
+  let some source := ctx.cardSource | return ()
+  if ctx.cardPlay.any (fun p => p.playIndex + 1 == p.playCount) then
+    modifyCombat fun cs => cs.updatePlayer pid fun p =>
+      { p with combatState := p.combatState.map fun pcs =>
+          { pcs with piles := pcs.piles.mapCards fun c =>
+              if c.instanceId == source.instanceId then
+                { c with internalData := c.internalData.set InternalKey.transformAfterPlay (.str entry) }
+              else c } }
+
 def autoPlayDrawTop (count : Nat) (forceExhaust : Bool := false)
     (upgrade : Bool := false) : EffectM Unit := do
   let ctx ← getCtx
@@ -1918,6 +2104,35 @@ def addCombatBlockToSource (delta : Dec) (updateDeck : Bool := false) : EffectM 
   let deckId := if updateDeck then source.deckVersionId else none
   updateOwnCards (·.addCombatBaseBlock delta) (·.instanceId == source.instanceId) deckId
 
+def exhaustRandomHandAttackAndAddDamage : EffectM Unit := do
+  let ctx ← getCtx
+  let some pid := ctx.actorPid | return ()
+  let cs ← getCombat
+  let some pcs := (cs.findPlayer pid).bind (·.combatState) | return ()
+  let attacks := pcs.piles.hand.filter (·.cardType == .attack)
+  match sampleCombatCard cs attacks with
+  | .error e => throw e
+  | .ok (next, picked?) =>
+      setCombat next
+      if let some picked := picked? then
+        let reg := ctx.behaviorReg next
+        let dmg := (Hook.modifyDamage next reg none (next.findCreature ctx.actorCid)
+          picked.baseDamage DamageProps.card (some picked) .all).1
+        addCombatDamageToSource dmg false
+        exhaustSelectedIds [picked.instanceId]
+
+def removeSourceDeckVersion : EffectM Unit := do
+  let ctx ← getCtx
+  let some pid := ctx.actorPid | return ()
+  let some source := ctx.cardSource | return ()
+  if let some did := source.deckVersionId then
+    modifyCombat fun cs => cs.updatePlayer pid fun p =>
+      { p with
+        deck := p.deck.filter (·.instanceId != did)
+        combatState := p.combatState.map fun pcs =>
+          { pcs with piles := pcs.piles.mapCards fun c =>
+              if c.instanceId == source.instanceId then { c with deckVersionId := none } else c } }
+
 -- ============================================================================
 -- Resources, Orbs, Mechanics, & Team Iteration
 -- ============================================================================
@@ -1958,6 +2173,22 @@ def channelOrb (kind : OrbKind) (count : Nat := 1) : EffectM Unit := do
   let (next, hist) := run count cs []
   setCombat next
   emitHistory hist
+
+private def randomOrbKindFromIndex : Nat → OrbKind
+  | 0 => .lightning
+  | 1 => .frost
+  | 2 => .dark
+  | 3 => .plasma
+  | _ => .glass
+
+def channelRandomOrbs (count : Nat) : EffectM Unit := do
+  for _ in [:count] do
+    let cs ← getCombat
+    if !cs.isInProgress || cs.isEnding || isCombatEnding cs ((← getCtx).behaviorReg cs) then return ()
+    let some rng := cs.combatOrbsRng | throw "missing combat orb generation RNG"
+    let (idx, nextRng) := rng.nextInt 5
+    setCombat { cs with combatOrbsRng := some nextRng }
+    channelOrb (randomOrbKindFromIndex idx) 1
 
 def evokeOrb (count : Nat := 1) (mode : OrbEvokeMode := .each) : EffectM Unit := do
   let ctx ← getCtx

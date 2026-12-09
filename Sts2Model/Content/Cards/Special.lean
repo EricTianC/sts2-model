@@ -179,7 +179,10 @@ def specialCardsChunk0 : List CardDef := [
   , rarity := .curse
   , targetType := .none
   , keywords := [.unplayable]
-  , maxUpgradeLevel := 0 },
+  , maxUpgradeLevel := 0
+  , inheritsEmptyOnPlay := true
+  , onPlay := some emptyPlaySpec
+  , hooks := some (fun _ => debtBehavior) },
   { id := "DECAY"
   , className := "Decay"
   , baseCost := -1
@@ -199,7 +202,10 @@ def specialCardsChunk0 : List CardDef := [
   , rarity := .status
   , targetType := .none
   , keywords := [.exhaust]
-  , maxUpgradeLevel := 0 },
+  , maxUpgradeLevel := 0
+  , onPlay := some (constSpec (do
+      let _ ← EffectM.draw 1
+      EffectM.removeSourceDeckVersion)) },
   { id := "DINGY_DAGGER"
   , className := "DingyDagger"
   , baseCost := 0
@@ -264,7 +270,10 @@ def specialCardsChunk1 : List CardDef := [
   , rarity := .curse
   , targetType := .none
   , keywords := [.eternal]
-  , maxUpgradeLevel := 0 },
+  , maxUpgradeLevel := 0
+  , inheritsEmptyOnPlay := true
+  , onPlay := some emptyPlaySpec
+  , hooks := some (fun _ => enthralledBehavior) },
   { id := "ENTRENCH"
   , className := "Entrench"
   , baseCost := 2
@@ -467,7 +476,10 @@ def specialCardsChunk1 : List CardDef := [
   , rarity := .curse
   , targetType := .none
   , keywords := [.unplayable]
-  , maxUpgradeLevel := 0 },
+  , maxUpgradeLevel := 0
+  , inheritsEmptyOnPlay := true
+  , onPlay := some emptyPlaySpec
+  , hooks := some (fun _ => normalityBehavior) },
   { id := "OUTMANEUVER"
   , className := "Outmaneuver"
   , baseCost := 1
@@ -519,7 +531,10 @@ def specialCardsChunk1 : List CardDef := [
   , rarity := .curse
   , targetType := .none
   , keywords := [.unplayable]
-  , maxUpgradeLevel := 0 }
+  , maxUpgradeLevel := 0
+  , inheritsEmptyOnPlay := true
+  , onPlay := some emptyPlaySpec
+  , hooks := some (fun _ => regretBehavior) }
 ]
 
 def specialCardsChunk2 : List CardDef := [

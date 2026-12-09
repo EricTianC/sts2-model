@@ -41,4 +41,9 @@ def gainPlayerGold (cs : CombatState) (pid : PlayerId) (amount : Nat) : CombatSt
   if amount == 0 then cs
   else cs.updatePlayer pid fun p => { p with gold := p.gold + amount }
 
+/-- `PlayerCmd.LoseGold`: deducts gold cleanly (saturating at 0). -/
+def losePlayerGold (cs : CombatState) (pid : PlayerId) (amount : Nat) : CombatState :=
+  if amount == 0 then cs
+  else cs.updatePlayer pid fun p => { p with gold := p.gold - amount }
+
 end Sts2Model.Command

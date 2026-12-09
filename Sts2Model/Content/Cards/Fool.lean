@@ -456,7 +456,8 @@ def foolCardsChunk1 : List CardDef := [
   , cardType := .skill
   , rarity := .common
   , targetType := .self
-  , tags := [.ki] },
+  , tags := [.ki]
+  , onPlay := some (effSpec fun up => EffectM.scryTopDrawPickOneDiscardRest (if up then 4 else 3)) },
   { id := "KI_HOP"
   , className := "KiHop"
   , baseCost := 1
@@ -559,7 +560,11 @@ def foolCardsChunk1 : List CardDef := [
   , rarity := .common
   , targetType := .anyEnemy
   , baseDamage := Dec.ofInt 10
-  , upgradeOps := some [.damage (Dec.ofInt 5)] }
+  , upgradeOps := some [.damage (Dec.ofInt 5)]
+  , onPlay := some (effSpec fun up => do
+      EffectM.attack .chosenTarget (Dec.ofInt (if up then 15 else 10))
+      EffectM.setTransformAfterPlayIfLast "SADNESS")
+  , hooks := some (fun _ => returnFromDefaultDiscard .hand .bottom) }
 ]
 
 def foolCardsChunk2 : List CardDef := [
@@ -598,7 +603,10 @@ def foolCardsChunk2 : List CardDef := [
   , rarity := .uncommon
   , targetType := .anyEnemy
   , baseDamage := Dec.ofInt 13
-  , upgradeOps := some [.damage (Dec.ofInt 4)] },
+  , upgradeOps := some [.damage (Dec.ofInt 4)]
+  , onPlay := some (effSpec fun up => do
+      EffectM.attack .chosenTarget (Dec.ofInt (if up then 17 else 13))
+      EffectM.transformRandomInHand (·.modelId == ModelId.mkCard "SADNESS") "JOY") },
   { id := "QUICK_SHOT"
   , className := "QuickShot"
   , baseCost := 0

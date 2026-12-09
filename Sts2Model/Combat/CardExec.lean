@@ -380,11 +380,28 @@ private def runCardTasks (env : EffectEnv) (actionOwner : PlayerId) (stepIdx : N
       | .ok (combat, none) =>
           let after := dispatchLateAfterPlay env combat play source
           let next := { r with combat := after }
-          if play.playIndex + 1 < play.playCount then
-            let step := CardTask.startSegment { play with playIndex := play.playIndex + 1 } source
-            runCardTasks env actionOwner stepIdx deferAutomatic n (step :: rest) next
-          else
-            runCardTasks env actionOwner stepIdx deferAutomatic n rest (finishCardSeries env play next rest.isEmpty)
+          let liveCard := ((after.findPlayer play.playerId).bind (·.combatState)).bind
+            (·.piles.play.find? (·.instanceId == play.cardId))
+          match liveCard.bind (fun c => c.internalData.getStr? InternalKey.transformAfterPlay) with
+          | some entry =>
+              match transformCombatCard env.behaviorReg after play.playerId play.cardId entry .none with
+              | .error message => { next with error := some message }
+              | .ok (transformed, some newId) =>
+                  let gen := CombatHistoryEntryEx.cardGenerated
+                    transformed.roundNumber transformed.currentSide play.playerId newId (some play.playerId)
+                  let next' := { next with combat := transformed, history := next.history ++ [gen] }
+                  runCardTasks env actionOwner stepIdx deferAutomatic n rest
+                    (finishCardSeries env { play with cardId := newId } next' rest.isEmpty)
+              | .ok (transformed, none) =>
+                  let next' := { next with combat := transformed }
+                  runCardTasks env actionOwner stepIdx deferAutomatic n rest
+                    (finishCardSeries env play next' rest.isEmpty)
+          | none =>
+              if play.playIndex + 1 < play.playCount then
+                let step := CardTask.startSegment { play with playIndex := play.playIndex + 1 } source
+                runCardTasks env actionOwner stepIdx deferAutomatic n (step :: rest) next
+              else
+                runCardTasks env actionOwner stepIdx deferAutomatic n rest (finishCardSeries env play next rest.isEmpty)
       | .ok (combat, some (cards, tail)) =>
           let work := .autoPlay cards .default false none false :: .afterPlay play source tail :: rest
           runCardTasks env actionOwner stepIdx deferAutomatic n work { r with combat }

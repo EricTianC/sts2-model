@@ -260,7 +260,7 @@ dotnet run --no-build --project tools/Sts2VersionAudit/Sts2VersionAudit.csproj -
 
 [行为清单](model_behavior_inventory.json) 记录 717 卡、316 遗物、304 能力、68 药水与 122 怪物共 1,527 个具体模型的 C# 定义、基类与覆盖成员；详见 [card_extraction_status.md](./card_extraction_status.md)。
 
-静态目录与构造表覆全部 717 张卡牌，其中 **652/717** 已实现基础与升级双变体 `OnPlay`（65 张缺项）。`lake exe sts2sim --audit-card-programs` 逐张查询 [Content/Registry.lean](../Sts2Model/Content/Registry.lean) 并列出缺项；`inheritsEmptyOnPlay` 标记已核实继承原版空实现的卡，仍由共用规则处理 `Unplayable`、`Ethereal`、支付及归堆。另有药水 **41** 个与怪物 **28** 个。
+静态目录与构造表覆全部 717 张卡牌，其中 **673/717** 已实现基础与升级双变体 `OnPlay`（44 张缺项）。`lake exe sts2sim --audit-card-programs` 逐张查询 [Content/Registry.lean](../Sts2Model/Content/Registry.lean) 并列出缺项；`inheritsEmptyOnPlay` 标记已核实继承原版空实现的卡，仍由共用规则处理 `Unplayable`、`Ethereal`、支付及归堆。另有药水 **41** 个与怪物 **28** 个。
 
 运行时升级查 `CardDef.upgradeOps` / `lookupCardUpgrade`：只升级现有战斗实例，保留身份、所有者和未被原版升级规则改写的费用修饰。自动出牌批次在任何牌开打前升级本批实例；需要的升级规则未建模时停止，和 `OnPlay` 是否已登记是两个不同的判断。
 

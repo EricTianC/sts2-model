@@ -318,7 +318,7 @@ def shouldPlay (cs : CombatState) (reg : BehaviorRegistry) (card : CardInstance)
     (autoPlay : AutoPlayType := .none) (modSubscribers : List (ModId × ModelId) := []) :
     Bool × Option ListenerRef :=
   let listeners := (snapshotCombatListeners cs modSubscribers).map (resolveListenerCtx cs)
-  evalShouldAll listeners fun ctx => (reg ctx.ref.modelId).shouldPlay ctx card autoPlay
+  evalShouldAll listeners fun ctx => (reg ctx.ref.modelId).shouldPlay ctx cs card autoPlay
 
 def shouldDie (cs : CombatState) (reg : BehaviorRegistry) (c : Creature)
     (modSubscribers : List (ModId × ModelId) := []) : Bool × Option ListenerRef :=

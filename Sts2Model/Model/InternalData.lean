@@ -75,6 +75,11 @@ def getNat? (d : InternalData) (k : String) : Option Nat :=
   | some (.nat v) => some v
   | _ => none
 
+def getStr? (d : InternalData) (k : String) : Option String :=
+  match d.get? k with
+  | some (.str v) => some v
+  | _ => none
+
 def getNatD (d : InternalData) (k : String) (default : Nat := 0) : Nat :=
   (d.getNat? k).getD default
 
@@ -138,6 +143,8 @@ def jossPaperEtherealCount : String := "jossPaper.etherealCount"
 def pocketwatchPlayedLastTurn : String := "pocketwatch.playedLastTurn"
 def attackToDoubleCardId : String := "penNib.attackToDouble"
 def florescenceExhausted : String := "florescence.exhausted"
+def transformAfterPlay : String := "card.transformAfterPlay"
+def regretHandCount : String := "regret.handCount"
 
 end InternalKey
 

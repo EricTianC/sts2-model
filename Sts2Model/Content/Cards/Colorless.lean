@@ -24,7 +24,8 @@ def colorlessCardsChunk0 : List CardDef := [
   , rarity := .rare
   , targetType := .self
   , keywords := [.exhaust]
-  , upgradeOps := some [.addKeyword .retain] },
+  , upgradeOps := some [.addKeyword .retain]
+  , onPlay := some (constSpec (EffectM.moveRandomFromPileToHand .draw (·.rarity == .rare) none)) },
   { id := "AUTOMATION"
   , className := "Automation"
   , baseCost := 1
@@ -46,7 +47,8 @@ def colorlessCardsChunk0 : List CardDef := [
   , baseCost := 3
   , cardType := .skill
   , rarity := .rare
-  , targetType := .randomEnemy },
+  , targetType := .randomEnemy
+  , onPlay := some (effSpec fun up => EffectM.autoPlayRandomAttacksFromDiscard (if up then 4 else 3)) },
   { id := "BELIEVE_IN_YOU"
   , className := "BelieveInYou"
   , baseCost := 0
@@ -79,7 +81,8 @@ def colorlessCardsChunk0 : List CardDef := [
   , baseCost := 2
   , cardType := .skill
   , rarity := .uncommon
-  , targetType := .self },
+  , targetType := .self
+  , onPlay := some (effSpec fun up => EffectM.autoPlayRandomFromPile .draw (fun _ => true) (if up then 3 else 2)) },
   { id := "COORDINATE"
   , className := "Coordinate"
   , baseCost := 1
@@ -566,7 +569,10 @@ def colorlessCardsChunk2 : List CardDef := [
   , targetType := .anyEnemy
   , tags := [.strike]
   , baseDamage := Dec.ofInt 9
-  , upgradeOps := some [.damage (Dec.ofInt 3)] },
+  , upgradeOps := some [.damage (Dec.ofInt 3)]
+  , onPlay := some (effSpec fun up => do
+      EffectM.attack .chosenTarget (Dec.ofInt (if up then 12 else 9))
+      EffectM.chooseFromRandomInDrawToHand 3) },
   { id := "SHOCKWAVE"
   , className := "Shockwave"
   , baseCost := 2

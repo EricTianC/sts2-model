@@ -82,7 +82,7 @@ def moveExistingCardToHand (piles : PlayerPiles) (cid : CardInstanceId) : Player
 def removeCardFromCombat (piles : PlayerPiles) (cid : CardInstanceId) : PlayerPiles × Option CardInstance :=
   moveCard piles cid .none
 
-private def stableCombatCardOrder (a b : CardInstance) : Bool :=
+def stableCombatCardOrder (a b : CardInstance) : Bool :=
   let optionalId (a b : Option ModelId) : Ordering :=
     match a, b with
     | none, none => .eq
@@ -252,6 +252,20 @@ def sampleCombatCard (cs : CombatState) (candidates : List CardInstance) :
   let (index, next) := rng.nextInt candidates.length
   return ({ cs with combatCardSelectionRng := some next }, candidates[index]?)
 
+/-- `ListExtensions.StableShuffle(rng)`: sort deterministically, then Fisher-Yates shuffle. -/
+def stableShuffleCombatCards (cs : CombatState) (candidates : List CardInstance) :
+    Except String (CombatState × List CardInstance) := do
+  let some rng := cs.combatCardSelectionRng | throw "missing combat card selection RNG"
+  let (shuffled, next) := Rng.unstableShuffle (candidates.mergeSort stableCombatCardOrder) rng
+  return ({ cs with combatCardSelectionRng := some next }, shuffled)
+
+/-- `IEnumerableExtensions.TakeRandom(count, rng)`: Fisher-Yates shuffle, then take `count`. -/
+def takeRandomCombatCards (cs : CombatState) (candidates : List CardInstance) (count : Nat) :
+    Except String (CombatState × List CardInstance) := do
+  let some rng := cs.combatCardSelectionRng | throw "missing combat card selection RNG"
+  let (shuffled, next) := Rng.unstableShuffle candidates rng
+  return ({ cs with combatCardSelectionRng := some next }, shuffled.take count)
+
 /-- Reserve the entire batch before playing any of it. The optional modification
     runs on the reserved cards while they still belong to Draw. -/
 def reserveDrawTopForAutoPlay (cs : CombatState) (reg : BehaviorRegistry) (pid : PlayerId) (count : Nat)
@@ -319,6 +333,18 @@ def drawCards (cs : CombatState) (reg : BehaviorRegistry) (pid : PlayerId)
   let (next, drawn) := loop count cs []
   return (next, drawn.reverse)
 
+/-- Resolve the entire series before its first BeforeCardPlayed. Only modifiers
+    that changed the count receive the consumption callback, in listener order. -/
+def resolveCardPlayCount (cs : CombatState) (reg : BehaviorRegistry) (card : CardInstance)
+    (play : CardPlay) (subs : List (ModId × ModelId) := []) : CombatState × CardPlay :=
+  let targetType := (reg card.modelId).cardTargetType cs card
+  let (count, changed) := (snapshotCombatListeners cs subs).foldl (fun (count, changed) ref =>
+    let next := (reg ref.modelId).modifyCardPlayCount (resolveListenerCtx cs ref) cs card targetType play count
+    (next, if next == count then changed else ref :: changed)) (1 + card.enchantedReplayCount, ([] : List ListenerRef))
+  let next := runSnapshotHooks changed.reverse cs fun s ref =>
+    executeHookEffects s reg ((reg ref.modelId).afterModifyingCardPlayCount (resolveListenerCtx s ref) card) subs
+  (next, { play with playCount := count.toNat })
+
 /-- Execute pile effects within the current listener before advancing to the next. -/
 def executeCardPileHookSteps (cs : CombatState) (reg : BehaviorRegistry) (steps : List CardPileHookStep)
     (modSubscribers : List (ModId × ModelId) := []) : CombatState :=
@@ -338,7 +364,13 @@ def executeCardPileHookSteps (cs : CombatState) (reg : BehaviorRegistry) (steps 
             (fun pcs => pcs.piles.findCard source.instanceId) |>.getD source
           let (clone, allocated) := allocCombatCardClone s card
           finishGeneratedCard (fun _ => reg) allocated clone (some card.ownerId) .hand .bottom modSubscribers
-            (isClone := true)) cs
+            (isClone := true)
+    | .gainEnergyByPlayCount pid cid amount =>
+        match ((s.findPlayer pid).bind (·.combatState)).bind (·.piles.findCard cid) with
+        | none => s
+        | some card =>
+            let (s1, play) := resolveCardPlayCount s reg card { cardId := cid, playerId := pid } modSubscribers
+            play.playCount.fold (fun _ _ acc => gainPlayerEnergy acc reg pid (Dec.ofNat amount) modSubscribers) s1) cs
 
 /-- The `CardCmd.Discard` batch opens once, then moves and notifies for each instance
     in order. A mid-batch win suppresses later moves and new dispatches, not the
@@ -542,17 +574,7 @@ def cardSeriesNeedsHistory (cs : CombatState) (card : CardInstance) : Bool :=
     ((cs.findPlayer card.ownerId).bind fun p => cs.findCreature p.creatureId).any
       (fun c => c.hasPower (ModelId.mkPower "ECHO_FORM_POWER"))
 
-/-- Resolve the entire series before its first BeforeCardPlayed. Only modifiers
-    that changed the count receive the consumption callback, in listener order. -/
-def resolveCardPlayCount (cs : CombatState) (reg : BehaviorRegistry) (card : CardInstance)
-    (play : CardPlay) (subs : List (ModId × ModelId) := []) : CombatState × CardPlay :=
-  let targetType := (reg card.modelId).cardTargetType cs card
-  let (count, changed) := (snapshotCombatListeners cs subs).foldl (fun (count, changed) ref =>
-    let next := (reg ref.modelId).modifyCardPlayCount (resolveListenerCtx cs ref) cs card targetType play count
-    (next, if next == count then changed else ref :: changed)) (1 + card.enchantedReplayCount, ([] : List ListenerRef))
-  let next := runSnapshotHooks changed.reverse cs fun s ref =>
-    executeHookEffects s reg ((reg ref.modelId).afterModifyingCardPlayCount (resolveListenerCtx s ref) card) subs
-  (next, { play with playCount := count.toNat })
+/-- Edge check before starting a segment. -/
 
 def mayStartCardSegment (cs : CombatState) (reg : BehaviorRegistry) (actor : CreatureId)
     (subs : List (ModId × ModelId) := []) : Bool :=

@@ -227,6 +227,7 @@ def encodeCombatSnapshot (cs : CombatState) : WireCombatSnapshot :=
   , rng := encodeRng cs.rng
   , combatEnergyCostsRng := cs.combatEnergyCostsRng.map encodeRng
   , combatCardSelectionRng := cs.combatCardSelectionRng.map encodeRng
+  , combatOrbsRng := cs.combatOrbsRng.map encodeRng
   , allies := cs.allies.map encodeCreature
   , enemies := cs.enemies.map encodeCreature
   , escapedCreatures := cs.escapedCreatures.map encodeCreature

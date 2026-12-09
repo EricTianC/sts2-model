@@ -700,6 +700,7 @@ structure WireCombatSnapshot where
   rng            : WireRng := {}
   combatEnergyCostsRng : Option WireRng := none
   combatCardSelectionRng : Option WireRng := none
+  combatOrbsRng : Option WireRng := none
   allies         : List WireCreature := []
   enemies        : List WireCreature := []
   escapedCreatures : List WireCreature := []
@@ -723,6 +724,7 @@ instance : ToJson WireCombatSnapshot where
     , ("players", toJson c.players) ] ++
     (c.combatEnergyCostsRng.elim [] fun rng => [("combatEnergyCostsRng", toJson rng)]) ++
     (c.combatCardSelectionRng.elim [] fun rng => [("combatCardSelectionRng", toJson rng)]) ++
+    (c.combatOrbsRng.elim [] fun rng => [("combatOrbsRng", toJson rng)]) ++
     (if c.escapedCreatures.isEmpty then [] else [("escapedCreatures", toJson c.escapedCreatures)]) ++
     (if c.historyStartsAtCombatStart then [("historyStartsAtCombatStart", toJson true)] else []))
 
@@ -738,6 +740,7 @@ instance : FromJson WireCombatSnapshot where
     let rng ← getFieldD j "rng" {}
     let combatEnergyCostsRng ← getFieldOpt j "combatEnergyCostsRng"
     let combatCardSelectionRng ← getFieldOpt j "combatCardSelectionRng"
+    let combatOrbsRng ← getFieldOpt j "combatOrbsRng"
     let al ← getFieldD j "allies" []
     let en ← getFieldD j "enemies" []
     let escaped ← getFieldD j "escapedCreatures" []
@@ -746,7 +749,7 @@ instance : FromJson WireCombatSnapshot where
     .ok { combatId := cid, roundNumber := rn, currentSide := cs, isInProgress := ip
         , isEnding := ie, nextInstanceId := nid, ascensionLevel := asc
         , rng := rng, combatEnergyCostsRng, allies := al, enemies := en, escapedCreatures := escaped, players := pl
-        , combatCardSelectionRng
+        , combatCardSelectionRng, combatOrbsRng
         , historyStartsAtCombatStart }
 
 structure WireRunSnapshot where

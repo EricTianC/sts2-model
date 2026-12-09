@@ -278,7 +278,8 @@ def tokensCardsChunk0 : List CardDef := [
   , cardType := .skill
   , rarity := .token
   , targetType := .self
-  , keywords := [.exhaust] }
+  , keywords := [.exhaust]
+  , onPlay := some (effSpec fun up => EffectM.autoPlayRandomFromPile .hand (fun _ => true) (if up then 3 else 2)) }
 ]
 
 def tokensCardsChunk1 : List CardDef := [
@@ -338,7 +339,10 @@ def tokensCardsChunk1 : List CardDef := [
   , cardType := .skill
   , rarity := .token
   , targetType := .self
-  , keywords := [.exhaust] },
+  , keywords := [.exhaust]
+  , onPlay := some (effSpec fun up => do
+      EffectM.addOrbSlots (if up then 4 else 3)
+      EffectM.channelRandomOrbs (if up then 4 else 3)) },
   { id := "THE_MOON"
   , className := "TheMoon"
   , baseCost := 0
@@ -404,7 +408,8 @@ def tokensCardsChunk1 : List CardDef := [
   , cardType := .skill
   , rarity := .token
   , targetType := .self
-  , keywords := [.exhaust] },
+  , keywords := [.exhaust]
+  , onPlay := some (effSpec fun up => EffectM.moveRandomFromPileToHand .discard (fun _ => true) (some (if up then 7 else 5))) },
   { id := "WASTE_AWAY"
   , className := "WasteAway"
   , baseCost := -1

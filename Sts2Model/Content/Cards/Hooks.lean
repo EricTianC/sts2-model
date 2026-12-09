@@ -267,6 +267,72 @@ def returnCardIfPlayedLastTurn : HookBehavior :=
               if playedLastTurn then [.moveCardToHand pid cid] else []
       | _ => [] }
 
+def drumOfBattleBehavior : HookBehavior :=
+  { afterCardExhaustedPile := fun ctx _ exhausted _ =>
+      match ctx.ref with
+      | .card pid cid _ =>
+          if exhausted.ownerId == pid && exhausted.instanceId == cid then
+            [.gainEnergyByPlayCount pid cid (if exhausted.upgradeLevel > 0 then 3 else 2)]
+          else []
+      | _ => [] }
+
+def debtBehavior : HookBehavior :=
+  { hasTurnEndInHandEffect := true
+    onTurnEndInHand := fun cs card =>
+      match cs.findPlayer card.ownerId with
+      | none => []
+      | some p => [.loseGold p.playerId (min 10 p.gold)] }
+
+def enthralledBehavior : HookBehavior :=
+  { shouldPlay := fun ctx cs card autoPlay =>
+      match ctx.ref with
+      | .card pid cid _ =>
+          let inHand := ((cs.findPlayer pid).bind (·.combatState)).any fun pcs =>
+            pcs.piles.findPileOf cid == some .hand
+          if card.ownerId == pid && inHand && card.modelId != ModelId.mkCard "ENTHRALLED" &&
+              autoPlay == .none then
+            false
+          else true
+      | _ => true }
+
+def normalityBehavior : HookBehavior :=
+  { shouldPlay := fun ctx cs card _ =>
+      match ctx.ref with
+      | .card pid cid _ =>
+          let inHand := ((cs.findPlayer pid).bind (·.combatState)).any fun pcs =>
+            pcs.piles.findPileOf cid == some .hand
+          if card.ownerId == pid && inHand then
+            let startedCount := cs.history.countP fun
+              | .cardPlayStarted turn play _ => play.playerId == pid && cs.matchesTurnStamp turn
+              | _ => false
+            startedCount < 3
+          else true
+      | _ => true }
+
+def regretBehavior : HookBehavior :=
+  { beforeSideTurnEnd := fun ctx cs _ participants =>
+      match ctx.ref with
+      | .card pid cid _ =>
+          match cs.findPlayer pid with
+          | none => []
+          | some p =>
+              if !participants.contains p.creatureId then []
+              else match p.combatState with
+                | none => []
+                | some pcs =>
+                    if pcs.piles.hand.any (·.instanceId == cid) then
+                      [.patchCardData pid cid [(InternalKey.regretHandCount, some (.nat pcs.piles.hand.length))]]
+                    else []
+      | _ => []
+    hasTurnEndInHandEffect := true
+    onTurnEndInHand := fun cs card =>
+      match cs.findPlayer card.ownerId with
+      | none => []
+      | some p =>
+          let amt := card.internalData.getNatD InternalKey.regretHandCount 0
+          [ .dealDamage (some p.creatureId) p.creatureId (Dec.ofNat amt) DamageProps.cardHpLoss
+          , .patchCardData card.ownerId card.instanceId [(InternalKey.regretHandCount, none)] ] }
+
 def cardHookEntries : List (String × (CombatState → HookBehavior)) :=
   [ ("CODA", mkMelodyDiscountBehavior .distinct)
   , ("CHO_LIMBS", mkMelodyDiscountBehavior .wahOrKi)
@@ -303,6 +369,12 @@ def cardHookEntries : List (String × (CombatState → HookBehavior)) :=
   , ("BOLAS", fun _ => returnCardIfPlayedLastTurn)
   , ("THRUMMING_HATCHET", fun _ => returnCardIfPlayedLastTurn)
   , ("BOUNCE", fun _ => returnCardIfPlayedLastTurn)
+  , ("DRUM_OF_BATTLE", fun _ => drumOfBattleBehavior)
+  , ("MOURNING_BLOW", fun _ => returnFromDefaultDiscard .hand .bottom)
+  , ("DEBT", fun _ => debtBehavior)
+  , ("ENTHRALLED", fun _ => enthralledBehavior)
+  , ("NORMALITY", fun _ => normalityBehavior)
+  , ("REGRET", fun _ => regretBehavior)
   ]
 
 end Sts2Model.Content

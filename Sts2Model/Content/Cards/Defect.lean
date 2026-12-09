@@ -156,7 +156,8 @@ def defectCardsChunk0 : List CardDef := [
   , baseCost := 1
   , cardType := .skill
   , rarity := .uncommon
-  , targetType := .self },
+  , targetType := .self
+  , onPlay := some (effSpec fun up => EffectM.channelRandomOrbs (if up then 2 else 1)) },
   { id := "CHARGE_BATTERY"
   , className := "ChargeBattery"
   , baseCost := 1
@@ -1070,7 +1071,10 @@ def defectCardsChunk3 : List CardDef := [
   , rarity := .common
   , targetType := .anyEnemy
   , baseDamage := Dec.ofInt 6
-  , upgradeOps := some [.damage (Dec.ofInt 2)] },
+  , upgradeOps := some [.damage (Dec.ofInt 2)]
+  , onPlay := some (effSpec fun up => do
+      EffectM.attack .chosenTarget (Dec.ofInt (if up then 8 else 6)) 2
+      EffectM.autoPlayRandomFromPile .draw (·.cardType == .attack) 1) },
   { id := "VOLTAIC"
   , className := "Voltaic"
   , baseCost := 3

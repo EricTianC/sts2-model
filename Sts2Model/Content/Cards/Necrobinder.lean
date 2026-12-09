@@ -309,7 +309,10 @@ def necrobinderCardsChunk1 : List CardDef := [
   , rarity := .common
   , targetType := .anyEnemy
   , baseDamage := Dec.ofInt 10
-  , upgradeOps := some [.damage (Dec.ofInt 2)] },
+  , upgradeOps := some [.damage (Dec.ofInt 2)]
+  , onPlay := some (effSpec fun up => do
+      EffectM.attack .chosenTarget (Dec.ofInt (if up then 12 else 10))
+      EffectM.upgradeRandomInPile .discard (if up then 3 else 2)) },
   { id := "DREDGE"
   , className := "Dredge"
   , baseCost := 1

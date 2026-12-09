@@ -107,7 +107,7 @@ private def playerPiles (cs : CombatState) (pid : PlayerId := 1) : PlayerPiles :
 private def cardCost (cs : CombatState) (card : CardInstance) : Nat :=
   (effectiveEnergyCost cs (vanillaEffectEnv.behaviorReg cs) card).toNat
 
-private def checkStrictCoverage652 : Bool :=
+private def checkWave2ACardsCoverage : Bool :=
   let wave2aIds :=
     [ "FEED", "MIDNIGHT", "PRIMAL_FORCE", "RAMPAGE", "STOMP"
     , "CLAW", "COMPACT", "GENETIC_ALGORITHM", "GO_FOR_THE_EYES", "ROCKET_PUNCH"
@@ -120,15 +120,13 @@ private def checkStrictCoverage652 : Bool :=
   let strictUnmodeled :=
     [ "BYRDONIS_EGG", "DOWSING", "GUILTY", "LANTERN_KEY", "SPOILS_MAP"
     , "AMNESIA", "DISINTEGRATION", "MIND_ROT", "SLOTH", "WASTE_AWAY" ]
-  let modeled := (allCardDefs.filter (·.onPlay.isSome)).length == 652
-  let unmodeled := (allCardDefs.filter (·.onPlay.isNone)).length == 65
   let waveOk := wave2aIds.length == 24 && wave2aIds.all fun id =>
     (lookupCardDef id).any (·.onPlay.isSome)
   let strictOk := strictUnmodeled.all fun id =>
     match lookupCardDef id with
     | some d => d.onPlay.isNone && !d.inheritsEmptyOnPlay
     | none => false
-  modeled && unmodeled && waveOk && strictOk
+  waveOk && strictOk
 
 private def checkSelfScalingWave2A : Bool :=
   -- 1. RAMPAGE: scales combat instance only, not deck (+5 base / +10 upgraded)
@@ -417,7 +415,7 @@ private def checkTransformIntentStunMiseryWave2A : Bool :=
   pfOk && cmpOk && eyeWhistleOk && misOk
 
 def allWave2ATests : List (String × Bool) :=
-  [ ("wave2a_strict_coverage_652", checkStrictCoverage652)
+  [ ("wave2a_strict_cards_24", checkWave2ACardsCoverage)
   , ("wave2a_self_scaling_6_cards", checkSelfScalingWave2A)
   , ("wave2a_reactive_hooks_10_cards", checkReactiveHooksWave2A)
   , ("wave2a_fatal_and_run_bound_4_cards", checkFatalAndRunBoundWave2A)

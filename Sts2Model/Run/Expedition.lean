@@ -310,6 +310,7 @@ private def acceptCombat (upgradeSpec : CardUpgradeLookup) (s : Expedition) (cs 
         monsterAi := cs.monsterAiRng.getD rng.monsterAi
         combatEnergyCosts := cs.combatEnergyCostsRng.getD rng.combatEnergyCosts
         combatCardSelection := cs.combatCardSelectionRng.getD rng.combatCardSelection
+        combatOrbs := cs.combatOrbsRng.getD rng.combatOrbs
         combatTargets := cs.rng } }
     let nav := if next.isSome then nav.setPlayerRngs p.playerId { rngs with rewards := next } else nav
     pure { s with
@@ -357,7 +358,8 @@ private def startEncounter (env : EffectEnv) (s : Expedition) (e : ExpeditionEnc
       dominion := rs.dominion, ascensionLevel := rs.ascensionLevel, totalFloors := rs.totalFloors, nextInstanceId := afterDeckId
       rng := rs.rngSet.combatTargets, shuffleRng := some shuffle, monsterAiRng := some rs.rngSet.monsterAi
       combatEnergyCostsRng := some rs.rngSet.combatEnergyCosts
-      combatCardSelectionRng := some rs.rngSet.combatCardSelection }
+      combatCardSelectionRng := some rs.rngSet.combatCardSelection
+      combatOrbsRng := some rs.rngSet.combatOrbs }
   let (opened, outcome) ← beginCombat cs rs env.behaviorReg (runMonsterRoomEntry env)
   acceptCombat env.upgradeSpec { s with encounter := some e.id, rewards, resumeParent := e.resumeParent } opened outcome
 
