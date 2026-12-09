@@ -53,6 +53,8 @@ def specialCardsChunk0 : List CardDef := [
   , targetType := .none
   , keywords := [.eternal, .unplayable]
   , maxUpgradeLevel := 0
+  , inheritsEmptyOnPlay := true
+  , onPlay := some emptyPlaySpec
   , hooks := some (fun _ => handEndSelfDamage (fun _ => Dec.ofNat 13) DamageProps.cardHpLoss) },
   { id := "BECKON"
   , className := "Beckon"
@@ -88,6 +90,8 @@ def specialCardsChunk0 : List CardDef := [
   , keywords := [.unplayable]
   , baseDamage := Dec.ofInt 2
   , maxUpgradeLevel := 0
+  , inheritsEmptyOnPlay := true
+  , onPlay := some emptyPlaySpec
   , hooks := some (fun _ => handEndSelfDamage (fun _ => Dec.ofNat 2) DamageProps.cardUnpowered) },
   { id := "BYRDONIS_EGG"
   , className := "ByrdonisEgg"
@@ -185,6 +189,8 @@ def specialCardsChunk0 : List CardDef := [
   , keywords := [.unplayable]
   , baseDamage := Dec.ofInt 2
   , maxUpgradeLevel := 0
+  , inheritsEmptyOnPlay := true
+  , onPlay := some emptyPlaySpec
   , hooks := some (fun _ => handEndSelfDamage (fun _ => Dec.ofNat 2) DamageProps.cardUnpowered) },
   { id := "DEPRECATED_CARD"
   , className := "DeprecatedCard"
@@ -202,7 +208,8 @@ def specialCardsChunk0 : List CardDef := [
   , targetType := .anyEnemy
   , baseDamage := Dec.ofInt 7
   , maxUpgradeLevel := 999999999
-  , upgradeOps := none },
+  , upgradeOps := none
+  , onPlay := some (constSpec EffectM.attackWithSourceDamage) },
   { id := "DISTRACTION"
   , className := "Distraction"
   , baseCost := 1
@@ -219,6 +226,8 @@ def specialCardsChunk0 : List CardDef := [
   , targetType := .none
   , keywords := [.unplayable]
   , maxUpgradeLevel := 0
+  , inheritsEmptyOnPlay := true
+  , onPlay := some emptyPlaySpec
   , hooks := some (fun _ => handEndDebuff (ModelId.mkPower "WEAK_POWER")) },
   { id := "DOWSING"
   , className := "Dowsing"
@@ -353,6 +362,8 @@ def specialCardsChunk1 : List CardDef := [
   , keywords := [.unplayable]
   , baseDamage := Dec.ofInt 3
   , maxUpgradeLevel := 0
+  , inheritsEmptyOnPlay := true
+  , onPlay := some emptyPlaySpec
   , hooks := some (fun _ => handEndSelfDamage (fun _ => Dec.ofNat 3) DamageProps.cardUnpowered) },
   { id := "INJURY"
   , className := "Injury"
@@ -557,6 +568,8 @@ def specialCardsChunk2 : List CardDef := [
   , targetType := .none
   , keywords := [.unplayable]
   , maxUpgradeLevel := 0
+  , inheritsEmptyOnPlay := true
+  , onPlay := some emptyPlaySpec
   , hooks := some (fun _ => handEndDebuff (ModelId.mkPower "FRAIL_POWER")) },
   { id := "SLIMED"
   , className := "Slimed"
@@ -654,6 +667,8 @@ def specialCardsChunk2 : List CardDef := [
   , targetType := .none
   , keywords := [.unplayable, .ethereal]
   , maxUpgradeLevel := 0
+  , inheritsEmptyOnPlay := true
+  , onPlay := some emptyPlaySpec
   , hooks := some (fun _ => voidCardBehavior) },
   { id := "WHISTLE"
   , className := "Whistle"
@@ -682,6 +697,8 @@ def specialCardsChunk2 : List CardDef := [
   , keywords := [.unplayable]
   , baseDamage := Dec.ofInt 3
   , maxUpgradeLevel := 0
+  , inheritsEmptyOnPlay := true
+  , onPlay := some emptyPlaySpec
   , hooks := some (fun _ => handEndSelfDamage (·.baseDamage) DamageProps.cardUnpowered) },
   { id := "WOUND"
   , className := "Wound"

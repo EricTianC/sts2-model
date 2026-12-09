@@ -105,14 +105,13 @@ def shuffleDiscardIntoDraw (piles : PlayerPiles) (rng : Rng) (stable : Bool := f
   let (shuffled, rng') := Rng.unstableShuffle cards rng
   ({ piles with draw := shuffled, discard := [] }, rng')
 
-/-- Recycle an empty draw pile, then resolve its listeners before the caller
-    attempts to draw or reserve the next card. This is not the opening shuffle. -/
-def shuffleIfDrawEmpty (cs : CombatState) (reg : BehaviorRegistry) (pid : PlayerId)
+/-- Unconditionally shuffle discard + draw into draw and dispatch `AfterShuffle`.
+    Ref: `CardPileCmd.Shuffle`. -/
+def shufflePlayerDraw (cs : CombatState) (reg : BehaviorRegistry) (pid : PlayerId)
     (modSubscribers : List (ModId × ModelId) := []) : CombatState := Id.run do
   let some player := cs.findPlayer pid | return cs
   let some pcs := player.combatState | return cs
-  if !pcs.piles.draw.isEmpty || pcs.piles.discard.isEmpty || !cs.isInProgress ||
-      cs.isEnding || isCombatEnding cs reg modSubscribers then return cs
+  if !cs.isInProgress || cs.isEnding || isCombatEnding cs reg modSubscribers then return cs
   let stable := cs.shuffleRng.isSome
   let (piles, rng) := shuffleDiscardIntoDraw pcs.piles (cs.shuffleRng.getD cs.rng) stable
   let next := cs.updatePlayer pid fun p => { p with combatState := some { pcs with piles } }
@@ -128,6 +127,16 @@ def shuffleIfDrawEmpty (cs : CombatState) (reg : BehaviorRegistry) (pid : Player
             | none => current
             | some card => finishGeneratedCard (fun _ => reg) current.allocInstanceId.2 card
                 (some pid) .draw position modSubscribers
+
+/-- Recycle an empty draw pile, then resolve its listeners before the caller
+    attempts to draw or reserve the next card. This is not the opening shuffle. -/
+def shuffleIfDrawEmpty (cs : CombatState) (reg : BehaviorRegistry) (pid : PlayerId)
+    (modSubscribers : List (ModId × ModelId) := []) : CombatState :=
+  match (cs.findPlayer pid).bind (·.combatState) with
+  | none => cs
+  | some pcs =>
+      if !pcs.piles.draw.isEmpty || pcs.piles.discard.isEmpty then cs
+      else shufflePlayerDraw cs reg pid modSubscribers
 
 private def takeDrawTopToHand (cs : CombatState) (reg : BehaviorRegistry) (pid : PlayerId)
     (pcs : PlayerCombatState) (modSubscribers : List (ModId × ModelId)) :

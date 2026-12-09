@@ -74,7 +74,8 @@ def tokensCardsChunk0 : List CardDef := [
   , cardType := .skill
   , rarity := .token
   , targetType := .anyEnemy
-  , keywords := [.exhaust] },
+  , keywords := [.exhaust]
+  , onPlay := some (effSpec fun up => EffectM.killTargetIfHpLe (if up then 40 else 30)) },
   { id := "JUSTICE"
   , className := "Justice"
   , baseCost := 0
@@ -301,7 +302,10 @@ def tokensCardsChunk1 : List CardDef := [
   , cardType := .skill
   , rarity := .token
   , targetType := .self
-  , keywords := [.exhaust] },
+  , keywords := [.exhaust]
+  , onPlay := some (effSpec fun up => do
+      EffectM.discardOrExhaustCurseFromHand
+      let _ ← EffectM.draw (if up then 3 else 2)) },
   { id := "THE_HIEROPHANT"
   , className := "TheHierophant"
   , baseCost := 0
@@ -413,7 +417,8 @@ def tokensCardsChunk1 : List CardDef := [
   , cardType := .skill
   , rarity := .token
   , targetType := .self
-  , keywords := [.exhaust] }
+  , keywords := [.exhaust]
+  , onPlay := some (effSpec fun up => EffectM.discardAllHandAndDraw (if up then 9 else 7)) }
 ]
 
 def tokensCards : List CardDef :=

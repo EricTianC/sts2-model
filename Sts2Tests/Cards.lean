@@ -1,6 +1,7 @@
 import Sts2Model
 import Sts2Tests.WitnessTests
 import Sts2Tests.SilentTests
+import Sts2Tests.Wave1Tests
 import Sts2Tests.Corpus
 
 namespace Sts2Tests.CardsDomain
@@ -9,14 +10,15 @@ open Sts2Model.Catalog Sts2Model.Content
 
 def catalogTests : List (String × Bool) :=
   [ ("catalog_cards_717", allCardDefs.length == 717)
-  , ("modeled_card_onplay_596", (allCardDefs.filter (·.onPlay.isSome)).length == 596)
+  , ("modeled_card_onplay_628", (allCardDefs.filter (·.onPlay.isSome)).length == 628)
   , ("catalog_relics_316", allRelics.length == 316)
   , ("catalog_powers_304", allPowers.length == 304)
   , ("content_potions_41", allPotionDefs.length == 41)
   , ("content_monsters_28", allMonsterDefs.length == 28) ]
 
 def unitTests : List (String × Bool) :=
-  catalogTests ++ Sts2Tests.WitnessTests.cardUpgradeWitnesses ++ Sts2Tests.SilentTests.allSilentTests
+  catalogTests ++ Sts2Tests.WitnessTests.cardUpgradeWitnesses ++ Sts2Tests.SilentTests.allSilentTests ++
+    Sts2Tests.Wave1Tests.allWave1Tests
 
 def corpus : Sts2Tests.Corpus.CorpusSpec := Sts2Tests.Corpus.cardsCorpus
 

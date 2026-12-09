@@ -324,13 +324,18 @@ def necrobinderCardsChunk1 : List CardDef := [
   , rarity := .rare
   , targetType := .self
   , keywords := [.exhaust]
-  , upgradeOps := some [.energy (-1)] },
+  , upgradeOps := some [.energy (-1)]
+  , onPlay := some (constSpec (EffectM.autoPlayFromPile .exhaust (fun c => c.hasKeyword .ethereal && !c.hasKeyword .unplayable))) },
   { id := "END_OF_DAYS"
   , className := "EndOfDays"
   , baseCost := 3
   , cardType := .skill
   , rarity := .rare
-  , targetType := .allEnemies },
+  , targetType := .allEnemies
+  , onPlay := some (effSpec fun up => do
+      EffectM.applyPower .allEnemies (mkGenPower "DOOM_POWER" .debuff .counter .none false)
+        (Dec.ofInt (if up then 37 else 29))
+      EffectM.triggerHittableEnemyDoomKill) },
   { id := "ENFEEBLING_TOUCH"
   , className := "EnfeeblingTouch"
   , baseCost := 1
@@ -462,7 +467,10 @@ def necrobinderCardsChunk1 : List CardDef := [
   , rarity := .rare
   , targetType := .anyEnemy
   , baseDamage := Dec.ofInt 10
-  , upgradeOps := some [.damage (Dec.ofInt 3)] },
+  , upgradeOps := some [.damage (Dec.ofInt 3)]
+  , onPlay := some (effSpec fun up => do
+      EffectM.attack .chosenTarget (Dec.ofInt (if up then 13 else 10))
+      EffectM.applyDoublingPower .chosenTarget (mkGenPower "HANG_POWER" .debuff .counter .none false) 2 999999999) },
   { id := "HAUNT"
   , className := "Haunt"
   , baseCost := 1
@@ -775,7 +783,10 @@ def necrobinderCardsChunk2 : List CardDef := [
   , targetType := .anyEnemy
   , tags := [.strike]
   , baseDamage := Dec.ofInt 9
-  , upgradeOps := some [.damage (Dec.ofInt 3)] },
+  , upgradeOps := some [.damage (Dec.ofInt 3)]
+  , onPlay := some (effSpec fun up => do
+      EffectM.attack .chosenTarget (Dec.ofInt (if up then 12 else 9))
+      EffectM.addKeywordToHand .ethereal) },
   { id := "SEANCE"
   , className := "Seance"
   , baseCost := 1

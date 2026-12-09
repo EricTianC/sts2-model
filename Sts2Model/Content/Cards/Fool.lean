@@ -41,7 +41,11 @@ def foolCardsChunk0 : List CardDef := [
   , rarity := .common
   , targetType := .anyEnemy
   , baseDamage := Dec.ofInt 9
-  , upgradeOps := some [.damage (Dec.ofInt 3)] },
+  , upgradeOps := some [.damage (Dec.ofInt 3)]
+  , onPlay := some (effSpec fun up => do
+      EffectM.attack .chosenTarget (Dec.ofInt (if up then 12 else 9))
+      if (← EffectM.playerHasAnyArrows) && (← EffectM.getHandSpace) > 0 then
+        EffectM.moveFromCombatPile .discard .hand (.tagged .shoot)) },
   { id := "BLOSSOM_SHOT"
   , className := "BlossomShot"
   , baseCost := 2
@@ -74,14 +78,23 @@ def foolCardsChunk0 : List CardDef := [
   , rarity := .common
   , targetType := .anyEnemy
   , baseDamage := Dec.ofInt 8
-  , upgradeOps := some [.damage (Dec.ofInt 3)] },
+  , upgradeOps := some [.damage (Dec.ofInt 3)]
+  , onPlay := some (effSpec fun up => do
+      let wasImpaled ← EffectM.targetHasPower impaledPowerModelId
+      EffectM.attack .chosenTarget (Dec.ofInt (if up then 11 else 8))
+      if wasImpaled then EffectM.gainEnergy 1) },
   { id := "BRACE"
   , className := "Brace"
   , baseCost := 0
   , costsX := true
   , cardType := .skill
   , rarity := .uncommon
-  , targetType := .self },
+  , targetType := .self
+  , onPlay := some (effSpec fun up => do
+      let x ← EffectM.evalEnergyX
+      for _ in [:x] do
+        EffectM.applyPower .self (mkGenPower "AIM_POWER" .buff .counter .none false)
+          (Dec.ofInt (if up then 11 else 8))) },
   { id := "BRIGHTEN_UP"
   , className := "BrightenUp"
   , baseCost := 1
@@ -122,7 +135,10 @@ def foolCardsChunk0 : List CardDef := [
   , tags := [.cho]
   , baseBlock := Dec.ofInt 12
   , gainsBlock := true
-  , upgradeOps := some [.block (Dec.ofInt 3)] },
+  , upgradeOps := some [.block (Dec.ofInt 3)]
+  , onPlay := some (effSpec fun up => do
+      EffectM.gainBlock .self (Dec.ofInt (if up then 15 else 12))
+      EffectM.autoPlayFromPile .hand (fun c => c.hasTag .wah || c.hasTag .ki)) },
   { id := "CHO_FIRM"
   , className := "ChoFirm"
   , baseCost := 1
@@ -132,7 +148,11 @@ def foolCardsChunk0 : List CardDef := [
   , tags := [.cho]
   , baseBlock := Dec.ofInt 6
   , gainsBlock := true
-  , upgradeOps := some [.block (Dec.ofInt 2)] },
+  , upgradeOps := some [.block (Dec.ofInt 2)]
+  , onPlay := some (effSpec fun up => do
+      let hits := if (← EffectM.playerHasAnyArrows) then 2 else 1
+      for _ in [:hits] do
+        EffectM.gainBlock .self (Dec.ofInt (if up then 8 else 6))) },
   { id := "CHO_KI"
   , className := "ChoKi"
   , baseCost := 1
@@ -353,7 +373,12 @@ def foolCardsChunk1 : List CardDef := [
   , baseCost := 1
   , cardType := .skill
   , rarity := .uncommon
-  , targetType := .self },
+  , targetType := .self
+  , onPlay := some (effSpec fun up => do
+      let count ← EffectM.exhaustHandMatching (·.modelId == ModelId.mkCard "SADNESS")
+      if count > 0 then
+        EffectM.applyPower .self (mkGenPower "STRETCH_POWER" .buff .counter .none false)
+          (Dec.ofNat (count * (if up then 6 else 4)))) },
   { id := "HARMONIC_SHIELD"
   , className := "HarmonicShield"
   , baseCost := 1
@@ -437,7 +462,12 @@ def foolCardsChunk1 : List CardDef := [
   , targetType := .anyEnemy
   , tags := [.ki]
   , baseDamage := Dec.ofInt 7
-  , upgradeOps := some [.damage (Dec.ofInt 1)] },
+  , upgradeOps := some [.damage (Dec.ofInt 1)]
+  , onPlay := some (effSpec fun up => do
+      let wasImpaled ← EffectM.targetHasPower impaledPowerModelId
+      EffectM.attack .chosenTarget (Dec.ofInt (if up then 8 else 7))
+      if wasImpaled then
+        let _ ← EffectM.draw (if up then 3 else 2)) },
   { id := "KI_REST"
   , className := "KiRest"
   , baseCost := 2
@@ -543,7 +573,12 @@ def foolCardsChunk2 : List CardDef := [
   , rarity := .rare
   , targetType := .anyEnemy
   , baseDamage := Dec.ofInt 20
-  , upgradeOps := some [.damage (Dec.ofInt 5)] },
+  , upgradeOps := some [.damage (Dec.ofInt 5)]
+  , onPlay := some (effSpec fun up => do
+      if (← EffectM.targetHasPower impaledPowerModelId) then
+        EffectM.attack .chosenTarget (Dec.ofInt (if up then 25 else 20))
+        EffectM.applyPower .chosenTarget (mkWeakPower 0) (Dec.ofInt (if up then 3 else 2))
+        EffectM.applyPower .chosenTarget (mkVulnerablePower 0) (Dec.ofInt (if up then 3 else 2))) },
   { id := "NOCK"
   , className := "Nock"
   , baseCost := 0
@@ -882,7 +917,9 @@ def foolCardsChunk3 : List CardDef := [
   , targetType := .anyEnemy
   , tags := [.wah]
   , baseDamage := Dec.ofInt 9
-  , upgradeOps := some [.damage (Dec.ofInt 3)] },
+  , upgradeOps := some [.damage (Dec.ofInt 3)]
+  , onPlay := some (effSpec fun up => EffectM.attack .chosenTarget (Dec.ofInt (if up then 12 else 9)))
+  , hooks := some (fun _ => wahHammerBehavior) },
   { id := "WAH_KI"
   , className := "WahKi"
   , baseCost := 1
@@ -919,7 +956,10 @@ def foolCardsChunk3 : List CardDef := [
   , cardType := .attack
   , rarity := .rare
   , targetType := .allEnemies
-  , tags := [.wah] },
+  , tags := [.wah]
+  , onPlay := some (effSpec fun up => do
+      let n ← EffectM.countAllCombatCards (fun c => c.hasTag .wah || c.hasTag .cho || c.hasTag .ki)
+      EffectM.attack .allEnemies (Dec.ofNat (6 + (if up then 6 else 4) * n))) },
   { id := "WAH_TOUCH"
   , className := "WahTouch"
   , baseCost := 1

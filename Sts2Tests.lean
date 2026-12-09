@@ -1,5 +1,6 @@
 import Sts2Tests.VanillaTests
 import Sts2Tests.SilentTests
+import Sts2Tests.Wave1Tests
 import Sts2Tests.TimelineTests
 import Sts2Tests.ExpeditionTests
 import Sts2Tests.SilentHarness

@@ -353,6 +353,8 @@ structure HookBehavior where
   instantiateCard : Option (PlayerId → CardInstanceId → CardInstance) := none
   /-- Optional upgrade table entry `(maxUpgradeLevel, upgradeOps)` for `ModelCategory.card` entries. -/
   cardUpgradeSpec : Option (Nat × Option (List UpgradeInstruction)) := none
+  /-- True iff the card's `VisualCardPool.IsColorless` is true. -/
+  isColorlessCard : Bool := false
 
 def HookBehavior.neutral : HookBehavior := {}
 

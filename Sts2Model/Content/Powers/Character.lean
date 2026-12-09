@@ -361,6 +361,15 @@ def lullabyBehavior : HookBehavior :=
           else []
       | _ => [] }
 
+def hangBehavior : HookBehavior :=
+  { modifyDamageMultiplicative := fun ctx target _ _ _ cardSource =>
+      match ctx.ownerId with
+      | some owner =>
+          if target.any (·.id == owner) && cardSource.any (·.modelId == ModelId.mkCard "HANG") then
+            Dec.ofInt ctx.amount
+          else Dec.one
+      | none => Dec.one }
+
 def characterPowerEntries : List (String × (CombatState → HookBehavior)) :=
   [ ("DIE_FOR_YOU_POWER", dieForYouBehavior)
   , ("SIC_EM_POWER", fun _ => sicEmBehavior)
@@ -369,6 +378,7 @@ def characterPowerEntries : List (String × (CombatState → HookBehavior)) :=
       afterOwnerSoul fun ctx _ => .damageRandomEnemy none (Dec.ofInt ctx.amount) DamageProps.nonCardHpLoss)
   , ("DEVOUR_LIFE_POWER", fun _ =>
       afterOwnerSoul fun ctx pid => .summonOsty pid (Dec.ofInt ctx.amount))
+  , ("HANG_POWER", fun _ => hangBehavior)
   , ("CHILD_OF_THE_STARS_POWER", fun _ => childOfTheStarsBehavior)
   , ("STRETCH_POWER", stretchBehavior)
   , ("IMPALED_POWER", fun _ => impaledBehavior)

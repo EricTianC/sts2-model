@@ -105,11 +105,12 @@ structure PendingCardChoice where
   minimum     : Nat
   maximum     : Nat
   fuel        : Nat
+  behaviorReg : CombatState → BehaviorRegistry := fun _ _ => HookBehavior.neutral
   upgradeSpec : CardUpgradeLookup := fun _ => none
   resumeTasks : List CardInstanceId → List CardTask := fun _ => []
 
 instance : Inhabited PendingCardChoice where
-  default := ⟨0, 0, 0, .discardHand, [], 0, 0, 0, fun _ => none, fun _ => []⟩
+  default := ⟨0, 0, 0, .discardHand, [], 0, 0, 0, (fun _ _ => HookBehavior.neutral), fun _ => none, fun _ => []⟩
 
 instance : BEq PendingCardChoice where
   beq a b :=
@@ -134,7 +135,7 @@ def PendingCardChoice.accepts (p : PendingCardChoice) (cs : CombatState)
   !p.automatic && pid == p.chooser && id == p.choiceId &&
   match choice with
   | .cards ids =>
-      let current := p.action.candidates p.upgradeSpec cs pid
+      let current := p.action.candidates (p.behaviorReg cs) p.upgradeSpec cs pid
       let count := ids.length
       p.minimum ≤ count && count ≤ p.maximum && ids.eraseDups.length == count &&
         ids.all (fun cid => p.candidates.contains cid && current.contains cid)
@@ -263,6 +264,9 @@ private def applyChoiceTask (env : EffectEnv) (pid : PlayerId) (action : CardCho
   | .discardHand =>
       let (next, hist, sly) := execDiscard r.combat env.behaviorReg
         (selectedHandCards r.combat pid ids)
+      (prependAutoPlay sly .slyDiscard false none false rest, { r with combat := next, history := r.history ++ hist })
+  | .discardOrExhaustCurseHand =>
+      let (next, hist, sly) := discardOrExhaustCurseCards r.combat env.behaviorReg pid ids
       (prependAutoPlay sly .slyDiscard false none false rest, { r with combat := next, history := r.history ++ hist })
   | _ =>
       match applyCardChoice r.combat env.behaviorReg env.upgradeSpec pid action ids with
@@ -423,7 +427,7 @@ private def runCardTasks (env : EffectEnv) (actionOwner : PlayerId) (stepIdx : N
           else
             let cs := (tryUndoReadyToEndTurn cs pid).1
             let (sync, id) := next.sync.reserveChoiceId pid
-            let ids := req.action.candidates env.upgradeSpec cs pid
+            let ids := req.action.candidates reg env.upgradeSpec cs pid
             let ready := { next with combat := cs, sync }
             let resumeFn := fun (chosen : List CardInstanceId) =>
               CardTask.runEffect play source ctx (fun c s => resume chosen c s) :: rest
@@ -432,7 +436,7 @@ private def runCardTasks (env : EffectEnv) (actionOwner : PlayerId) (stepIdx : N
               runCardTasks env actionOwner stepIdx deferAutomatic n queue afterChoice
             else
               let pending : PendingCardChoice :=
-                ⟨actionOwner, pid, id, req.action, ids, req.minimum, req.maximum, n, env.upgradeSpec, resumeFn⟩
+                ⟨actionOwner, pid, id, req.action, ids, req.minimum, req.maximum, n, env.behaviorReg, env.upgradeSpec, resumeFn⟩
               { ready with pending := some pending }
 
 /-- Validate only the result for the reserved player/ID. Automatic selection never consumes a result. -/
@@ -440,7 +444,7 @@ def PendingCardChoice.selection (p : PendingCardChoice) (cs : CombatState) (stre
     Except String (List CardInstanceId × ChoiceStream) := do
   let pid := p.chooser
   if p.automatic then
-    let current := p.action.candidates p.upgradeSpec cs pid
+    let current := p.action.candidates (p.behaviorReg cs) p.upgradeSpec cs pid
     unless p.candidates.all (current.contains ·) do throw "automatic choice candidate left its source pile"
     pure (p.candidates, stream)
   else

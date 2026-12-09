@@ -137,6 +137,16 @@ def grandFinaleBehavior : HookBehavior :=
   { cardIsPlayable := fun cs card =>
       ((cs.findPlayer card.ownerId).bind (·.combatState)).any (·.piles.draw.isEmpty) }
 
+def wahHammerBehavior : HookBehavior :=
+  { modifyDamageMultiplicative := fun ctx target _ _ _ cardSource =>
+      match ctx.ref with
+      | .card pid cid _ =>
+          if cardSource.any (fun c => c.ownerId == pid && c.instanceId == cid) &&
+              target.any (·.hasPower (ModelId.mkPower "IMPALED_POWER")) then
+            Dec.ofInt 2
+          else Dec.one
+      | _ => Dec.one }
+
 def cardHookEntries : List (String × (CombatState → HookBehavior)) :=
   [ ("CODA", mkMelodyDiscountBehavior .distinct)
   , ("CHO_LIMBS", mkMelodyDiscountBehavior .wahOrKi)
@@ -162,6 +172,7 @@ def cardHookEntries : List (String × (CombatState → HookBehavior)) :=
   , ("KINGLY_KICK", fun _ => kinglyKickBehavior)
   , ("PINPOINT", fun _ => pinpointBehavior)
   , ("GRAND_FINALE", fun _ => grandFinaleBehavior)
+  , ("WAH_HAMMER", fun _ => wahHammerBehavior)
   ]
 
 end Sts2Model.Content

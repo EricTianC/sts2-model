@@ -673,7 +673,10 @@ def ironcladCardsChunk2 : List CardDef := [
   , rarity := .uncommon
   , targetType := .anyEnemy
   , baseDamage := Dec.ofInt 9
-  , upgradeOps := some [.damage (Dec.ofInt 4)] },
+  , upgradeOps := some [.damage (Dec.ofInt 4)]
+  , onPlay := some (effSpec fun up => do
+      EffectM.attack .chosenTarget (Dec.ofInt (if up then 13 else 9))
+      EffectM.cloneSourceToLivingAllyDiscards) },
   { id := "PACTS_END"
   , className := "PactsEnd"
   , baseCost := 0

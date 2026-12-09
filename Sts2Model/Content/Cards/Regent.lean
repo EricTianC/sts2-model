@@ -211,7 +211,13 @@ def regentCardsChunk0 : List CardDef := [
   , targetType := .anyAlly
   , baseBlock := Dec.ofInt 9
   , gainsBlock := true
-  , upgradeOps := some [.block (Dec.ofInt 3)] },
+  , upgradeOps := some [.block (Dec.ofInt 3)]
+  , onPlay := some (effSpec fun up =>
+      EffectM.forChosenAlly fun allyPid allyCid => do
+        EffectM.withCtx (fun ctx => { ctx with actorPid := some allyPid, actorCid := allyCid }) do
+          let _ ← EffectM.draw 1
+          EffectM.gainEnergy 1
+        EffectM.gainBlock (.creature allyCid) (Dec.ofInt (if up then 12 else 9))) },
   { id := "CONVERGENCE"
   , className := "Convergence"
   , baseCost := 1
@@ -514,7 +520,10 @@ def regentCardsChunk1 : List CardDef := [
   , rarity := .rare
   , targetType := .anyEnemy
   , baseDamage := Dec.ofInt 20
-  , upgradeOps := some [.damage (Dec.ofInt 5)] },
+  , upgradeOps := some [.damage (Dec.ofInt 5)]
+  , onPlay := some (effSpec fun up => do
+      EffectM.attack .chosenTarget (Dec.ofInt (if up then 25 else 20))
+      EffectM.cloneFromHand .colorless 1) },
   { id := "HIDDEN_CACHE"
   , className := "HiddenCache"
   , baseCost := 1

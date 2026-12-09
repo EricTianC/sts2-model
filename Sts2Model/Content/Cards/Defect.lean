@@ -778,7 +778,8 @@ def defectCardsChunk2 : List CardDef := [
   , cardType := .skill
   , rarity := .rare
   , targetType := .self
-  , keywords := [.exhaust] },
+  , keywords := [.exhaust]
+  , onPlay := some (effSpec fun up => EffectM.rebootHand (if up then 6 else 4)) },
   { id := "REFRACT"
   , className := "Refract"
   , baseCost := 3
@@ -824,7 +825,11 @@ def defectCardsChunk2 : List CardDef := [
   , rarity := .uncommon
   , targetType := .anyEnemy
   , baseDamage := Dec.ofInt 7
-  , upgradeOps := some [.damage (Dec.ofInt 3)] },
+  , upgradeOps := some [.damage (Dec.ofInt 3)]
+  , onPlay := some (effSpec fun up => do
+      EffectM.attack .chosenTarget (Dec.ofInt (if up then 10 else 7))
+      EffectM.drawAndDiscardFiltered (if up then 5 else 4)
+        (fun cs reg c => effectiveEnergyCost cs reg c != 0 || c.energyCost.costsX)) },
   { id := "SHADOW_SHIELD"
   , className := "ShadowShield"
   , baseCost := 2
@@ -967,7 +972,12 @@ def defectCardsChunk3 : List CardDef := [
   , baseCost := 1
   , cardType := .skill
   , rarity := .uncommon
-  , targetType := .self },
+  , targetType := .self
+  , onPlay := some (effSpec fun up => do
+      let count ← EffectM.distinctOrbKindCount
+      if count > 0 then
+        EffectM.applyPower .self (mkGenPower "SYNCHRONIZE_POWER" .buff .counter .none false)
+          (Dec.ofNat (count * (if up then 2 else 1)))) },
   { id := "SYNTHESIS"
   , className := "Synthesis"
   , baseCost := 2

@@ -3,6 +3,7 @@
   `vanillaBehaviorRegistry`, and `vanillaEffectEnv`) with kernel-verified `Nodup` key lists.
 -/
 import Std.Data.HashMap
+import Std.Data.HashSet.Basic
 import Sts2Model.Content.Powers.Character
 import Sts2Model.Content.Powers.Temporary
 import Sts2Model.Content.Relics.Opening
@@ -153,6 +154,26 @@ def lookupVanillaPotion (mid : ModelId) : Option PotionProgram :=
 def lookupVanillaMonster (mid : ModelId) : Option MonsterBlueprint :=
   if mid.category == ModelCategory.monster.slug then lookupMonsterBlueprintByEntry mid.entry else none
 
+def colorlessSpecialCardIds : List String :=
+  [ "ABUNDANCE", "APOTHEOSIS", "APPARITION", "BRIGHTEST_FLAME", "BYRD_SWOOP"
+  , "DEPRECATED_CARD", "DINGY_DAGGER", "ENLIGHTENMENT", "EXTERMINATE"
+  , "FEEDING_FRENZY", "GOD_BYRD", "MAD_SCIENCE", "MAUL", "METAMORPHOSIS"
+  , "MIGHTY_SHIELD", "MIGHTY_WEAPON", "NEOWS_FURY", "PECK", "RELAX"
+  , "SQUASH", "TORIC_TOUGHNESS", "WHISTLE", "WISH" ]
+
+private def visualColorlessCardIds : List String :=
+  colorlessCards.map (·.id) ++ tokensCards.map (·.id) ++ colorlessSpecialCardIds
+
+private def visualColorlessCardSet : Std.HashSet String :=
+  Std.HashSet.ofList visualColorlessCardIds
+
+private def isVisualColorlessFast (k : String) : Bool :=
+  visualColorlessCardSet.contains k
+
+@[implemented_by isVisualColorlessFast]
+def isVisualColorlessCard (k : String) : Bool :=
+  visualColorlessCardIds.contains k
+
 /-- Complete original-game hook behavior registry dispatched by `ModelCategory` & `entry`. -/
 def vanillaBehaviorRegistry (cs : CombatState) : BehaviorRegistry := fun mid =>
   if mid.category == ModelCategory.power.slug then
@@ -165,7 +186,8 @@ def vanillaBehaviorRegistry (cs : CombatState) : BehaviorRegistry := fun mid =>
     let hooks := (lookupCardHookBehavior mid.entry).elim HookBehavior.neutral (· cs)
     { hooks with
       instantiateCard := (lookupCardDef mid.entry).map CardDef.instantiate
-      cardUpgradeSpec := (lookupCardDef mid.entry).map fun d => (d.maxUpgradeLevel, d.upgradeOps) }
+      cardUpgradeSpec := (lookupCardDef mid.entry).map fun d => (d.maxUpgradeLevel, d.upgradeOps)
+      isColorlessCard := isVisualColorlessCard mid.entry }
   else if mid.category == ModelCategory.enchantment.slug then
     (lookupEnchantmentBehavior mid.entry).elim HookBehavior.neutral (· cs)
   else if mid.category == ModelCategory.monster.slug then
