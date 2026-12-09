@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace Sts2Oracle;
 
 public static partial class Program
@@ -9,8 +11,51 @@ public static partial class Program
     {
         "obtain" => EvalRunRelicPickup(fields[2]),
         "visit" => EvalRunRelicVisit(fields[2]),
+        "ancient" => EvalResolvedAncient(),
+        "encounter" => EvalSilentEncounterHp("43", fields[2] == "overlap"),
         _ => throw new FormatException("Invalid run relic vector."),
     };
+
+    private static string EvalSilentEncounterHp(string seedStr, bool overlap = false)
+    {
+        ulong seed = ulong.Parse(seedStr, CultureInfo.InvariantCulture);
+        var niche = new RngOracle(unchecked(seed + HashNativeStreamName("niche"u8)));
+        int Choose(int minimum, int maximum, params int[] currentSide)
+        {
+            var candidates = Enumerable.Range(minimum, maximum - minimum + 1).ToHashSet();
+            candidates.ExceptWith(currentSide);
+            return candidates.Count == 0 ? minimum + niche.NextInt(maximum - minimum + 1)
+                : candidates.ElementAt(niche.NextInt(candidates.Count));
+        }
+        if (overlap)
+        {
+            int first = Choose(42, 42);
+            int second = Choose(42, 43, first);
+            int third = Choose(42, 42, first, second);
+            return $"{first},{second},{third}|{niche.Counter}";
+        }
+        int calcified = Choose(38, 41);
+        int seapunk = Choose(44, 46, calcified);
+        int sculptor = Choose(162, 162);
+        int laterSeapunk = Choose(44, 46);
+        return $"{calcified},{seapunk}|{sculptor}|{laterSeapunk}|{niche.Counter}";
+    }
+
+    private static string EvalResolvedAncient()
+    {
+        // AncientEventModel.BeforeEventStarted; Pael and Nonupeipe GenerateInitialOptions.
+        static int Heal(int ascension, int hp) => (int)(hp + (70 - hp) * (ascension >= 2 ? 0.8m : 1m));
+        static string Bits(params bool[] flags) => string.Concat(flags.Select(x => x ? '1' : '0'));
+        static bool Claw(int eligible) => eligible >= 3;
+        static bool Tooth(int deckSize, int eternal) => deckSize - eternal >= 5;
+        static bool Legion(bool addsPet, bool hasEgg) => !addsPet && !hasEgg;
+        static bool Bracelet(int eligible, params string[] offers) =>
+            offers.Distinct().Count() == 3 && (!offers.Contains("BEAUTIFUL_BRACELET") || eligible >= 4);
+        string[] offers = ["DIAMOND_DIADEM", "BEAUTIFUL_BRACELET", "BLESSED_ANTLER"];
+        return $"{Heal(1, 31)},{Heal(2, 31)},{Heal(2, 70)}|" +
+            Bits(Claw(3), Claw(2), Tooth(5, 0), Tooth(5, 1), Legion(false, false), Legion(false, true), Legion(true, false)) + "|" +
+            Bits(Bracelet(4, offers), Bracelet(3, offers), Bracelet(5, offers[0], offers[0], offers[2]));
+    }
 
     private static string EvalRunRelicPickup(string mode)
     {

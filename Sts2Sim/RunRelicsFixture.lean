@@ -1,4 +1,6 @@
-import Sts2Model.Run.RelicObtain
+import Sts2Model.Run.AncientRoom
+import Sts2Model.Run.EncounterMembers
+import Sts2Model.Sim.VanillaEffects
 
 open Sts2Model.Core Sts2Model.Model Sts2Model.Run
 
@@ -57,11 +59,48 @@ private def visit (mode : String) : Except String String := do
     nav := next
   return String.intercalate "," rows.reverse
 
+private def ancient : String := Id.run do
+  let p : Player := {
+    playerId := 1, creatureId := 1, characterId := ModelId.mkCharacter "SILENT"
+    deck := [card 1 true, card 2 true, card 3 true, card 4, card 5] }
+  let pael := fun second third => [ModelId.mkRelic "PAELS_FLESH", ModelId.mkRelic second, ModelId.mkRelic third]
+  let claw := pael "PAELS_CLAW" "PAELS_BLOOD"
+  let tooth := pael "PAELS_TOOTH" "PAELS_BLOOD"
+  let legion := pael "PAELS_WING" "PAELS_LEGION"
+  let eternal := { p with deck := p.deck.take 4 ++ [(card 5).addKeyword .eternal] }
+  let egg := { card 6 with modelId := ModelId.mkCard "BYRDONIS_EGG" }
+  let pet : RelicInstance := { modelId := ModelId.mkRelic "BYRDINE" }
+  let bits := fun (xs : List Bool) => String.ofList (xs.map fun x => if x then '1' else '0')
+  let paelBits := bits [validPaelOffers p claw, validPaelOffers { p with deck := p.deck.take 2 } claw,
+    validPaelOffers p tooth, validPaelOffers eternal tooth, validPaelOffers p legion,
+    validPaelOffers { p with deck := p.deck ++ [egg] } legion, validPaelOffers { p with relics := [pet] } legion]
+  let diadem := ModelId.mkRelic "DIAMOND_DIADEM"
+  let antler := ModelId.mkRelic "BLESSED_ANTLER"
+  let offers := [diadem, ModelId.mkRelic "BEAUTIFUL_BRACELET", antler]
+  let nonuBits := bits [validNonupeipeOffers { p with deck := p.deck.take 4 } offers,
+    validNonupeipeOffers { p with deck := p.deck.take 3 } offers, validNonupeipeOffers p [diadem, diadem, antler]]
+  return s!"{ancientEntryHp 1 31 70},{ancientEntryHp 2 31 70},{ancientEntryHp 2 70 70}|{paelBits}|{nonuBits}"
+
+private def encounter (mode : String) : Except String String := do
+  let env : Sts2Model.Sim.EffectEnv := { monsterBlueprint := Sts2Model.Sim.fullVanillaMonsterBlueprint }
+  let rng := (RunRngSet.fromNativeSeed 43).niche
+  let hps := fun (xs : List Creature) => String.intercalate "," (xs.map (toString ∘ Creature.maxHp))
+  if mode == "overlap" then
+    let (trio, after) ← prepareEncounterEnemies env
+      [⟨"SEAPUNK", 42, 42⟩, ⟨"SEAPUNK", 42, 43⟩, ⟨"SEAPUNK", 42, 42⟩] rng 2
+    return s!"{hps trio}|{after.counter}"
+  let (pair, rng) ← prepareEncounterEnemies env [⟨"CALCIFIED_CULTIST", 38, 41⟩, ⟨"SEAPUNK", 44, 46⟩] rng 2
+  let (single, rng) ← prepareEncounterEnemies env [⟨"DEVOTED_SCULPTOR", 162, 162⟩] rng 2
+  let (later, rng) ← prepareEncounterEnemies env [⟨"SEAPUNK", 44, 46⟩] rng 2
+  return s!"{hps pair}|{hps single}|{hps later}|{rng.counter}"
+
 private def evalLine (line : String) : Except String String := do
   let ["RUN_RELICS", kind, mode] := line.trimAscii.toString.splitOn "\t" | throw "invalid run relic vector"
   let result ← match kind with
     | "obtain" => pure (pickup mode)
     | "visit" => pure (visit mode)
+    | "ancient" => pure (.ok ancient)
+    | "encounter" => pure (encounter mode)
     | _ => throw "unknown run relic vector"
   return match result with | .ok out => out | .error why => s!"ERR:{why}"
 

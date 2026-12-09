@@ -48,6 +48,8 @@ import Sts2Model.Mechanics.Dread
 
 import Sts2Model.Run.Map
 import Sts2Model.Run.RelicObtain
+import Sts2Model.Run.AncientRoom
+import Sts2Model.Run.EncounterMembers
 import Sts2Model.Run.Odds
 import Sts2Model.Run.RelicBagStartup
 import Sts2Model.Run.SilentStartup

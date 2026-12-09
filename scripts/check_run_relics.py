@@ -1,4 +1,4 @@
-"""Compare resolved run relics and treasure gates with fixed source expectations."""
+"""Compare resolved room rules, encounter members and run relics with source expectations."""
 from pathlib import Path
 from subprocess import PIPE, run
 from tempfile import TemporaryDirectory
@@ -24,6 +24,9 @@ CASES = {
     "visit\tactive": "0:1:3:0,0:1:3:0,1:2:3:0",
     "visit\tmelted": "1:0:3:0,1:0:3:0,1:0:3:0",
     "visit\tinactive": "1:0:3:1,1:0:3:1,1:0:3:1",
+    "ancient\teligibility": "70,62,70|1010100|100",
+    "encounter\tnative": "41,44|162|45|4",
+    "encounter\toverlap": "42,43,42|3",
 }
 
 
@@ -46,7 +49,7 @@ def main() -> None:
             for (case, expected), actual in zip(CASES.items(), rows, strict=True):
                 if expected != actual:
                     raise SystemExit(f"{name}: {case}: expected {expected!r}, got {actual!r}")
-            print(f"{name}: run relics {len(CASES)} source witnesses PASS")
+            print(f"{name}: resolved rooms and relics {len(CASES)} source witnesses PASS")
 
 
 if __name__ == "__main__":

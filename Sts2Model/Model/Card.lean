@@ -69,6 +69,10 @@ def hasKeyword (c : CardInstance) (kw : CardKeyword) : Bool :=
 def hasTag (c : CardInstance) (t : CardTag) : Bool :=
   c.tags.contains t
 
+/-- `CardModel.IsRemovable`: Eternal cards may not be removed from the permanent deck. -/
+def isRemovable (c : CardInstance) : Bool :=
+  !c.hasKeyword .eternal
+
 def addKeyword (c : CardInstance) (kw : CardKeyword) : CardInstance :=
   if c.hasKeyword kw then c else { c with keywords := c.keywords ++ [kw] }
 

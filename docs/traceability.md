@@ -307,6 +307,8 @@
 
 [`RelicObtain.lean`](../Sts2Model/Run/RelicObtain.lean) 从房间结算中分离已选定遗物的获取：按 `RelicCmd.cs:35–54` 入栏并从共享遗物袋移除，再执行获取效果。`PaelsClaw.cs:32–43` 遍历全部合格防御牌；`CardSelectCmd.cs:505–526` 区分自动选择和确认选择；`BeautifulBracelet.cs:31–43` 用 `NonCombatGeneration` 从合格永久牌抽四张，不改变牌组顺序。`SilverCrucible.cs:131–147` 在宝箱房访问计数后判定是否生成奖励，独立于升级次数；`LavaLamp.cs:36–39` 进入房间时清除受伤标志。用 `uv run python scripts/check_run_relics.py` 核对两端固定预期；不包含商店成交、个人遗物袋或战斗钩子。
 
+[`AncientRoom.lean`](../Sts2Model/Run/AncientRoom.lean) 核对已解析古神选项的池序与牌组门槛，不抽取候选：`Pael.cs:172–191`、`Nonupeipe.cs:144–153`。`AncientEventModel.cs:165–185` 给出入场回血与 Weary Traveler 阈值。[`EncounterMembers.lean`](../Sts2Model/Run/EncounterMembers.lean) 按 `CombatState.cs:248`、`Creature.cs:371–383` 从 `Niche` 抽取已解析遭遇成员的生命；单值区间仍消费一次，耗尽时回退完整区间。不含地图、房型或遭遇的随机选择。
+
 `RunManager.cs:576–595` 在生成房间前先填共享遗物袋，再填个人袋；`RelicGrabBag.cs:69–114` 和 `ListExtensions.cs:45–60` 按首次出现的稀有度依次洗牌，每个非空队列消耗一次 UpFront。`ColorlessCardPool.cs:24–121` 与 `CardPoolModel.cs:101–114` 保留 Epoch 过滤后的原版顺序并排除多人专用牌。[`SilentStartup.lean`](../Sts2Model/Run/SilentStartup.lean) 把这些规则与战斗和商店执行分开；`uv run python scripts/check_silent_startup.py` 对开局顺序、各 Epoch 与种子回绕独立核对两端的 12 条源码预期。
 
 `RelicGrabBag.cs:184–190` 的 `Remove` 删除各稀有度队列（含事件、古神）里的同 ID 遗物，保留独立多人回退队列；`GetAvailableDeque` 在稀有度队列不可用时才用它（`:218–242`）。`uv run python scripts/check_relic_bag.py` 独立校验两端的删除结果与回退队列前后取值。
