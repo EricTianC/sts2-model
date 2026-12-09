@@ -111,16 +111,26 @@ def baseUncommonOdds : CardRarityOddsType → Float32
   | .uniform          => (0.33 : Float32)
   | .none             => (0.0 : Float32)
 
-def roll (odds : CardRarityOddsF32) (t : CardRarityOddsType) (rng : Rng) :
-    CardRarity × CardRarityOddsF32 × Rng :=
-  let effOff := if t == .bossEncounter then (0.0 : Float32) else odds.currentValue
+private def rollWithOffset (odds : CardRarityOddsF32) (t : CardRarityOddsType)
+    (offset : Float32) (rng : Rng) : CardRarity × Rng :=
   let (num, rng') := nextFloat rng
-  let rareThresh : Float32 := baseRareOdds t odds.isScarcity + effOff
+  let rareThresh : Float32 := baseRareOdds t odds.isScarcity + offset
   let uncThresh : Float32 := baseUncommonOdds t + rareThresh
   let rarity :=
     if num < rareThresh then CardRarity.rare
     else if num < uncThresh then CardRarity.uncommon
     else CardRarity.common
+  (rarity, rng')
+
+/-- Use the current pity offset with the caller's RNG but leave future rarity odds unchanged. -/
+def rollWithoutChangingFutureOdds (odds : CardRarityOddsF32) (t : CardRarityOddsType) (rng : Rng) :
+    CardRarity × Rng :=
+  odds.rollWithOffset t odds.currentValue rng
+
+def roll (odds : CardRarityOddsF32) (t : CardRarityOddsType) (rng : Rng) :
+    CardRarity × CardRarityOddsF32 × Rng :=
+  let effOff := if t == .bossEncounter then (0.0 : Float32) else odds.currentValue
+  let (rarity, rng') := odds.rollWithOffset t effOff rng
   let growth : Float32 := if odds.isScarcity then (0.005 : Float32) else (0.01 : Float32)
   let nextVal : Float32 :=
     if rarity == .rare then (-0.05 : Float32)

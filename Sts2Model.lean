@@ -53,6 +53,9 @@ import Sts2Model.Run.SilentStartup
 import Sts2Model.Run.CardRewardRoll
 import Sts2Model.Run.CombatRewards
 import Sts2Model.Run.SilentRewardPools
+import Sts2Model.Run.MerchantCards
+import Sts2Model.Run.MerchantStockRoll
+import Sts2Model.Run.SilentNativePools
 import Sts2Model.Run.RunLoop
 import Sts2Model.Run.Expedition
 

@@ -303,6 +303,8 @@
 
 普通 A0 小怪房和首领房的默认奖励按原版顺序推进同一 `Rewards` 随机流：`RewardsSet.cs:85–102,223–257` 先判药水掉落（末幕首领不生成默认奖励），再依次填充金币（`GoldReward.cs:69–73`）、药水（`PotionFactory.cs:76–95`：按含边界浮点阈值抽稀有度，再按角色池、共享池顺序抽取）及三张不重复卡牌（`CardFactory.cs:90–110,215–307`：先按抽出的稀有度更新保底，再回绕到有候选的稀有度；抽取升级随机值后转换为 `.NET decimal` 比较，不可升级的牌也消耗这次抽取）。[`CombatRewards.lean`](../Sts2Model/Run/CombatRewards.lean) 与 [`SilentRewardPools.lean`](../Sts2Model/Run/SilentRewardPools.lean) 只负责采样，不包含奖励领取。`uv run python scripts/check_native_rewards.py` 独立核对两端 23 条源码固定预期。
 
+普通 A0 商店先抽两次遗物稀有度，再从个人遗物袋尾部取货并定价；三瓶药水全部抽完再定价；随后生成五张职业牌、两张无色牌，并为一张职业牌重新抽价后减半（`MerchantInventory.cs:125–164,192–205,238–246`；`MerchantCardEntry.cs:65–89,108–124`）。商店只推进 `Shops`，读取但不改写战斗卡牌稀有度保底（`CardFactory.cs:37–79`、`CardRarityOdds.cs:96–125`）。`uv run python scripts/check_native_merchant.py` 分别核对 Lean/C# 的连续两店报价、保底偏移和个人袋耗尽时的 Circlet 回退；报价不等于可购买。
+
 `RunManager.cs:576–595` 在生成房间前先填共享遗物袋，再填个人袋；`RelicGrabBag.cs:69–114` 和 `ListExtensions.cs:45–60` 按首次出现的稀有度依次洗牌，每个非空队列消耗一次 UpFront。`ColorlessCardPool.cs:24–121` 与 `CardPoolModel.cs:101–114` 保留 Epoch 过滤后的原版顺序并排除多人专用牌。[`SilentStartup.lean`](../Sts2Model/Run/SilentStartup.lean) 把这些规则与战斗和商店执行分开；`uv run python scripts/check_silent_startup.py` 对开局顺序、各 Epoch 与种子回绕独立核对两端的 12 条源码预期。
 
 `RelicGrabBag.cs:184–190` 的 `Remove` 删除各稀有度队列（含事件、古神）里的同 ID 遗物，保留独立多人回退队列；`GetAvailableDeque` 在稀有度队列不可用时才用它（`:218–242`）。`uv run python scripts/check_relic_bag.py` 独立校验两端的删除结果与回退队列前后取值。
