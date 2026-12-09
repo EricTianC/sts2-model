@@ -3,8 +3,6 @@ sts2.zip
 .lake/
 /.agent_works/
 /.omp/
-DiffTest/**/bin/
-DiffTest/**/obj/
 tools/**/bin/
 tools/**/obj/
 __pycache__/

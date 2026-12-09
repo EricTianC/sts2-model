@@ -1,0 +1,26 @@
+import Sts2Model.Catalog.CardUpgrades
+
+namespace Sts2Tests.Fixtures.CardUpgradeCatalogFixture
+
+open Sts2Model.Catalog
+
+private def showInstruction : UpgradeInstruction → String
+  | .energy n => s!"energy:{n}"
+  | .stars n => s!"stars:{n}"
+  | .damage n => s!"damage:{n}"
+  | .block n => s!"block:{n}"
+  | .addKeyword kw => s!"add:{reprStr kw |>.splitOn "." |>.getLast!}"
+  | .removeKeyword kw => s!"remove:{reprStr kw |>.splitOn "." |>.getLast!}"
+
+def project (entry : String) : String :=
+  match cardUpgradeSpec entry with
+  | none => "missing"
+  | some (maxLevel, none) => s!"{maxLevel}|unsupported"
+  | some (maxLevel, some ops) => s!"{maxLevel}|{String.intercalate "," (ops.map showInstruction)}"
+
+def evalLine (line : String) : Except String String := do
+  let ["CARD_UPGRADE_SPEC", entry] := line.trimAscii.toString.splitOn "\t"
+    | throw "invalid upgrade vector"
+  return project entry
+
+end Sts2Tests.Fixtures.CardUpgradeCatalogFixture

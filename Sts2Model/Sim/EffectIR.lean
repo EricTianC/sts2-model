@@ -3,7 +3,7 @@
   and step-level causal DamageAttribution capture (zero UI / animation dependencies).
 -/
 import Sts2Model.Multiplayer.ActionQueueSet
-import Sts2Model.Replay.History
+import Sts2Model.Model.History
 import Sts2Model.Command.AttackCommand
 import Sts2Model.Command.PowerCmd
 import Sts2Model.Command.OrbCmd
@@ -23,7 +23,6 @@ open Sts2Model.Command
 open Sts2Model.Combat
 open Sts2Model.Mechanics
 open Sts2Model.Multiplayer
-open Sts2Model.Replay
 
 /-- Abstract target selector evaluated at effect execution time. -/
 inductive EffectTarget where

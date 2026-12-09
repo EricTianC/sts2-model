@@ -1,9 +1,16 @@
 name = "sts2_ideal"
-version = "0.1.0"
-defaultTargets = ["Sts2Model", "sts2sim"]
+version = "0.2.0"
+defaultTargets = ["Sts2Model", "Sts2Proofs", "sts2sim"]
+testDriver = "sts2test"
 
 [[lean_lib]]
 name = "Sts2Model"
+
+[[lean_lib]]
+name = "Sts2Proofs"
+
+[[lean_lib]]
+name = "Sts2Tests"
 
 [[lean_lib]]
 name = "Sts2Sim"
@@ -12,3 +19,7 @@ globs = ["Sts2Sim.+"]
 [[lean_exe]]
 name = "sts2sim"
 root = "Sts2Sim.Main"
+
+[[lean_exe]]
+name = "sts2test"
+root = "Sts2Tests.Main"

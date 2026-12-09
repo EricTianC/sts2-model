@@ -13,6 +13,7 @@ import Sts2Model.Model.Creature
 import Sts2Model.Model.Orb
 import Sts2Model.Model.Player
 import Sts2Model.Model.State
+import Sts2Model.Model.History
 
 import Sts2Model.Hook.Registry
 import Sts2Model.Hook.ModHelper
@@ -31,7 +32,6 @@ import Sts2Model.Combat.GameAction
 import Sts2Model.Combat.TurnLoop
 
 import Sts2Model.Multiplayer.ActionQueueSet
-import Sts2Model.Replay.History
 import Sts2Model.Sim.EffectIR
 import Sts2Model.Sim.Generated.Types
 import Sts2Model.Sim.Generated.CardDefaults
@@ -69,34 +69,7 @@ import Sts2Model.Run.RoomActions
 import Sts2Model.Run.Expedition
 import Sts2Model.Run.EncounterSetup
 
-import Sts2Model.Proofs.DamagePipeline
-import Sts2Model.Proofs.HookSafety
-import Sts2Model.Proofs.CardPiles
-import Sts2Model.Proofs.PowerSystem
-import Sts2Model.Proofs.TurnMachine
-import Sts2Model.Proofs.Determinism
-import Sts2Model.Proofs.Mechanics
-import Sts2Model.Proofs.MapTopology
-import Sts2Model.Proofs.ReplayTimeline
-
-import Sts2Model.Catalog.Types
-import Sts2Model.Catalog.CardUpgradeTypes
-import Sts2Model.Catalog.CardUpgrades
-import Sts2Model.Catalog.SilentRewardPoolData
-import Sts2Model.Catalog.SilentRelicPoolData
-import Sts2Model.Catalog.Cards
-import Sts2Model.Catalog.Relics
-import Sts2Model.Catalog.Powers
-import Sts2Model.Catalog.TemporaryPowers
 import Sts2Model.Catalog.Verify
-
--- Downstream Reference Examples (non-core; never imported by core modules)
-import Sts2Model.Examples.VanillaShowcase
-import Sts2Model.Examples.ModTemplates
-import Sts2Model.Examples.TimelineShowcase
-import Sts2Model.Examples.ReplayAnalyzerExample
-import Sts2Model.Examples.ExpeditionShowcase
-import Sts2Model.Examples.SilentTraining
 
 namespace Sts2Model
 

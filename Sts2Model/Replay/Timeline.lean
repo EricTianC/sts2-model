@@ -8,6 +8,7 @@
   - `reference/sts2/MegaCrit.Sts2.Core.Multiplayer.Replay/CombatReplayWriter.cs`
   - `reference/sts2/MegaCrit.Sts2.Core.Multiplayer.Game/ChecksumTracker.cs`
 -/
+import Sts2Model.Model.History
 import Sts2Model.Sim.EffectIR
 import Sts2Model.Run.RunLoop
 

@@ -6,14 +6,13 @@ import Sts2Model.Core.Dec
 import Sts2Model.Core.Enums
 import Sts2Model.Model.State
 import Sts2Model.Command.CardCmd
-import Sts2Model.Replay.History
+import Sts2Model.Model.History
 
 namespace Sts2Model.Command
 
 open Sts2Model.Core
 open Sts2Model.Model
 open Sts2Model.Hook
-open Sts2Model.Replay
 
 /-- Fluent attack command builder. Ref: `Core.Commands.Builders/AttackCommand.cs`. -/
 structure AttackCommand where
