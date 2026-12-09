@@ -10,6 +10,7 @@ import Sts2Model.Command.OrbCmd
 import Sts2Model.Mechanics.Regent
 import Sts2Model.Mechanics.Necrobinder
 import Sts2Model.Mechanics.Fool
+import Sts2Model.Mechanics.Melody
 import Sts2Model.Combat.MonsterAI
 import Sts2Model.Combat.TurnLoop
 import Sts2Model.Sim.Generated.CardDefaults
@@ -624,7 +625,7 @@ def resolvePotionTarget (cs : CombatState) (owner : CreatureId) (ty : TargetType
 
 /-- Closed headless simulation environment (no UI / Godot runtime required). -/
 structure EffectEnv where
-  behaviorReg      : CombatState → BehaviorRegistry := builtinBehaviorRegistry
+  behaviorReg      : CombatState → BehaviorRegistry := fun _ _ => HookBehavior.neutral
   cardEffect       : CardInstance → Option EffectProgram := fun _ => none
   potionEffect     : ModelId → Option PotionProgram := fun _ => none
   monsterBlueprint : ModelId → Option MonsterBlueprint := fun _ => none
@@ -1553,7 +1554,10 @@ def execOp (env : EffectEnv) (cs : CombatState) (actorPid : Option PlayerId) (ac
       let some card := Generated.makeGeneratedCard "THE_SHOT" pid instanceId
         | return (exhausted, history, [], choiceStream)
       if !allocated.isInProgress then return (allocated, history, [], choiceStream)
-      let card := { card with upgradeLevel := if upgraded then 1 else 0, florescenceExhausted := some ids.length }
+      let card :=
+        { card with
+          upgradeLevel := if upgraded then 1 else 0
+          internalData := card.internalData.setOptNat InternalKey.florescenceExhausted (some ids.length) }
       let next := finishGeneratedCard env.behaviorReg allocated card actorPid .hand .bottom
       let event := CombatHistoryEntryEx.cardGenerated allocated.roundNumber allocated.currentSide pid instanceId actorPid
       return (next, history ++ [event], [], choiceStream)
@@ -1784,7 +1788,8 @@ def execOp (env : EffectEnv) (cs : CombatState) (actorPid : Option PlayerId) (ac
       let some (hitCount, damage) := (match payload with
         | .command hits => some (hits.eval cs reg actorPid cardSource, damage)
         | .commandFromFlorescence =>
-            (cardSource.bind (·.florescenceExhausted)).map (fun count => (1, damage.mul (Dec.ofNat count)))
+            (cardSource.bind (fun c => c.internalData.getNat? InternalKey.florescenceExhausted)).map
+              (fun count => (1, damage.mul (Dec.ofNat count)))
         | .receiptSplash _ => some (1, damage))
         | return (cs, [], [], choiceStream)
       if hitCount == 0 then return (cs, [], [], choiceStream)
@@ -2029,7 +2034,7 @@ private def finishDeadOwnerEffect (cs : CombatState) (pid : PlayerId) : Option C
 private def resolveCardProgram (env : EffectEnv) (cs : CombatState) (pid : PlayerId)
     (card : CardInstance) : Except String EffectProgram := do
   let some ops := env.cardEffect card | throw s!"unmodeled card: {card.modelId.entry}"
-  if card.florescenceExhausted.isNone && ops.any (fun
+  if (card.internalData.getNat? InternalKey.florescenceExhausted).isNone && ops.any (fun
       | .shootArrow _ _ .commandFromFlorescence _ _ => true
       | _ => false) then
     throw s!"missing Florescence count for card: {card.modelId.entry}"

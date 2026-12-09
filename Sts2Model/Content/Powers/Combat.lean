@@ -1,0 +1,542 @@
+/-
+  Combat-triggered and monster/card-sourced Power behaviors.
+  Reference: `reference/sts2/MegaCrit.Sts2.Core.Models.Powers/*.cs`
+-/
+import Sts2Model.Content.Powers.Core
+
+namespace Sts2Model.Content
+
+open Sts2Model.Core
+open Sts2Model.Model
+open Sts2Model.Hook
+
+def matchesAttackSource (ctx : ListenerCtx) (source : Option CardInstance) : Bool :=
+  source.all fun card => (ctx.internalData.getOptOptNat InternalKey.boundAttackSource).all (· == some card.instanceId)
+
+private def vigorBehavior : HookBehavior :=
+  { modifyDamageAdditive := fun ctx _ _ props dealer source =>
+      if props.isPoweredAttack && dealer.any (fun c => ctx.ownerId == some c.id) &&
+          matchesAttackSource ctx source then Dec.ofInt ctx.amount else Dec.zero }
+
+private def gigantificationBehavior (cs : CombatState) : HookBehavior :=
+  { modifyDamageMultiplicative := fun ctx _ _ props _ source =>
+      if props.isPoweredAttack && source.any (fun card =>
+          (cs.findPlayer card.ownerId).any (fun p => ctx.ownerId == some p.creatureId) &&
+            matchesAttackSource ctx source) then Dec.ofNat 3 else Dec.one }
+
+private def skittishBehavior : HookBehavior :=
+  { afterAttack := fun ctx _ attack =>
+      match ctx.ref with
+      | .power owner id _ =>
+          if !ctx.internalData.getBoolD InternalKey.skittishTriggered false &&
+              attack.props.move && attack.source.isSome && attack.firstUnblocked owner then
+            [ .run (.updatePowerData owner id [(InternalKey.skittishTriggered, some (.bool true))])
+            , .run (.gainBlock owner (Dec.ofInt ctx.amount) BlockProps.nonCardUnpowered) ]
+          else []
+      | _ => []
+    afterSideTurnEnd := fun ctx cs side _ =>
+      match ctx.ref with
+      | .power owner id _ =>
+          if ctx.internalData.getBoolD InternalKey.skittishTriggered false &&
+              (cs.findCreature owner).any (·.side != side) then
+            [.updatePowerData owner id [(InternalKey.skittishTriggered, none)]]
+          else []
+      | _ => [] }
+
+private def attackPowerTriggers (ctx : ListenerCtx) (cs : CombatState) (attack : AttackResolution) : Bool :=
+  ctx.ownerId == some attack.attacker && attack.props.isPoweredAttack &&
+    attack.targetSide.any (fun side => (cs.findCreature attack.attacker).any (·.side != side))
+
+private def suckBehavior : HookBehavior :=
+  { afterAttack := fun ctx cs attack =>
+      if !attackPowerTriggers ctx cs attack then []
+      else
+        let groups := attack.receiptGroups.map fun group =>
+          let bodies := group.filterMap fun hit => do
+            let pet ← cs.findCreature hit.receiverId
+            let pid ← pet.petOwnerId
+            let player ← cs.findPlayer pid
+            pure player.creatureId
+          if bodies.isEmpty then group else group.filter fun hit => !bodies.contains hit.receiverId
+        let hits := groups.countP (·.any (·.unblockedDamage > 0))
+        .replaceReceiptGroups groups :: (if hits == 0 then [] else
+          [.run (.applyPowerById attack.attacker (ModelId.mkPower "STRENGTH_POWER") (ctx.amount * Int.ofNat hits) .buff true)]) }
+
+private def painfulStabsBehavior : HookBehavior :=
+  { shouldPowerBeRemovedOnDeath := fun _ _ => false
+    afterAttack := fun ctx cs attack =>
+      if !attackPowerTriggers ctx cs attack then []
+      else
+        let counts := attack.receiptGroups.foldl (fun totals group =>
+          group.foldl (fun (acc : List (PlayerId × Nat)) hit =>
+            match (cs.findCreature hit.receiverId).bind (·.playerId) with
+            | none => acc
+            | some pid =>
+                let n := if hit.unblockedDamage > 0 then 1 else 0
+                match acc.findIdx? (·.1 == pid) with
+                | some i => acc.modify i (fun (pid, total) => (pid, total + n))
+                | none => acc ++ [(pid, n)]) totals) []
+        counts.filterMap fun (pid, hits) =>
+          let count := ctx.amount.toNat * hits
+          if count == 0 then none else some (.generate pid "WOUND" count .discard) }
+
+private def conquerorBehavior : HookBehavior :=
+  { modifyDamageMultiplicative := fun ctx target _ props _ source =>
+      if props.isPoweredAttack && target.any (fun t => ctx.ownerId == some t.id) &&
+          source.any (fun c => c.modelId == ModelId.mkCard "SOVEREIGN_BLADE") then Dec.ofInt 2
+      else Dec.one
+  , afterSideTurnEnd := fun ctx _ _ participants => decrementAtOwnerTurnEnd ctx participants }
+
+private def doubleDamageBehavior (cs : CombatState) : HookBehavior :=
+  { modifyDamageMultiplicative := fun ctx _ _ props dealer source =>
+      if !props.isPoweredAttack || source.isNone then Dec.one
+      else match ctx.ownerId, dealer with
+        | some owner, some attacker =>
+            if attacker.id == owner then Dec.ofNat 2
+            else
+              let pcs := (cs.findCreature owner).bind (·.playerId.bind cs.findPlayer) |>.bind (·.combatState)
+              if pcs.any (·.petIds.contains attacker.id) then Dec.ofNat 2 else Dec.one
+        | _, _ => Dec.one
+  , afterSideTurnEnd := fun ctx _ _ participants => decrementAtOwnerTurnEnd ctx participants }
+
+private def shadowStepBehavior : HookBehavior :=
+  { afterSideTurnStart := fun ctx _ _ participants =>
+      match ctx.ref with
+      | .power owner iid _ =>
+          if participants.contains owner then
+            [.applyPowerById owner (ModelId.mkPower "DOUBLE_DAMAGE_POWER") ctx.amount .buff false (some owner),
+              .removePower owner iid]
+          else []
+      | _ => [] }
+
+private def slipperyBehavior : HookBehavior :=
+  { modifyHpLostAfterOsty := fun ctx _ target amount _ _ _ =>
+      if ctx.ownerId == some target.id then Dec.min amount Dec.one else amount
+  , afterDamageReceived := fun ctx _ result _ _ =>
+      match ctx.ref with
+      | .power owner instId _ =>
+          if owner == result.receiverId && result.unblockedDamage > 0 then [.decrementPower instId]
+          else []
+      | _ => [] }
+
+def machineLearningBehavior : HookBehavior :=
+  { modifyHandDraw := addPowerAmountForOwner }
+
+def sentryModeBehavior : HookBehavior :=
+  { beforeHandDraw := fun ctx player =>
+      if ctx.ownerId == some player.creatureId && ctx.amount > 0 then
+        [.generate "SWEEPING_GAZE" ctx.amount.toNat]
+      else [] }
+
+private def drawCardsNextTurnBehavior : HookBehavior :=
+  { modifyHandDraw := fun ctx player count =>
+      if ctx.amountOnTurnStart == 0 then count else addPowerAmountForOwner ctx player count
+    afterModifyingHandDraw := fun ctx _ =>
+      match ctx.ref with
+      | .power owner instanceId _ => [.removePower owner instanceId]
+      | _ => [] }
+
+private def clarityBehavior : HookBehavior :=
+  { modifyHandDraw := fun ctx player count =>
+      if ctx.ownerId == some player.creatureId then count.add Dec.one else count
+    afterSideTurnStart := fun ctx _ _ participants =>
+      match ctx.ref with
+      | .power owner instanceId _ =>
+          if participants.contains owner then [.modifyPowerAmount owner instanceId (-1)] else []
+      | _ => [] }
+
+private def summonNextTurnBehavior : HookBehavior :=
+  { afterPlayerTurnStart := fun ctx _ player => pure <|
+      match ctx.ref with
+      | .power owner instanceId _ =>
+          if owner == player.creatureId && ctx.amountOnTurnStart != 0 then
+            [.summonOsty player.playerId (Dec.ofInt ctx.amount), .removePower owner instanceId]
+          else []
+      | _ => [] }
+
+private def hibernateBehavior : HookBehavior :=
+  { afterPlayerTurnStart := fun ctx _ player => pure <|
+      match ctx.ref with
+      | .power owner instanceId _ =>
+          if owner == player.creatureId then [.modifyPowerAmount owner instanceId (-1)] else []
+      | _ => [] }
+
+def loopBehavior : HookBehavior :=
+  { afterPlayerTurnStart := fun ctx _ player => pure <|
+      if ctx.ownerId == some player.creatureId && ctx.amount > 0 then
+        [.activateFirstOrbPassives player.playerId ctx.amount.toNat]
+      else [] }
+
+private def keepHandBehavior : HookBehavior :=
+  { shouldFlush := fun ctx player => ctx.ownerId != some player.creatureId }
+
+private def retainHandBehavior : HookBehavior :=
+  { keepHandBehavior with
+    afterSideTurnEnd := fun ctx _ _ participants =>
+      match ctx.ref with
+      | .power owner iid _ =>
+          if participants.contains owner then [.modifyPowerAmount owner iid (-1)] else []
+      | _ => [] }
+
+private def blockNextTurnBehavior : HookBehavior :=
+  { afterBlockCleared := fun ctx _ creature =>
+      match ctx.ref with
+      | .power owner iid _ =>
+          if owner == creature.id then
+            [.gainBlock owner (Dec.ofInt ctx.amount) BlockProps.nonCardUnpowered, .removePower owner iid]
+          else []
+      | _ => [] }
+
+def demesneBehavior : HookBehavior :=
+  { modifyHandDraw := addPowerAmountForOwner
+  , modifyMaxEnergy := addPowerAmountForOwner }
+
+def pyreBehavior : HookBehavior :=
+  { modifyMaxEnergy := addPowerAmountForOwner }
+
+def spinnerBehavior : HookBehavior :=
+  { afterEnergyReset := fun ctx player =>
+      if ctx.ownerId == some player.creatureId && ctx.amount > 0 then
+        [.channelOrb player.playerId .glass ctx.amount.toNat]
+      else [] }
+
+private def afterOwnerEnergyReset
+    (effects : CreatureId → PowerInstanceId → Nat → PlayerId → List HookEffect) : HookBehavior :=
+  { afterEnergyReset := fun ctx player =>
+      match ctx.ref with
+      | .power owner instanceId _ =>
+          if owner == player.creatureId then effects owner instanceId ctx.amount.toNat player.playerId else []
+      | _ => [] }
+
+private def blackHoleBehavior : HookBehavior :=
+  { afterStarsGainedDamage := fun ctx player amount =>
+      if amount > 0 && ctx.ownerId == some player.creatureId then
+        some (player.creatureId, Dec.ofInt ctx.amount)
+      else none
+  , afterCardPlayed := fun ctx cs card play =>
+      match ctx.ownerId with
+      | some owner =>
+          if play.starsSpent > 0 && play.playIndex + 1 == play.playCount &&
+              (cs.findPlayer card.ownerId).any (·.creatureId == owner) then
+            [.damageEnemies owner (Dec.ofInt ctx.amount) DamageProps.nonCardUnpowered]
+          else []
+      | none => [] }
+
+private def limitedReplayPower (qualifies : CardInstance → Bool) (expires : Bool := true) : HookBehavior :=
+  { modifyCardPlayCount := fun ctx cs card _ _ count =>
+      if (cs.findPlayer card.ownerId).any (fun p => ctx.ownerId == some p.creatureId) && qualifies card then
+        count + 1 else count
+    afterModifyingCardPlayCount := fun ctx _ =>
+      match ctx.ref with
+      | .power owner iid _ => [.modifyPowerAmount owner iid (-1)]
+      | _ => []
+    afterSideTurnEnd := fun ctx _ _ participants =>
+      match ctx.ref with
+      | .power owner iid _ => if expires && participants.contains owner then [.removePower owner iid] else []
+      | _ => [] }
+
+private def echoFormBehavior : HookBehavior :=
+  { modifyCardPlayCount := fun ctx cs card _ _ count =>
+      if !(cs.findPlayer card.ownerId).any (fun p => ctx.ownerId == some p.creatureId) then count
+      else
+        let started := cs.history.countP fun
+          | .cardPlayStarted turn play _ =>
+              play.playerId == card.ownerId && play.playIndex == 0 && cs.matchesTurnStamp turn
+          | _ => false
+        if started < ctx.amount.toNat then count + 1 else count }
+
+private def tagTeamReplayBehavior : HookBehavior :=
+  { modifyCardPlayCount := fun ctx cs card targetType play count =>
+      match ctx.ref with
+      | .power owner iid _ =>
+          if card.cardType != .attack ||
+              (targetType != .allEnemies && (targetType != .anyEnemy || play.targetId != some owner)) then count
+          else
+            let power := (cs.findCreature owner).bind fun c => c.powers.find? (·.instanceId == iid)
+            let applier := power.bind (·.applierId)
+            if (cs.findPlayer card.ownerId).any (fun p => applier == some p.creatureId) then count
+            else count + ctx.amount
+      | _ => count
+    afterModifyingCardPlayCount := fun ctx _ =>
+      match ctx.ref with
+      | .power owner iid _ => [.removePower owner iid]
+      | _ => [] }
+
+private def afterimageBehavior : HookBehavior :=
+  { captureBeforeCardPlayed := fun ctx cs card =>
+      if (cs.findPlayer card.ownerId).any (fun p => ctx.ownerId == some p.creatureId) then some ctx.amount else none
+  , afterCardPlayed := fun ctx _ _ play =>
+      match ctx.ref with
+      | .power owner id _ =>
+          match play.capturedPowerAmounts.find? (·.1 == id) with
+          | some (_, amount) => if amount > 0 then [.gainBlock owner (Dec.ofInt amount) BlockProps.nonCardUnpowered] else []
+          | none => []
+      | _ => [] }
+
+private def enrageBehavior : HookBehavior :=
+  { afterCardPlayed := fun ctx _ card _ =>
+      match ctx.ownerId with
+      | some owner =>
+          if card.cardType == .skill then
+            [.applyPowerById owner (ModelId.mkPower "STRENGTH_POWER") ctx.amount .buff true]
+          else []
+      | none => [] }
+
+private def masterPlannerBehavior : HookBehavior :=
+  { afterCardPlayed := fun ctx cs card _ =>
+      if card.cardType == .skill && !card.hasKeyword .sly &&
+          (cs.findPlayer card.ownerId).any (fun p => ctx.ownerId == some p.creatureId) then
+        [.addCardKeyword card.ownerId card.instanceId .sly]
+      else [] }
+
+private def sneakyBehavior : HookBehavior :=
+  { afterCardPlayed := fun ctx cs card _ =>
+      match ctx.ownerId, cs.findPlayer card.ownerId with
+      | some owner, some player =>
+          if player.creatureId != owner && card.cardType == .attack then
+            [.gainBlock owner (Dec.ofInt ctx.amount) BlockProps.nonCardUnpowered]
+          else []
+      | _, _ => [] }
+
+private def reboundBehavior : HookBehavior :=
+  { modifyCardPlayResultLocation := fun ctx player _ play =>
+      if ctx.ownerId == some player.creatureId && play.resultPile == .discard then (.draw, .top)
+      else (play.resultPile, play.resultPosition)
+  , afterModifyingCardPlayResultLocation := fun ctx =>
+      match ctx.ref with
+      | .power owner instId _ => [.modifyPowerAmount owner instId (-1)]
+      | _ => []
+  , afterSideTurnEnd := fun ctx _ _ participants =>
+      match ctx.ref with
+      | .power owner instId _ => if participants.contains owner then [.removePower owner instId] else []
+      | _ => [] }
+
+private def corruptionBehavior (cs : CombatState) : HookBehavior :=
+  { modifyEnergyCostInCombatLate := fun ctx card amount =>
+      if card.cardType == .skill && (cs.findPlayer card.ownerId).any (fun p => ctx.ownerId == some p.creatureId)
+      then Dec.zero else amount
+  , modifyCardPlayResultLocation := fun ctx player card play =>
+      if ctx.ownerId == some player.creatureId && card.cardType == .skill then (.exhaust, play.resultPosition)
+      else (play.resultPile, play.resultPosition) }
+
+private def arsenalBehavior : HookBehavior :=
+  { afterCardGenerated := fun ctx _ creator =>
+      match creator with
+      | some p =>
+          if ctx.ownerId == some p.creatureId then
+            [.applyPowerById p.creatureId (ModelId.mkPower "STRENGTH_POWER") ctx.amount .buff true]
+          else []
+      | none => [] }
+
+private def pillarOfCreationBehavior : HookBehavior :=
+  { afterCardGenerated := fun ctx _ creator =>
+      match creator with
+      | some p =>
+          if ctx.ownerId == some p.creatureId then
+            [.gainBlock p.creatureId (Dec.ofInt ctx.amount) BlockProps.nonCardUnpowered]
+          else []
+      | none => [] }
+
+private def statusGenerationDamageBehavior : HookBehavior :=
+  { afterCardGenerated := fun ctx card creator =>
+      match creator with
+      | some p =>
+          if card.cardType == .status && ctx.ownerId == some p.creatureId then
+            [.damageEnemies p.creatureId (Dec.ofInt ctx.amount) DamageProps.nonCardUnpowered]
+          else []
+      | none => [] }
+
+private def sadnessGenerationBlockBehavior : HookBehavior :=
+  { afterCardGenerated := fun ctx card creator =>
+      match creator with
+      | some p =>
+          if card.modelId == ModelId.mkCard "SADNESS" && ctx.ownerId == some p.creatureId then
+            [.gainBlock p.creatureId (Dec.ofInt ctx.amount) BlockProps.nonCardUnpowered]
+          else []
+      | none => [] }
+
+private def thunderBehavior : HookBehavior :=
+  { afterOrbEvokedDamage := fun ctx cs player orb targets =>
+      if ctx.ownerId == some player.creatureId && orb.kind == .lightning then
+        let alive := targets.filter fun id => (cs.findCreature id).any Creature.isAlive
+        if alive.isEmpty then none else some (player.creatureId, alive, Dec.ofInt ctx.amount)
+      else none }
+
+private def feelNoPainBehavior : HookBehavior :=
+  { afterCardExhausted := fun ctx cs card _ =>
+      match cs.findPlayer card.ownerId with
+      | some p =>
+          if ctx.ownerId == some p.creatureId then
+            [.gainBlock p.creatureId (Dec.ofInt ctx.amount) BlockProps.nonCardUnpowered]
+          else []
+      | none => [] }
+
+/-- The Ethereal flag records why the card was exhausted, not its keywords. -/
+private def darkEmbraceBehavior : HookBehavior :=
+  { afterCardExhaustedPile := fun ctx cs card causedByEthereal =>
+      match ctx.ref, cs.findPlayer card.ownerId with
+      | .power owner instId _, some player =>
+          if owner != player.creatureId then []
+          else if causedByEthereal then
+            let nextCount := ctx.internalData.getNatD InternalKey.darkEmbraceEtherealCount 0 + 1
+            [.run (.updatePowerData owner instId [(InternalKey.darkEmbraceEtherealCount, some (.nat nextCount))])]
+          else [.draw player.playerId ctx.amount.toNat]
+      | _, _ => []
+    afterSideTurnEndPile := fun ctx cs _ participants =>
+      match ctx.ref with
+      | .power owner instId _ =>
+          let count := ctx.internalData.getNatD InternalKey.darkEmbraceEtherealCount 0
+          if !participants.contains owner || count == 0 then []
+          else match (cs.findCreature owner).filter Creature.isAlive |>.bind (·.playerId) with
+               | none => []
+               | some pid =>
+                   [.draw pid (ctx.amount.toNat * count),
+                    .run (.updatePowerData owner instId [(InternalKey.darkEmbraceEtherealCount, none)])]
+      | _ => [] }
+
+private def speedsterBehavior : HookBehavior :=
+  { afterCardDrawn := fun ctx cs card fromHandDraw =>
+      if fromHandDraw then [] else
+        match (cs.findPlayer card.ownerId).bind (fun p => cs.findCreature p.creatureId) with
+        | some owner =>
+            if ctx.ownerId == some owner.id && cs.currentSide == owner.side then
+              [.damageEnemies owner.id (Dec.ofInt ctx.amount) DamageProps.nonCardUnpowered]
+            else []
+        | none => [] }
+
+private def corrosiveWaveBehavior : HookBehavior :=
+  { afterCardDrawn := fun ctx cs card _ =>
+      match ctx.ownerId with
+      | some owner =>
+          if (cs.findPlayer card.ownerId).any (·.creatureId == owner) then
+            poisonEnemyEffects cs owner ctx.amount
+          else []
+      | none => []
+    afterSideTurnEnd := fun ctx _ _ participants =>
+      match ctx.ref with
+      | .power owner instId _ => if participants.contains owner then [.removePower owner instId] else []
+      | _ => [] }
+
+private def automationBehavior : HookBehavior :=
+  { afterCardDrawn := fun ctx cs card _ =>
+      match ctx.ref, cs.findPlayer card.ownerId with
+      | .power owner iid _, some player =>
+          if player.creatureId != owner then []
+          else
+            let left := (ctx.internalData.getNat? InternalKey.drawsUntilTrigger).getD 10 - 1
+            if left == 0 then
+              [.updatePowerData owner iid [(InternalKey.drawsUntilTrigger, some (.nat 0))],
+               .gainEnergy player.playerId ctx.amount.toNat,
+               .updatePowerData owner iid [(InternalKey.drawsUntilTrigger, none)]]
+            else [.updatePowerData owner iid [(InternalKey.drawsUntilTrigger, some (.nat left))]]
+      | _, _ => [] }
+
+private def cacophonyBehavior : HookBehavior :=
+  { afterCardDrawn := fun ctx _ _ _ =>
+      match ctx.ref with
+      | .power owner iid _ =>
+          let left := (ctx.internalData.getNat? InternalKey.drawsUntilTrigger).getD 33 - 1
+          if left == 0 then
+            [.updatePowerData owner iid [(InternalKey.drawsUntilTrigger, none)],
+             .damageRandomEnemy (some owner) (Dec.ofInt ctx.amount) DamageProps.nonCardUnpowered]
+          else [.updatePowerData owner iid [(InternalKey.drawsUntilTrigger, some (.nat left))]]
+      | _ => [] }
+
+private def panacheBehavior : HookBehavior :=
+  { afterCardPlayed := fun ctx cs card _ =>
+      match ctx.ref, cs.findPlayer card.ownerId with
+      | .power owner iid _, some player =>
+          if player.creatureId != owner then []
+          else match ctx.internalData.getNat? InternalKey.playsUntilTrigger with
+            | none => [.updatePowerData owner iid [(InternalKey.playsUntilTrigger, some (.nat 5))]]
+            | some n =>
+                let remaining := n - 1
+                if remaining == 0 then
+                  [.updatePowerData owner iid [(InternalKey.playsUntilTrigger, some (.nat 0))],
+                   .damageEnemies owner (Dec.ofInt ctx.amount) DamageProps.nonCardUnpowered,
+                   .updatePowerData owner iid [(InternalKey.playsUntilTrigger, some (.nat 5))]]
+                else [.updatePowerData owner iid [(InternalKey.playsUntilTrigger, some (.nat remaining))]]
+      | _, _ => []
+    afterSideTurnEnd := fun ctx _ _ participants =>
+      match ctx.ref with
+      | .power owner iid _ =>
+          if (ctx.internalData.getNat? InternalKey.playsUntilTrigger).isSome && participants.contains owner then
+            [.updatePowerData owner iid [(InternalKey.playsUntilTrigger, some (.nat 5))]]
+          else []
+      | _ => [] }
+
+private def witheringPresenceBehavior : HookBehavior :=
+  { afterCardPlayedPile := fun ctx cs card _ =>
+      match ctx.ref, cs.findPlayer card.ownerId, ctx.internalData.getNat? InternalKey.playsUntilTrigger with
+      | .power owner id _, some player, some left =>
+          if ctx.targetId != some player.creatureId then []
+          else if left ≤ 1 then
+            [.run (.updatePowerData owner id [(InternalKey.playsUntilTrigger, some (.nat 0))]),
+             .generateInHand player.playerId "WITHER",
+             .run (.updatePowerData owner id [(InternalKey.playsUntilTrigger, some (.nat 6))])]
+          else [.run (.updatePowerData owner id [(InternalKey.playsUntilTrigger, some (.nat (left - 1)))])]
+      | _, _, _ => [] }
+
+def combatPowerEntries : List (String × (CombatState → HookBehavior)) :=
+  [ ("VIGOR_POWER", fun _ => vigorBehavior)
+  , ("GIGANTIFICATION_POWER", gigantificationBehavior)
+  , ("SKITTISH_POWER", fun _ => skittishBehavior)
+  , ("SUCK_POWER", fun _ => suckBehavior)
+  , ("PAINFUL_STABS_POWER", fun _ => painfulStabsBehavior)
+  , ("CONQUEROR_POWER", fun _ => conquerorBehavior)
+  , ("DOUBLE_DAMAGE_POWER", doubleDamageBehavior)
+  , ("SHADOW_STEP_POWER", fun _ => shadowStepBehavior)
+  , ("SLIPPERY_POWER", fun _ => slipperyBehavior)
+  , ("MACHINE_LEARNING_POWER", fun _ => machineLearningBehavior)
+  , ("SENTRY_MODE_POWER", fun _ => sentryModeBehavior)
+  , ("DRAW_CARDS_NEXT_TURN_POWER", fun _ => drawCardsNextTurnBehavior)
+  , ("CLARITY_POWER", fun _ => clarityBehavior)
+  , ("SUMMON_NEXT_TURN_POWER", fun _ => summonNextTurnBehavior)
+  , ("HIBERNATE_POWER", fun _ => hibernateBehavior)
+  , ("LOOP_POWER", fun _ => loopBehavior)
+  , ("RETAIN_HAND_POWER", fun _ => retainHandBehavior)
+  , ("WELL_LAID_PLANS_POWER", fun _ => keepHandBehavior)
+  , ("BLOCK_NEXT_TURN_POWER", fun _ => blockNextTurnBehavior)
+  , ("SELF_FORMING_CLAY_POWER", fun _ => blockNextTurnBehavior)
+  , ("DEMESNE_POWER", fun _ => demesneBehavior)
+  , ("PYRE_POWER", fun _ => pyreBehavior)
+  , ("SPINNER_POWER", fun _ => spinnerBehavior)
+  , ("ENERGY_NEXT_TURN_POWER", fun _ =>
+      afterOwnerEnergyReset fun owner instanceId amount pid => [.gainEnergy pid amount, .removePower owner instanceId])
+  , ("STAR_NEXT_TURN_POWER", fun _ =>
+      afterOwnerEnergyReset fun owner instanceId amount pid => [.gainStars pid amount, .removePower owner instanceId])
+  , ("BLACK_HOLE_POWER", fun _ => blackHoleBehavior)
+  , ("DUPLICATION_POWER", fun _ => limitedReplayPower (fun _ => true))
+  , ("BURST_POWER", fun _ => limitedReplayPower (·.cardType == .skill))
+  , ("ONE_TWO_PUNCH_POWER", fun _ => limitedReplayPower (·.cardType == .attack))
+  , ("KI_VERSE_POWER", fun _ =>
+      limitedReplayPower fun c => c.tags.contains .wah || c.tags.contains .cho || c.tags.contains .ki)
+  , ("SIGNAL_BOOST_POWER", fun _ => limitedReplayPower (·.cardType == .power) false)
+  , ("ECHO_FORM_POWER", fun _ => echoFormBehavior)
+  , ("TAG_TEAM_POWER", fun _ => tagTeamReplayBehavior)
+  , ("AFTERIMAGE_POWER", fun _ => afterimageBehavior)
+  , ("ENRAGE_POWER", fun _ => enrageBehavior)
+  , ("MASTER_PLANNER_POWER", fun _ => masterPlannerBehavior)
+  , ("SNEAKY_POWER", fun _ => sneakyBehavior)
+  , ("REBOUND_POWER", fun _ => reboundBehavior)
+  , ("CORRUPTION_POWER", corruptionBehavior)
+  , ("RADIANCE_POWER", fun _ =>
+      afterOwnerEnergyReset fun owner instanceId _ pid => [.gainEnergy pid 1, .modifyPowerAmount owner instanceId (-1)])
+  , ("LIGHTNING_ROD_POWER", fun _ =>
+      afterOwnerEnergyReset fun owner instanceId _ pid => [.channelOrb pid .lightning 1, .modifyPowerAmount owner instanceId (-1)])
+  , ("ARSENAL_POWER", fun _ => arsenalBehavior)
+  , ("PILLAR_OF_CREATION_POWER", fun _ => pillarOfCreationBehavior)
+  , ("SMOKESTACK_POWER", fun _ => statusGenerationDamageBehavior)
+  , ("ALL_IS_WELL_POWER", fun _ => sadnessGenerationBlockBehavior)
+  , ("THUNDER_POWER", fun _ => thunderBehavior)
+  , ("FEEL_NO_PAIN_POWER", fun _ => feelNoPainBehavior)
+  , ("DARK_EMBRACE_POWER", fun _ => darkEmbraceBehavior)
+  , ("SPEEDSTER_POWER", fun _ => speedsterBehavior)
+  , ("CORROSIVE_WAVE_POWER", fun _ => corrosiveWaveBehavior)
+  , ("AUTOMATION_POWER", fun _ => automationBehavior)
+  , ("CACOPHONY_POWER", fun _ => cacophonyBehavior)
+  , ("PANACHE_POWER", fun _ => panacheBehavior)
+  , ("WITHERING_PRESENCE_POWER", fun _ => witheringPresenceBehavior)
+  ]
+
+end Sts2Model.Content

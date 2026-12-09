@@ -28,6 +28,7 @@ open Sts2Model.Sim
 open Sts2Model.Replay
 open Sts2Model.Mechanics
 open Sts2Model.Run
+open Sts2Model.Content
 open Sts2Model.Catalog
 open Sts2Model.Sim.Generated
 open Sts2Tests
@@ -134,7 +135,7 @@ private def evalDmgPipe (fields : List String) : String :=
       modifyDamageCap := fun _ t _ _ _ =>
         if capVal ≥ 0 && (t.map (·.id)) == some 200 then Dec.ofInt capVal else Dec.maxDecimal }
   let reg : BehaviorRegistry := fun mid =>
-    if mid == ⟨"DIFF", "DMG_MOD"⟩ then modBehavior else builtinBehaviorRegistry cs mid
+    if mid == ⟨"DIFF", "DMG_MOD"⟩ then modBehavior else vanillaBehaviorRegistry cs mid
   let (d, _) := modifyDamage cs reg (some target) (some dealer) (Dec.ofInt base) props none
   s!"{d.truncate}|{Dec.format d}"
 
@@ -153,7 +154,7 @@ private def evalBlkPipe (fields : List String) : String :=
     { instanceId := 1, modelId := ModelId.mkCard "DEFEND_IRONCLAD", ownerId := 1, cardType := .skill, rarity := .basic
     , targetType := .self, energyCost := CardEnergyCost.mkCanonical 1, baseBlock := Dec.ofInt base }
   let cardArg := if props.isCardOrMonsterMove then some dummyCard else none
-  let (b, _) := modifyBlock cs (builtinBehaviorRegistry cs) target (Dec.ofInt base) props cardArg
+  let (b, _) := modifyBlock cs (vanillaBehaviorRegistry cs) target (Dec.ofInt base) props cardArg
   s!"{b.truncate}|{Dec.format b}"
 
 private def evalCreatureDmg (fields : List String) : String :=
@@ -182,9 +183,7 @@ private def evalCreatureDmg (fields : List String) : String :=
     { playerId := 1, creatureId := 100, characterId := ModelId.mkCharacter "NECROBINDER"
     , combatState := some { petIds := if ostyHp > 0 then [101] else [] } }
   let cs : CombatState := { allies := allies0, enemies := [dealer], players := [player] }
-  let reg : BehaviorRegistry := fun mid =>
-    if mid == dieForYouPowerModelId then dieForYouBehavior cs else builtinBehaviorRegistry cs mid
-  let (cs', resList) := damageSingleTarget cs reg 100 (Dec.ofInt rawDmg) props (some 200) none
+  let (cs', resList) := damageSingleTarget cs (vanillaBehaviorRegistry cs) 100 (Dec.ofInt rawDmg) props (some 200) none
   let finalTHp := (cs'.findCreature 100).map (·.currentHp) |>.getD 0
   let finalTBlk := (cs'.findCreature 100).map (·.block) |>.getD 0
   let finalOstyHp := if ostyHp > 0 then (cs'.findCreature 101).map (·.currentHp) |>.getD 0 else 0
@@ -213,7 +212,7 @@ private def evalPowerStack (fields : List String) : String :=
   let target : Creature := { id := 100, modelId := ModelId.mkCharacter "IRONCLAD", side := .player, playerId := some 1, currentHp := 80, maxHp := 80, powers := initPows }
   let applier : Creature := { id := 200, modelId := ModelId.mkMonster "M", side := .enemy, currentHp := 50, maxHp := 50 }
   let cs : CombatState := { allies := [target], enemies := [applier], players := [{ playerId := 1, creatureId := 100, characterId := ModelId.mkCharacter "IRONCLAD" }] }
-  let (cs', _) := applyPower cs (builtinBehaviorRegistry cs) tmpl 100 (Dec.ofInt applyAmt) (some 200)
+  let (cs', _) := applyPower cs (vanillaBehaviorRegistry cs) tmpl 100 (Dec.ofInt applyAmt) (some 200)
   let tAfter := cs'.findCreature 100
   let pAfter := tAfter.bind (·.getPower ⟨"DIFF", "TEST_POWER"⟩)
   let finalAmt := pAfter.map (·.amount) |>.getD 0
@@ -475,7 +474,7 @@ private def evalArrowTrace (fields : List String) : String := Id.run do
         s!"{p.playerId}:{pcs.energy}:{block}:{arrows}:{ids pcs.piles.hand}:{ids pcs.piles.discard}"
       let enemies := cs.enemies.map fun enemy =>
         let attached := enemy.powers.filterMap fun power => do
-          let a ← power.impaled
+          let a ← ImpaledArrows.fromData power.internalData
           let applier ← power.applierId
           let slots := String.intercalate "+" (a.slots.map toString)
           some s!"{applier}@{a.hitCounter}@{slots}"
@@ -1216,12 +1215,12 @@ private def evalHandDraw (fields : List String) : String := formatDiffResult do
     , combatEnergyCostsRng := if hasSnecko then some (Rng.ofSeed 43) else none
     , currentSide := if fields[7]?.getD "P" == "E" then .enemy else .player }
   let mode := fields[6]?.getD "TURN"
-  let reg := builtinBehaviorRegistry cs
+  let reg := vanillaBehaviorRegistry cs
   let next ← match mode with
-    | "START" => (beginCombat cs { players := cs.players } builtinBehaviorRegistry).map Prod.fst
+    | "START" => (beginCombat cs { players := cs.players } vanillaBehaviorRegistry).map Prod.fst
     | "OPEN" =>
-        let opened := runCombatOpeningHooks cs { players := cs.players } builtinBehaviorRegistry
-        setupPlayerTurn (snapshotTurnStartPowers opened .player) (builtinBehaviorRegistry opened) 1
+        let opened := runCombatOpeningHooks cs { players := cs.players } vanillaBehaviorRegistry
+        setupPlayerTurn (snapshotTurnStartPowers opened .player) (vanillaBehaviorRegistry opened) 1
     | "TURN" => setupPlayerTurn (snapshotTurnStartPowers cs .player) reg 1
     | "FLUSH" => (runSideTurnEndLifecycle cs reg .player).map Prod.fst
     | _ => pure (drawCards cs reg 1 (parseNat! mode)).1
@@ -1297,7 +1296,9 @@ private def evalExpeditionEnterTreasure (input : String) : String :=
     let player ← decodePlayer wire
     let owner := afterRunRoomEntered .treasure { player with isActiveForHooks := active }
     let counts := owner.relics.filterMap fun r =>
-      if r.modelId == ModelId.mkRelic "SILVER_CRUCIBLE" then some (toString r.treasureRoomsEntered) else none
+      if r.modelId == ModelId.mkRelic "SILVER_CRUCIBLE" then
+        some (toString (r.internalData.getNatD InternalKey.treasureRoomsEntered 0))
+      else none
     let counter := if counts.isEmpty then "-" else String.intercalate "," counts
     let lava := (owner.relics.find? (·.modelId == ModelId.mkRelic "LAVA_LAMP")).elim
       "" (fun r => s!"|lava:{r.counter}")

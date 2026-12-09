@@ -76,4 +76,9 @@ def popLast (q : OrbQueue) : OrbQueue × Option OrbInstance :=
   | o :: revRest => ({ q with orbs := revRest.reverse }, some o)
 
 end OrbQueue
+
+/-- The signed Focus modifier itself, before later listeners such as Infused Core. -/
+def focusOrbValue (amount : Int) (value : Dec) : Dec :=
+  Dec.maxZero (Dec.add value (Dec.ofInt amount))
+
 end Sts2Model.Model

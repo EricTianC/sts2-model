@@ -61,7 +61,7 @@ def begin (cs : CombatState) (attacker : CreatureId) (props : ValueProp)
     | none => (state, claims)
     | some creature =>
       let fresh := creature.powers.filterMap fun p =>
-        if p.boundAttackSource.isSome then none else
+        if (p.internalData.getOptOptNat InternalKey.boundAttackSource).isSome then none else
         let effects : List HookEffect := match p.modelId.entry with
           | "VIGOR_POWER" =>
               if owner == attacker then [.modifyPowerAmount owner p.instanceId (-p.amount)] else []
@@ -71,14 +71,15 @@ def begin (cs : CombatState) (attacker : CreatureId) (props : ValueProp)
               if owner == attacker && props.fromArrow then [.removePower owner p.instanceId] else []
           | "GIGANTIFICATION_POWER" =>
               if cardOwner == some owner then
-                [.clearAttackBinding owner p.instanceId, .modifyPowerAmount owner p.instanceId (-1)]
+                [ .updatePowerData owner p.instanceId [(InternalKey.boundAttackSource, none)]
+                , .modifyPowerAmount owner p.instanceId (-1) ]
               else []
           | _ => []
         if effects.isEmpty then none else some (p.instanceId, effects)
       if fresh.isEmpty then (state, claims) else
         let bound := creature.powers.map fun p =>
           if fresh.any (·.1 == p.instanceId) then
-            { p with boundAttackSource := some (source.map (·.instanceId)) }
+            { p with internalData := p.internalData.setOptOptNat InternalKey.boundAttackSource (some (source.map (·.instanceId))) }
           else p
         (state.updateCreature owner fun c => { c with powers := bound }, fresh ++ claims)
   let started := claim (cs, []) attacker

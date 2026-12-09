@@ -1,0 +1,141 @@
+/-
+  Vanilla Card-instance hook behaviors (cost modifiers, turn-end hand triggers,
+  return-to-hand/draw triggers, and card-listener combat reactions).
+  Reference: `reference/sts2/MegaCrit.Sts2.Core.Models.Cards/*.cs`
+-/
+import Sts2Model.Hook.Behavior
+import Sts2Model.Mechanics.Melody
+import Sts2Model.Mechanics.Necrobinder
+
+namespace Sts2Model.Content
+
+open Sts2Model.Core
+open Sts2Model.Model
+open Sts2Model.Hook
+open Sts2Model.Mechanics
+
+private def mkMelodyDiscountBehavior (discount : MelodyDiscount) (cs : CombatState) : HookBehavior :=
+  { modifyEnergyCostInCombat := fun ctx card amount =>
+      match ctx.ref with
+      | .card owner id _ =>
+          if id == card.instanceId && card.ownerId == owner && Dec.zero < amount then
+            Dec.maxZero (Dec.sub amount (Dec.ofNat (discount.amount cs owner)))
+          else amount
+      | _ => amount }
+
+private def powerScaledCardTarget (powerEntry : String) : HookBehavior :=
+  let power := ModelId.mkPower powerEntry
+  { cardTargetType := fun cs card =>
+      let owner := (cs.findPlayer card.ownerId).bind (fun p => cs.findCreature p.creatureId)
+      if !card.isCanonical && owner.any (·.hasPower power) then .allEnemies else .anyEnemy }
+
+private def returnFromDefaultDiscard (pile : PileType) (position : CardPilePosition) : HookBehavior :=
+  { getCardPlayResultLocation := fun _ play =>
+      if play.resultPile == .discard then { play with resultPile := pile, resultPosition := position } else play }
+
+private def trickShotBehavior : HookBehavior :=
+  { getCardPlayResultLocation := fun cs play =>
+      if play.resultPile == .discard &&
+          ((cs.findPlayer play.playerId).bind (·.combatState)).any (·.arrows.any ArrowSlot.isAvailable) then
+        { play with resultPile := .hand }
+      else play }
+
+private def voidCardBehavior : HookBehavior :=
+  { afterCardDrawn := fun ctx _ card _ =>
+      match ctx.ref with
+      | .card owner id _ =>
+          if owner == card.ownerId && id == card.instanceId then [.loseEnergy owner 1] else []
+      | _ => [] }
+
+private def handEndSelfDamage (damage : CardInstance → Dec) (props : ValueProp) : HookBehavior :=
+  { hasTurnEndInHandEffect := true
+    onTurnEndInHand := fun cs card =>
+      match cs.findPlayer card.ownerId with
+      | none => []
+      | some p => [.dealDamage (some p.creatureId) p.creatureId (damage card) props] }
+
+private def handEndDebuff (powerId : ModelId) : HookBehavior :=
+  { hasTurnEndInHandEffect := true
+    onTurnEndInHand := fun cs card =>
+      match cs.findPlayer card.ownerId with
+      | none => []
+      | some p => [.applyPowerById p.creatureId powerId 1 .debuff false none true] }
+
+private def whistlingArrowsBehavior : HookBehavior :=
+  { afterArrowShot := fun ctx _ shooter slot _ =>
+      match ctx.ref with
+      | .card pid id _ => if pid == shooter.playerId && slot.isSome then [.moveDiscardCardToHand pid id] else []
+      | _ => [] }
+
+private def epicRetrievalBehavior : HookBehavior :=
+  { afterArrowDislodged := fun ctx shooter applier source =>
+      match ctx.ref, source with
+      | .card pid id _, some card =>
+          if pid == shooter.playerId && id == card.instanceId && applier == some shooter.creatureId then
+            some (.gainEnergy pid (Dec.ofNat (if card.upgradeLevel > 0 then 4 else 3)))
+          else none
+      | _, _ => none }
+
+private def flattenCost (pid : PlayerId) (cid : CardInstanceId) : HookEffect :=
+  .modifyCardEnergyCost pid cid ⟨0, .absolute, .onlyEndOfTurn, false⟩
+
+private def flattenBehavior : HookBehavior :=
+  { afterAttack := fun ctx cs attack =>
+      match ctx.ref with
+      | .card pid cid _ =>
+          if (findOsty cs pid).any (·.id == attack.attacker) then [.run (flattenCost pid cid)] else []
+      | _ => []
+    afterCardEnteredCombat := fun ctx cs entered =>
+      match ctx.ref with
+      | .card pid cid _ =>
+          if entered.ownerId != pid || entered.instanceId != cid then []
+          else
+            let attacked := (findOsty cs pid).any fun osty => cs.history.any fun
+              | .creatureAttacked turn attacker => attacker == osty.id && cs.matchesTurnStamp turn
+              | _ => false
+            if attacked then [flattenCost pid cid] else []
+      | _ => [] }
+
+private def rightHandHandBehavior : HookBehavior :=
+  { afterCardPlayedLate := fun ctx _ _ play =>
+      match ctx.ref with
+      | .card pid cid _ =>
+          if play.playerId == pid && play.energyValue.getD play.energySpent >= 2 then
+            [.moveDiscardCardToHand pid cid] else []
+      | _ => [] }
+
+private def kinglyKickBehavior : HookBehavior :=
+  { afterCardDrawn := fun ctx _ drawn _ =>
+      match ctx.ref with
+      | .card pid cid _ =>
+          if drawn.ownerId == pid && drawn.instanceId == cid then
+            [.modifyCardEnergyCost pid cid ⟨-1, .relative, .endOfCombat, false⟩]
+          else []
+      | _ => [] }
+
+def cardHookEntries : List (String × (CombatState → HookBehavior)) :=
+  [ ("CODA", mkMelodyDiscountBehavior .distinct)
+  , ("CHO_LIMBS", mkMelodyDiscountBehavior .wahOrKi)
+  , ("SOVEREIGN_BLADE", fun _ => powerScaledCardTarget "SEEKING_EDGE_POWER")
+  , ("SHIV", fun _ => powerScaledCardTarget "FAN_OF_KNIVES_POWER")
+  , ("PARTICLE_WALL", fun _ => returnFromDefaultDiscard .hand .bottom)
+  , ("SHINING_STRIKE", fun _ => returnFromDefaultDiscard .draw .top)
+  , ("TRICK_SHOT", fun _ => trickShotBehavior)
+  , ("VOID", fun _ => voidCardBehavior)
+  , ("BURN", fun _ => handEndSelfDamage (fun _ => Dec.ofNat 2) DamageProps.cardUnpowered)
+  , ("DECAY", fun _ => handEndSelfDamage (fun _ => Dec.ofNat 2) DamageProps.cardUnpowered)
+  , ("INFECTION", fun _ => handEndSelfDamage (fun _ => Dec.ofNat 3) DamageProps.cardUnpowered)
+  , ("WITHER", fun _ => handEndSelfDamage (·.baseDamage) DamageProps.cardUnpowered)
+  , ("TOXIC", fun _ => handEndSelfDamage (fun _ => Dec.ofNat 5) DamageProps.cardUnpowered)
+  , ("BECKON", fun _ => handEndSelfDamage (fun _ => Dec.ofNat 6) DamageProps.cardHpLoss)
+  , ("BAD_LUCK", fun _ => handEndSelfDamage (fun _ => Dec.ofNat 13) DamageProps.cardHpLoss)
+  , ("DOUBT", fun _ => handEndDebuff (ModelId.mkPower "WEAK_POWER"))
+  , ("SHAME", fun _ => handEndDebuff (ModelId.mkPower "FRAIL_POWER"))
+  , ("WHISTLING_ARROWS", fun _ => whistlingArrowsBehavior)
+  , ("EPIC_RETRIEVAL", fun _ => epicRetrievalBehavior)
+  , ("FLATTEN", fun _ => flattenBehavior)
+  , ("RIGHT_HAND_HAND", fun _ => rightHandHandBehavior)
+  , ("KINGLY_KICK", fun _ => kinglyKickBehavior)
+  ]
+
+end Sts2Model.Content

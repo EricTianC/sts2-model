@@ -6,6 +6,7 @@
 -/
 import Sts2Model.Core.Ids
 import Sts2Model.Core.Enums
+import Sts2Model.Model.InternalData
 
 namespace Sts2Model.Model
 
@@ -21,6 +22,21 @@ structure ImpaledArrows where
 def ImpaledArrows.counterAfterHit (arrows : ImpaledArrows) : Nat :=
   if arrows.hitCounter ≤ 1 then 3 else arrows.hitCounter - 1
 
+def ImpaledArrows.fromData (d : InternalData) : Option ImpaledArrows :=
+  match d.getNat? InternalKey.impaledHitCounter with
+  | none => none
+  | some hitCounter => some { slots := d.getNatListD InternalKey.impaledSlots [], hitCounter }
+
+def ImpaledArrows.toPatches (v : Option ImpaledArrows) : List (String × Option InternalVal) :=
+  match v with
+  | none => [(InternalKey.impaledSlots, none), (InternalKey.impaledHitCounter, none)]
+  | some imp =>
+      [ (InternalKey.impaledSlots, if imp.slots.isEmpty then none else some (.natList imp.slots))
+      , (InternalKey.impaledHitCounter, some (.nat imp.hitCounter)) ]
+
+def ImpaledArrows.writeTo (d : InternalData) (v : Option ImpaledArrows) : InternalData :=
+  d.patch (ImpaledArrows.toPatches v)
+
 /-- Stretch holds the play that claimed it until that play's ordinary AfterCardPlayed. -/
 structure StretchPlay where
   cardId : CardInstanceId
@@ -28,6 +44,29 @@ structure StretchPlay where
   startedAmount : Int
   used : Bool := false
   deriving Repr, DecidableEq, Inhabited
+
+def StretchPlay.fromData (d : InternalData) : Option StretchPlay := do
+  let cardId ← d.getNat? InternalKey.stretchCardId
+  let playIndex ← d.getNat? InternalKey.stretchPlayIndex
+  let startedAmount ← d.getInt? InternalKey.stretchStartedAmount
+  let used := d.getBoolD InternalKey.stretchUsed false
+  pure { cardId, playIndex, startedAmount, used }
+
+def StretchPlay.toPatches (v : Option StretchPlay) : List (String × Option InternalVal) :=
+  match v with
+  | none =>
+      [ (InternalKey.stretchCardId, none)
+      , (InternalKey.stretchPlayIndex, none)
+      , (InternalKey.stretchStartedAmount, none)
+      , (InternalKey.stretchUsed, none) ]
+  | some sp =>
+      [ (InternalKey.stretchCardId, some (.nat sp.cardId))
+      , (InternalKey.stretchPlayIndex, some (.nat sp.playIndex))
+      , (InternalKey.stretchStartedAmount, some (.int sp.startedAmount))
+      , (InternalKey.stretchUsed, if sp.used then some (.bool true) else none) ]
+
+def StretchPlay.writeTo (d : InternalData) (v : Option StretchPlay) : InternalData :=
+  d.patch (StretchPlay.toPatches v)
 
 /-- Mutable power instance attached to a creature.
     Ref: `Core.Models/PowerModel.cs`. -/
@@ -47,18 +86,7 @@ structure PowerInstance where
   amountOnTurnStart     : Int := 0
   skipNextDurationTick  : Bool := false
   ownerIsSecondaryEnemy : Bool := false
-  impaled               : Option ImpaledArrows := none
-  yahTriggered          : Bool := false
-  skittishTriggered      : Bool := false
-  lullabyTriggered       : Bool := false
-  darkEmbraceEtherealCount : Nat := 0
-  /-- Remaining draws until a reaction; `none` is the model's initial count. -/
-  drawsUntilTrigger      : Option Nat := none
-  /-- Panache's remaining completed plays; `none` means its application play has not finished. -/
-  playsUntilTrigger      : Option Nat := none
-  stretchPlay           : Option StretchPlay := none
-  /-- Source instance of the attack that claimed this power. `some none` denotes a source-less attack. -/
-  boundAttackSource     : Option (Option CardInstanceId) := none
+  internalData          : InternalData := {}
   deriving Repr, DecidableEq, Inhabited
 
 namespace PowerInstance

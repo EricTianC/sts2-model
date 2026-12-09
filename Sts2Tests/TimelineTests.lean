@@ -1134,7 +1134,7 @@ def tl_42_recall_retrieves_before_choice : Bool := Id.run do
   let attachment (id owner : Nat) (slots : List Nat) : PowerInstance :=
     { instanceId := id, ownerId := 200, applierId := some owner, modelId := impaledPowerModelId
       powerType := .none, instanceType := .instancedPerApplier, amount := 1
-      impaled := some { slots, hitCounter := 2 } }
+      internalData := ImpaledArrows.writeTo {} (some { slots, hitCounter := 2 }) }
   let cs := cs.updateCreature 200 fun c => { c with powers := [attachment 25 101 [1, 0], attachment 26 102 [0]] }
   let started := replayStep vanillaEffectEnv { sampleCoopInit with combat := some cs }
     (mkSamplePlayEv 0 1 recallCard.instanceId 200)
@@ -1223,7 +1223,7 @@ def tl_44_stretch_spends_only_starting_amount_after_nested_shot : Bool := Id.run
   let check (state : CombatState) (amount : Int) (used : Bool) :=
     (state.findCreature 101).any fun c =>
       c.block == 13 && c.powers.any (fun p => p.modelId == stretch && p.amount == amount &&
-        (if used then p.stretchPlay.any (·.used) else p.stretchPlay.isNone))
+        (if used then (StretchPlay.fromData p.internalData).any (·.used) else (StretchPlay.fromData p.internalData).isNone))
   return first.pendingCards.any (·.automatic) && check before 5 true &&
     last.actionError.isNone && last.cardChoiceError.isNone && last.pendingCards.isEmpty &&
     check after 11 false && (after.findCreature 200).any (·.currentHp == 23) && (impaledBy after 200 101).isSome &&

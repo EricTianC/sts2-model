@@ -57,7 +57,7 @@ def melodyListenerNeedsHistory (cs : CombatState) (card : CardInstance) : Bool :
   card.modelId == ModelId.mkCard "LULLABY" ||
     ((cs.findPlayer card.ownerId).bind (fun p => cs.findCreature p.creatureId)).any fun c =>
       c.powers.any fun power =>
-        (power.modelId == lullabyPowerId && !power.lullabyTriggered) ||
+        (power.modelId == lullabyPowerId && !power.internalData.getBoolD InternalKey.lullabyTriggered false) ||
         (power.modelId == violentChordPowerId && card.tags.contains .wah)
 
 inductive MelodyDiscount where

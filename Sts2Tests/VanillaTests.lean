@@ -13,6 +13,7 @@ import Sts2Model.Mechanics.Fool
 import Sts2Model.Mechanics.Dread
 import Sts2Model.Run.RunLoop
 import Sts2Model.Catalog.Verify
+import Sts2Model.Content.Registry
 
 namespace Sts2Tests
 
@@ -24,6 +25,7 @@ open Sts2Model.Combat
 open Sts2Model.Mechanics
 open Sts2Model.Run
 open Sts2Model.Catalog
+open Sts2Model.Content
 
 -- Shared fixture constructors
 private def mkTestPlayer (pid : PlayerId := 1) (cid : CreatureId := 100) (energy : Nat := 3)
@@ -110,7 +112,7 @@ private def checkHandDrawHookPhases : Bool := Id.run do
       { modifyHandDrawLate := fun _ _ n => n.add (Dec.ofScaled 1 2)
       , shouldDraw := fun _ player fromHandDraw => fromHandDraw && player.combatState.any (·.piles.hand.isEmpty)
       , afterModifyingHandDraw := fun _ _ => [block 100] }
-    else builtinBehaviorRegistry cs mid
+    else vanillaBehaviorRegistry cs mid
   let .ok next := setupPlayerTurn cs reg 1 | return false
   let hand := ((next.findPlayer 1).bind (·.combatState)).map (·.piles.hand) |>.getD []
   -- Normal: 5 + 2 + 0.5 + 2 = 9.5; late: 9.5 * .5 + .3 + .01 = 5.06.
@@ -131,7 +133,7 @@ private def checkDelayedDrawUsesStartSnapshot : Bool := Id.run do
     let reg : BehaviorRegistry := fun mid =>
       if mid == fixture then
         { afterEnergyReset := fun _ p => [.applyPowerById p.creatureId delayed 2] }
-      else builtinBehaviorRegistry start mid
+      else vanillaBehaviorRegistry start mid
     let final ← setupPlayerTurn start reg 1
     let hand := ((final.findPlayer 1).bind (·.combatState)).map (·.piles.hand) |>.getD []
     return (hand.map (·.instanceId), (final.findCreature 100).map (·.getPowerAmount delayed))
@@ -147,7 +149,7 @@ def allVanillaTests : List (String × Bool) :=
     { allies := [mkPlayerCreature 100 1 80 0 [mkPow 10 100 "STRENGTH_POWER" 3]]
     , enemies := [mkEnemyCreature 200 50 0 [mkPow 11 200 "VULNERABLE_POWER" 2 .debuff]]
     , players := [mkTestPlayer 1 100] }
-  let d1 := (modifyDamage cs1 (builtinBehaviorRegistry cs1) (cs1.findCreature 200) (cs1.findCreature 100) (Dec.ofInt 6) DamageProps.card none).1
+  let d1 := (modifyDamage cs1 (vanillaBehaviorRegistry cs1) (cs1.findCreature 200) (cs1.findCreature 100) (Dec.ofInt 6) DamageProps.card none).1
   let t1 := ("01_strike_strength_vulnerable", d1.truncate == 13 && Dec.format d1 == "13.5")
 
   -- 2. Paper Phrog boosts Vulnerable from 1.5x to 1.75x: (6+3)*1.75 = 15.75 -> 15
@@ -155,7 +157,7 @@ def allVanillaTests : List (String × Bool) :=
     { allies := [mkPlayerCreature 100 1 80 0 [mkPow 10 100 "STRENGTH_POWER" 3]]
     , enemies := [mkEnemyCreature 200 50 0 [mkPow 11 200 "VULNERABLE_POWER" 2 .debuff]]
     , players := [mkTestPlayer 1 100 3 0 [{ modelId := ModelId.mkRelic "PAPER_PHROG" }]] }
-  let d2 := (modifyDamage cs2 (builtinBehaviorRegistry cs2) (cs2.findCreature 200) (cs2.findCreature 100) (Dec.ofInt 6) DamageProps.card none).1
+  let d2 := (modifyDamage cs2 (vanillaBehaviorRegistry cs2) (cs2.findCreature 200) (cs2.findCreature 100) (Dec.ofInt 6) DamageProps.card none).1
   let t2 := ("02_paper_phrog_vulnerable", d2.truncate == 15 && Dec.format d2 == "15.75")
 
   -- 3. Weak (0.75) * Vulnerable (1.5) = 1.125: 10 * 0.75 * 1.5 = 11.25 -> 11
@@ -163,11 +165,11 @@ def allVanillaTests : List (String × Bool) :=
     { allies := [mkPlayerCreature 100 1 80 0 [mkPow 10 100 "WEAK_POWER" 2 .debuff]]
     , enemies := [mkEnemyCreature 200 50 0 [mkPow 11 200 "VULNERABLE_POWER" 2 .debuff]]
     , players := [mkTestPlayer 1 100] }
-  let d3 := (modifyDamage cs3 (builtinBehaviorRegistry cs3) (cs3.findCreature 200) (cs3.findCreature 100) (Dec.ofInt 10) DamageProps.card none).1
+  let d3 := (modifyDamage cs3 (vanillaBehaviorRegistry cs3) (cs3.findCreature 200) (cs3.findCreature 100) (Dec.ofInt 10) DamageProps.card none).1
   let t3 := ("03_weak_and_vulnerable_order", d3.truncate == 11 && Dec.format d3 == "11.25")
 
   -- 4. Unpowered damage ignores Strength and Vulnerable
-  let d4 := (modifyDamage cs1 (builtinBehaviorRegistry cs1) (cs1.findCreature 200) (cs1.findCreature 100) (Dec.ofInt 6) DamageProps.nonCardUnpowered none).1
+  let d4 := (modifyDamage cs1 (vanillaBehaviorRegistry cs1) (cs1.findCreature 200) (cs1.findCreature 100) (Dec.ofInt 6) DamageProps.nonCardUnpowered none).1
   let t4 := ("04_unpowered_bypasses_str_vuln", decide (Dec.eqVal d4 (Dec.ofInt 6)))
 
   -- 5. Unblockable damage bypasses Block completely
@@ -175,7 +177,7 @@ def allVanillaTests : List (String × Bool) :=
     { allies := [mkPlayerCreature 100 1 80 0]
     , enemies := [mkEnemyCreature 200 30 25]
     , players := [mkTestPlayer 1 100] }
-  let (cs5', res5) := damageSingleTarget cs5 (builtinBehaviorRegistry cs5) 200 (Dec.ofInt 10) DamageProps.nonCardHpLoss (some 100) none
+  let (cs5', res5) := damageSingleTarget cs5 (vanillaBehaviorRegistry cs5) 200 (Dec.ofInt 10) DamageProps.nonCardHpLoss (some 100) none
   let t5 := ("05_unblockable_bypasses_block",
     (cs5'.findCreature 200).map (fun c => c.currentHp == 20 && c.block == 25) == some true &&
     res5.head?.map (·.blockedDamage) == some 0)
@@ -185,7 +187,7 @@ def allVanillaTests : List (String × Bool) :=
     { allies := [mkPlayerCreature 100 1 80 0 [mkPow 10 100 "INTANGIBLE_POWER" 1]]
     , enemies := [mkEnemyCreature 200 50 0]
     , players := [mkTestPlayer 1 100] }
-  let (cs6', res6) := damageSingleTarget cs6 (builtinBehaviorRegistry cs6) 100 (Dec.ofInt 25) DamageProps.monsterMove (some 200) none
+  let (cs6', res6) := damageSingleTarget cs6 (vanillaBehaviorRegistry cs6) 100 (Dec.ofInt 25) DamageProps.monsterMove (some 200) none
   let t6 := ("06_intangible_caps_loss_to_1",
     (cs6'.findCreature 100).map (·.currentHp) == some 79 &&
     res6.head?.map (·.unblockedDamage) == some 1)
@@ -195,10 +197,8 @@ def allVanillaTests : List (String × Bool) :=
     { allies := [mkPlayerCreature 100 1 80 5]
     , enemies := [mkEnemyCreature 200 50 0]
     , players := [mkTestPlayer 1 100] }
-  let (cs7Summ, _) := summonOsty cs7Base (builtinBehaviorRegistry cs7Base) 1 (Dec.ofInt 10)
-  let reg7 : BehaviorRegistry := fun mid =>
-    if mid == dieForYouPowerModelId then dieForYouBehavior cs7Summ else builtinBehaviorRegistry cs7Summ mid
-  let (cs7After, _) := damageSingleTarget cs7Summ reg7 100 (Dec.ofInt 20) DamageProps.monsterMove (some 200) none
+  let (cs7Summ, _) := summonOsty cs7Base (vanillaBehaviorRegistry cs7Base) 1 (Dec.ofInt 10)
+  let (cs7After, _) := damageSingleTarget cs7Summ (vanillaBehaviorRegistry cs7Summ) 100 (Dec.ofInt 20) DamageProps.monsterMove (some 200) none
   -- 20 dmg - 5 block = 15 unblocked -> Osty takes 10 (dies, overkill 5) -> Necrobinder takes 5 -> HP = 75
   let t7 := ("07_osty_die_for_you_and_overkill_spill",
     (findOsty cs7After 1).map (·.currentHp) == some 0 &&
@@ -209,7 +209,7 @@ def allVanillaTests : List (String × Bool) :=
     { allies := [mkPlayerCreature 100 1 80 0 [mkPow 10 100 "DEXTERITY_POWER" 3, mkPow 11 100 "FRAIL_POWER" 2 .debuff]]
     , enemies := [mkEnemyCreature 200 50 0]
     , players := [mkTestPlayer 1 100] }
-  let (cs8', blk8) := gainBlock cs8 (builtinBehaviorRegistry cs8) 100 (Dec.ofInt 8) BlockProps.card
+  let (cs8', blk8) := gainBlock cs8 (vanillaBehaviorRegistry cs8) 100 (Dec.ofInt 8) BlockProps.card
   let t8 := ("08_dexterity_and_frail_block",
     (cs8'.findCreature 100).map (·.block) == some 8 && Dec.format blk8 == "8.25")
 
@@ -219,13 +219,13 @@ def allVanillaTests : List (String × Bool) :=
     , players := [mkTestPlayer 1 100] }
   let cs9Barricade := clearTurnStartBlock { cs9 with players := cs9.players.map fun p =>
       { p with combatState := p.combatState.map fun st => { st with turnNumber := 2 } } }
-    (builtinBehaviorRegistry cs9) .player
+    (vanillaBehaviorRegistry cs9) .player
   let t9 := ("09_barricade_retains_block",
     (cs9Barricade.findCreature 100).map (·.block) == some 18)
 
   -- 10. Turn 1 automatically skips turn-start block clear even without Barricade
   let cs10 : CombatState := { allies := [mkPlayerCreature 100 1 80 12], players := [mkTestPlayer 1 100] }
-  let cs10Cleared := clearTurnStartBlock cs10 (builtinBehaviorRegistry cs10) .player
+  let cs10Cleared := clearTurnStartBlock cs10 (vanillaBehaviorRegistry cs10) .player
   let t10 := ("10_turn1_skips_block_clear",
     (cs10Cleared.findCreature 100).map (·.block) == some 12)
 
@@ -234,7 +234,7 @@ def allVanillaTests : List (String × Bool) :=
     { allies := [mkPlayerCreature 100 1 80 0 [mkPow 10 100 "ARTIFACT_POWER" 1]]
     , enemies := [mkEnemyCreature]
     , players := [mkTestPlayer 1 100] }
-  let (cs11Debuff, debRes) := applyPower cs11 (builtinBehaviorRegistry cs11)
+  let (cs11Debuff, debRes) := applyPower cs11 (vanillaBehaviorRegistry cs11)
     { instanceId := 0, modelId := ModelId.mkPower "WEAK_POWER", ownerId := 100, powerType := .debuff, stackType := .counter }
     100 (Dec.ofInt 2) (some 200)
   let t11 := ("11_artifact_negates_debuff_and_consumes",
@@ -274,7 +274,7 @@ def allVanillaTests : List (String × Bool) :=
     { allies := [mkPlayerCreature 100 1 80 0]
     , enemies := [mkEnemyCreature 200 50 0]
     , players := [{ (mkTestPlayer 1 100 4) with combatState := some pcs15 }] }
-  let (cs15', ok15) := playCard cs15 (builtinBehaviorRegistry cs15) 1 50 none
+  let (cs15', ok15) := playCard cs15 (vanillaBehaviorRegistry cs15) 1 50 none
   let t15 := ("15_x_cost_spends_all_energy",
     ok15 && (cs15'.findPlayer 1 |>.bind (·.combatState)).map (·.energy == 0) == some true)
 
@@ -289,7 +289,7 @@ def allVanillaTests : List (String × Bool) :=
     , enemies := [mkEnemyCreature 200 50 0]
     , players := [{ p16 with combatState := some pcs16 }]
     , rng := Rng.ofSeed 42 }
-  let (cs16', drawn16) := drawCards cs16 (builtinBehaviorRegistry cs16) 1 11 true
+  let (cs16', drawn16) := drawCards cs16 (vanillaBehaviorRegistry cs16) 1 11 true
   let pcs16' := (cs16'.findPlayer 1 |>.bind (·.combatState))
   let t16 := ("16_draw_reshuffle_and_hand_limit_10",
     drawn16.length == 10 &&
@@ -304,8 +304,8 @@ def allVanillaTests : List (String × Bool) :=
     { allies := [mkPlayerCreature 100 1 80 0]
     , enemies := [mkEnemyCreature 200 50 0]
     , players := [{ (mkTestPlayer 1 100 3) with combatState := some pcs17 }] }
-  let cs17a := endPlayerTurnPhaseOne cs17 (builtinBehaviorRegistry cs17)
-  let cs17b := (endPlayerTurnPhaseTwo cs17a (builtinBehaviorRegistry cs17a)).toOption.map Prod.fst
+  let cs17a := endPlayerTurnPhaseOne cs17 (vanillaBehaviorRegistry cs17)
+  let cs17b := (endPlayerTurnPhaseTwo cs17a (vanillaBehaviorRegistry cs17a)).toOption.map Prod.fst
   let t17 := ("17_ethereal_exhaust_and_retain_kept",
     (cs17b.bind (·.findPlayer 1) |>.bind (·.combatState)).map (fun st =>
       st.piles.exhaust.length == 1 && st.piles.hand.length == 1 && st.piles.discard.length == 1) == some true)
@@ -345,8 +345,8 @@ def allVanillaTests : List (String × Bool) :=
     { allies := [mkPlayerCreature 100 1 80 0 [mkPow 10 100 "FOCUS_POWER" 2]]
     , enemies := [mkEnemyCreature 200 50 0]
     , players := [{ (mkTestPlayer 1 100 3) with combatState := some pcs21 }] }
-  let cs21Start := triggerTurnStartOrbs cs21 (builtinBehaviorRegistry cs21) 1 -- Plasma gives +1 energy
-  let cs21End := triggerTurnEndOrbs cs21Start (builtinBehaviorRegistry cs21Start) 1 -- Glass deals 4+2=6 dmg & decays basePassive to 3
+  let cs21Start := triggerTurnStartOrbs cs21 (vanillaBehaviorRegistry cs21) 1 -- Plasma gives +1 energy
+  let cs21End := triggerTurnEndOrbs cs21Start (vanillaBehaviorRegistry cs21Start) 1 -- Glass deals 4+2=6 dmg & decays basePassive to 3
   let t21 := ("21_defect_orbs_plasma_and_glass_focus",
     effectivePassiveVal 2 plasmaOrb == Dec.ofInt 1 &&
     effectiveEvokeVal 2 glassOrb == Dec.ofInt 12 &&
@@ -367,8 +367,8 @@ def allVanillaTests : List (String × Bool) :=
     { allies := [mkPlayerCreature 100 1]
     , enemies := [mkEnemyCreature 200 80 0]
     , players := [mkTestPlayer 1 100 1 4] }
-  let cs23a := (forgeSovereignBlade builtinBehaviorRegistry cs23Base 1 (Dec.ofInt 5)).1
-  let cs23b := (forgeSovereignBlade builtinBehaviorRegistry cs23a 1 (Dec.ofInt 7)).1
+  let cs23a := (forgeSovereignBlade vanillaBehaviorRegistry cs23Base 1 (Dec.ofInt 5)).1
+  let cs23b := (forgeSovereignBlade vanillaBehaviorRegistry cs23a 1 (Dec.ofInt 7)).1
   let t23 := ("23_regent_forge_sovereign_blade",
     (cs23b.findPlayer 1 |>.bind (·.combatState)).map (fun st =>
       let blades := getSovereignBlades st true
@@ -385,15 +385,15 @@ def allVanillaTests : List (String × Bool) :=
     { allies := [mkPlayerCreature 100 1], enemies := [mkEnemyCreature 200 50 0], players := [mkTestPlayer 1 100] }
   let cs25Slot := gainArrowSlot (gainArrowSlot cs25Base 1) 1
   let (reserved, idxOpt) := reserveArrow cs25Slot 1
-  let (attached, _) := attachArrow reserved (builtinBehaviorRegistry reserved) 200 100 1
+  let (attached, _) := attachArrow reserved (vanillaBehaviorRegistry reserved) 200 100 1
   let closed := attached.updateCreature 200 fun c => { c with block := 99 }
-  let hit := fun state => (damageSingleTarget state (builtinBehaviorRegistry state) 200 (Dec.ofNat 2)
+  let hit := fun state => (damageSingleTarget state (vanillaBehaviorRegistry state) 200 (Dec.ofNat 2)
     DamageProps.card (some 100) none).1
   let twice := hit (hit closed)
   let three := hit twice
   let t25 := ("25_fool_arrow_shoot_impale_dislodge",
     idxOpt == some 1 && availableArrowCount attached 1 == 1 &&
-    (impaledBy twice 200 100).any (fun p => p.amount == 1 && p.impaled == some ⟨[1], 1⟩) &&
+    (impaledBy twice 200 100).any (fun p => p.amount == 1 && ImpaledArrows.fromData p.internalData == some ⟨[1], 1⟩) &&
     availableArrowCount three 1 == 2 && (impaledBy three 200 100).isNone &&
     (three.findCreature 200).any (fun c => c.currentHp == 50 && c.block == 93))
 

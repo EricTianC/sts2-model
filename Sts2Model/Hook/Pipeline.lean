@@ -14,7 +14,7 @@ import Sts2Model.Core.Dec
 import Sts2Model.Core.Enums
 import Sts2Model.Model.State
 import Sts2Model.Hook.Registry
-import Sts2Model.Hook.ModHelper
+import Sts2Model.Hook.Behavior
 
 namespace Sts2Model.Hook
 
@@ -159,12 +159,8 @@ def modifyBlockForPlay (cs : CombatState) (reg : BehaviorRegistry)
     | some play => modifiers.foldl (fun state ref =>
         match ref with
         | .power owner id mid =>
-            if mid != stretchPowerId then state else
-            match (resolveListenerCtx state ref).stretchPlay with
-            | some bound =>
-                if stretchMatchesPlay bound play && !bound.used then setStretchPlay state owner id (some { bound with used := true })
-                else state
-            | none => state
+            let patches := (reg mid).afterModifyBlockForPlay (resolveListenerCtx state ref) play
+            if patches.isEmpty then state else state.patchPowerData owner id patches
         | _ => state) cs
   (next, amount)
 

@@ -1,0 +1,292 @@
+/-
+  Damage, block, draw, resource, orb, and turn-lifecycle Relic behaviors.
+  Reference: `reference/sts2/MegaCrit.Sts2.Core.Models.Relics/*.cs`
+-/
+import Sts2Model.Content.Powers.Core
+
+namespace Sts2Model.Content
+
+open Sts2Model.Core
+open Sts2Model.Model
+open Sts2Model.Hook
+
+def resetRelicCount (ctx : ListenerCtx) : List HookEffect :=
+  ctx.playerId.elim [] fun pid => [.setRelicCounter pid ctx.ref.modelId 0]
+
+def resetParticipatingRelicCount (ctx : ListenerCtx) (participants : List CreatureId) :
+    List HookEffect :=
+  if ctx.ownerId.any participants.contains then resetRelicCount ctx else []
+
+def resetTurnRelic (ctx : ListenerCtx) : List HookEffect :=
+  match ctx.ref with
+  | .relic pid mid => if ctx.amount > 0 then [.setRelicCounter pid mid 0] else []
+  | _ => []
+
+def turnLimitedRelic : HookBehavior :=
+  { beforeSideTurnStart := fun ctx _ _ participants =>
+      if ctx.ownerId.any participants.contains then resetTurnRelic ctx else []
+  , afterCombatEnd := fun ctx _ => resetTurnRelic ctx }
+
+private def selfFormingClayBehavior : HookBehavior :=
+  { afterDamageReceived := fun ctx cs result _ _ =>
+      if cs.isInProgress && ctx.ownerId == some result.receiverId && result.unblockedDamage > 0 then
+        [.applyBuff (ModelId.mkPower "SELF_FORMING_CLAY_POWER") (Dec.ofNat 3)]
+      else [] }
+
+/-- Within combat, only the owner's actual, blockable HP loss spoils the reward. -/
+private def lavaLampBehavior : HookBehavior :=
+  { afterCombatRoomEntered := fun ctx _ => resetRelicCount ctx
+    afterDamageReceived := fun ctx _ result _ _ =>
+      if ctx.ownerId == some result.receiverId && result.unblockedDamage > 0 &&
+          !result.props.unblockable && ctx.amount != 1 then
+        ctx.playerId.elim [] (fun pid => [.setRelicCounter pid ctx.ref.modelId 1])
+      else [] }
+
+private def demonTongueBehavior : HookBehavior :=
+  { beforeSideTurnStart := fun ctx _ _ participants => resetParticipatingRelicCount ctx participants
+    afterDamageReceived := fun ctx cs result _ _ =>
+      if ctx.amount ≤ 0 && result.unblockedDamage > 0 && ctx.ownerId == some result.receiverId &&
+          (cs.findCreature result.receiverId).any (·.side == cs.currentSide) then
+        ctx.playerId.elim [] fun pid =>
+          [.setRelicCounter pid ctx.ref.modelId 1, .healReceiver result.unblockedDamage]
+      else [] }
+
+private def beatingRemnantBehavior : HookBehavior :=
+  { beforeSideTurnStart := fun ctx _ _ participants => resetParticipatingRelicCount ctx participants
+    modifyHpLostAfterOsty := fun ctx cs target amount _ _ _ =>
+      if cs.isInProgress && ctx.ownerId == some target.id then
+        Dec.min amount (Dec.sub (Dec.ofNat 20) (Dec.ofNat ctx.amount.toNat))
+      else amount
+    afterDamageReceived := fun ctx cs result _ _ =>
+      if cs.isInProgress && ctx.ownerId == some result.receiverId && result.unblockedDamage > 0 then
+        ctx.playerId.elim [] fun pid =>
+          [.setRelicCounter pid ctx.ref.modelId (Int.ofNat (ctx.amount.toNat + result.unblockedDamage))]
+      else [] }
+
+private def emotionChipBehavior : HookBehavior :=
+  { afterPlayerTurnStart := fun ctx cs player => do
+      if ctx.playerId != some player.playerId ||
+          !player.combatState.any (fun pcs => !pcs.orbQueue.orbs.isEmpty) then return []
+      let some trigger := cs.receivedNonFullyBlockedDamageLastTurn player |
+        throw s!"missing previous player turn damage history for Emotion Chip (player {player.playerId})"
+      return if trigger then [.activateCountedOrbQueue player.playerId] else [] }
+
+private def handDrillBehavior : HookBehavior :=
+  { afterBlockBroken := fun ctx target breaker => do
+      let owner ← ctx.ownerId
+      let dealer ← breaker
+      if !target.isPlayer && (dealer.id == owner || (ctx.playerId.isSome && dealer.petOwnerId == ctx.playerId)) then
+        some (.applyDebuff (ModelId.mkPower "VULNERABLE_POWER") (Dec.ofNat 2) owner)
+      else none }
+
+private def twineBehavior : HookBehavior :=
+  { afterArrowDislodged := fun ctx shooter _ _ =>
+      if ctx.playerId == some shooter.playerId then
+        some (.gainBlock shooter.creatureId (Dec.ofNat 4)) else none }
+
+private def sturdyClampBehavior : HookBehavior :=
+  { barricadeBehavior with
+    afterPreventingBlockClear := fun ctx creature =>
+      if ctx.ownerId == some creature.id && creature.block > 10 then some (creature.block - 10)
+      else none }
+
+private def sneckoSkullBehavior : HookBehavior :=
+  { modifyPowerAmountGivenAdditive := fun ctx power giver _ _ =>
+      if power.modelId == ModelId.mkPower "POISON_POWER" && giver.any (fun c => ctx.ownerId == some c.id)
+      then Dec.one else Dec.zero }
+
+/-- The two Orichalcums sample Block before Plating, then consume that sample in the normal phase. -/
+def orichalcumBehavior (block : Nat) : HookBehavior :=
+  { beforeSideTurnEndVeryEarly := fun ctx cs _ participants =>
+      match ctx.playerId, ctx.ownerId.bind cs.findCreature with
+      | some pid, some owner =>
+          if participants.contains owner.id && owner.block == 0 then [.setRelicCounter pid ctx.ref.modelId 1] else []
+      | _, _ => []
+    beforeSideTurnEnd := fun ctx _ _ _ =>
+      match ctx.playerId, ctx.ownerId with
+      | some pid, some owner =>
+          if ctx.amount == 1 then
+            [.setRelicCounter pid ctx.ref.modelId 0, .gainBlock owner (Dec.ofNat block) BlockProps.nonCardUnpowered]
+          else []
+      | _, _ => []
+    beforeSideTurnStart := fun ctx _ _ participants =>
+      match ctx.playerId, ctx.ownerId with
+      | some pid, some owner =>
+          if ctx.amount == 1 && participants.contains owner then [.setRelicCounter pid ctx.ref.modelId 0] else []
+      | _, _ => [] }
+
+private def relicHandDrawBonus (bonus : Int) (maxTurn : Option Nat := none) : HookBehavior :=
+  { modifyHandDraw := fun ctx player count =>
+      if ctx.playerId == some player.playerId &&
+          (match maxTurn with
+           | none => true
+           | some n => player.combatState.any (·.turnNumber ≤ n)) then
+        count.add (Dec.ofInt bonus)
+      else count }
+
+private def sneckoEyeBehavior (bonus : Int) : HookBehavior :=
+  { relicHandDrawBonus bonus with
+    beforeCombatStart := fun ctx _ =>
+      ctx.ownerId.elim [] fun owner =>
+        [.applyPowerById owner (ModelId.mkPower "CONFUSED_POWER") 1 .debuff (stackType := .single)] }
+
+private def endHandRelic (effect : CreatureId → Nat → List HookEffect) : HookBehavior :=
+  { beforeSideTurnEnd := fun ctx cs _ participants =>
+      match ctx.playerId.bind cs.findPlayer with
+      | some owner =>
+          if participants.contains owner.creatureId then
+            owner.combatState.elim [] (fun pcs => effect owner.creatureId pcs.piles.hand.length)
+          else []
+      | none => [] }
+
+private def lunarPastryBehavior : HookBehavior :=
+  { afterSideTurnEnd := fun ctx _ _ participants =>
+      match ctx.playerId, ctx.ownerId with
+      | some pid, some owner => if participants.contains owner then [.gainStars pid 1] else []
+      | _, _ => [] }
+
+private def parryingShieldBehavior : HookBehavior :=
+  { afterSideTurnEnd := fun ctx cs _ participants =>
+      match ctx.ownerId.bind cs.findCreature with
+      | some owner =>
+          if participants.contains owner.id && owner.block ≥ 10 then
+            [.damageRandomEnemy (some owner.id) (Dec.ofNat 6) DamageProps.nonCardUnpowered]
+          else []
+      | none => [] }
+
+private def strikeDummyBehavior (damage : Dec) : HookBehavior :=
+  { modifyDamageAdditive := fun ctx _ _ props dealer source =>
+      if props.isPoweredAttack && source.any (fun card => card.hasTag .strike &&
+          (ctx.playerId == some card.ownerId || dealer.any (fun d => ctx.ownerId == some d.id))) then
+        damage
+      else Dec.zero }
+
+private def vitruvianMinionBehavior : HookBehavior :=
+  let multiplier := fun (ctx : ListenerCtx) (source : Option CardInstance) =>
+    if source.any (fun card => ctx.playerId == some card.ownerId && card.hasTag .minion) then Dec.ofNat 2
+    else Dec.one
+  { modifyDamageMultiplicative := fun ctx _ _ _ _ source => multiplier ctx source
+    modifyBlockMultiplicative := fun ctx _ _ _ source => multiplier ctx source }
+
+/-- `RingOfTheSnake` and `BagOfPreparation` both modify only their owner's first hand draw. -/
+def openingHandRelicBehavior : HookBehavior :=
+  relicHandDrawBonus 2 (some 1)
+
+/-- The owner cannot draw from ordinary effects on their own side's turn. -/
+def fiddleBehavior (cs : CombatState) : HookBehavior :=
+  { relicHandDrawBonus 2 with
+    shouldDraw := fun ctx player fromHandDraw =>
+      fromHandDraw || ctx.playerId != some player.playerId ||
+        !(cs.findCreature player.creatureId).any (·.side == cs.currentSide) }
+
+private def chemicalXBehavior : HookBehavior :=
+  { modifyXValue := fun ctx card value =>
+      if ctx.playerId == some card.ownerId then value + 2 else value }
+
+def iceCreamBehavior : HookBehavior :=
+  { shouldPlayerResetEnergy := fun ctx player =>
+      ctx.playerId != some player.playerId ||
+        !player.combatState.any (·.turnNumber != 1) }
+
+def runicPyramidBehavior : HookBehavior :=
+  { shouldFlush := fun ctx player => ctx.playerId != some player.playerId }
+
+private def goldPlatedCablesBehavior : HookBehavior :=
+  { modifyOrbPassiveTriggerCount := fun ctx player orb count =>
+      if ctx.playerId == some player.playerId &&
+          player.combatState.any (fun pcs => pcs.orbQueue.orbs.head?.any (·.instanceId == orb.instanceId)) then count + 1
+      else count }
+
+private def reptileTrinketBehavior : HookBehavior :=
+  { afterPotionUsed := fun ctx cs drinker _ _ =>
+      if cs.isInProgress && ctx.playerId == some drinker then
+        ctx.ownerId.elim [] fun owner => [.applyPowerById owner (ModelId.mkPower "REPTILE_TRINKET_POWER") 3]
+      else [] }
+
+private def tungstenRodBehavior : HookBehavior :=
+  { modifyHpLostAfterOsty := fun ctx _ target amount _ _ _ =>
+      if ctx.ownerId == some target.id then Dec.maxZero (Dec.sub amount Dec.one) else amount }
+
+private def metronomeBehavior : HookBehavior :=
+  let reset := fun (ctx : ListenerCtx) =>
+    match ctx.ref with
+    | .relic pid mid => if ctx.amount != 0 then [.setRelicCounter pid mid 0] else []
+    | _ => []
+  { afterCombatRoomEntered := fun ctx _ => reset ctx
+  , afterCombatEnd := fun ctx _ => reset ctx
+  , afterOrbChanneledRelic := fun ctx _ pid _ =>
+      if ctx.playerId != some pid then none
+      else
+        let counter := max ctx.amount 0 + 1
+        some (counter, if counter == 7 then Dec.ofNat 30 else Dec.zero) }
+
+private def thumbscrewBehavior : HookBehavior :=
+  { modifyAttackHitCount := fun ctx source count =>
+      if count > 1 && source.any (fun card => card.cardType == .attack && ctx.playerId == some card.ownerId)
+      then count + 1 else count }
+
+private def pocketwatchBehavior : HookBehavior :=
+  { afterCardPlayed := fun ctx cs card _ =>
+      if cs.isInProgress && ctx.playerId == some card.ownerId then
+        [.setRelicCounter card.ownerId ctx.ref.modelId (ctx.amount.toNat + 1)]
+      else []
+    beforeSideTurnStart := fun ctx _ _ participants =>
+      if ctx.ownerId.any participants.contains then
+        ctx.playerId.elim [] fun pid =>
+          let lastTurn := ctx.amount.toNat
+          [ .setRelicCounter pid ctx.ref.modelId 0
+          , .updateRelicData pid ctx.ref.modelId
+              [(InternalKey.pocketwatchPlayedLastTurn, if lastTurn == 0 then none else some (.nat lastTurn))] ]
+      else []
+    modifyHandDraw := fun ctx player count =>
+      if ctx.playerId == some player.playerId &&
+          ctx.internalData.getNatD InternalKey.pocketwatchPlayedLastTurn 0 ≤ 3 &&
+          player.combatState.any (·.turnNumber > 1) then count.add (Dec.ofNat 3)
+      else count
+    afterCombatEnd := fun ctx _ =>
+      ctx.playerId.elim [] fun pid =>
+        [ .setRelicCounter pid ctx.ref.modelId 0
+        , .updateRelicData pid ctx.ref.modelId [(InternalKey.pocketwatchPlayedLastTurn, none)] ] }
+
+def combatRelicEntries : List (String × (CombatState → HookBehavior)) :=
+  [ ("SELF_FORMING_CLAY", fun _ => selfFormingClayBehavior)
+  , ("LAVA_LAMP", fun _ => lavaLampBehavior)
+  , ("DEMON_TONGUE", fun _ => demonTongueBehavior)
+  , ("BEATING_REMNANT", fun _ => beatingRemnantBehavior)
+  , ("EMOTION_CHIP", fun _ => emotionChipBehavior)
+  , ("HAND_DRILL", fun _ => handDrillBehavior)
+  , ("TWINE", fun _ => twineBehavior)
+  , ("STURDY_CLAMP", fun _ => sturdyClampBehavior)
+  , ("SNECKO_SKULL", fun _ => sneckoSkullBehavior)
+  , ("ORICHALCUM", fun _ => orichalcumBehavior 6)
+  , ("FAKE_ORICHALCUM", fun _ => orichalcumBehavior 3)
+  , ("SNECKO_EYE", fun _ => sneckoEyeBehavior 2)
+  , ("FAKE_SNECKO_EYE", fun _ => sneckoEyeBehavior 0)
+  , ("CLOAK_CLASP", fun _ => endHandRelic fun owner count =>
+      if count > 0 then [.gainBlock owner (Dec.ofNat count) BlockProps.nonCardUnpowered] else [])
+  , ("SCREAMING_FLAGON", fun _ => endHandRelic fun owner count =>
+      if count == 0 then [.damageEnemies owner (Dec.ofNat 20) DamageProps.nonCardUnpowered] else [])
+  , ("OBSIDIAN_VICE", fun _ => endHandRelic fun owner count =>
+      if count > 0 then [.damageRandomEnemy (some owner) (Dec.ofNat count) DamageProps.nonCardUnpowered] else [])
+  , ("LUNAR_PASTRY", fun _ => lunarPastryBehavior)
+  , ("PARRYING_SHIELD", fun _ => parryingShieldBehavior)
+  , ("STRIKE_DUMMY", fun _ => strikeDummyBehavior (Dec.ofNat 3))
+  , ("FAKE_STRIKE_DUMMY", fun _ => strikeDummyBehavior Dec.one)
+  , ("VITRUVIAN_MINION", fun _ => vitruvianMinionBehavior)
+  , ("RING_OF_THE_SNAKE", fun _ => openingHandRelicBehavior)
+  , ("BAG_OF_PREPARATION", fun _ => openingHandRelicBehavior)
+  , ("RING_OF_THE_DRAKE", fun _ => relicHandDrawBonus 2 (some 3))
+  , ("PAELS_BLOOD", fun _ => relicHandDrawBonus 1)
+  , ("FIDDLE", fiddleBehavior)
+  , ("CHEMICAL_X", fun _ => chemicalXBehavior)
+  , ("ICE_CREAM", fun _ => iceCreamBehavior)
+  , ("RUNIC_PYRAMID", fun _ => runicPyramidBehavior)
+  , ("GOLD_PLATED_CABLES", fun _ => goldPlatedCablesBehavior)
+  , ("REPTILE_TRINKET", fun _ => reptileTrinketBehavior)
+  , ("TUNGSTEN_ROD", fun _ => tungstenRodBehavior)
+  , ("METRONOME", fun _ => metronomeBehavior)
+  , ("THUMBSCREW", fun _ => thumbscrewBehavior)
+  , ("POCKETWATCH", fun _ => pocketwatchBehavior)
+  ]
+
+end Sts2Model.Content

@@ -14,6 +14,7 @@ import Sts2Model.Mechanics.Fool
 import Sts2Model.Mechanics.Melody
 import Sts2Model.Mechanics.Dread
 import Sts2Model.Core.Dec
+import Sts2Model.Content.Registry
 
 namespace Sts2Proofs
 
@@ -22,6 +23,7 @@ open Sts2Model.Model
 open Sts2Model.Hook
 open Sts2Model.Command
 open Sts2Model.Mechanics
+open Sts2Model.Content
 
 -- ============================================================================
 -- Defect Orb Invariants
@@ -202,7 +204,7 @@ theorem freeCard_lateCost_ignores_discarded_card (cs : CombatState) (ctx : Liste
     (found : cs.findPlayer card.ownerId = some p) (active : p.combatState = some pcs)
     (noHand : pcs.piles.hand.any (·.instanceId == card.instanceId) = false)
     (noPlay : pcs.piles.play.any (·.instanceId == card.instanceId) = false) :
-    (builtinBehaviorRegistry cs freeCardPowerId).modifyEnergyCostInCombatLate ctx card amount = amount := by
+    (vanillaBehaviorRegistry cs freeCardPowerId).modifyEnergyCostInCombatLate ctx card amount = amount := by
   change (if (cs.findPlayer card.ownerId).any (fun gamer =>
       ctx.ownerId == some gamer.creatureId && gamer.combatState.any (fun state =>
         state.piles.hand.any (·.instanceId == card.instanceId) ||
@@ -217,7 +219,7 @@ theorem dreadBeforeRoomEntered_boss_clears_dominion
 
 theorem metronome_ignores_team_channels (cs : CombatState) (ctx : ListenerCtx) (pid : PlayerId)
     (orb : OrbInstance) (h : ctx.playerId ≠ some pid) :
-    (builtinBehaviorRegistry cs (ModelId.mkRelic "METRONOME")).afterOrbChanneledRelic ctx cs pid orb = none := by
+    (vanillaBehaviorRegistry cs (ModelId.mkRelic "METRONOME")).afterOrbChanneledRelic ctx cs pid orb = none := by
   change (if ctx.playerId != some pid then none else _) = none
   simp [h]
 

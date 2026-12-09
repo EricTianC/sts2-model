@@ -11,6 +11,7 @@ import Sts2Model.Core.Dec
 import Sts2Model.Core.Ids
 import Sts2Model.Core.Enums
 import Sts2Model.Model.Cost
+import Sts2Model.Model.InternalData
 import Sts2Model.Catalog.CardUpgradeTypes
 
 namespace Sts2Model.Model
@@ -88,8 +89,6 @@ structure CardInstance where
   extraReplayThisTurn : Int := 0
   baseDamage       : Dec := Dec.zero
   baseBlock        : Dec := Dec.zero
-  /-- `TheShot.CardsExhaustedByFlorescence`; absent on an incomplete external card snapshot. -/
-  florescenceExhausted : Option Nat := none
   gainsBlock       : Bool := false
   exhaustOnNextPlay : Bool := false
   singleTurnSly   : Bool := false
@@ -97,6 +96,7 @@ structure CardInstance where
   isCanonical      : Bool := false
   enchantment      : Option EnchantmentInstance := none
   affliction       : Option AfflictionInstance := none
+  internalData     : InternalData := {}
   deriving Repr, DecidableEq, Inhabited
 
 namespace CardInstance

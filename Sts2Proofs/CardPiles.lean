@@ -8,6 +8,7 @@
   - `reference/sts2/MegaCrit.Sts2.Core.Models/CardModel.cs`
 -/
 import Sts2Model.Command.CardCmd
+import Sts2Model.Content.Registry
 
 namespace Sts2Proofs
 
@@ -15,6 +16,7 @@ open Sts2Model.Core
 open Sts2Model.Model
 open Sts2Model.Hook
 open Sts2Model.Command
+open Sts2Model.Content
 
 /-- All 5 combat piles contain pairwise disjoint card instance IDs with no duplicates. -/
 def CombatPileInvariant (p : PlayerPiles) : Prop :=
@@ -464,7 +466,7 @@ theorem isSlyAfterTurnCleanup (card : CardInstance) :
 /-- A ready arrow can change only the default discard result, not an exhaust or removal. -/
 theorem trickShot_preserves_nonDiscard (cs : CombatState) (play : CardPlay)
     (h : play.resultPile ≠ .discard) :
-    (builtinBehaviorRegistry cs (ModelId.mkCard "TRICK_SHOT")).getCardPlayResultLocation cs play = play := by
+    (vanillaBehaviorRegistry cs (ModelId.mkCard "TRICK_SHOT")).getCardPlayResultLocation cs play = play := by
   change (if play.resultPile == .discard &&
     ((cs.findPlayer play.playerId).bind (·.combatState)).any (·.arrows.any ArrowSlot.isAvailable)
     then { play with resultPile := .hand } else play) = play

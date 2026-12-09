@@ -13,6 +13,7 @@
   - `reference/sts2/MegaCrit.Sts2.Core.Models.Powers/ArtifactPower.cs`
 -/
 import Sts2Model.Command.PowerCmd
+import Sts2Model.Content.Registry
 
 namespace Sts2Proofs
 
@@ -20,6 +21,7 @@ open Sts2Model.Core
 open Sts2Model.Model
 open Sts2Model.Hook
 open Sts2Model.Command
+open Sts2Model.Content
 
 /-- Well-formedness invariant on a single `PowerInstance` in a creature's `powers` list. -/
 def ValidPowerEntry (p : PowerInstance) : Prop :=

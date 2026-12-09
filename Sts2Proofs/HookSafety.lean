@@ -8,12 +8,15 @@
   - `reference/sts2/MegaCrit.Sts2.Core.Hooks/Hook.cs`
 -/
 import Sts2Model.Hook.Pipeline
+import Sts2Model.Hook.ModHelper
+import Sts2Model.Content.Registry
 
 namespace Sts2Proofs
 
 open Sts2Model.Core
 open Sts2Model.Model
 open Sts2Model.Hook
+open Sts2Model.Content
 
 /-- Traced execution of `runSnapshotHooks`: records every `ListenerRef` whose `step` actually fired. -/
 def runSnapshotHooksTraced (snapshot : List ListenerRef) (cs : CombatState)
@@ -421,11 +424,11 @@ theorem chemicalX_owner_order_and_melted :
     let melted := cs.updatePlayer owner.playerId fun p => { p with relics := [{ relic with isMelted := true }] }
     let mid := ModelId.mkModifier "DOUBLE_X"
     let reg : BehaviorRegistry := fun id =>
-      if id == mid then { modifyXValue := fun _ _ x => x * 2 } else builtinBehaviorRegistry cs id
+      if id == mid then { modifyXValue := fun _ _ x => x * 2 } else vanillaBehaviorRegistry cs id
     modifyXValue cs reg card 0 = 2 ∧
     modifyXValue cs reg card 3 [("test", mid)] = 10 ∧
     modifyXValue cs reg { card with ownerId := ally.playerId } 3 = 3 ∧
-    modifyXValue melted (builtinBehaviorRegistry melted) card 3 = 3 := by
+    modifyXValue melted (vanillaBehaviorRegistry melted) card 3 = 3 := by
   decide
 
 end Sts2Proofs

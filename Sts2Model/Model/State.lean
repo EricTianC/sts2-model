@@ -128,6 +128,22 @@ def setRelicCounter (cs : CombatState) (pid : PlayerId) (mid : ModelId) (value :
     { p with relics := p.relics.map fun r =>
         if !r.isMelted && r.modelId == mid && r.counter != value then { r with counter := value } else r }
 
+def patchPowerData (cs : CombatState) (owner : CreatureId) (instId : PowerInstanceId)
+    (patches : List (String × Option InternalVal)) : CombatState :=
+  if patches.isEmpty then cs else
+  cs.updateCreature owner fun c =>
+    { c with powers := c.powers.map fun p =>
+        if p.instanceId == instId then { p with internalData := p.internalData.patch patches } else p }
+
+def patchRelicData (cs : CombatState) (pid : PlayerId) (relicMid : ModelId)
+    (patches : List (String × Option InternalVal)) : CombatState :=
+  if patches.isEmpty then cs else
+  cs.updatePlayer pid fun p =>
+    { p with relics := p.relics.map fun r =>
+        if !r.isMelted && r.modelId == relicMid then
+          { r with internalData := r.internalData.patch patches }
+        else r }
+
 def getOpponentsOf (cs : CombatState) (side : CombatSide) : List Creature :=
   match side with
   | .player => cs.enemies

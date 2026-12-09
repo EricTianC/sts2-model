@@ -1,0 +1,144 @@
+/-
+  Canonical key-sorted entity-private storage (`InternalData`) replacing ad-hoc
+  per-model fields on `PowerInstance`, `RelicInstance`, and `CardInstance`.
+  Reference: `reference/sts2/MegaCrit.Sts2.Core.Models/PowerModel.cs` (`_internalData`).
+-/
+import Sts2Model.Core.Ids
+
+namespace Sts2Model.Model
+
+open Sts2Model.Core
+
+/-- Typed primitive values storable in entity `internalData`. -/
+inductive InternalVal where
+  | bool (v : Bool)
+  | nat (v : Nat)
+  | int (v : Int)
+  | str (v : String)
+  | optNat (v : Option Nat)
+  | natList (v : List Nat)
+  deriving Repr, DecidableEq, Inhabited
+
+/-- Canonical key-sorted dictionary so equal states have identical list representation
+    for `DecidableEq`, `Repr`, and FNV-1a checksums. -/
+structure InternalData where
+  entries : List (String × InternalVal) := []
+  deriving Repr, DecidableEq, Inhabited
+
+namespace InternalData
+
+def empty : InternalData := ⟨[]⟩
+
+private def insertSorted (k : String) (v : InternalVal) :
+    List (String × InternalVal) → List (String × InternalVal)
+  | [] => [(k, v)]
+  | (k', v') :: rest =>
+      match String.compare k k' with
+      | .eq => (k, v) :: rest
+      | .lt => (k, v) :: (k', v') :: rest
+      | .gt => (k', v') :: insertSorted k v rest
+
+private def eraseSorted (k : String) :
+    List (String × InternalVal) → List (String × InternalVal)
+  | [] => []
+  | (k', v') :: rest =>
+      match String.compare k k' with
+      | .eq => rest
+      | .lt => (k', v') :: rest
+      | .gt => (k', v') :: eraseSorted k rest
+
+def get? (d : InternalData) (k : String) : Option InternalVal :=
+  d.entries.lookup k
+
+def set (d : InternalData) (k : String) (v : InternalVal) : InternalData :=
+  ⟨insertSorted k v d.entries⟩
+
+def erase (d : InternalData) (k : String) : InternalData :=
+  ⟨eraseSorted k d.entries⟩
+
+def patch (d : InternalData) (updates : List (String × Option InternalVal)) : InternalData :=
+  updates.foldl (fun acc (k, mv) =>
+    match mv with
+    | some v => acc.set k v
+    | none => acc.erase k) d
+
+def getBoolD (d : InternalData) (k : String) (default : Bool := false) : Bool :=
+  match d.get? k with
+  | some (.bool v) => v
+  | _ => default
+
+def setBool (d : InternalData) (k : String) (v : Bool) : InternalData :=
+  if v then d.set k (.bool true) else d.erase k
+
+def getNat? (d : InternalData) (k : String) : Option Nat :=
+  match d.get? k with
+  | some (.nat v) => some v
+  | _ => none
+
+def getNatD (d : InternalData) (k : String) (default : Nat := 0) : Nat :=
+  (d.getNat? k).getD default
+
+def setNatNonZero (d : InternalData) (k : String) (v : Nat) : InternalData :=
+  if v == 0 then d.erase k else d.set k (.nat v)
+
+def setOptNat (d : InternalData) (k : String) (v : Option Nat) : InternalData :=
+  match v with
+  | none => d.erase k
+  | some n => d.set k (.nat n)
+
+def getInt? (d : InternalData) (k : String) : Option Int :=
+  match d.get? k with
+  | some (.int v) => some v
+  | _ => none
+
+def getIntD (d : InternalData) (k : String) (default : Int := 0) : Int :=
+  (d.getInt? k).getD default
+
+def setInt (d : InternalData) (k : String) (v : Int) : InternalData :=
+  d.set k (.int v)
+
+def getOptOptNat (d : InternalData) (k : String) : Option (Option Nat) :=
+  match d.get? k with
+  | some (.optNat v) => some v
+  | _ => none
+
+def setOptOptNat (d : InternalData) (k : String) (v : Option (Option Nat)) : InternalData :=
+  match v with
+  | none => d.erase k
+  | some inner => d.set k (.optNat inner)
+
+def getNatListD (d : InternalData) (k : String) (default : List Nat := []) : List Nat :=
+  match d.get? k with
+  | some (.natList v) => v
+  | _ => default
+
+def setNatList (d : InternalData) (k : String) (v : List Nat) : InternalData :=
+  if v.isEmpty then d.erase k else d.set k (.natList v)
+
+end InternalData
+
+/- Canonical `InternalData` keys for migrated entity-private state. -/
+namespace InternalKey
+
+def impaledSlots : String := "impaled.slots"
+def impaledHitCounter : String := "impaled.hitCounter"
+def stretchCardId : String := "stretch.cardId"
+def stretchPlayIndex : String := "stretch.playIndex"
+def stretchStartedAmount : String := "stretch.startedAmount"
+def stretchUsed : String := "stretch.used"
+def boundAttackSource : String := "boundAttackSource"
+def yahTriggered : String := "yah.triggered"
+def skittishTriggered : String := "skittish.triggered"
+def lullabyTriggered : String := "lullaby.triggered"
+def darkEmbraceEtherealCount : String := "darkEmbrace.etherealCount"
+def drawsUntilTrigger : String := "drawsUntilTrigger"
+def playsUntilTrigger : String := "playsUntilTrigger"
+def treasureRoomsEntered : String := "silverCrucible.treasureRooms"
+def jossPaperEtherealCount : String := "jossPaper.etherealCount"
+def pocketwatchPlayedLastTurn : String := "pocketwatch.playedLastTurn"
+def attackToDoubleCardId : String := "penNib.attackToDouble"
+def florescenceExhausted : String := "florescence.exhausted"
+
+end InternalKey
+
+end Sts2Model.Model

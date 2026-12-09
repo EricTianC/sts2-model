@@ -8,6 +8,7 @@
 import Sts2Model.Core.Dec
 import Sts2Model.Core.Ids
 import Sts2Model.Core.Enums
+import Sts2Model.Model.InternalData
 import Sts2Model.Model.Card
 import Sts2Model.Model.Orb
 
@@ -17,14 +18,11 @@ open Sts2Model.Core
 
 /-- Mutable relic instance owned by a player. Ref: `Core.Models/RelicModel.cs`. -/
 structure RelicInstance where
-  modelId  : ModelId
-  rarity   : RelicRarity := .common
-  isMelted : Bool := false
-  treasureRoomsEntered : Nat := 0
-  counter  : Int := -1
-  jossPaperEtherealCount : Nat := 0
-  pocketwatchPlayedLastTurn : Nat := 0
-  attackToDoubleCardId : Option CardInstanceId := none
+  modelId      : ModelId
+  rarity       : RelicRarity := .common
+  isMelted     : Bool := false
+  counter      : Int := -1
+  internalData : InternalData := {}
   deriving Repr, DecidableEq, Inhabited
 
 /-- Mutable potion instance in a player's potion slot. Ref: `Core.Models/PotionModel.cs`. -/

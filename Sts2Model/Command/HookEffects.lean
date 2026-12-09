@@ -1,9 +1,10 @@
 import Sts2Model.Command.OrbCmd
-import Sts2Model.Mechanics.Necrobinder
+import Sts2Model.Command.ArrowCmd
+import Sts2Model.Command.OstyCmd
 
 namespace Sts2Model.Command
 
-open Sts2Model.Core Sts2Model.Model Sts2Model.Hook Sts2Model.Mechanics
+open Sts2Model.Core Sts2Model.Model Sts2Model.Hook
 
 private def modifyCardInPiles (cs : CombatState) (pid : PlayerId) (cid : CardInstanceId)
     (update : CardInstance → CardInstance) : CombatState :=
@@ -96,28 +97,8 @@ def executeHookEffects (cs : CombatState) (reg : BehaviorRegistry) (effects : Li
         if (acc.findCreature oid).any Creature.isAlive then decrementPowerById acc oid instId else acc
     | .triggerPoison oid instId => triggerPoison acc reg oid instId modSubscribers
     | .modifyPowerAmount oid instId delta => modifyPowerCommand acc reg oid instId (Dec.ofInt delta) none modSubscribers
+    | .updatePowerData oid instId patches => acc.patchPowerData oid instId patches
     | .removePower oid instId => removePowerCommand acc reg oid (·.instanceId == instId) modSubscribers
-    | .setStretchPlay owner id play => setStretchPlay acc owner id play
-    | .clearAttackBinding owner id =>
-        acc.updateCreature owner fun c =>
-          { c with powers := c.powers.map fun p =>
-              if p.instanceId == id then { p with boundAttackSource := none } else p }
-    | .setSkittishTriggered owner id triggered =>
-        acc.updateCreature owner fun c =>
-          { c with powers := c.powers.map fun p =>
-              if p.instanceId == id then { p with skittishTriggered := triggered } else p }
-    | .setLullabyTriggered owner id triggered =>
-        acc.updateCreature owner fun c =>
-          { c with powers := c.powers.map fun p =>
-              if p.instanceId == id then { p with lullabyTriggered := triggered } else p }
-    | .setDrawsUntilTrigger owner id remaining =>
-        acc.updateCreature owner fun c =>
-          { c with powers := c.powers.map fun p =>
-              if p.instanceId == id then { p with drawsUntilTrigger := remaining } else p }
-    | .setPlaysUntilTrigger owner id remaining =>
-        acc.updateCreature owner fun c =>
-          { c with powers := c.powers.map fun p =>
-              if p.instanceId == id then { p with playsUntilTrigger := some remaining } else p }
     | .applyPowerById tid pid amt pType allowNeg applier skipNew stackType =>
         let tmpl : PowerInstance :=
           { instanceId := 0, modelId := pid, ownerId := tid, powerType := pType, stackType, allowNegative := allowNeg }
@@ -156,21 +137,7 @@ def executeHookEffects (cs : CombatState) (reg : BehaviorRegistry) (effects : Li
     | .summonOsty pid amount =>
         (summonOsty acc reg pid amount modSubscribers).1
     | .setRelicCounter pid mid value => acc.setRelicCounter pid mid value
-    | .setRelicAttackCount pid mid value bound =>
-        acc.updatePlayer pid fun p =>
-          { p with relics := p.relics.map fun r =>
-              if !r.isMelted && r.modelId == mid then
-                { r with counter := value, attackToDoubleCardId := bound } else r }
-    | .setJossPaperEtherealCount pid count =>
-        acc.updatePlayer pid fun p =>
-          { p with relics := p.relics.map fun r =>
-              if !r.isMelted && r.modelId == ModelId.mkRelic "JOSS_PAPER" then
-                { r with jossPaperEtherealCount := count } else r }
-    | .setPocketwatchCounts pid thisTurn lastTurn =>
-        acc.updatePlayer pid fun p =>
-          { p with relics := p.relics.map fun r =>
-              if !r.isMelted && r.modelId == ModelId.mkRelic "POCKETWATCH" then
-                { r with counter := thisTurn, pocketwatchPlayedLastTurn := lastTurn } else r }
+    | .updateRelicData pid mid patches => acc.patchRelicData pid mid patches
     | .heal cid amount => heal acc cid amount
     | .addCombatCardDamage pid cid delta =>
         modifyCardInPiles acc pid cid (·.addCombatBaseDamage delta)
@@ -204,10 +171,7 @@ def executeHookEffects (cs : CombatState) (reg : BehaviorRegistry) (effects : Li
                 played.updatePlayer owner.playerId fun p =>
                   { p with deck := p.deck.modify (p.deck.findIdx (·.instanceId == id)) grow }
     | .markArrowForDestruction pid slot =>
-        Sts2Model.Mechanics.updateArrowSlot acc pid slot fun arrow => { arrow with destroyAfterImpaled := true }
-    | .resetYah owner id =>
-        acc.updateCreature owner fun c =>
-          { c with powers := c.powers.map fun p => if p.instanceId == id then { p with yahTriggered := false } else p }
+        updateArrowSlot acc pid slot fun arrow => { arrow with destroyAfterImpaled := true }
     | .moveDiscardCardToHand pid cid =>
         if !acc.isInProgress || acc.isEnding || isCombatEnding acc reg modSubscribers then acc
         else acc.updatePlayer pid fun p =>

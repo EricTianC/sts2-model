@@ -49,7 +49,7 @@ private def slices (s : Expedition) (count : Nat) : Except String Expedition := 
   return run
 
 private def countdown (cs : CombatState) : Nat :=
-  ((cs.findCreature 2).bind (·.getPower presence)).bind (·.playsUntilTrigger) |>.getD 0
+  ((cs.findCreature 2).bind (·.getPower presence)).bind (fun p => p.internalData.getNat? InternalKey.playsUntilTrigger) |>.getD 0
 
 private def damages (cs : CombatState) : Except String (List Int) := do
   let cards := (← piles cs).allCards.filter (·.modelId == wither)

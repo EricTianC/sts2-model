@@ -9,7 +9,7 @@ import Sts2Model.Core.Enums
 import Sts2Model.Model.State
 import Sts2Model.Hook.Pipeline
 import Sts2Model.Command.PowerCmd
-import Sts2Model.Mechanics.Fool
+import Sts2Model.Command.ArrowCmd
 
 namespace Sts2Model.Command
 
@@ -288,42 +288,45 @@ def releaseArrow (cs : CombatState) (reg : BehaviorRegistry) (shooter : Player)
       | some (.gainEnergy player amount) => gainPlayerEnergy s reg player amount subs
       | some (.triggerYah owner id player amount) =>
           let power := (s.findCreature owner).bind (fun c => c.powers.find? (·.instanceId == id))
-          if power.any (fun p => !p.yahTriggered) then
+          if power.any (fun p => !p.internalData.getBoolD InternalKey.yahTriggered false) then
             let marked := s.updateCreature owner fun c =>
-              { c with powers := c.powers.map fun p => if p.instanceId == id then { p with yahTriggered := true } else p }
+              { c with powers := c.powers.map fun p =>
+                  if p.instanceId == id then
+                    { p with internalData := p.internalData.setBool InternalKey.yahTriggered true }
+                  else p }
             gainPlayerEnergy marked reg player amount subs
           else s
-  return Sts2Model.Mechanics.settleArrowSlot reacted shooter.playerId slot
+  return settleArrowSlot reacted shooter.playerId slot
 
 def dislodgeImpaledArrow (cs : CombatState) (reg : BehaviorRegistry) (target : CreatureId)
     (power : PowerInstance) (source : Option CardInstance := none)
     (subs : List (ModId × ModelId) := []) : CombatState := Id.run do
   let some shooter := power.applierId.bind cs.findCreature |>.bind (·.playerId) |>.bind cs.findPlayer
     | return cs
-  let some (slot :: rest) := power.impaled.map (·.slots) | return cs
-  let removed := Sts2Model.Mechanics.updateImpaledArrows cs target power.instanceId fun imp => { imp with slots := rest }
+  let some (slot :: rest) := (ImpaledArrows.fromData power.internalData).map (·.slots) | return cs
+  let removed := updateImpaledArrows cs target power.instanceId fun imp => { imp with slots := rest }
   let released := releaseArrow removed reg shooter power.applierId slot source subs
-  return Sts2Model.Mechanics.removeEmptyImpaled released target power.instanceId
+  return removeEmptyImpaled released target power.instanceId
 
 /-- The active dislodge loop: only the chosen target's queue for `applier`
     is consumed. `none` means there was no arrow, so the caller skips the follow-up. -/
 def dislodgePlayerArrows (cs : CombatState) (reg : BehaviorRegistry) (target applier : CreatureId)
     (source : Option CardInstance) (subs : List (ModId × ModelId) := []) : Option CombatState :=
-  match (Sts2Model.Mechanics.impaledBy cs target applier).bind (·.impaled) with
+  match (impaledBy cs target applier).bind (fun p => ImpaledArrows.fromData p.internalData) with
   | none => none
   | some initial =>
       if initial.slots.isEmpty then none else
         some (initial.slots.foldl (fun state _ =>
-          match Sts2Model.Mechanics.impaledBy state target applier with
+          match impaledBy state target applier with
           | none => state
           | some power => dislodgeImpaledArrow state reg target power source subs) cs)
 
 def stepImpaledHit (cs : CombatState) (reg : BehaviorRegistry) (target : CreatureId)
     (id : PowerInstanceId) (source : Option CardInstance) (subs : List (ModId × ModelId)) : CombatState := Id.run do
   let some power := (cs.findCreature target).bind (fun c => c.powers.find? (·.instanceId == id)) | return cs
-  let some impaled := power.impaled | return cs
+  let some impaled := ImpaledArrows.fromData power.internalData | return cs
   let hitCounter := impaled.counterAfterHit
-  let reset := Sts2Model.Mechanics.updateImpaledArrows cs target id fun arrows => { arrows with hitCounter }
+  let reset := updateImpaledArrows cs target id fun arrows => { arrows with hitCounter }
   if impaled.hitCounter ≤ 1 then return dislodgeImpaledArrow reset reg target power source subs
   else return reset
 
@@ -334,9 +337,9 @@ def releaseImpaledArrows (cs : CombatState) (reg : BehaviorRegistry) (target : C
   match power.applierId.bind cs.findCreature |>.bind (·.playerId) |>.bind cs.findPlayer with
   | none => cs
   | some shooter =>
-      let slots := power.impaled.elim [] (·.slots)
+      let slots := (ImpaledArrows.fromData power.internalData).elim [] (·.slots)
       slots.foldl (fun state slot =>
-        let popped := Sts2Model.Mechanics.updateImpaledArrows state target power.instanceId
+        let popped := updateImpaledArrows state target power.instanceId
           fun imp => { imp with slots := imp.slots.drop 1 }
         releaseArrow popped reg shooter power.applierId slot source subs) cs
 
@@ -345,7 +348,7 @@ def releaseArrowsOnDeath (cs : CombatState) (reg : BehaviorRegistry) (target : C
   let some creature := cs.findCreature target | return cs
   if creature.isAlive then return cs
   return creature.powers.foldl (fun s p =>
-    if p.modelId != Sts2Model.Mechanics.impaledPowerModelId then s else
+    if p.modelId != impaledPowerModelId then s else
     let released := if (p.applierId.bind s.findCreature).any Creature.isAlive then
       releaseImpaledArrows s reg target p source subs
     else s
@@ -374,7 +377,7 @@ def escapeCreature (cs : CombatState) (reg : BehaviorRegistry) (target : Creatur
   let some creature := cs.findCreature target | return cs
   if creature.isDead then return cs
   let released := creature.powers.foldl (fun s p =>
-    if p.modelId == Sts2Model.Mechanics.impaledPowerModelId then
+    if p.modelId == impaledPowerModelId then
       releaseImpaledArrows s reg target p none subs
     else s) cs
   let current := (released.findCreature target).getD creature

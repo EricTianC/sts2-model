@@ -8,12 +8,14 @@
 -/
 import Sts2Model.Hook.Pipeline
 import Sts2Model.Command.AttackCommand
+import Sts2Model.Content.Registry
 
 namespace Sts2Proofs
 
 open Sts2Model.Core
 open Sts2Model.Model
 open Sts2Model.Hook
+open Sts2Model.Content
 
 theorem modifyDamageWithListeners_nonneg (listeners : List ListenerCtx) (reg : BehaviorRegistry)
     (target dealer : Option Creature) (damage : Dec) (props : ValueProp)
@@ -148,7 +150,7 @@ theorem native_damage_enchantments_respect_phases :
     let run entry props phase :=
       let enchantment : EnchantmentInstance :=
         { modelId := ModelId.mkEnchantment entry, amount := 3, momentumDamage := 4 }
-      (modifyDamageWithListeners [] (builtinBehaviorRegistry {}) none none (Dec.ofNat 6) props
+      (modifyDamageWithListeners [] (vanillaBehaviorRegistry {}) none none (Dec.ofNat 6) props
         (some { card with enchantment := some enchantment }) phase).1.toNat
     run "SHARP" DamageProps.card .all = 9 ∧ run "INSTINCT" DamageProps.card .all = 12 ∧
     run "SHARP" DamageProps.nonCardUnpowered .all = 6 ∧
@@ -187,7 +189,7 @@ theorem unpowered_ignores_powered_block_modifiers (cs : CombatState) (ctx : List
 theorem stretch_ignores_unpowered_block (cs : CombatState) (ctx : ListenerCtx)
     (target : Creature) (block : Dec) (props : ValueProp) (source : Option CardInstance)
     (play : Option CardPlay) (h : props.unpowered = true) :
-    (builtinBehaviorRegistry cs stretchPowerId).modifyBlockAdditive ctx target block props source play = Dec.zero := by
+    (vanillaBehaviorRegistry cs stretchPowerId).modifyBlockAdditive ctx target block props source play = Dec.zero := by
   have noPower : props.isPoweredCardOrMonsterMoveBlock = false := by
     simp [ValueProp.isPoweredCardOrMonsterMoveBlock, h]
   change (if !props.isPoweredCardOrMonsterMoveBlock then Dec.zero else _) = Dec.zero
@@ -228,7 +230,7 @@ theorem suck_edits_receipts_at_its_listener_position :
       ⟨3, DamageProps.monsterMove, none, some .player, [[receipt 2 1, receipt 1 5]]⟩
     let run (powers : List PowerInstance) :=
       let cs := state powers
-      let done := Sts2Model.Command.AttackCommand.finish cs (builtinBehaviorRegistry cs) attack
+      let done := Sts2Model.Command.AttackCommand.finish cs (vanillaBehaviorRegistry cs) attack
       let cards := ((done.combat.findPlayer 1).bind (·.combatState)).elim [] fun pcs =>
         pcs.piles.discard.map (·.modelId)
       ((done.combat.findCreature 3).map (·.getPowerAmount strength), done.attack.results.map (·.receiverId), cards)
@@ -394,11 +396,11 @@ theorem vulnerable_damage_strictly_gt_for_ge_two (n : Nat) (hn : 2 ≤ n) :
 
 theorem accuracy_ignores_unpowered (cs : CombatState) (ctx : ListenerCtx)
     (target dealer : Option Creature) (amount : Dec) (card : Option CardInstance) :
-    (builtinBehaviorRegistry cs (ModelId.mkPower "ACCURACY_POWER")).modifyDamageAdditive
+    (vanillaBehaviorRegistry cs (ModelId.mkPower "ACCURACY_POWER")).modifyDamageAdditive
       ctx target amount DamageProps.cardUnpowered dealer card = Dec.zero := rfl
 
 theorem thumbscrew_preserves_single_hit (cs : CombatState) (ctx : ListenerCtx) (card : Option CardInstance) :
-    (builtinBehaviorRegistry cs (ModelId.mkRelic "THUMBSCREW")).modifyAttackHitCount ctx card 1 = 1 := rfl
+    (vanillaBehaviorRegistry cs (ModelId.mkRelic "THUMBSCREW")).modifyAttackHitCount ctx card 1 = 1 := rfl
 
 /-- Ready Pen Nib previews damage outside Play. Once bound, only the specific
     attack gets the multiplier, and cap-only derived damage does not reapply it. -/
@@ -417,12 +419,12 @@ theorem pen_nib_distinguishes_preview_binding_and_cap_only :
       , players := [{ playerId := 1, creatureId := 1, characterId := hero
                     , combatState := some { piles := pile }
                     , relics := [{ modelId := ModelId.mkRelic "PEN_NIB", counter := count
-                                 , attackToDoubleCardId := bound }] }] }
+                                 , internalData := InternalData.empty.setOptNat InternalKey.attackToDoubleCardId bound }] }] }
     let preview := state { hand := [source] } 9 none
     let justBefore := state { play := [source] } 9 none
     let playing := state { play := [source] } 0 (some 5)
     let measure := fun cs card phase =>
-      (modifyDamage cs (builtinBehaviorRegistry cs) (some target) (some body)
+      (modifyDamage cs (vanillaBehaviorRegistry cs) (some target) (some body)
         (Dec.ofNat 6) DamageProps.card (some card) phase).1.toNat
     measure preview source .all = 12 ∧ measure justBefore source .all = 6 ∧
     measure playing source .all = 12 ∧ measure playing other .all = 6 ∧
@@ -447,10 +449,15 @@ theorem boneFlute_once_per_osty_attack :
     let cmd : Sts2Model.Command.AttackCommand :=
       { damagePerHit := Dec.ofNat 3, hitCount := 2, props := DamageProps.monsterMove
       , dealerId := some 2, targetIds := [3] }
-    let (next, results) := cmd.execute cs (builtinBehaviorRegistry cs)
+    let (next, results) := cmd.execute cs (vanillaBehaviorRegistry cs)
     results.map (·.unblockedDamage) = [0, 0] ∧
     (next.findCreature 1).map (·.block) = some 2 ∧
     (next.findCreature 2).map (·.block) = some 0 := by
   decide
+
+theorem shrink_ignores_unpowered (ctx : ListenerCtx) (dealer victim : Option Creature)
+    (damage : Dec) (props : ValueProp) (card : Option CardInstance) (h : props.isPoweredAttack = false) :
+    shrinkBehavior.modifyDamageMultiplicative ctx victim damage props dealer card = Dec.one := by
+  simp [shrinkBehavior, h]
 
 end Sts2Proofs

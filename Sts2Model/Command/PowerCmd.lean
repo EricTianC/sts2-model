@@ -11,7 +11,6 @@ import Sts2Model.Core.Enums
 import Sts2Model.Model.State
 import Sts2Model.Hook.Pipeline
 import Sts2Model.Catalog.TemporaryPowers
-import Sts2Model.Mechanics.Melody
 
 namespace Sts2Model.Command
 
@@ -237,8 +236,7 @@ private def applyPowerCore (cs : CombatState) (reg : BehaviorRegistry)
                   instanceId := newInstId
                 , ownerId := targetId
                 , applierId := applierId
-                , lullabyTriggered := template.modelId == Sts2Model.Mechanics.lullabyPowerId &&
-                    target.playerId.any (Sts2Model.Mechanics.completedMelody cs1)
+                , internalData := (reg template.modelId).initPowerData cs1 target template.internalData
                 , skipNextDurationTick :=
                     (target.side == .player && cs1.currentSide == .enemy && template.powerType == .debuff) ||
                     (target.side == .enemy && cs1.currentSide == .enemy && template.modelId == ModelId.mkPower "RITUAL_POWER") }

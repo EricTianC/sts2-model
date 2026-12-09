@@ -367,11 +367,7 @@ def executeCardPileHookSteps (cs : CombatState) (reg : BehaviorRegistry) (steps 
             (fun pcs => pcs.piles.findCard source.instanceId) |>.getD source
           let (clone, allocated) := allocCombatCardClone s card
           finishGeneratedCard (fun _ => reg) allocated clone (some card.ownerId) .hand .bottom modSubscribers
-            (isClone := true)
-    | .setDarkEmbraceEtherealCount owner instId count =>
-        s.updateCreature owner fun c =>
-          { c with powers := c.powers.map fun p =>
-              if p.instanceId == instId then { p with darkEmbraceEtherealCount := count } else p }) cs
+            (isClone := true)) cs
 
 /-- Move into discard without invoking `CardCmd.Discard`, as during hand cleanup. -/
 def discardCard (cs : CombatState) (pid : PlayerId) (cid : CardInstanceId) : CombatState :=

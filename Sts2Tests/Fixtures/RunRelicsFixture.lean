@@ -57,7 +57,7 @@ private def visit (mode : String) : Except String String := do
     let (next, true) := enterMapPoint nav (coord (i + 1)) room | throw "room edge rejected"
     let [p] := next.runState.players | throw "room players changed"
     let [crucible, lamp] := p.relics | throw "room relics changed"
-    rows := s!"{if shouldGenerateTreasure p then 1 else 0}:{crucible.treasureRoomsEntered}:{crucible.counter}:{lamp.counter}" :: rows
+    rows := s!"{if shouldGenerateTreasure p then 1 else 0}:{crucible.internalData.getNatD InternalKey.treasureRoomsEntered 0}:{crucible.counter}:{lamp.counter}" :: rows
     nav := next
   return String.intercalate "," rows.reverse
 
@@ -84,7 +84,9 @@ private def ancient : String := Id.run do
   return s!"{ancientEntryHp 1 31 70},{ancientEntryHp 2 31 70},{ancientEntryHp 2 70 70}|{paelBits}|{nonuBits}"
 
 private def encounter (mode : String) : Except String String := do
-  let env : Sts2Model.Sim.EffectEnv := { monsterBlueprint := Sts2Model.Sim.fullVanillaMonsterBlueprint }
+  let env : Sts2Model.Sim.EffectEnv := {
+    behaviorReg := Sts2Model.Content.vanillaBehaviorRegistry
+    monsterBlueprint := Sts2Model.Sim.fullVanillaMonsterBlueprint }
   let rng := (RunRngSet.fromNativeSeed 43).niche
   let hps := fun (xs : List Creature) => String.intercalate "," (xs.map (toString ∘ Creature.maxHp))
   if mode == "overlap" then

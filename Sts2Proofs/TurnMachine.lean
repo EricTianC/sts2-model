@@ -12,6 +12,7 @@
 -/
 import Sts2Model.Combat.TurnLoop
 import Sts2Model.Combat.MonsterAI
+import Sts2Model.Content.Registry
 
 namespace Sts2Proofs
 
@@ -21,6 +22,7 @@ open Sts2Model.Hook
 open Sts2Model.Command
 open Sts2Model.Combat
 open Sts2Model.Mechanics
+open Sts2Model.Content
 open CombatState (playerOrbCapacities)
 
 theorem snapshotTurnStartPowers_player_records_allies (cs : CombatState) :
@@ -84,7 +86,7 @@ theorem fiddle_allows_hand_draw (cs : CombatState) (ctx : ListenerCtx) (p : Play
     (fiddleBehavior cs).shouldDraw ctx p true = true := rfl
 
 theorem noDraw_allows_hand_draw (cs : CombatState) (ctx : ListenerCtx) (p : Player) :
-    (builtinBehaviorRegistry cs (ModelId.mkPower "NO_DRAW_POWER")).shouldDraw ctx p true = true := rfl
+    (vanillaBehaviorRegistry cs (ModelId.mkPower "NO_DRAW_POWER")).shouldDraw ctx p true = true := rfl
 
 theorem iceCream_still_resets_first_turn (ctx : ListenerCtx) (p : Player) (pcs : PlayerCombatState)
     (hState : p.combatState = some pcs) (hTurn : pcs.turnNumber = 1) :
@@ -620,7 +622,7 @@ private theorem dispatchDamageReceived_preserves_orbCapacities (cs : CombatState
 theorem beatingRemnant_caps_each_hp_loss (cs : CombatState) (ctx : ListenerCtx) (target : Creature)
     (amount : Dec) (props : ValueProp) (dealer : Option Creature) (source : Option CardInstance)
     (active : cs.isInProgress = true) (owner : ctx.ownerId = some target.id) :
-    (builtinBehaviorRegistry cs (ModelId.mkRelic "BEATING_REMNANT")).modifyHpLostAfterOsty
+    (vanillaBehaviorRegistry cs (ModelId.mkRelic "BEATING_REMNANT")).modifyHpLostAfterOsty
       ctx cs target amount props dealer source ≤ Dec.sub (Dec.ofNat 20) (Dec.ofNat ctx.amount.toNat) := by
   change (if cs.isInProgress && ctx.ownerId == some target.id then
     Dec.min amount (Dec.sub (Dec.ofNat 20) (Dec.ofNat ctx.amount.toNat)) else amount) ≤ _
@@ -992,7 +994,7 @@ theorem lethal_burn_ends_player_side :
       , enemies := [{ id := 2, modelId := ModelId.mkMonster "DUMMY", side := .enemy, currentHp := 8, maxHp := 8 }]
       , players := [{ playerId := 1, creatureId := 1, characterId := id
                      , combatState := some { piles := { hand := [burn] } } }] }
-    (runSideTurnEndLifecycle cs (builtinBehaviorRegistry cs) .player).toOption.map
+    (runSideTurnEndLifecycle cs (vanillaBehaviorRegistry cs) .player).toOption.map
       (fun (next, outcome) => (outcome, next.isInProgress, next.currentSide)) =
         some (.defeat, false, .player) := by
   decide
@@ -1011,7 +1013,7 @@ theorem bookmark_checks_cost_before_turn_cleanup :
       , players := [{ playerId := 1, creatureId := 1, characterId := hero
                      , relics := [{ modelId := ModelId.mkRelic "BOOKMARK" }]
                      , combatState := some { piles := { hand := [card] } } }] }
-    let result := (endPlayerTurnPhaseTwo cs (builtinBehaviorRegistry cs)).toOption
+    let result := (endPlayerTurnPhaseTwo cs (vanillaBehaviorRegistry cs)).toOption
     result.map (fun (state, _) => state.combatCardSelectionRng.isNone) = some true ∧
     (result.bind fun (state, _) => do
       let player ← state.findPlayer 1
@@ -1035,7 +1037,7 @@ theorem slumberingEssence_applies_before_bookmark :
       , players := [{ playerId := 1, creatureId := 1, characterId := hero
                      , relics := [{ modelId := ModelId.mkRelic "BOOKMARK" }]
                      , combatState := some { piles := { hand := [card] } } }] }
-    let state := (runSideTurnEndLifecycle cs (builtinBehaviorRegistry cs) .player).toOption.map Prod.fst
+    let state := (runSideTurnEndLifecycle cs (vanillaBehaviorRegistry cs) .player).toOption.map Prod.fst
     let held := state.bind fun s => do
       let p ← s.findPlayer 1
       let combat ← p.combatState
@@ -1062,12 +1064,12 @@ theorem darkEmbrace_ethereal_draw_after_flush :
       , enemies := [{ id := 2, modelId := ModelId.mkMonster "DUMMY", side := .enemy, currentHp := 8, maxHp := 8 }]
       , players := [{ playerId := 1, creatureId := 1, characterId := hero
                      , combatState := some { piles := { hand := [card, held], draw } } }] }
-    let reg := builtinBehaviorRegistry cs
+    let reg := vanillaBehaviorRegistry cs
     let midway := endPlayerTurnPhaseOne cs reg
     let final := (endPlayerTurnPhaseTwo midway reg).toOption.map Prod.fst
     let piles := fun s : CombatState => ((s.findPlayer 1).bind (·.combatState)).map (·.piles)
     let count := fun s : CombatState =>
-      ((s.findCreature 1).bind (·.getPower embrace)).map (·.darkEmbraceEtherealCount)
+      ((s.findCreature 1).bind (·.getPower embrace)).map (fun p => p.internalData.getNatD InternalKey.darkEmbraceEtherealCount 0)
     (piles midway).map (·.hand) = some [held] ∧ count midway = some 1 ∧
     (final.bind piles).map (·.hand) = some draw ∧ (final.bind piles).map (·.discard) = some [held] ∧
     final.bind count = some 0 := by
@@ -1088,15 +1090,16 @@ theorem jossPaper_ethereal_keeps_remainder_after_flush :
       { allies := [{ id := 1, modelId := hero, side := .player, currentHp := 8, maxHp := 8, playerId := some 1 }]
       , enemies := [{ id := 2, modelId := ModelId.mkMonster "DUMMY", side := .enemy, currentHp := 8, maxHp := 8 }]
       , players := [{ playerId := 1, creatureId := 1, characterId := hero
-                     , relics := [{ modelId := paper, counter := 4, jossPaperEtherealCount := 6 }]
+                     , relics := [{ modelId := paper, counter := 4
+                                  , internalData := InternalData.empty.setNatNonZero InternalKey.jossPaperEtherealCount 6 }]
                      , combatState := some { piles := { hand := [card, held], draw } } }] }
-    let reg := builtinBehaviorRegistry cs
+    let reg := vanillaBehaviorRegistry cs
     let midway := endPlayerTurnPhaseOne cs reg
     let final := (endPlayerTurnPhaseTwo midway reg).toOption.map Prod.fst
     let piles := fun s : CombatState => ((s.findPlayer 1).bind (·.combatState)).map (·.piles)
     let counts := fun s : CombatState =>
       ((s.findPlayer 1).bind (fun p => p.relics.find? (·.modelId == paper))).map
-        (fun r => (r.counter, r.jossPaperEtherealCount))
+        (fun r => (r.counter, r.internalData.getNatD InternalKey.jossPaperEtherealCount 0))
     (piles midway).map (·.hand) = some [held] ∧ counts midway = some (4, 7) ∧
     (final.bind piles).map (·.hand) = some draw ∧ (final.bind piles).map (·.discard) = some [held] ∧
     final.bind counts = some (1, 0) := by
@@ -1121,7 +1124,7 @@ theorem draw_recycle_triggers_owner_relics_once :
                      , combatState := some { piles := { discard := [card] } } }
                    , { playerId := 2, creatureId := 2, characterId := hero
                      , relics := [{ modelId := abacus }, { modelId := knife }], combatState := some {} }] }
-    let (next, drawn) := drawCards cs (builtinBehaviorRegistry cs) 1 2
+    let (next, drawn) := drawCards cs (vanillaBehaviorRegistry cs) 1 2
     let amount := fun id => ((next.findCreature id).bind (·.getPower aim)).map (·.amount)
     drawn = [card] ∧ (next.findCreature 1).map (·.block) = some 6 ∧ amount 1 = some 5 ∧
     (next.findCreature 2).map (·.block) = some 0 ∧ amount 2 = none := by
@@ -1142,7 +1145,7 @@ theorem poison_trigger_uses_living_opponents_and_bypasses_block :
     let initial : CombatState :=
       { currentSide := .enemy, allies := [creature 1 .player 30 1, creature 2 .player 30 1, creature 3 .player 0 5]
       , enemies := [target] }
-    let after := executeHookEffects initial (builtinBehaviorRegistry initial) [.triggerPoison 4 20]
+    let after := executeHookEffects initial (vanillaBehaviorRegistry initial) [.triggerPoison 4 20]
     (after.findCreature 4).map (fun c => (c.currentHp, c.block, c.getPowerAmount poison)) = some (38, 9, 2) ∧
     (after.history.toList.filterMap fun
       | .damageDealt _ none r => some (r.unblockedDamage, r.props)
@@ -1156,9 +1159,13 @@ theorem automation_own_draw_keeps_independent_counters :
     let model := ModelId.mkPower "AUTOMATION_POWER"
     let first : PowerInstance :=
       { instanceId := 20, modelId := model, ownerId := 1, amount := 2
-      , instanceType := .instanced, drawsUntilTrigger := some 1 }
-    let second := { first with instanceId := 21, amount := 9, drawsUntilTrigger := some 2 }
-    let ally := { first with instanceId := 22, ownerId := 2, amount := 4, drawsUntilTrigger := none }
+      , instanceType := .instanced
+      , internalData := InternalData.empty.setOptNat InternalKey.drawsUntilTrigger (some 1) }
+    let second :=
+      { first with
+        instanceId := 21, amount := 9
+      , internalData := InternalData.empty.setOptNat InternalKey.drawsUntilTrigger (some 2) }
+    let ally := { first with instanceId := 22, ownerId := 2, amount := 4, internalData := InternalData.empty }
     let card : CardInstance :=
       { instanceId := 10, modelId := ModelId.mkCard "DEFEND_DEFECT", ownerId := 1
       , cardType := .skill, rarity := .basic, targetType := .self, energyCost := CardEnergyCost.mkCanonical 1 }
@@ -1172,11 +1179,12 @@ theorem automation_own_draw_keeps_independent_counters :
                      , combatState := some { energy := 2, piles := { draw := [card] } } }
                    , { playerId := 2, creatureId := 2, characterId := hero
                      , combatState := some { energy := 3, piles := { draw := [{ card with ownerId := 2, instanceId := 11 }] } } }] }
-    let reg := builtinBehaviorRegistry cs
+    let reg := vanillaBehaviorRegistry cs
     let firstDraw := (drawCards cs reg 2 1).1
     let finished := (drawCards firstDraw reg 1 1 true).1
     let energy := fun id => ((finished.findPlayer id).bind (·.combatState)).map (·.energy)
-    let remaining := fun (s : CombatState) id => (s.findCreature id).map (·.powers.map (·.drawsUntilTrigger))
+    let remaining := fun (s : CombatState) id =>
+      (s.findCreature id).map (·.powers.map (fun p => p.internalData.getNat? InternalKey.drawsUntilTrigger))
     remaining firstDraw 1 = some [some 1, some 2] ∧ remaining finished 1 = some [none, some 1] ∧
     remaining finished 2 = some [some 9] ∧ energy 1 = some 4 ∧ energy 2 = some 3 := by
   decide
@@ -1188,8 +1196,9 @@ theorem panache_two_instances_skip_and_trigger_independently :
     let model := ModelId.mkPower "PANACHE_POWER"
     let first : PowerInstance :=
       { instanceId := 20, modelId := model, ownerId := 1, amount := 10
-      , instanceType := .instanced, playsUntilTrigger := some 1 }
-    let second := { first with instanceId := 21, amount := 14, playsUntilTrigger := none }
+      , instanceType := .instanced
+      , internalData := InternalData.empty.setOptNat InternalKey.playsUntilTrigger (some 1) }
+    let second := { first with instanceId := 21, amount := 14, internalData := InternalData.empty }
     let card : CardInstance :=
       { instanceId := 10, modelId := ModelId.mkCard "DEFEND_DEFECT", ownerId := 1
       , cardType := .skill, rarity := .basic, targetType := .self, energyCost := CardEnergyCost.mkCanonical 1 }
@@ -1199,8 +1208,8 @@ theorem panache_two_instances_skip_and_trigger_independently :
       , enemies := [{ id := 2, modelId := ModelId.mkMonster "DUMMY", side := .enemy
                     , currentHp := 20, maxHp := 20, block := 3 }]
       , players := [{ playerId := 1, creatureId := 1, characterId := hero, combatState := some {} }] }
-    let after := (dispatchAfterCardPlayed cs (builtinBehaviorRegistry cs) card { cardId := 10, playerId := 1 }).toOption.getD cs
-    (after.findCreature 1).map (·.powers.map (·.playsUntilTrigger)) = some [some 5, some 5] ∧
+    let after := (dispatchAfterCardPlayed cs (vanillaBehaviorRegistry cs) card { cardId := 10, playerId := 1 }).toOption.getD cs
+    (after.findCreature 1).map (·.powers.map (fun p => p.internalData.getNat? InternalKey.playsUntilTrigger)) = some [some 5, some 5] ∧
     (after.findCreature 2).map (fun c => (c.currentHp, c.block)) = some (13, 0) ∧
     (after.history.toList.filterMap fun
       | .damageDealt _ (some 1) r => some (r.unblockedDamage, r.props)
@@ -1245,7 +1254,7 @@ theorem letter_opener_uses_direct_unpowered_damage :
       , players := [{ playerId := 1, creatureId := 1, characterId := hero, combatState := some {}
                     , relics := [{ modelId := ModelId.mkRelic "LETTER_OPENER", counter := 2 }] }] }
     let dispatch := fun c =>
-      (dispatchAfterCardPlayed cs (builtinBehaviorRegistry cs) c { cardId := 10, playerId := 1 }).toOption.getD cs
+      (dispatchAfterCardPlayed cs (vanillaBehaviorRegistry cs) c { cardId := 10, playerId := 1 }).toOption.getD cs
     let skill := dispatch source
     dispatch { source with cardType := .attack } = cs ∧
     skill.enemies.map (fun c => (c.currentHp, c.block)) = [(10, 1), (7, 0)] ∧
@@ -1294,9 +1303,9 @@ theorem card_block_relics_reset_only_permafrost_on_room_entry :
       , enemies := [{ id := 2, side := .enemy, modelId := ModelId.mkMonster "DUMMY", currentHp := 20, maxHp := 20 }]
       , players := [{ playerId := 1, creatureId := 1, characterId := hero, combatState := some {},
                       relics := [relic "PERMAFROST" 1, relic "TUNING_FORK" 9] }] }
-    let opening := runCombatOpeningHooks cs {} builtinBehaviorRegistry
+    let opening := runCombatOpeningHooks cs {} vanillaBehaviorRegistry
     let doPlay (s : CombatState) (c : CardInstance) :=
-      (dispatchAfterCardPlayed s (builtinBehaviorRegistry s) c { cardId := c.instanceId, playerId := 1 }).toOption.getD s
+      (dispatchAfterCardPlayed s (vanillaBehaviorRegistry s) c { cardId := c.instanceId, playerId := 1 }).toOption.getD s
     let power := doPlay opening card
     let counters (s : CombatState) := (s.findPlayer 1).elim [] fun p => p.relics.map (·.counter)
     let block (s : CombatState) := (s.findCreature 1).map (·.block)
@@ -1321,8 +1330,8 @@ theorem energy_value_relics_at_play_boundaries :
                      , relics := [{ modelId := ModelId.mkRelic "INTIMIDATING_HELMET" }
                                 , { modelId := ModelId.mkRelic "IVORY_TILE" }] }] }
     let play : CardPlay := { cardId := card.instanceId, playerId := 1, isAutoPlay := true, energyValue := some 3 }
-    let (began, captured) := captureCardPlayObservers cs (builtinBehaviorRegistry cs) card play
-    let finished := (dispatchAfterCardPlayed began (builtinBehaviorRegistry began) card captured).toOption
+    let (began, captured) := captureCardPlayObservers cs (vanillaBehaviorRegistry cs) card play
+    let finished := (dispatchAfterCardPlayed began (vanillaBehaviorRegistry began) card captured).toOption
     let energy (s : CombatState) := ((s.findPlayer 1).bind (·.combatState)).map (·.energy)
     (began.findCreature 1).map (·.block) = some 4 ∧ energy began = some 4 ∧
     finished.bind energy = some 5 := by
@@ -1343,7 +1352,7 @@ theorem razor_tooth_upgrades_played_instance_before_move :
       , players := [{ playerId := 1, creatureId := 1, characterId := hero,
                       combatState := some { piles := { play := [other, card] } },
                       relics := [{ modelId := ModelId.mkRelic "RAZOR_TOOTH" }] }] }
-    let reg := builtinBehaviorRegistry cs
+    let reg := vanillaBehaviorRegistry cs
     let play : CardPlay := { cardId := 10, playerId := 1, resultPile := .discard, isAutoPlay := true }
     let played := dispatchAfterCardPlayed cs reg card play
     let moved := played.toOption.map fun s => (movePlayedCard s reg play).1
@@ -1354,10 +1363,10 @@ theorem razor_tooth_upgrades_played_instance_before_move :
       { p with combatState := some { piles := { play := [unsupported] } } }
     (pcs.map (describe ∘ (·.piles.play))) = some [(11, 0, 6)] ∧
     (pcs.map (describe ∘ (·.piles.discard))) = some [(10, 1, 9)] ∧
-    (match dispatchAfterCardPlayed before (builtinBehaviorRegistry before) unsupported play with
+    (match dispatchAfterCardPlayed before (vanillaBehaviorRegistry before) unsupported play with
       | .error message => message == "unmodeled card upgrade: DINGY_DAGGER"
       | .ok _ => false) = true ∧
-    (dispatchAfterCardPlayed { before with isEnding := true } (builtinBehaviorRegistry before) unsupported play).isOk =
+    (dispatchAfterCardPlayed { before with isEnding := true } (vanillaBehaviorRegistry before) unsupported play).isOk =
       true := by
   decide
 
@@ -1375,7 +1384,7 @@ theorem corrupted_lethal_self_hit_prevents_completion :
       , enemies := [{ id := 2, side := .enemy, modelId := ModelId.mkMonster "DUMMY", currentHp := 20, maxHp := 20 }]
       , players := [{ playerId := 1, creatureId := 1, characterId := hero
                       , combatState := some { energy := 3, piles := { hand := [card] } } }] }
-    let (played, ok) := playCard cs (builtinBehaviorRegistry cs) 1 10
+    let (played, ok) := playCard cs (vanillaBehaviorRegistry cs) 1 10
     ok = true ∧ (played.findCreature 1).map (fun c => (c.currentHp, c.block)) = some (0, 8) ∧
     (played.history.toList.any fun
       | .cardPlayFinished .. => true
@@ -1397,7 +1406,7 @@ theorem burst_series_pays_once_and_completes_twice :
       , enemies := [{ id := 2, side := .enemy, modelId := ModelId.mkMonster "DUMMY", currentHp := 20, maxHp := 20 }]
       , players := [{ playerId := 1, creatureId := 1, characterId := hero,
                       combatState := some { energy := 3, piles := { hand := [card] } } }] }
-    let (played, ok) := playCard cs (builtinBehaviorRegistry cs) 1 10
+    let (played, ok) := playCard cs (vanillaBehaviorRegistry cs) 1 10
     let completed := played.history.toList.filterMap fun
       | .cardPlayFinished _ play _ _ _ => some (play.playIndex, play.playCount, play.energySpent)
       | _ => none
@@ -1419,5 +1428,29 @@ theorem ascensionVal_eval_monotone_when_asc_ge_base (v : AscensionVal) (a b : Na
   · by_cases hb : b ≥ v.threshold
     · simp [ha, hb, hAscGe]
     · simp [ha, hb]
+
+theorem openingEnemyDebuffRelic_skips_later_turn (ctx : ListenerCtx) (cs : CombatState)
+    (side : CombatSide) (participants : List CreatureId) (power : ModelId) (amount : Int)
+    (pcs : PlayerCombatState) (found : (ctx.playerId.bind cs.findPlayer).bind (·.combatState) = some pcs)
+    (late : 1 < pcs.turnNumber) :
+    (openingEnemyDebuffRelic power amount).beforeSideTurnStart ctx cs side participants = [] := by
+  cases h : ctx.ownerId <;> simp [openingEnemyDebuffRelic, h, found, Nat.not_le.mpr late]
+
+theorem loopBehavior_ignores_other_player (ctx : ListenerCtx) (player : Player)
+    (other : ctx.ownerId ≠ some player.creatureId) :
+    loopBehavior.afterPlayerTurnStart ctx {} player = .ok [] := by
+  simp [loopBehavior, other]
+  rfl
+
+theorem sentryMode_ignores_other_player (ctx : ListenerCtx) (player : Player)
+    (other : ctx.ownerId ≠ some player.creatureId) :
+    sentryModeBehavior.beforeHandDraw ctx player = [] := by
+  simp [sentryModeBehavior, other]
+
+theorem blessedAntler_ignores_other_player (ctx : ListenerCtx) (player : Player) (amount : Dec)
+    (other : ctx.ownerId ≠ some player.creatureId) :
+    blessedAntlerBehavior.modifyMaxEnergy ctx player amount = amount ∧
+      blessedAntlerBehavior.beforeHandDraw ctx player = [] := by
+  simp [blessedAntlerBehavior, openingHandGeneration, other]
 
 end Sts2Proofs

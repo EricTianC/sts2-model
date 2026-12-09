@@ -81,7 +81,9 @@ def afterRunRoomEntered (room : RoomType) (player : Player) : Player :=
     let isTreasure := room == .treasure
     let isNoncombatRoom := isTreasure || room == .shop || room == .restSite || room == .event
     let modify := fun (r : RelicInstance) =>
-      if isTreasure && activeSilverCrucible r then { r with treasureRoomsEntered := r.treasureRoomsEntered + 1 }
+      if isTreasure && activeSilverCrucible r then
+        let visits := r.internalData.getNatD InternalKey.treasureRoomsEntered 0 + 1
+        { r with internalData := r.internalData.setNatNonZero InternalKey.treasureRoomsEntered visits }
       else if !r.isMelted && r.modelId == ModelId.mkRelic "LAVA_LAMP" && r.counter != 0 then
         { r with counter := 0 }
       else r
@@ -89,11 +91,14 @@ def afterRunRoomEntered (room : RoomType) (player : Player) : Player :=
 
 /-- The treasure gate runs before both the normal gold reward and the relic roll. -/
 def shouldGenerateTreasure (player : Player) : Bool :=
-  !player.isActiveForHooks || !player.relics.any (fun r => activeSilverCrucible r && r.treasureRoomsEntered ≤ 1)
+  !player.isActiveForHooks || !player.relics.any (fun r =>
+    activeSilverCrucible r && r.internalData.getNatD InternalKey.treasureRoomsEntered 0 ≤ 1)
 
 /-- Spending all reward upgrades does not change the separate treasure gate. -/
 theorem silverCrucible_treasure_independent_of_charges (p : Player) (visits : Nat) (a b : Int) :
-    let relic : RelicInstance := { modelId := ModelId.mkRelic "SILVER_CRUCIBLE", treasureRoomsEntered := visits }
+    let relic : RelicInstance :=
+      { modelId := ModelId.mkRelic "SILVER_CRUCIBLE"
+      , internalData := InternalData.empty.setNatNonZero InternalKey.treasureRoomsEntered visits }
     shouldGenerateTreasure { p with relics := [{ relic with counter := a }] } =
       shouldGenerateTreasure { p with relics := [{ relic with counter := b }] } := rfl
 

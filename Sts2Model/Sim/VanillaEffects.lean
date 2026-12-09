@@ -5,6 +5,7 @@
 import Sts2Model.Sim.EffectIR
 import Sts2Model.Sim.Generated.Verify
 import Sts2Model.Mechanics.Necrobinder
+import Sts2Model.Content.Registry
 
 namespace Sts2Model.Sim
 
@@ -14,6 +15,9 @@ open Sts2Model.Hook
 open Sts2Model.Combat
 open Sts2Model.Mechanics
 open Sts2Model.Sim.Generated
+open Sts2Model.Content
+
+export Sts2Model.Content (vanillaBehaviorRegistry)
 
 -- ============================================================================
 -- Canonical Power Templates
@@ -75,89 +79,7 @@ def mkRitualPower (amt : Int) (ownerId : CreatureId := 0) : PowerInstance :=
   { instanceId := 0, modelId := ModelId.mkPower "RITUAL_POWER", ownerId := ownerId
   , powerType := .buff, stackType := .counter, allowNegative := false, amount := amt }
 
-private def flattenCost (pid : PlayerId) (cid : CardInstanceId) : HookEffect :=
-  .modifyCardEnergyCost pid cid ⟨0, .absolute, .onlyEndOfTurn, false⟩
-
-private def flattenBehavior : HookBehavior :=
-  { afterAttack := fun ctx cs attack =>
-      match ctx.ref with
-      | .card pid cid _ =>
-          if (findOsty cs pid).any (·.id == attack.attacker) then [.run (flattenCost pid cid)] else []
-      | _ => []
-    afterCardEnteredCombat := fun ctx cs entered =>
-      match ctx.ref with
-      | .card pid cid _ =>
-          if entered.ownerId != pid || entered.instanceId != cid then []
-          else
-            let attacked := (findOsty cs pid).any fun osty => cs.history.any fun
-              | .creatureAttacked turn attacker => attacker == osty.id && cs.matchesTurnStamp turn
-              | _ => false
-            if attacked then [flattenCost pid cid] else []
-      | _ => [] }
-
-private def rightHandHandBehavior : HookBehavior :=
-  { afterCardPlayedLate := fun ctx _ _ play =>
-      match ctx.ref with
-      | .card pid cid _ =>
-          if play.playerId == pid && play.energyValue.getD play.energySpent >= 2 then
-            [.moveDiscardCardToHand pid cid] else []
-      | _ => [] }
-
-private def kinglyKickBehavior : HookBehavior :=
-  { afterCardDrawn := fun ctx _ drawn _ =>
-      match ctx.ref with
-      | .card pid cid _ =>
-          if drawn.ownerId == pid && drawn.instanceId == cid then
-            [.modifyCardEnergyCost pid cid ⟨-1, .relative, .endOfCombat, false⟩]
-          else []
-      | _ => [] }
-
-private def lostLuteBehavior : HookBehavior :=
-  { afterCardPlayedAutoPlayTop := fun ctx cs card play => do
-      if !card.tags.any isMelodyTag || (cs.findPlayer play.playerId).map (·.creatureId) != ctx.ownerId then
-        return 0
-      unless cs.historyComplete do throw s!"missing combat history for card: {card.modelId.entry}"
-      return firstStartedMelodyCount cs play.playerId card.tags * ctx.amount.toNat }
-
-private def violentChordBehavior : HookBehavior :=
-  { afterCardPlayed := fun ctx cs card play =>
-      match ctx.ownerId with
-      | some owner =>
-          if (cs.findPlayer card.ownerId).any (·.creatureId == owner) &&
-              card.tags.contains .wah && isFirstMelodyPlayThisTurn cs play .wah then
-            [.damageEnemies owner (Dec.ofInt ctx.amount) DamageProps.nonCardUnpowered]
-          else []
-      | none => [] }
-
-private def lullabyBehavior : HookBehavior :=
-  { beforeSideTurnStart := fun ctx _ _ participants =>
-      match ctx.ref with
-      | .power owner id _ =>
-          if ctx.lullabyTriggered && participants.contains owner then
-            [.setLullabyTriggered owner id false]
-          else []
-      | _ => []
-    afterCardPlayed := fun ctx cs card _ =>
-      match ctx.ref with
-      | .power owner id _ =>
-          if cs.isInProgress && !ctx.lullabyTriggered &&
-              (cs.findPlayer card.ownerId).any (·.creatureId == owner) && completedMelody cs card.ownerId then
-            [.setLullabyTriggered owner id true, .gainBlock owner (Dec.ofInt ctx.amount) BlockProps.nonCardUnpowered]
-          else []
-      | _ => [] }
-
-/-- Behavior registry extending `builtinBehaviorRegistry` with character/mechanic hooks. -/
-def vanillaBehaviorRegistry (cs : CombatState) : BehaviorRegistry := fun mid =>
-  if mid == dieForYouPowerModelId then dieForYouBehavior cs
-  else if mid == ModelId.mkCard "FLATTEN" then flattenBehavior
-  else if mid == ModelId.mkCard "RIGHT_HAND_HAND" then rightHandHandBehavior
-  else if mid == ModelId.mkCard "KINGLY_KICK" then kinglyKickBehavior
-  else if mid == sicEmPowerModelId then sicEmBehavior
-  else if mid == necroMasteryPowerModelId then necroMasteryBehavior
-  else if mid == lostLutePowerModelId then lostLuteBehavior
-  else if mid == violentChordPowerId then violentChordBehavior
-  else if mid == lullabyPowerId then lullabyBehavior
-  else builtinBehaviorRegistry cs mid
+-- (Character/card hook behaviors live in `Sts2Model.Content`)
 
 -- ============================================================================
 -- Card OnPlay Programs and Other Vanilla Effects
@@ -771,7 +693,9 @@ theorem aeonglassMoves_wellFormed : monsterEntryWellFormed aeonglassMoves = true
 private def aeonglassBlueprint : MonsterBlueprint :=
   let pressure := mkGenPower "WITHERING_PRESENCE_POWER" .buff .counter .instanced false
   { toMonsterBlueprint aeonglassMoves with afterAddedToRoom :=
-      [.applyLinkedPowerToOpponents { pressure with playsUntilTrigger := some 6 } (Dec.ofNat 6) true,
+      [.applyLinkedPowerToOpponents
+          { pressure with internalData := InternalData.empty.setOptNat InternalKey.playsUntilTrigger (some 6) }
+          (Dec.ofNat 6) true,
        .applyPower .self (mkGenPower "ARTIFACT_POWER" .buff .counter .none false) (Dec.ofNat 3)] }
 
 def vanillaMonsterBlueprint (mid : ModelId) : Option MonsterBlueprint :=

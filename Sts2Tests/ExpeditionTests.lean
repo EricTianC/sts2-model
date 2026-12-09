@@ -433,7 +433,7 @@ private def expeditionConsumableRewardRelics : Except String Unit := do
       lastCard.enchantment.isNone)
     "Tress is spent once and Silver upgrades only the first three batches, including the empty batch"
   let some p := a.nav.runState.players.head? | throw "missing reward owner"
-  check ((p.relics.find? (·.modelId == silver)).any (fun r => r.counter == 3 && r.treasureRoomsEntered == 2))
+  check ((p.relics.find? (·.modelId == silver)).any (fun r => r.counter == 3 && r.internalData.getNatD InternalKey.treasureRoomsEntered 0 == 2))
     "reward and treasure counters both persist out of combat"
 
 private def expeditionLavaLampRewards : Except String Unit := do
