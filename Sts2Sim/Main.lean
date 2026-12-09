@@ -10,7 +10,8 @@ import Sts2Sim.SampleTrace
 
 open Sts2Model.Core
 open Sts2Model.Model
-open Sts2Model.Sim
+open Sts2Model.Combat
+open Sts2Model.Content
 open Sts2Model.Replay
 
 private structure InspectOpts where
@@ -79,19 +80,16 @@ private def runInspectCommand (tracePath : String) (optArgs : List String) : IO 
 private def auditCardPrograms : IO UInt32 := do
   let mut complete := 0
   let mut missing := 0
-  for entry in Sts2Model.Catalog.allCards do
+  for defn in allCardDefs do
     let card : CardInstance :=
-      { instanceId := 0, ownerId := 0, modelId := ModelId.mkCard entry.id
-        cardType := entry.cardType, rarity := entry.rarity, targetType := entry.targetType
-        keywords := entry.keywords, tags := entry.tags, baseStarCost := entry.baseStarCost
-        energyCost := CardEnergyCost.mkCanonical entry.baseCost entry.costsX }
+      { defn.instantiate 0 0 with isCanonical := false }
     let base := (vanillaCardEffect card).isSome
     let upgraded := (vanillaCardEffect { card with upgradeLevel := 1 }).isSome
     if base && upgraded then
       complete := complete + 1
     else
       missing := missing + 1
-      IO.println s!"{entry.id}\t{if !base && !upgraded then "both" else if !base then "base" else "upgraded"}"
+      IO.println s!"{defn.id}\t{if !base && !upgraded then "both" else if !base then "base" else "upgraded"}"
   IO.println s!"OnPlay: {complete}/{complete + missing} with both variants; {missing} missing"
   return 0
 

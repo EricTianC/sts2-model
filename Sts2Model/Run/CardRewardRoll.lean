@@ -1,5 +1,4 @@
 import Std.Data.HashSet.Basic
-import Sts2Model.Catalog.CardUpgrades
 import Sts2Model.Model.Card
 import Sts2Model.Run.Odds
 
@@ -99,7 +98,8 @@ private theorem rewardRarity_rare_wrap (stock : RewardRarityStock)
 /-- Roll the three A0 regular or boss card choices, before reward modification hooks.
     Retain the original model and upgrade roll without constructing a mutable card.
     Rarity pity updates from the roll, not the fallback rarity. -/
-def rollStandardCombatCards (candidates : List RewardCardCandidate) (actIndex : Nat) (kind : CardRarityOddsType)
+def rollStandardCombatCards (upgradeSpec : CardUpgradeLookup)
+    (candidates : List RewardCardCandidate) (actIndex : Nat) (kind : CardRarityOddsType)
     (odds : CardRarityOddsF32) (rng : Rng) :
     Except String (List RolledRewardCard × CardRarityOddsF32 × Rng) := do
   unless actIndex < 3 do throw "standard combat card rewards require act index 0, 1, or 2"
@@ -120,7 +120,7 @@ def rollStandardCombatCards (candidates : List RewardCardCandidate) (actIndex : 
     have inBounds : index < bucket.size := Rng.nextInt_lt rarityRng nonempty
     let card := bucket[index]'inBounds
     let (sample, nextRng) := CardRarityOddsF32.nextFloat selection.2
-    let some (maxUpgrade, _) := Sts2Model.Catalog.cardUpgradeSpec card.modelId.entry |
+    let some (maxUpgrade, _) := upgradeSpec card.modelId.entry |
       throw s!"missing canonical reward upgrade cap: {card.modelId.entry}"
     let upgraded := maxUpgrade > 0 && rollsCombatRewardUpgrade actIndex rarity sample
     cards := ⟨card, upgraded⟩ :: cards

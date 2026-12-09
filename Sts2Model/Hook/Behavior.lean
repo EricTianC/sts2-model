@@ -337,9 +337,20 @@ structure HookBehavior where
   afterArrowImpaled : ListenerCtx → Player → List HookEffect := fun _ _ => []
   afterArrowDislodged : ListenerCtx → Player → Option CreatureId → Option CardInstance →
     Option ArrowDislodgeEffect := fun _ _ _ _ => none
+  /-- Optional card constructor for `ModelCategory.card` entries (`ownerId → instanceId → CardInstance`). -/
+  instantiateCard : Option (PlayerId → CardInstanceId → CardInstance) := none
+  /-- Optional upgrade table entry `(maxUpgradeLevel, upgradeOps)` for `ModelCategory.card` entries. -/
+  cardUpgradeSpec : Option (Nat × Option (List UpgradeInstruction)) := none
 
 def HookBehavior.neutral : HookBehavior := {}
 
 abbrev BehaviorRegistry := ModelId → HookBehavior
+
+def makeCardFromReg (reg : BehaviorRegistry) (entry : String) (owner : PlayerId)
+    (id : CardInstanceId) : Option CardInstance :=
+  (reg (ModelId.mkCard entry)).instantiateCard.map (· owner id)
+
+def upgradeSpecFromReg (reg : BehaviorRegistry) : CardUpgradeLookup :=
+  fun entry => (reg (ModelId.mkCard entry)).cardUpgradeSpec
 
 end Sts2Model.Hook

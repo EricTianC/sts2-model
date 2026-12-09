@@ -450,7 +450,7 @@ def allVanillaTests : List (String × Bool) :=
         , { coord := ⟨3, 2⟩, pointType := .boss, children := [] } ] }
   let t30 := ("30_act_map_and_catalog_lookup",
     map30.hasEdge ⟨3, 0⟩ ⟨3, 1⟩ && map30.hasEdge ⟨3, 1⟩ ⟨3, 2⟩ &&
-    (lookupCard "STRIKE_IRONCLAD").map (·.baseCost) == some 1 &&
+    (lookupCardDef "STRIKE_IRONCLAD").map (·.baseCost) == some 1 &&
     (lookupRelic "PAPER_PHROG").isSome &&
     (lookupPower "VULNERABLE_POWER").isSome)
 

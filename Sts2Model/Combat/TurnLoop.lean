@@ -15,7 +15,6 @@ import Sts2Model.Combat.GameAction
 import Sts2Model.Mechanics.Orbs
 import Sts2Model.Mechanics.Necrobinder
 import Sts2Model.Mechanics.Regent
-import Sts2Model.Sim.Generated.CardDefaults
 
 namespace Sts2Model.Combat
 
@@ -222,7 +221,7 @@ private def runBeforeHandDraw (cs : CombatState) (reg : BehaviorRegistry)
           | .generate model count pile pos =>
               count.fold (fun _ _ s =>
                 if !s.isInProgress then s
-                else match Sts2Model.Sim.Generated.makeGeneratedCard model pid s.nextInstanceId with
+                else match makeCardFromReg reg model pid s.nextInstanceId with
                   | none => s
                   | some card => finishGeneratedCard (fun _ => reg) s.allocInstanceId.2 card (some pid) pile pos) acc
           | .generateBatch models pile pos requireOngoing => Id.run do
@@ -232,7 +231,7 @@ private def runBeforeHandDraw (cs : CombatState) (reg : BehaviorRegistry)
               -- Native batches construct all cards before the first generation listener.
               for (model, count) in models do
                 for _ in [:count] do
-                  if let some card := Sts2Model.Sim.Generated.makeGeneratedCard model pid s.nextInstanceId then
+                  if let some card := makeCardFromReg reg model pid s.nextInstanceId then
                     cards := cards.push card
                     s := s.allocInstanceId.2
               return cards.foldl (fun current card =>

@@ -5,14 +5,15 @@
   and generic OpaqueStateDelta fallback.
 -/
 import Sts2Model.Replay.TraceCodec
-import Sts2Model.Sim.VanillaEffects
+import Sts2Model.Content.Registry
 
 namespace Sts2Tests
 
 open Sts2Model.Core
 open Sts2Model.Model
 open Sts2Model.Multiplayer
-open Sts2Model.Sim
+open Sts2Model.Combat
+open Sts2Model.Content
 open Sts2Model.Mechanics
 open Sts2Model.Replay
 
@@ -237,8 +238,8 @@ def tl_11_lifecycle_debuff_skip_tick_and_poison_doom : Bool := Id.run do
         { initialStateId := "HEX", currentStateId := "HEX"
         , nodes := fun sid =>
             if sid == "HEX" then some { id := "HEX", kind := .move "HEX" true false } else none }
-    , moveEffects := fun _ =>
-        [.applyPower .allAllies (mkVulnerablePower 1) (Dec.ofInt 2)] }
+    , moveEffects := fun mid =>
+        some { moveId := mid, effect := EffectM.applyPower .allAllies (mkVulnerablePower 1) (Dec.ofInt 2) } }
   let lcEnv : EffectEnv :=
     { vanillaEffectEnv with
       monsterBlueprint := fun mid =>
@@ -308,8 +309,10 @@ def tl_12_lifecycle_thorns_plating_ritual_and_orbs : Bool := Id.run do
             else if sid == "SLAM" then some { id := "SLAM", kind := .move "SLAM" true false }
             else none }
     , moveEffects := fun mid =>
-        if mid == "BUFF" then [.applyPower .self (mkRitualPower 1) (Dec.ofInt 2)]
-        else [.dealDamage .allAllies (Dec.ofInt 6) 1 DamageProps.monsterMove] }
+        if mid == "BUFF" then
+          some { moveId := mid, effect := EffectM.applyPower .self (mkRitualPower 1) (Dec.ofInt 2) }
+        else
+          some { moveId := mid, effect := EffectM.dealDamage .allAllies (Dec.ofInt 6) 1 DamageProps.monsterMove } }
   let lcEnv : EffectEnv :=
     { vanillaEffectEnv with
       monsterBlueprint := fun mid =>

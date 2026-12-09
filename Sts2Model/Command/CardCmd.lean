@@ -7,12 +7,10 @@
   - `reference/sts2/MegaCrit.Sts2.Core.Models/CardModel.cs` (`CanPlay`, `SpendResources`, `OnPlayWrapper`)
 -/
 import Sts2Model.Core.Rng
-import Sts2Model.Catalog.CardUpgrades
 import Sts2Model.Model.State
 import Sts2Model.Hook.Pipeline
 import Sts2Model.Command.HookEffects
 import Sts2Model.Command.PowerCmd
-import Sts2Model.Sim.Generated.CardDefaults
 
 namespace Sts2Model.Command
 
@@ -163,7 +161,7 @@ def shuffleIfDrawEmpty (cs : CombatState) (reg : BehaviorRegistry) (pid : Player
       | .run hook => executeHookEffects current reg [hook] modSubscribers
       | .generateInDraw entry position =>
           if !current.isInProgress then current
-          else match Sts2Model.Sim.Generated.makeGeneratedCard entry pid current.nextInstanceId with
+          else match makeCardFromReg reg entry pid current.nextInstanceId with
             | none => current
             | some card => finishGeneratedCard (fun _ => reg) current.allocInstanceId.2 card
                 (some pid) .draw position modSubscribers
@@ -190,20 +188,20 @@ private def takeDrawTopToHand (cs : CombatState) (reg : BehaviorRegistry) (pid :
           else take shuffled live
       | none => (shuffled, none)
 
-/-- Upgrade a card using the source-derived program, or reject an unmodeled upgrade. -/
-def upgradeCard (card : CardInstance) : Except String CardInstance := do
+/-- Upgrade a card using an explicit upgrade lookup, or reject an unmodeled upgrade. -/
+def upgradeCardWith (lookup : CardUpgradeLookup) (card : CardInstance) : Except String CardInstance := do
   let error := s!"unmodeled card upgrade: {card.modelId.entry}"
   unless card.modelId.category == "CARD" do throw error
-  let some (maxLevel, ops) := Sts2Model.Catalog.cardUpgradeSpec card.modelId.entry | throw error
+  let some (maxLevel, ops) := lookup card.modelId.entry | throw error
   if card.upgradeLevel ≥ maxLevel then return card
   let some ops := ops | throw error
   if card.hasStarCostX && ops.any (fun | .stars _ => true | _ => false) then throw error
   return card.applyUpgradeProgram ops
 
 /-- Eligibility for a simulated upgrade picker. An unknown definition is not
-    silently excluded: if selected, `upgradeCard` reports the unsupported rule. -/
-def canOfferCardUpgrade (card : CardInstance) : Bool :=
-  (Sts2Model.Catalog.cardUpgradeSpec card.modelId.entry).all (fun (maxLevel, _) => card.upgradeLevel < maxLevel)
+    silently excluded: if selected, `upgradeCardWith` reports the unsupported rule. -/
+def canOfferCardUpgradeWith (lookup : CardUpgradeLookup) (card : CardInstance) : Bool :=
+  (lookup card.modelId.entry).all (fun (maxLevel, _) => card.upgradeLevel < maxLevel)
 
 /-- Upgrade the selected original instances in pile order, without moving them or writing to Deck. -/
 def upgradeCombatPileCards (cs : CombatState) (reg : BehaviorRegistry) (pid : PlayerId)
@@ -212,7 +210,8 @@ def upgradeCombatPileCards (cs : CombatState) (reg : BehaviorRegistry) (pid : Pl
   if cs.isEnding || isCombatEnding cs reg then return cs
   let some pcs := (cs.findPlayer pid).bind (·.combatState) | return cs
   let upgraded ← piles.foldlM (fun (state : PlayerPiles) pile => do
-    let cards ← (state.getPile pile).mapM fun c => if select c then upgradeCard c else pure c
+    let cards ← (state.getPile pile).mapM fun c =>
+      if select c then upgradeCardWith (upgradeSpecFromReg reg) c else pure c
     return state.setPile pile cards) pcs.piles
   return cs.updatePlayer pid fun p => { p with combatState := some { pcs with piles := upgraded } }
 
@@ -243,9 +242,9 @@ def transformCombatCard (behaviorReg : CombatState → BehaviorRegistry) (cs : C
     (cid : CardInstanceId) (entry : String) (upgrade : ReplacementUpgrade) :
     Except String (CombatState × Option CardInstanceId) := do
   let (fresh, allocated) := cs.allocInstanceId
-  let some card := Sts2Model.Sim.Generated.makeGeneratedCard entry pid fresh
-    | throw s!"unmodeled replacement card: {entry}"
   let reg := behaviorReg allocated
+  let some card := makeCardFromReg reg entry pid fresh
+    | throw s!"unmodeled replacement card: {entry}"
   if allocated.isEnding || isCombatEnding allocated reg then return (allocated, none)
   let some player := allocated.findPlayer pid | throw s!"missing replacement owner: {pid}"
   let some pcs := player.combatState | throw s!"missing replacement owner's combat piles: {pid}"
@@ -257,7 +256,7 @@ def transformCombatCard (behaviorReg : CombatState → BehaviorRegistry) (cs : C
   unless old.ownerId == pid do throw s!"card to transform has a different owner: {cid}"
   if let some hook := unsupportedReplacementHook allocated player.creatureId card then
     throw s!"unmodeled combat replacement hook: {hook}"
-  let card ← if upgrade == .beforeTransform then upgradeCard card else pure card
+  let card ← if upgrade == .beforeTransform then upgradeCardWith (upgradeSpecFromReg reg) card else pure card
   let piles := pcs.piles.setPile pile (cards.set idx card)
   let inserted := allocated.updatePlayer pid fun p => { p with combatState := some { pcs with piles } }
   let recorded := inserted.recordHistory (.cardGenerated inserted.roundNumber inserted.currentSide card.modelId (some pid))
@@ -357,7 +356,7 @@ def executeCardPileHookSteps (cs : CombatState) (reg : BehaviorRegistry) (steps 
     | .generateInHand pid entry =>
         if !s.isInProgress || s.isEnding || isCombatEnding s reg modSubscribers ||
             !((s.findPlayer pid).bind (fun p => s.findCreature p.creatureId)).any Creature.isAlive then s
-        else match Sts2Model.Sim.Generated.makeGeneratedCard entry pid s.nextInstanceId with
+        else match makeCardFromReg reg entry pid s.nextInstanceId with
         | none => s
         | some c => finishGeneratedCard (fun _ => reg) s.allocInstanceId.2 c none .hand .bottom modSubscribers
     | .cloneToHand source =>
@@ -664,7 +663,7 @@ def runAfterCardPlayedListener (cs : CombatState) (reg : BehaviorRegistry) (ref 
   let some pcs := (next.findPlayer play.playerId).bind (·.combatState) | return next
   let some i := pcs.piles.play.findFinIdx? (·.instanceId == play.cardId) | return next
   let current := pcs.piles.play[i.val]'i.isLt
-  let upgraded ← upgradeCard current
+  let upgraded ← upgradeCardWith (upgradeSpecFromReg reg) current
   if upgraded.upgradeLevel == current.upgradeLevel then return next
   let piles := { pcs.piles with play := pcs.piles.play.set i.val upgraded }
   return next.updatePlayer play.playerId fun p => { p with combatState := some { pcs with piles } }

@@ -1,8 +1,8 @@
-import Sts2Model.Catalog.CardUpgrades
+import Sts2Model.Content.Registry
 
 namespace Sts2Tests.Fixtures.CardUpgradeCatalogFixture
 
-open Sts2Model.Catalog
+open Sts2Model.Model Sts2Model.Content
 
 private def showInstruction : UpgradeInstruction → String
   | .energy n => s!"energy:{n}"
@@ -13,7 +13,7 @@ private def showInstruction : UpgradeInstruction → String
   | .removeKeyword kw => s!"remove:{reprStr kw |>.splitOn "." |>.getLast!}"
 
 def project (entry : String) : String :=
-  match cardUpgradeSpec entry with
+  match lookupCardUpgrade entry with
   | none => "missing"
   | some (maxLevel, none) => s!"{maxLevel}|unsupported"
   | some (maxLevel, some ops) => s!"{maxLevel}|{String.intercalate "," (ops.map showInstruction)}"

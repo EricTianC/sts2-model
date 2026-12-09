@@ -4,7 +4,7 @@ import Sts2Model.Replay.TraceCodec
 namespace Sts2Tests.Fixtures.AeonglassFixture
 
 open Lean
-open Sts2Model.Core Sts2Model.Model Sts2Model.Run Sts2Model.Sim Sts2Model.Combat
+open Sts2Model.Core Sts2Model.Model Sts2Model.Run Sts2Model.Content Sts2Model.Combat
 open Sts2Model.Command Sts2Model.Replay
 open Sts2Tests.SilentHarness (makeCard)
 
@@ -62,8 +62,8 @@ def victoryDeck : Except String (List CardInstance) := do
     let card : CardInstance :=
       { instanceId := i + 1, ownerId := 1, modelId := ModelId.mkCard "ACCELERANT", cardType := .power
         rarity := .uncommon, targetType := .self, energyCost := CardEnergyCost.mkCanonical 1 }
-    upgradeCard card
-  let poisons ← (List.range 14).mapM fun i => do upgradeCard (← makeCard "DEADLY_POISON" (i + 5))
+    vanillaUpgradeCard card
+  let poisons ← (List.range 14).mapM fun i => do vanillaUpgradeCard (← makeCard "DEADLY_POISON" (i + 5))
   return accelerants ++ poisons
 
 def victoryRelics : List RelicInstance :=

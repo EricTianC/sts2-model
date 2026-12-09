@@ -11,7 +11,7 @@ open Lean
 open Sts2Model.Core
 open Sts2Model.Model
 open Sts2Model.Multiplayer
-open Sts2Model.Sim
+open Sts2Model.Combat
 
 def decodeModelId (w : WireModelId) : ModelId :=
   { category := w.category, entry := w.entry }

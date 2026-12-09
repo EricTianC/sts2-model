@@ -1,9 +1,10 @@
 import Sts2Model.Run.SilentRewardPools
 import Sts2Model.Replay.Timeline
+import Sts2Model.Content.Registry
 
 namespace Sts2Tests.Fixtures.NativeRewardsFixture
 
-open Sts2Model.Core Sts2Model.Model Sts2Model.Run
+open Sts2Model.Core Sts2Model.Model Sts2Model.Run Sts2Model.Content
 
 /-- Explicit ordered test stock; not a full unlocked character or shared pool. -/
 def pool : StandardCombatRewardPools :=
@@ -43,7 +44,7 @@ private def rollVector (pool : StandardCombatRewardPools) (seed : UInt64) (sched
   let mut rounds := []
   for token in schedule.splitOn "," do
     let (act, room, forced) ← context token
-    result ← rollStandardCombatRewards pool act room result.potionOdds result.rarityOdds result.rewardsRng forced
+    result ← rollStandardCombatRewards lookupCardUpgrade pool act room result.potionOdds result.rarityOdds result.rewardsRng forced
     rounds := project result :: rounds
   return String.intercalate "|" rounds.reverse
 

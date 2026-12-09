@@ -4614,10 +4614,12 @@ def tier2_vectors() -> list[tuple[str, Expected]]:
     add("MONSTER", "SHRINKER_BEETLE", dict(p_hp=70, move="SHRINKER_MOVE"), param=1)
     add("MONSTER", "BIG_DUMMY", dict(p_hp=70, energy=3, draw_count=5, move="NOTHING", in_progress=1))
 
-    # found tracks the generated table, not handwritten monster execution.
-    add("CARD", "SHIV", dict(p_hp=70, energy=5, e_hp=80, hand=strikes, in_progress=1), found=False)
+    # Unified Content registry models both generated & handwritten items.
+    add("CARD", "SHIV", dict(p_hp=70, energy=5, e_hp=76, hand=strikes, in_progress=1), found=True)
+    add("CARD", "KNIFE_TRAP", dict(p_hp=70, energy=5, e_hp=80, hand=strikes, in_progress=1), found=False)
     add("POTION", "POWER_POTION", dict(p_hp=70, energy=5, e_hp=80, hand=strikes, in_progress=1), found=False)
-    add("MONSTER", "VANTOM", dict(p_hp=63, energy=3, draw_count=5, move="INK_BLOT_MOVE", in_progress=1), found=False)
+    add("MONSTER", "VANTOM", dict(p_hp=63, energy=3, draw_count=5, move="INK_BLOT_MOVE", in_progress=1), found=True)
+    add("MONSTER", "SLIME_BOSS", dict(p_hp=70, move="", in_progress=1), found=False)
     add("POTION", "FAIRY_IN_A_BOTTLE", dict(p_hp=70, e_hp=1, hand=strikes, in_progress=1), found=False, e_hp=1)
     return rows
 

@@ -9,7 +9,7 @@
   - `reference/sts2/MegaCrit.Sts2.Core.Multiplayer.Game/ChecksumTracker.cs`
 -/
 import Sts2Model.Model.History
-import Sts2Model.Sim.EffectIR
+import Sts2Model.Combat.CardExec
 import Sts2Model.Run.RunLoop
 
 namespace Sts2Model.Replay
@@ -19,7 +19,6 @@ open Sts2Model.Model
 open Sts2Model.Combat
 open Sts2Model.Multiplayer
 open Sts2Model.Run
-open Sts2Model.Sim
 
 /-- Four recordable combat replay event types + `none` matching `CombatReplayEventType.cs`. -/
 inductive CombatReplayEventType where
@@ -98,7 +97,7 @@ structure TimelineState where
   pendingCards     : List PendingCardChoice := []
   cardChoiceError  : Option String := none
   actionError      : Option String := none
-  deriving Repr, DecidableEq, Inhabited
+  deriving Repr, BEq, Inhabited
 
 -- ============================================================================
 -- Deterministic 64-bit FNV-1a Canonical State Checksum
@@ -215,7 +214,7 @@ structure Keyframe where
   eventIndex : Nat
   state      : TimelineState
   checksum   : UInt64
-  deriving Repr, DecidableEq, Inhabited
+  deriving Repr, BEq, Inhabited
 
 /-- Headless multi-player replay archive with periodic keyframes and selectable perspective. -/
 structure TimelineArchive where
@@ -223,7 +222,7 @@ structure TimelineArchive where
   events         : List TimelineEvent := []
   keyframes      : List Keyframe := []
   viewerPlayerId : PlayerId := 1
-  deriving Repr, DecidableEq, Inhabited
+  deriving Repr, BEq, Inhabited
 
 def payloadMeta : ReplayActionPayload → GameActionType × Bool × Bool
   | .playCard _ _            => (.combatPlayPhaseOnly, true, true)

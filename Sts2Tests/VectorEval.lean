@@ -24,13 +24,11 @@ open Sts2Model.Hook
 open Sts2Model.Command
 open Sts2Model.Combat
 open Sts2Model.Multiplayer
-open Sts2Model.Sim
 open Sts2Model.Replay
 open Sts2Model.Mechanics
 open Sts2Model.Run
 open Sts2Model.Content
 open Sts2Model.Catalog
-open Sts2Model.Sim.Generated
 open Sts2Tests
 
 private def parseUInt64! (s : String) : UInt64 :=
@@ -614,7 +612,9 @@ private def evalTurnLifecycle (fields : List String) : String := formatDiffResul
     | 1 =>
         { modelId := ModelId.mkMonster "LC_ATK_VULN"
         , stateMachine := { initialStateId := "HIT", currentStateId := "HIT", nodes := fun sid => if sid == "HIT" then some { id := "HIT", kind := .move "HIT" true false } else none }
-        , moveEffects := fun _ => [.dealDamage .allAllies (Dec.ofInt 5) 1 DamageProps.monsterMove, .applyPower .allAllies (mkVulnerablePower 1) (Dec.ofInt 1)] }
+        , moveEffects := fun mid => some { moveId := mid, effect := do
+            EffectM.dealDamage .allAllies (Dec.ofInt 5) 1 DamageProps.monsterMove
+            EffectM.applyPower .allAllies (mkVulnerablePower 1) (Dec.ofInt 1) } }
     | 2 =>
         { modelId := ModelId.mkMonster "LC_RITUAL"
         , stateMachine :=
@@ -624,16 +624,18 @@ private def evalTurnLifecycle (fields : List String) : String := formatDiffResul
                 else if sid == "HIT" then some { id := "HIT", kind := .move "HIT" true false }
                 else none }
         , moveEffects := fun mid =>
-            if mid == "BUFF" then [.applyPower .self (mkRitualPower 1) (Dec.ofInt 2)]
-            else [.dealDamage .allAllies (Dec.ofInt 4) 1 DamageProps.monsterMove] }
+            if mid == "BUFF" then some { moveId := mid, effect := EffectM.applyPower .self (mkRitualPower 1) (Dec.ofInt 2) }
+            else some { moveId := mid, effect := EffectM.dealDamage .allAllies (Dec.ofInt 4) 1 DamageProps.monsterMove } }
     | 3 =>
         { modelId := ModelId.mkMonster "LC_DEBUFF"
         , stateMachine := { initialStateId := "HEX", currentStateId := "HEX", nodes := fun sid => if sid == "HEX" then some { id := "HEX", kind := .move "HEX" true false } else none }
-        , moveEffects := fun _ => [.applyPower .allAllies (mkWeakPower 1) (Dec.ofInt 1), .applyPower .allAllies (mkFrailPower 1) (Dec.ofInt 1)] }
+        , moveEffects := fun mid => some { moveId := mid, effect := do
+            EffectM.applyPower .allAllies (mkWeakPower 1) (Dec.ofInt 1)
+            EffectM.applyPower .allAllies (mkFrailPower 1) (Dec.ofInt 1) } }
     | _ =>
         { modelId := ModelId.mkMonster "LC_PASS"
         , stateMachine := { initialStateId := "NOP", currentStateId := "NOP", nodes := fun sid => if sid == "NOP" then some { id := "NOP", kind := .move "NOP" true false } else none }
-        , moveEffects := fun _ => [] }
+        , moveEffects := fun mid => some { moveId := mid, effect := pure () } }
   let lcEnv : EffectEnv := { vanillaEffectEnv with monsterBlueprint := fun mid => if mid.entry == mEntry then some bp else none }
   let strike := fun (cid : CardInstanceId) =>
     { instanceId := cid, modelId := ModelId.mkCard "STRIKE_IRONCLAD", ownerId := 1
@@ -668,7 +670,8 @@ private def evalTurnLifecycle (fields : List String) : String := formatDiffResul
       let (s1, _) := damageSingleTarget s (lcEnv.behaviorReg s) target (Dec.ofNat 6) props (some dealer) none
       return (checkWinCondition (checkAllPlayersDead s1) (lcEnv.behaviorReg s1) []).1
     else if tok == "P_UNPOW" then
-      let (s1, _, _, _) := execEffectProgram lcEnv s (some 1) 101 (some 200) none 0 [] [.dealDamage .chosenTarget (Dec.ofNat 6) 1 DamageProps.nonCardUnpowered]
+      let (s1, _, _, _) := runEffectM lcEnv s (some 1) 101 (some 200) none 0 []
+        (EffectM.dealDamage .chosenTarget (Dec.ofNat 6) 1 DamageProps.nonCardUnpowered)
       return (checkWinCondition (checkAllPlayersDead s1) (lcEnv.behaviorReg s1) []).1
     else if tok.startsWith "P_VULN:" then
       let amt := parseInt! ((tok.splitOn ":")[1]?.getD "1")
@@ -740,15 +743,16 @@ private def evalTier2Effects (fields : List String) : String := formatDiffResult
     , rng := Rng.ofSeed 424242, nextInstanceId := 2000 }
   let csFinal :=
     if kind == "CARD" then
+      let defn? := lookupCardDef entry
       let dummy : CardInstance :=
         { instanceId := 999, modelId := ModelId.mkCard entry, ownerId := 1
         , cardType := .attack, rarity := .common, targetType := .anyEnemy
-        , energyCost := CardEnergyCost.mkCanonical 1, upgradeLevel := if param > 0 then 1 else 0 }
-      match lookupGeneratedCard entry (dummy.upgradeLevel > 0) with
+        , energyCost := CardEnergyCost.mkCanonical 1 (defn?.elim false (·.costsX)), upgradeLevel := if param > 0 then 1 else 0 }
+      match vanillaCardEffect dummy with
       | none => cs0
-      | some prog =>
+      | some spec =>
           if let some cid := (fields[10]?.getD "-").toNat? then
-            let free := { dummy with energyCost := CardEnergyCost.mkCanonical 0 }
+            let free := { dummy with energyCost := CardEnergyCost.mkCanonical 0 (defn?.elim false (·.costsX)) }
             let ready := cs0.updatePlayer 1 fun p =>
               let pcs := p.combatState.map fun pcs => { pcs with piles.hand := free :: pcs.piles.hand }
               { p with combatState := pcs }
@@ -764,7 +768,7 @@ private def evalTier2Effects (fields : List String) : String := formatDiffResult
                   { p with combatState := pcs }
           else
             let play : CardPlay := { cardId := dummy.instanceId, playerId := 1, targetId := some 200 }
-            let (cs1, _, _, _) := execEffectProgram vanillaEffectEnv cs0 (some 1) 101 (some 200) (some dummy) 0 [] prog
+            let (cs1, _, _, _) := runEffectM vanillaEffectEnv cs0 (some 1) 101 (some 200) (some dummy) 0 [] spec.effect
               (cardPlay := some play)
             (checkWinCondition (checkAllPlayersDead cs1) (vanillaEffectEnv.behaviorReg cs1) []).1
     else if kind == "POTION" then
@@ -773,7 +777,7 @@ private def evalTier2Effects (fields : List String) : String := formatDiffResult
           | .anyEnemy => some 200
           | .anyPlayer | .self => some 101
           | _ => none
-        let (cs1, _, _, _) := execEffectProgram vanillaEffectEnv cs0 (some 1) 101 target none 0 [] prog.ops
+        let (cs1, _, _, _) := runEffectM vanillaEffectEnv cs0 (some 1) 101 target none 0 [] prog.effect
           (if prog.powerFromTarget then target else none)
         (checkWinCondition (checkAllPlayersDead cs1) (vanillaEffectEnv.behaviorReg cs1) []).1
       else cs0
@@ -792,9 +796,9 @@ private def evalTier2Effects (fields : List String) : String := formatDiffResult
   let eMove := (ce1.bind (·.monster)).map (·.currentMoveId) |>.getD ""
   let handStr := if hand.isEmpty then "-" else String.intercalate "," (hand.map (·.modelId.entry))
   let found := match kind with
-    | "CARD" => allGeneratedCards.any (·.id == entry)
-    | "POTION" => allGeneratedPotions.any (·.id == entry)
-    | "MONSTER" => allGeneratedMonsters.any (·.id == entry)
+    | "CARD" => (lookupCardDef entry).elim false (·.onPlay.isSome)
+    | "POTION" => (lookupVanillaPotion (ModelId.mkPotion entry)).isSome
+    | "MONSTER" => (lookupVanillaMonster (ModelId.mkMonster entry)).isSome
     | _ => false
   return s!"{cp1.map (·.currentHp) |>.getD 0},{cp1.map (·.block) |>.getD 0},{pp1.map (·.energy) |>.getD 0},{pp1.map (·.stars) |>.getD 0},{hand.length},{draw.length},{disc.length},{exh.length},{orbCnt},{csFinal.allies.length}|{ce1.map (·.currentHp) |>.getD 0},{ce1.map (·.block) |>.getD 0},{eMove},{if csFinal.isInProgress then 1 else 0}|{formatDiffPowerList (cp1.map (·.powers) |>.getD [])}|{formatDiffPowerList (ce1.map (·.powers) |>.getD [])}|{handStr}|found={if found then 1 else 0}"
 
@@ -830,7 +834,7 @@ private def evalTier2Card (fields : List String) : String := Id.run do
         then [.retain] else []) ++ (if num 7 == 1 then [.exhaust] else [])
       tags := match arg 20 with | "strike" => [.strike] | "shiv" => [.shiv] | "osty" => [.ostyAttack] | _ => []
       energyCost := CardEnergyCost.mkCanonical (Int.ofNat (num 4)) (arg 4 == "X") }
-  let some card := (if arg 20 == "factory" then makeGeneratedCard entry 1 999 else some fixture)
+  let some card := (if arg 20 == "factory" then instantiateCard entry 1 999 else some fixture)
     | return s!"MISSING_CARD_FACTORY:{entry}"
   let untilPlayed := parseInt! ((fields[31]?).getD "0")
   let card := if untilPlayed == 0 then card else
@@ -843,7 +847,7 @@ private def evalTier2Card (fields : List String) : String := Id.run do
     (match arg 12 with
       | "skill" => [basic 1001 "DEFEND_IRONCLAD" .skill 1]
       | "attack" => [basic 1001 "STRIKE_IRONCLAD" .attack 1]
-      | "status" => [(makeGeneratedCard "VOID" 1 1001).get!]
+      | "status" => [(instantiateCard "VOID" 1 1001).get!]
       | "osty" => [{ basic 1001 "POKE" .attack 0 with tags := [.ostyAttack] }]
       | "tactician" => [{ basic 1001 "TACTICIAN" .skill 3 with keywords := [.sly] }]
       | "reflex" => [{ basic 1001 "REFLEX" .skill 3 with keywords := [.sly] }]
@@ -862,8 +866,8 @@ private def evalTier2Card (fields : List String) : String := Id.run do
       | _ => [])
   let pileCard := fun kind id =>
     match kind with
-    | 'V' => (makeGeneratedCard "VOID" 1 id).get!
-    | 'Y' => (makeGeneratedCard "SOUL" 1 id).get!
+    | 'V' => (instantiateCard "VOID" 1 id).get!
+    | 'Y' => (instantiateCard "SOUL" 1 id).get!
     | 'Q' => { basic id "ALIGNMENT" .skill 0 with baseStarCost := 2 }
     | 'K' => { basic id "STARDUST" .attack 0 with hasStarCostX := true, targetType := .randomEnemy }
     | 'O' => { basic id "POKE" .attack 0 with tags := [.ostyAttack] }
@@ -986,7 +990,7 @@ private def evalTier2Card (fields : List String) : String := Id.run do
       stateMachine :=
         { initialStateId := "PASS", currentStateId := "PASS"
           nodes := fun _ => some {id := "PASS", kind := .move "PASS" true false} }
-      moveEffects := fun _ => [] }
+      moveEffects := fun mid => some { moveId := mid, effect := pure () } }
   let env := { vanillaEffectEnv with monsterBlueprint := fun _ => some pass }
   let cs := (arg 28).toList.foldl (fun state tag =>
     if tag == 'L' || tag == 'F' then channelOrb state (env.behaviorReg state) 1 (if tag == 'L' then .lightning else .frost)
@@ -997,8 +1001,8 @@ private def evalTier2Card (fields : List String) : String := Id.run do
       let pid := if tag == 'A' then 2 else 1
       let cid := if pid == 1 then 101 else 102
       let model := if tag == 'V' then "VOID" else "SADNESS"
-      (execEffectProgram env state (some pid) cid none none 0 []
-        [.addGeneratedCard model .discard (.fixed 1) .bottom]).1) cs
+      (runEffectM env state (some pid) cid none none 0 []
+        (EffectM.addGeneratedCard model .discard 1 .bottom)).1) cs
   let priorActions := arg 35
   let cs := if priorActions.contains 'A' || priorActions.contains 'F' then cs.updatePlayer 2 fun p =>
     let draws := [{ basic 1111 "DEFEND_IRONCLAD" .skill 1 with ownerId := 2 }]
@@ -1053,15 +1057,15 @@ private def evalTier2Card (fields : List String) : String := Id.run do
     | 'M' => (damageSingleTarget state (env.behaviorReg state) 101 (Dec.ofNat 6)
         DamageProps.monsterMove (some 200) none).1
     | _ => state) cs
-  let generated := if mode == "EFFECT" then lookupGeneratedCard entry (num 3 > 0) else none
-  if mode == "EFFECT" && generated.isNone then return s!"MISSING_GENERATED_CARD:{entry}"
-  let (ok, played) := if let some ops := generated then
+  let effectSpec := if mode == "EFFECT" then vanillaCardEffect { card with upgradeLevel := if num 3 > 0 then 1 else 0 } else none
+  if mode == "EFFECT" && effectSpec.isNone then return s!"MISSING_GENERATED_CARD:{entry}"
+  let (ok, played) := if let some spec := effectSpec then
     let ready := cs.updatePlayer 1 fun p =>
       let combatState := p.combatState.map fun (pcs : PlayerCombatState) =>
         { pcs with piles := { pcs.piles with hand := tail, play := [card] } }
       { p with combatState }
     let play : CardPlay := { cardId := card.instanceId, playerId := 1, targetId := some target }
-    (true, (execEffectProgram env ready (some 1) 101 (some target) (some card) 0 [] ops
+    (true, (runEffectM env ready (some 1) 101 (some target) (some card) 0 [] spec.effect
       (cardPlay := some play)).1)
   else
     let r := execPlayCardHeadless env cs 1 999 (some target)
@@ -1171,7 +1175,7 @@ private def evalHandDraw (fields : List String) : String := formatDiffResult do
       { instanceId := id, modelId := ModelId.mkCard (if tag == 'Q' then "DOUBT" else "SHAME")
         ownerId := 1, cardType := .curse, rarity := .curse, targetType := .none
         energyCost := CardEnergyCost.mkCanonical (-1), keywords := [.unplayable] }
-    else if let some entry := entry then (makeGeneratedCard entry 1 id).get! else
+    else if let some entry := entry then (instantiateCard entry 1 id).get! else
       { instanceId := id, modelId := ModelId.mkCard "HAND_DRAW_FIXTURE", ownerId := 1
       , cardType := .skill, rarity := .basic, targetType := .self, energyCost := CardEnergyCost.mkCanonical 1
       , keywords := match tag with
@@ -1271,7 +1275,7 @@ private def evalExpeditionCardModifiers (input : String) : String :=
       | "merchant" => pure .merchant
       | "add" => pure RunCardStage.addToDeck
       | _ => throw "unknown run card stage"
-    let result ← modifyRunCards { owner with isActiveForHooks := active } stage cards (← rng.mapM decodeRng)
+    let result ← modifyRunCards lookupCardUpgrade { owner with isActiveForHooks := active } stage cards (← rng.mapM decodeRng)
     let project := fun (c : CardInstance) =>
       let name := c.enchantment.elim "-" (·.modelId.entry)
       let amount := c.enchantment.elim 0 (·.amount)

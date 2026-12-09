@@ -28,23 +28,23 @@ theorem removeMerchantCard_insufficientGold (p : Player) (stock : MerchantStock)
 theorem restSiteBaseHeal_le_maxHp (hp maxHp : Nat) : restSiteBaseHeal hp maxHp ≤ maxHp :=
   Nat.min_le_right _ _
 
-private theorem upgradeCard_keeps_id {card upgraded : CardInstance}
-    (h : Sts2Model.Command.upgradeCard card = .ok upgraded) : upgraded.instanceId = card.instanceId := by
-  simp only [Sts2Model.Command.upgradeCard, bind, Except.bind, pure, Except.pure] at h
+private theorem upgradeCard_keeps_id (spec : CardUpgradeLookup) {card upgraded : CardInstance}
+    (h : Sts2Model.Command.upgradeCardWith spec card = .ok upgraded) : upgraded.instanceId = card.instanceId := by
+  simp only [Sts2Model.Command.upgradeCardWith, bind, Except.bind, pure, Except.pure] at h
   repeat' split at h
   all_goals cases h <;> first | rfl | exact congrArg Prod.fst (Sts2Proofs.upgradeProgram_preserves_card_identity _ _)
 
-private theorem smithDeckCard_keeps_id (card : CardInstance) (result : Option CardInstance)
-    (h : smithDeckCard card = .ok result) :
+private theorem smithDeckCard_keeps_id (spec : CardUpgradeLookup) (card : CardInstance) (result : Option CardInstance)
+    (h : smithDeckCard spec card = .ok result) :
     ∃ edited, result = some edited ∧ edited.instanceId = card.instanceId := by
   unfold smithDeckCard at h
   split at h
-  · cases hc : Sts2Model.Command.upgradeCard card with
+  · cases hc : Sts2Model.Command.upgradeCardWith spec card with
     | error err => rw [hc] at h; cases h
     | ok upgraded =>
         rw [hc] at h
         cases h
-        exact ⟨upgraded, rfl, upgradeCard_keeps_id hc⟩
+        exact ⟨upgraded, rfl, upgradeCard_keeps_id spec hc⟩
   · cases h
 
 private theorem editDeckCard_keeps_ids (cid : CardInstanceId)
@@ -74,14 +74,14 @@ private theorem editDeckCard_keeps_ids (cid : CardInstanceId)
             simp [ih ht]
 
 /-- Smithing changes neither the permanent IDs nor their deck order. -/
-theorem smithRestSiteCard_keeps_ids (p p' : Player) (cid : CardInstanceId)
-    (h : smithRestSiteCard p cid = .ok p') :
+theorem smithRestSiteCard_keeps_ids (spec : CardUpgradeLookup) (p p' : Player) (cid : CardInstanceId)
+    (h : smithRestSiteCard spec p cid = .ok p') :
     p'.deck.map CardInstance.instanceId = p.deck.map CardInstance.instanceId := by
-  cases hd : editDeckCard cid smithDeckCard p.deck with
+  cases hd : editDeckCard cid (smithDeckCard spec) p.deck with
   | error err => rw [smithRestSiteCard, hd] at h; cases h
   | ok deck =>
       rw [smithRestSiteCard, hd] at h
       cases h
-      exact editDeckCard_keeps_ids cid smithDeckCard smithDeckCard_keeps_id p.deck hd
+      exact editDeckCard_keeps_ids cid (smithDeckCard spec) (smithDeckCard_keeps_id spec) p.deck hd
 
 end Sts2Proofs

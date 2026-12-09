@@ -1,9 +1,9 @@
 import Sts2Model.Run.Expedition
-import Sts2Model.Sim.VanillaEffects
+import Sts2Model.Content.Registry
 
 namespace Sts2Tests
 
-open Sts2Model.Core Sts2Model.Model Sts2Model.Run Sts2Model.Sim
+open Sts2Model.Core Sts2Model.Model Sts2Model.Run Sts2Model.Combat Sts2Model.Content
 
 private def start : MapCoord := ⟨3, 0⟩
 private def roomA : MapCoord := ⟨2, 1⟩

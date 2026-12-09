@@ -5,7 +5,7 @@ import Sts2Tests.Fixtures.NativeRewardsFixture
 
 namespace Sts2Tests.Fixtures.OvergrowthFixture
 
-open Sts2Model.Core Sts2Model.Model Sts2Model.Run Sts2Model.Sim
+open Sts2Model.Core Sts2Model.Model Sts2Model.Run Sts2Model.Combat Sts2Model.Content
 open Sts2Model.Command
 open Sts2Model.Replay
 open Sts2Tests.SilentHarness (reset step makeCard)
@@ -369,8 +369,18 @@ private def fullSilentPoolCheck : Except String Unit := do
     let pool ← silentRewardPools unlocks
     winWeakRoom (← ({ room with standardRewardPools := some pool } : Expedition).startFuzzyWurmCrawlerWeak env [])
   let locked ← win {}
-  unless failedWith (send locked (.chooseCard 2 0)) "unmodeled reward card construction: BACKSTAB" do
-    throw "missing constructor was mistaken for a usable reward"
+  let claimedBackstab ← send locked (.chooseCard 2 0)
+  let some backstabPerm := (← runPlayer claimedBackstab).deck.getLast? | throw "missing claimed BACKSTAB"
+  unless backstabPerm.modelId.entry == "BACKSTAB" && backstabPerm.baseDamage == Dec.ofNat 11 &&
+      backstabPerm.keywords == [.exhaust, .innate] do
+    throw "BACKSTAB did not materialize with canonical stats"
+  let fakeLocked := { locked with rewards :=
+    [.independent (.rolledCards
+      [ { candidate := ⟨ModelId.mkCard "KNIFE_TRAP", .uncommon, none⟩, upgraded := false }
+      , { candidate := ⟨ModelId.mkCard "UNKNOWN_CARD_999", .common, none⟩, upgraded := false } ])] }
+  unless failedWith (send fakeLocked (.chooseCard 0 0)) "unmodeled reward card behavior: KNIFE_TRAP" &&
+      failedWith (send fakeLocked (.chooseCard 0 1)) "unmodeled reward card construction: UNKNOWN_CARD_999" do
+    throw "missing constructor or unmodeled card was mistaken for a usable reward"
   let won ← win
     { silent2 := true, silent4 := true, silent5 := true, silent7 := true, potion1 := true, potion2 := true }
   let [.independent (.gold 20) .pending, .independent (.potion potion) .pending,

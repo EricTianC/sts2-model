@@ -3,7 +3,7 @@ import Sts2Model.Run.EncounterMembers
 
 namespace Sts2Model.Run
 
-open Core Model Sim
+open Core Model Combat
 
 /-- A resolved Overgrowth weak encounter, outside Dread. The encounter ID selects the
     Overgrowth roster; this does not roll which first act or room the run gets. -/

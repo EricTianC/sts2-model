@@ -3,7 +3,7 @@ import Sts2Tests.Fixtures.MerchantSampling
 
 namespace Sts2Tests.Fixtures.NativeMerchantFixture
 
-open Sts2Model.Core Sts2Model.Model Sts2Model.Run Sts2Model.Sim
+open Sts2Model.Core Sts2Model.Model Sts2Model.Run Sts2Model.Combat Sts2Model.Content
 open Sts2Tests.SilentHarness (ActPlan makeCard reset resetNative step)
 open Sts2Tests.Fixtures.MerchantSampling (bags)
 
@@ -64,7 +64,19 @@ private def checkPurchases (room first : Expedition) : Except String Unit := do
       rejects (go { room with personalRelicBag := none } (.stockNativeMerchant pool)) "missing personal merchant relic bag" &&
       rejects (go room (.stockNativeMerchant { pool with relicRules := [] })) "missing merchant relic eligibility or base price" do
     throw "stocking accepted a missing dependency or rerolled an open shop"
-  unless rejects (go first (.buyMerchantCard 1)) "unmodeled merchant card construction: BACKSTAB" &&
+  let boughtBackstab ← go first (.buyMerchantCard 1)
+  let some backstabPerm := (← runPlayer boughtBackstab).deck.getLast? | throw "missing purchased BACKSTAB"
+  let unmodeledStock : RolledMerchantStock :=
+    { cards :=
+      [ none
+      , some { candidate := ⟨ModelId.mkCard "KNIFE_TRAP", .uncommon, none⟩, price := 10, onSale := false }
+      , some { candidate := ⟨ModelId.mkCard "UNKNOWN_CARD_999", .common, none⟩, price := 10, onSale := false } ]
+    , relics := [], potions := [] }
+  let fakeShop := { first with merchantStock := some { cards := [], native := some unmodeledStock } }
+  unless backstabPerm.modelId.entry == "BACKSTAB" && backstabPerm.baseDamage == Dec.ofNat 11 &&
+      backstabPerm.keywords == [.exhaust, .innate] &&
+      rejects (go fakeShop (.buyMerchantCard 1)) "unmodeled merchant card behavior: KNIFE_TRAP" &&
+      rejects (go fakeShop (.buyMerchantCard 2)) "unmodeled merchant card construction: UNKNOWN_CARD_999" &&
       rejects (go first (.buyMerchantRelic 0)) "insufficient gold for merchant relic" &&
       rejects (go first (.buyMerchantRelic 1)) "unmodeled merchant relic purchase: HAPPY_FLOWER" do
     throw "purchase admitted unsupported stock or ignored the quoted price"

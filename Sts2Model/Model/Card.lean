@@ -12,11 +12,21 @@ import Sts2Model.Core.Ids
 import Sts2Model.Core.Enums
 import Sts2Model.Model.Cost
 import Sts2Model.Model.InternalData
-import Sts2Model.Catalog.CardUpgradeTypes
 
 namespace Sts2Model.Model
 
 open Sts2Model.Core
+
+/-- Source-derived writes to modeled card instance fields, in `OnUpgrade` order.
+    Dynamic values not stored on the instance belong to the level-specific play rules. -/
+inductive UpgradeInstruction where
+  | energy (delta : Int)
+  | stars (delta : Int)
+  | damage (delta : Dec)
+  | block (delta : Dec)
+  | addKeyword (keyword : CardKeyword)
+  | removeKeyword (keyword : CardKeyword)
+  deriving Repr, DecidableEq
 
 /-- Card enchantment instance. Ref: `Core.Models/EnchantmentModel.cs`. -/
 structure EnchantmentInstance where
@@ -127,7 +137,7 @@ def addKeyword (c : CardInstance) (kw : CardKeyword) : CardInstance :=
 def removeKeyword (c : CardInstance) (kw : CardKeyword) : CardInstance :=
   { c with keywords := c.keywords.filter (· != kw) }
 
-def applyUpgradeOp (c : CardInstance) : Catalog.UpgradeInstruction → CardInstance
+def applyUpgradeOp (c : CardInstance) : UpgradeInstruction → CardInstance
   | .energy delta => { c with energyCost := c.energyCost.upgradeBy delta }
   | .stars delta =>
       let cost := c.baseStarCost + delta
@@ -141,7 +151,7 @@ def applyUpgradeOp (c : CardInstance) : Catalog.UpgradeInstruction → CardInsta
   | .removeKeyword kw => c.removeKeyword kw
 
 /-- `CardCmd.Upgrade` finalizes immediately; the preview-only energy flag never persists. -/
-def applyUpgradeProgram (c : CardInstance) (ops : List Catalog.UpgradeInstruction) : CardInstance :=
+def applyUpgradeProgram (c : CardInstance) (ops : List UpgradeInstruction) : CardInstance :=
   let upgraded := ops.foldl applyUpgradeOp { c with upgradeLevel := c.upgradeLevel + 1 }
   { upgraded with energyCost := { upgraded.energyCost with wasJustUpgraded := false } }
 
@@ -194,6 +204,9 @@ def addCombatBaseDamage (c : CardInstance) (delta : Dec) : CardInstance :=
   { c with baseDamage := c.baseDamage.add delta }
 
 end CardInstance
+
+abbrev CardFactory := String → PlayerId → CardInstanceId → Option CardInstance
+abbrev CardUpgradeLookup := String → Option (Nat × Option (List UpgradeInstruction))
 
 /-- Metadata for an active card play. Ref: `Core.Entities.Cards/CardPlay.cs`. -/
 structure CardPlay where

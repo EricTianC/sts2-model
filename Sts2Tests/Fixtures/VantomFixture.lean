@@ -2,7 +2,7 @@ import Sts2Tests.SilentHarness
 
 namespace Sts2Tests.Fixtures.VantomFixture
 
-open Sts2Model.Core Sts2Model.Model Sts2Model.Run Sts2Model.Sim Sts2Model.Command
+open Sts2Model.Core Sts2Model.Model Sts2Model.Run Sts2Model.Content Sts2Model.Command
 open Sts2Tests.SilentHarness (makeCard)
 
 private def start : MapCoord := ⟨3, 0⟩
@@ -102,7 +102,7 @@ def victoryCheck : Except String Unit := do
   let entries := List.replicate 6 "DAGGER_SPRAY" ++ List.replicate 14 "DEADLY_POISON"
   let deck ← entries.zipIdx.mapM fun (entry, i) => do
     let base ← makeCard entry (i + 1)
-    upgradeCard base
+    vanillaUpgradeCard base
   let opened ← begin 70 deck
   let mut run := opened
   for _ in [:9] do

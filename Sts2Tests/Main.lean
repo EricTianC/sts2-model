@@ -8,16 +8,16 @@ import Sts2Tests.TimelineTests
 import Sts2Tests.ExpeditionTests
 import Sts2Tests.WitnessTests
 
-open Sts2Model.Catalog Sts2Model.Sim.Generated
+open Sts2Model.Catalog Sts2Model.Content
 
 private def runAllTests : IO UInt32 := do
   let catalogTests : List (String × Bool) :=
-    [ ("catalog_cards_717", allCards.length == 717)
+    [ ("catalog_cards_717", allCardDefs.length == 717)
+    , ("modeled_card_onplay_589", (allCardDefs.filter (·.onPlay.isSome)).length == 589)
     , ("catalog_relics_316", allRelics.length == 316)
     , ("catalog_powers_304", allPowers.length == 304)
-    , ("generated_cards_410", allGeneratedCards.length == 410)
-    , ("generated_potions_38", allGeneratedPotions.length == 38)
-    , ("tier2_monsters_19", allGeneratedMonsters.length == 19) ]
+    , ("content_potions_40", allPotionDefs.length == 40)
+    , ("content_monsters_28", allMonsterDefs.length == 28) ]
   let suite :=
     Sts2Tests.allVanillaTests ++ catalogTests ++ Sts2Tests.allTimelineTests ++
       Sts2Tests.allExpeditionTests ++ Sts2Tests.WitnessTests.allWitnessTests

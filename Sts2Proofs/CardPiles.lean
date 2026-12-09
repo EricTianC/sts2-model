@@ -29,10 +29,10 @@ theorem addCombatBaseDamage_preserves_identity (card : CardInstance) (delta : De
       (card.instanceId, card.modelId, card.ownerId, card.deckVersionId, card.upgradeLevel) := rfl
 
 /-- An upgrade cannot change the instance used by a reserved auto-play or card choice. -/
-theorem upgradeProgram_preserves_card_identity (card : CardInstance) (ops : List Sts2Model.Catalog.UpgradeInstruction) :
+theorem upgradeProgram_preserves_card_identity (card : CardInstance) (ops : List UpgradeInstruction) :
     let next := card.applyUpgradeProgram ops
     (next.instanceId, next.modelId, next.ownerId) = (card.instanceId, card.modelId, card.ownerId) := by
-  have h (c : CardInstance) : ∀ work : List Sts2Model.Catalog.UpgradeInstruction,
+  have h (c : CardInstance) : ∀ work : List UpgradeInstruction,
       let next := work.foldl CardInstance.applyUpgradeOp c
       (next.instanceId, next.modelId, next.ownerId) = (c.instanceId, c.modelId, c.ownerId) := by
     intro work
@@ -56,10 +56,12 @@ theorem upgradeCombatPileCards_ending (cs : CombatState) (reg : BehaviorRegistry
 theorem transformCombatCard_ending_allocates_without_inserting
     (reg : CombatState → BehaviorRegistry) (cs : CombatState) (pid : PlayerId) (cid : CardInstanceId)
     (entry : String) (upgrade : ReplacementUpgrade) (replacement : CardInstance)
-    (known : Sts2Model.Sim.Generated.makeGeneratedCard entry pid cs.nextInstanceId = some replacement)
+    (known : makeCardFromReg (reg cs.allocInstanceId.2) entry pid cs.nextInstanceId = some replacement)
     (ending : cs.isEnding = true) :
     transformCombatCard reg cs pid cid entry upgrade = .ok (cs.allocInstanceId.2, none) := by
-  simp [transformCombatCard, CombatState.allocInstanceId, known, ending]
+  simp only [CombatState.allocInstanceId] at known
+  simp only [transformCombatCard, CombatState.allocInstanceId, known]
+  simp [ending]
   rfl
 
 /-- A disabled Swift or Sown cannot run a draw or energy command. -/

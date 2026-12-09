@@ -4,7 +4,7 @@ import Sts2Model.Replay.TraceCodec
 namespace Sts2Tests.Fixtures.TunnelerFixture
 
 open Lean
-open Sts2Model.Core Sts2Model.Model Sts2Model.Run Sts2Model.Sim Sts2Model.Command Sts2Model.Replay
+open Sts2Model.Core Sts2Model.Model Sts2Model.Run Sts2Model.Combat Sts2Model.Content Sts2Model.Command Sts2Model.Replay
 open Sts2Tests.SilentHarness (makeCard)
 
 private def apply (run : Expedition) (action : ExpeditionAction) : Except String Expedition :=
@@ -43,7 +43,7 @@ private def begin (ascension : Nat) : Except String Expedition := do
   let actMap : ActMap :=
     { startPoint := start, bossPoint := boss
       points := [⟨start, .ancient, [room]⟩, ⟨room, .monster, [boss]⟩, ⟨boss, .boss, []⟩] }
-  let deck ← (List.range 7).mapM fun i => do upgradeCard (← makeCard "STRIKE_SILENT" (i + 1))
+  let deck ← (List.range 7).mapM fun i => do vanillaUpgradeCard (← makeCard "STRIKE_SILENT" (i + 1))
   let p : Player :=
     { playerId := 1, creatureId := 1, deck, characterId := ModelId.mkCharacter "SILENT"
       relics := [{ modelId := ModelId.mkRelic "RING_OF_THE_SNAKE", rarity := .starter }] }

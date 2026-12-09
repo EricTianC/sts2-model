@@ -114,7 +114,7 @@ def dispatchAfterAttack (cs : CombatState) (reg : BehaviorRegistry) (attack : At
             else count.fold (fun _ _ (acc : Completion) =>
               let state := acc.combat
               if !state.isInProgress then acc else
-              match Sts2Model.Sim.Generated.makeGeneratedCard model pid state.nextInstanceId with
+              match makeCardFromReg reg model pid state.nextInstanceId with
               | none => acc
               | some card =>
                   let next := finishGeneratedCard (fun _ => reg) state.allocInstanceId.2 card

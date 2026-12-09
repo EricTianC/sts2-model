@@ -261,7 +261,7 @@ theorem relicGrabBag_pullFromFront_decreases_count (b : RelicGrabBag) (r : Relic
 
 /-- When a caller retains its previous state on a rejected movement, no navigation,
     resources, or RNG state can be consumed. -/
-theorem expedition_missing_point_leaves_state (env : Sts2Model.Sim.EffectEnv)
+theorem expedition_missing_point_leaves_state (env : Sts2Model.Combat.EffectEnv)
     (s : Expedition) (dest : MapCoord) (room : RoomType)
     (hMap : s.phase = .map) (hMissing : s.nav.actMap.getPoint dest = none) :
     (match s.step env (.enterPoint dest room) with

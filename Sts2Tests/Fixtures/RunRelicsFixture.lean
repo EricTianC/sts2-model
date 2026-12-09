@@ -1,6 +1,6 @@
 import Sts2Model.Run.AncientRoom
 import Sts2Model.Run.EncounterMembers
-import Sts2Model.Sim.VanillaEffects
+import Sts2Model.Content.Registry
 
 namespace Sts2Tests.Fixtures.RunRelicsFixture
 
@@ -84,9 +84,9 @@ private def ancient : String := Id.run do
   return s!"{ancientEntryHp 1 31 70},{ancientEntryHp 2 31 70},{ancientEntryHp 2 70 70}|{paelBits}|{nonuBits}"
 
 private def encounter (mode : String) : Except String String := do
-  let env : Sts2Model.Sim.EffectEnv := {
+  let env : Sts2Model.Combat.EffectEnv := {
     behaviorReg := Sts2Model.Content.vanillaBehaviorRegistry
-    monsterBlueprint := Sts2Model.Sim.fullVanillaMonsterBlueprint }
+    monsterBlueprint := Sts2Model.Content.lookupVanillaMonster }
   let rng := (RunRngSet.fromNativeSeed 43).niche
   let hps := fun (xs : List Creature) => String.intercalate "," (xs.map (toString ∘ Creature.maxHp))
   if mode == "overlap" then

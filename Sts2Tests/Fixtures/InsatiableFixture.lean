@@ -4,7 +4,7 @@ import Sts2Model.Replay.TraceCodec
 namespace Sts2Tests.Fixtures.InsatiableFixture
 
 open Lean
-open Sts2Model.Core Sts2Model.Model Sts2Model.Run Sts2Model.Sim Sts2Model.Combat
+open Sts2Model.Core Sts2Model.Model Sts2Model.Run Sts2Model.Content Sts2Model.Combat
 open Sts2Model.Command Sts2Model.Replay
 open Sts2Tests.SilentHarness (makeCard)
 
@@ -80,8 +80,8 @@ private def victoryCheck : Except String Unit := do
       { instanceId := i + 1, ownerId := 1, modelId := ModelId.mkCard "ACCELERANT"
         cardType := .power, rarity := .uncommon, targetType := .self
         energyCost := CardEnergyCost.mkCanonical 1 }
-    upgradeCard card
-  let poisons ← (List.range 15).mapM fun i => do upgradeCard (← makeCard "DEADLY_POISON" (i + 4))
+    vanillaUpgradeCard card
+  let poisons ← (List.range 15).mapM fun i => do vanillaUpgradeCard (← makeCard "DEADLY_POISON" (i + 4))
   let _ ← winToThird (accelerants ++ poisons) [] actMap
   pure ()
 
@@ -104,7 +104,7 @@ private def linkedTargets (seed : CombatState) : Except String String := do
     { seed with allies := [hero, other, pet, unrelated, otherPet]
                 enemies := [{ enemy with powers := [pit, second] }]
                 players := seed.players ++ [another] }
-  let (escaped, _, _, _) := execOp vanilla s (some 3) 3 none none 0 [] (.modifyPowerTargetingActor sandpit Dec.one)
+  let (escaped, _, _, _) := runEffectM vanilla s (some 3) 3 none none 0 [] (EffectM.modifyPowerTargetingActor sandpit Dec.one)
   let reg := vanilla.behaviorReg escaped
   let (ticked, _) := runSideTurnStartLifecycle { escaped with currentSide := .enemy } reg .enemy
   let health ← ([1, 3, 4, 5, 6] : List CreatureId).mapM fun id => do return (← creature ticked id).currentHp
@@ -121,8 +121,8 @@ def cycleVector (ascension : Nat) : Except String String := do
   let enemy ← creature cs 2
   let some blueprint := vanilla.monsterBlueprint bossId | throw "missing Insatiable blueprint"
   let (turnEnd, _) ← runSideTurnEndLifecycle cs (vanilla.behaviorReg cs) .player
-  let (placed, generated, _, _) := execEffectProgram vanilla turnEnd none 2 (some 1) none 0 []
-    (blueprint.moveEffects "LIQUIFY_GROUND_MOVE")
+  let (placed, generated, _, _) := runEffectM vanilla turnEnd none 2 (some 1) none 0 []
+    ((blueprint.moveEffects "LIQUIFY_GROUND_MOVE").elim (pure ()) (·.effect))
   let beforeDraw ← piles placed
   let found := (beforeDraw.draw ++ beforeDraw.discard).filter (·.modelId == escapeCard)
   unless found.length == 6 && found.all (fun c => c.ownerId == 1 && c.deckVersionId.isNone &&

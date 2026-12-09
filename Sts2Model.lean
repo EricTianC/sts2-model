@@ -5,6 +5,7 @@ import Sts2Model.Core.Dec
 import Sts2Model.Core.Ids
 import Sts2Model.Core.Enums
 import Sts2Model.Core.Rng
+import Sts2Model.Core.SortedList
 
 import Sts2Model.Model.Cost
 import Sts2Model.Model.InternalData
@@ -34,16 +35,10 @@ import Sts2Model.Command.HookEffects
 import Sts2Model.Combat.MonsterAI
 import Sts2Model.Combat.GameAction
 import Sts2Model.Combat.TurnLoop
+import Sts2Model.Combat.EffectM
+import Sts2Model.Combat.CardExec
 
 import Sts2Model.Multiplayer.ActionQueueSet
-import Sts2Model.Sim.EffectIR
-import Sts2Model.Sim.Generated.Types
-import Sts2Model.Sim.Generated.CardDefaults
-import Sts2Model.Sim.Generated.Cards
-import Sts2Model.Sim.Generated.Potions
-import Sts2Model.Sim.Generated.Monsters
-import Sts2Model.Sim.Generated.Verify
-import Sts2Model.Sim.VanillaEffects
 import Sts2Model.Replay.Timeline
 import Sts2Model.Replay.TraceCodec.Wire
 import Sts2Model.Replay.TraceCodec.Encode
@@ -51,6 +46,7 @@ import Sts2Model.Replay.TraceCodec.Decode
 import Sts2Model.Replay.TraceCodec.Verify
 import Sts2Model.Replay.TraceCodec
 
+import Sts2Model.Content.Types
 import Sts2Model.Content.Powers.Core
 import Sts2Model.Content.Powers.Combat
 import Sts2Model.Content.Powers.Character
@@ -59,6 +55,24 @@ import Sts2Model.Content.Relics.Opening
 import Sts2Model.Content.Relics.Combat
 import Sts2Model.Content.Relics.CardFlow
 import Sts2Model.Content.Cards.Hooks
+import Sts2Model.Content.Cards.Ironclad
+import Sts2Model.Content.Cards.Silent
+import Sts2Model.Content.Cards.Defect
+import Sts2Model.Content.Cards.Necrobinder
+import Sts2Model.Content.Cards.Regent
+import Sts2Model.Content.Cards.Fool
+import Sts2Model.Content.Cards.Colorless
+import Sts2Model.Content.Cards.Tokens
+import Sts2Model.Content.Cards.Special
+import Sts2Model.Content.Cards.Verify
+import Sts2Model.Content.Potions.Common
+import Sts2Model.Content.Potions.Character
+import Sts2Model.Content.Potions.Verify
+import Sts2Model.Content.Monsters.Act1
+import Sts2Model.Content.Monsters.Act2
+import Sts2Model.Content.Monsters.Act3
+import Sts2Model.Content.Monsters.Generic
+import Sts2Model.Content.Monsters.Verify
 import Sts2Model.Content.Enchantments
 import Sts2Model.Content.Monsters.Hooks
 import Sts2Model.Content.Registry

@@ -9,7 +9,7 @@ open Lean
 open Sts2Model.Core
 open Sts2Model.Model
 open Sts2Model.Multiplayer
-open Sts2Model.Sim
+open Sts2Model.Combat
 
 def encodeModelId (m : ModelId) : WireModelId :=
   { category := m.category, entry := m.entry }

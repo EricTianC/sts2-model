@@ -2,7 +2,7 @@ import Sts2Tests.SilentHarness
 
 namespace Sts2Tests.Fixtures.SilentVictoryFixture
 
-open Sts2Model.Core Sts2Model.Model Sts2Model.Run Sts2Model.Sim Sts2Model.Multiplayer
+open Sts2Model.Core Sts2Model.Model Sts2Model.Run Sts2Model.Combat Sts2Model.Content Sts2Model.Multiplayer
 open Sts2Tests.SilentHarness (ActPlan reset step makeCard)
 
 private def env := vanillaEffectEnv
@@ -17,12 +17,8 @@ private def mapFor (types : List MapPointType) : ActMap :=
 
 def makeRewardCard (entry : String) : Except String CardInstance := do
   if let .ok c := makeCard entry then return c
-  let some m := Sts2Model.Catalog.allCards.find? (·.id == entry) | throw s!"missing {entry} metadata"
-  let c : CardInstance :=
-    { instanceId := 0, ownerId := 1, modelId := ModelId.mkCard entry
-    , energyCost := CardEnergyCost.mkCanonical m.baseCost m.costsX
-    , baseStarCost := -1, cardType := m.cardType, rarity := m.rarity, targetType := m.targetType
-    , keywords := m.keywords, tags := m.tags }
+  let some base := instantiateCard entry 1 0 | throw s!"missing {entry} metadata"
+  let c := { base with isCanonical := false }
   unless (env.cardEffect c).isSome do throw s!"missing {entry} effect"
   return c
 

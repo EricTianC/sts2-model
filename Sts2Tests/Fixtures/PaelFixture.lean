@@ -2,7 +2,7 @@ import Sts2Tests.SilentHarness
 
 namespace Sts2Tests.Fixtures.PaelFixture
 
-open Sts2Model.Core Sts2Model.Model Sts2Model.Run Sts2Model.Sim
+open Sts2Model.Core Sts2Model.Model Sts2Model.Run Sts2Model.Combat Sts2Model.Content
 open Sts2Tests.SilentHarness (makeCard)
 
 private def start : MapCoord := ⟨3, 0⟩

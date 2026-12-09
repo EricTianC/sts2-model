@@ -1,0 +1,614 @@
+/-
+  Headless card, potion, and monster execution over `EffectM`,
+  resumable choices, nested auto-plays, and `DamageAttribution` capture.
+-/
+import Sts2Model.Combat.EffectM
+
+namespace Sts2Model.Combat
+
+open Sts2Model.Core
+open Sts2Model.Model
+open Sts2Model.Hook
+open Sts2Model.Command
+open Sts2Model.Mechanics
+open Sts2Model.Multiplayer
+
+/-- Play specification for a vanilla or mod card.
+    Pre-conditions run before spending energy/stars (`spendResources`). -/
+structure CardPlaySpec where
+  effect              : EffectM Unit := pure ()
+  requiresHistory     : CombatState → PlayerId → Bool := fun _ _ => false
+  requiresFlorescence : Bool := false
+  isOpaque            : Bool := false
+
+/-- An `OnUse` program with target and applier rules for a potion. -/
+structure PotionProgram where
+  targetType      : TargetType
+  effect          : EffectM Unit
+  powerFromTarget : Bool := false
+  isOpaque        : Bool := false
+
+/-- Executable monster move paired with its RNG requirements. -/
+structure MonsterMove where
+  moveId             : StateId
+  effect             : EffectM Unit := pure ()
+  requiresShuffleRng : Bool := false
+
+/-- Monster move state machine paired with `EffectM` moves and room-entry setup. -/
+structure MonsterBlueprint where
+  modelId          : ModelId
+  stateMachine     : MonsterStateMachine
+  moveEffects      : StateId → Option MonsterMove
+  afterAddedToRoom : EffectM Unit := pure ()
+
+/-- Closed headless simulation environment (no UI / Godot runtime required). -/
+structure EffectEnv where
+  behaviorReg      : CombatState → BehaviorRegistry := fun _ _ => HookBehavior.neutral
+  cardFactory      : CardFactory := fun _ _ _ => none
+  upgradeSpec      : CardUpgradeLookup := fun _ => none
+  cardEffect       : CardInstance → Option CardPlaySpec := fun _ => none
+  potionEffect     : ModelId → Option PotionProgram := fun _ => none
+  monsterBlueprint : ModelId → Option MonsterBlueprint := fun _ => none
+
+def EffectEnv.toEffectCtx (env : EffectEnv) (actorPid : Option PlayerId) (actorCid : CreatureId)
+    (chosenTarget : Option CreatureId := none) (cardSource : Option CardInstance := none)
+    (cardPlay : Option CardPlay := none) (powerApplier : Option CreatureId := none)
+    (stepIdx : Nat := 0) : EffectCtx :=
+  { behaviorReg := env.behaviorReg
+  , cardFactory := env.cardFactory
+  , upgradeSpec := env.upgradeSpec
+  , actorPid
+  , actorCid
+  , chosenTarget
+  , cardSource
+  , cardPlay
+  , powerApplier
+  , stepIdx }
+
+/-- Execute an `EffectM Unit` against an `EffectEnv` synchronously (for potions, monster moves,
+    room entry, and direct effect unit tests). -/
+def runEffectM (env : EffectEnv) (cs : CombatState) (actorPid : Option PlayerId)
+    (actorCid : CreatureId) (chosenTarget : Option CreatureId) (cardSource : Option CardInstance)
+    (stepIdx : Nat) (choiceStream : ChoiceStream) (eff : EffectM Unit)
+    (powerApplier : Option CreatureId := none) (cardPlay : Option CardPlay := none) :
+    CombatState × List CombatHistoryEntryEx × List DamageAttribution × ChoiceStream :=
+  let ctx := env.toEffectCtx actorPid actorCid chosenTarget cardSource cardPlay powerApplier stepIdx
+  let st0 : EffectState := { combat := cs, stream := choiceStream }
+  match EffectM.runSync ctx st0 eff with
+  | .ok st' => (st'.combat, st'.history, st'.attributions, st'.stream)
+  | .error _ => (cs, [], [], choiceStream)
+
+/-- Native fresh-room setup only; do not replay on already-running combat snapshots.
+    `CombatManager.AfterCreatureAdded` runs before `IsInProgress` and `BeforeCombatStart`. -/
+def runMonsterRoomEntry (env : EffectEnv) (cs : CombatState) : CombatState :=
+  let prepared := cs.enemies.foldl (fun state enemy =>
+    let mid := (enemy.monster.map (·.modelId)).getD enemy.modelId
+    match env.monsterBlueprint mid with
+    | some bp => (runEffectM env state none enemy.id none none 0 [] bp.afterAddedToRoom).1
+    | none => state) { cs with isInProgress := false }
+  { prepared with isInProgress := cs.isInProgress }
+
+inductive CardTask where
+  | startSegment (info : CardPlay) (source : CardInstance) (initialSpec : Option CardPlaySpec := none)
+  | runEffect (info : CardPlay) (source : CardInstance) (ctx : EffectCtx) (eff : EffectM Unit)
+  | autoPlay (cards : List CardInstance) (type : AutoPlayType) (forceExhaust : Bool)
+  | afterPlay (info : CardPlay) (source : CardInstance) (listeners : List ListenerRef)
+
+/-- Suspended `CardSelectCmd` request; payment and preceding operations already ran. -/
+structure PendingCardChoice where
+  actionOwner : PlayerId
+  chooser     : PlayerId
+  choiceId    : Nat
+  action      : CardChoiceAction
+  candidates  : List CardInstanceId
+  minimum     : Nat
+  maximum     : Nat
+  fuel        : Nat
+  upgradeSpec : CardUpgradeLookup := fun _ => none
+  resumeTasks : List CardInstanceId → List CardTask := fun _ => []
+
+instance : Inhabited PendingCardChoice where
+  default := ⟨0, 0, 0, .discardHand, [], 0, 0, 0, fun _ => none, fun _ => []⟩
+
+instance : BEq PendingCardChoice where
+  beq a b :=
+    a.actionOwner == b.actionOwner &&
+    a.chooser == b.chooser &&
+    a.choiceId == b.choiceId &&
+    a.action == b.action &&
+    a.candidates == b.candidates &&
+    a.minimum == b.minimum &&
+    a.maximum == b.maximum &&
+    a.fuel == b.fuel
+
+instance : Repr PendingCardChoice where
+  reprPrec p _ :=
+    s!"PendingCardChoice(owner={p.actionOwner}, chooser={p.chooser}, choiceId={p.choiceId}, min={p.minimum}, max={p.maximum})"
+
+def PendingCardChoice.automatic (p : PendingCardChoice) : Bool :=
+  automaticCardChoice p.candidates p.minimum p.maximum
+
+def PendingCardChoice.accepts (p : PendingCardChoice) (cs : CombatState)
+    (pid : PlayerId) (id : Nat) (choice : ChoiceResult) : Bool :=
+  !p.automatic && pid == p.chooser && id == p.choiceId &&
+  match choice with
+  | .cards ids =>
+      let current := p.action.candidates p.upgradeSpec cs pid
+      let count := ids.length
+      p.minimum ≤ count && count ≤ p.maximum && ids.eraseDups.length == count &&
+        ids.all (fun cid => p.candidates.contains cid && current.contains cid)
+  | _ => false
+
+structure HeadlessCardResult where
+  combat : CombatState
+  accepted : Bool := false
+  history : List CombatHistoryEntryEx := []
+  attributions : List DamageAttribution := []
+  stream : ChoiceStream := []
+  outcome : CombatOutcome := .ongoing
+  sync : PlayerChoiceSynchronizer := {}
+  pending : Option PendingCardChoice := none
+  error : Option String := none
+
+private def resolveCardPlaySpec (env : EffectEnv) (cs : CombatState) (pid : PlayerId)
+    (card : CardInstance) : Except String CardPlaySpec := do
+  let some spec := env.cardEffect card | throw s!"unmodeled card: {card.modelId.entry}"
+  if (card.internalData.getNat? InternalKey.florescenceExhausted).isNone && spec.requiresFlorescence then
+    throw s!"missing Florescence count for card: {card.modelId.entry}"
+  if !cs.historyComplete &&
+      (Mechanics.melodyCostNeedsHistory card || Mechanics.lostLuteNeedsHistory cs card ||
+        Mechanics.melodyListenerNeedsHistory cs card ||
+        spec.requiresHistory cs pid) then
+    throw s!"missing combat history for card: {card.modelId.entry}"
+  return spec
+
+/-- Enter Play after the caller has resolved payment or chosen auto-play captures. -/
+private def enterCardPlay (env : EffectEnv) (cs : CombatState) (player : Player)
+    (card : CardInstance) (play : CardPlay) (capture : CardInstance → CardInstance) :
+    CombatState × CardPlay × CardInstance :=
+  let inPlay := cs.updatePlayer player.playerId fun p =>
+    { p with combatState := p.combatState.map fun pcs =>
+        { pcs with
+          piles := (moveCard pcs.piles card.instanceId .play .bottom capture).1
+          playedTagsThisTurn := pcs.playedTagsThisTurn ++ card.tags } }
+  let play :=
+    if play.isAutoPlay then
+      let cost := if card.energyCost.costsX then
+        ((inPlay.findPlayer card.ownerId).bind (·.combatState)).elim 0 (·.energy)
+      else (effectiveEnergyCost inPlay (env.behaviorReg inPlay) card).toNat
+      { play with energyValue := some cost }
+    else play
+  let (resolved, play) := resolveCardPlayResultLocation inPlay (env.behaviorReg inPlay) player card play
+  let source := resolved.cardAtPlayFinish play card
+  let (prepared, play) := resolveCardPlayCount resolved (env.behaviorReg resolved) source play
+  (prepared, play, source)
+
+private def beginAfterPlay (env : EffectEnv) (stepIdx : Nat) (r : HeadlessCardResult)
+    (play : CardPlay) (source : CardInstance) : HeadlessCardResult × CardTask :=
+  if (finishDeadOwnerEffect r.combat play.playerId).isSome then (r, .afterPlay play source [])
+  else
+    let played := r.combat.cardAtPlayFinish play source
+    let reg := env.behaviorReg r.combat
+    let (enchanted, receipt) := runCardEnchantmentOnPlay r.combat reg played play
+    let (enchEvents, enchAttrs) := match receipt with
+      | none => ([], [])
+      | some (.draw owner cards) => (cards.map (drawEffectEntry enchanted owner), [])
+      | some (.block owner amount) =>
+          ([CombatHistoryEntryEx.blockGained enchanted.roundNumber enchanted.currentSide owner amount
+            BlockProps.card (some played.instanceId)], [])
+      | some (.selfDamage owner amount props results) =>
+          (r.combat.findCreature owner).elim ([], []) fun target =>
+            let (hist, attr) := describeDamageHit r.combat enchanted reg stepIdx (some owner) target
+              amount props (some played) .all results
+            let hist := if r.combat.isInProgress && !r.combat.isEnding && !isCombatEnding r.combat reg then hist else []
+            (hist, [attr])
+    let resolved := { r with combat := enchanted, history := r.history ++ enchEvents
+                             attributions := r.attributions ++ enchAttrs }
+    if (finishDeadOwnerEffect enchanted play.playerId).isSome then (resolved, .afterPlay play played [])
+    else
+      let cs := enchanted.recordCardPlayFinished play played
+      let done := CombatHistoryEntryEx.cardPlayFinished cs.roundNumber cs.currentSide play (played.hasKeyword .ethereal)
+      let listeners := if cs.isInProgress then snapshotCombatListeners cs else []
+      ({ resolved with combat := cs, history := resolved.history ++ [done] }, .afterPlay play played listeners)
+
+private def dispatchLateAfterPlay (env : EffectEnv) (state : CombatState) (play : CardPlay)
+    (source : CardInstance) : CombatState :=
+  if !state.isInProgress || (finishDeadOwnerEffect state play.playerId).isSome then state
+  else runSnapshotHooks (snapshotCombatListeners state) state fun cs ref =>
+    runAfterCardPlayedLateListener cs (env.behaviorReg cs) ref source play
+
+private def finishCardSeries (env : EffectEnv) (play : CardPlay)
+    (r : HeadlessCardResult) (outermost : Bool) : HeadlessCardResult :=
+  let after := r.combat
+  let (moved, post) := match finishDeadOwnerEffect after play.playerId with
+    | some cleaned => (if outermost then cleaned else after, [])
+    | none =>
+        let (moved, exhausted) := movePlayedCard after (env.behaviorReg after) play
+        (moved, if exhausted.isSome then
+          [.cardExhausted moved.roundNumber moved.currentSide play.playerId play.cardId] else [])
+  let (checked, outcome) := if outermost then checkWinCondition (checkAllPlayersDead moved) (env.behaviorReg moved)
+    else (moved, r.outcome)
+  { r with combat := checked, outcome := outcome, history := r.history ++ post }
+
+private def prependAutoPlay (cards : List CardInstance) (type : AutoPlayType) (forceExhaust : Bool)
+    (rest : List CardTask) : List CardTask :=
+  if cards.isEmpty then rest else .autoPlay cards type forceExhaust :: rest
+
+private def reserveAutoPlays (env : EffectEnv) (cs : CombatState) (pid : PlayerId) (count : Nat) :
+    Except String (CombatState × List CardInstance) :=
+  if count == 0 || !cs.isInProgress || cs.isEnding || isCombatEnding cs (env.behaviorReg cs) then .ok (cs, [])
+  else reserveDrawTopForAutoPlay cs (env.behaviorReg cs) pid count none
+
+private def runOrdinaryAfterPlay (env : EffectEnv) (play : CardPlay) (source : CardInstance)
+    (cs : CombatState) (listeners : List ListenerRef) :
+    Except String (CombatState × Option (List CardInstance × List ListenerRef)) :=
+  match listeners with
+  | [] => .ok (cs, none)
+  | ref :: tail => do
+      if !containsListener cs ref then return ← runOrdinaryAfterPlay env play source cs tail
+      let reg := env.behaviorReg cs
+      let next ← runAfterCardPlayedListener cs reg ref source play
+      let hook := (env.behaviorReg next ref.modelId).afterCardPlayedAutoPlayTop
+      let count ← hook (resolveListenerCtx next ref) next (next.cardAtPlayFinish play source) play
+      let (reserved, cards) ← reserveAutoPlays env next play.playerId count
+      if cards.isEmpty then runOrdinaryAfterPlay env play source reserved tail
+      else return (reserved, some (cards, tail))
+
+private def applyChoiceTask (env : EffectEnv) (pid : PlayerId) (action : CardChoiceAction)
+    (ids : List CardInstanceId) (rest : List CardTask) (r : HeadlessCardResult) :
+    List CardTask × HeadlessCardResult :=
+  match action with
+  | .discardHand =>
+      let (next, hist, sly) := execDiscard r.combat env.behaviorReg
+        (selectedHandCards r.combat pid ids)
+      (prependAutoPlay sly .slyDiscard false rest, { r with combat := next, history := r.history ++ hist })
+  | _ =>
+      match applyCardChoice r.combat env.behaviorReg env.upgradeSpec pid action ids with
+      | .ok (next, hist) => (rest, { r with combat := next, history := r.history ++ hist })
+      | .error e => ([], { r with error := some e })
+
+private def skipAutoPlay (cs : CombatState) (reg : BehaviorRegistry) (card : CardInstance)
+    (r : HeadlessCardResult) : HeadlessCardResult :=
+  let pid := card.ownerId
+  let cs := cs.updatePlayer pid fun p =>
+    { p with combatState := p.combatState.map fun pcs =>
+        { pcs with piles := (moveCard pcs.piles card.instanceId .play .bottom (fun _ => card)).1 } }
+  if !card.isDupe && (card.exhaustOnNextPlay || card.hasKeyword .exhaust) then
+    let (next, exhausted) := exhaustCard cs reg pid card.instanceId
+    let history := if exhausted.isSome then
+      r.history ++ [.cardExhausted cs.roundNumber cs.currentSide pid card.instanceId] else r.history
+    { r with combat := next, history }
+  else
+    let pile := if card.isDupe then .none else .discard
+    { r with combat := cs.updatePlayer pid fun p =>
+        { p with combatState := p.combatState.map fun pcs =>
+            { pcs with piles := (moveCard pcs.piles card.instanceId pile).1 } } }
+
+private def prepareAutoPlay (env : EffectEnv) (r : HeadlessCardResult) (candidate : CardInstance)
+    (type : AutoPlayType) (forceExhaust : Bool) : Option CardTask × HeadlessCardResult := Id.run do
+  let cs := r.combat
+  let reg := env.behaviorReg cs
+  if !cs.isInProgress || cs.isEnding || isCombatEnding cs reg then return (none, r)
+  let pid := candidate.ownerId
+  let some player := cs.findPlayer pid | return (none, r)
+  let some owner := cs.findCreature player.creatureId | return (none, r)
+  if owner.isDead then return (none, r)
+  let some pcs := player.combatState | return (none, r)
+  let some current := pcs.piles.findCard candidate.instanceId | return (none, r)
+  let card := if type == .default then { current with exhaustOnNextPlay := forceExhaust } else current
+  if card.hasKeyword .unplayable || !(shouldPlay cs reg card type).1 then
+    return (none, skipAutoPlay cs reg card r)
+  let targets : Option (List Creature) := match (reg card.modelId).cardTargetType cs card with
+    | .anyEnemy => some cs.hittableEnemies
+    | .anyAlly => some (cs.allies.filter fun c => c.isAlive && c.isPlayer && c.id != owner.id)
+    | _ => none
+  let (picked, cs) := match targets with
+    | none | some [] => (none, cs)
+    | some eligible =>
+        let (i, rng) := cs.rng.nextInt eligible.length
+        ((eligible[i]?).map Creature.id, { cs with rng })
+  if targets.isSome && picked.isNone then return (none, skipAutoPlay cs reg card r)
+  if cardSeriesNeedsHistory cs card then
+    return (none, { r with error := some s!"missing combat history for card: {card.modelId.entry}" })
+  match resolveCardPlaySpec env cs pid card with
+  | .error e => return (none, { r with error := some e })
+  | .ok spec =>
+      let play : CardPlay := { cardId := card.instanceId, playerId := pid, targetId := picked, isAutoPlay := true }
+      let capture := fun (c : CardInstance) => c.capturePayments pcs.energy (effectiveStarCost pcs card).toNat
+      let (prepared, play, source) := enterCardPlay env cs player card play capture
+      return (some (.startSegment play source (some spec)), { r with combat := prepared })
+
+private def cardWorkLimit : Nat := 2048
+
+private def runCardTasks (env : EffectEnv) (actionOwner : PlayerId) (stepIdx : Nat)
+    (deferAutomatic : Bool) : Nat → List CardTask → HeadlessCardResult → HeadlessCardResult
+  | _, [], r => r
+  | 0, _ :: _, r => { r with error := some "card effect exceeded the execution limit" }
+  | n + 1, .autoPlay [] _ _ :: rest, r => runCardTasks env actionOwner stepIdx deferAutomatic n rest r
+  | n + 1, .autoPlay (card :: cards) type forceExhaust :: rest, r =>
+      let (task, next) := prepareAutoPlay env r card type forceExhaust
+      if next.error.isSome then next
+      else
+        let rest := prependAutoPlay cards type forceExhaust rest
+        runCardTasks env actionOwner stepIdx deferAutomatic n (task.elim rest (· :: rest)) next
+  | n + 1, .startSegment play source initialSpec :: rest, r =>
+      let cs := r.combat
+      let reg := env.behaviorReg cs
+      match cs.findPlayer play.playerId with
+      | some player =>
+          if play.playIndex >= play.playCount || !mayStartCardSegment cs reg player.creatureId then
+            runCardTasks env actionOwner stepIdx deferAutomatic n rest (finishCardSeries env play r rest.isEmpty)
+          else
+            let card := cs.cardAtPlayFinish play source
+            let specRes : Except String CardPlaySpec := match initialSpec with
+              | some spec => .ok spec
+              | none => resolveCardPlaySpec env cs play.playerId card
+            match specRes with
+            | .error message => { r with error := some message }
+            | .ok spec =>
+                let (started, startedPlay) := startCardSegment cs reg card play
+                let ctx := env.toEffectCtx (some startedPlay.playerId) player.creatureId
+                  startedPlay.targetId (some card) (some startedPlay) none stepIdx
+                let work := CardTask.runEffect startedPlay card ctx spec.effect :: rest
+                let history := r.history ++ [CombatHistoryEntryEx.cardPlayStarted started.roundNumber started.currentSide startedPlay]
+                runCardTasks env actionOwner stepIdx deferAutomatic n work { r with combat := started, history }
+      | none => runCardTasks env actionOwner stepIdx deferAutomatic n rest r
+  | n + 1, .afterPlay play source listeners :: rest, r =>
+      match runOrdinaryAfterPlay env play source r.combat listeners with
+      | .error message => { r with error := some message }
+      | .ok (combat, none) =>
+          let after := dispatchLateAfterPlay env combat play source
+          let next := { r with combat := after }
+          if play.playIndex + 1 < play.playCount then
+            let step := CardTask.startSegment { play with playIndex := play.playIndex + 1 } source
+            runCardTasks env actionOwner stepIdx deferAutomatic n (step :: rest) next
+          else
+            runCardTasks env actionOwner stepIdx deferAutomatic n rest (finishCardSeries env play next rest.isEmpty)
+      | .ok (combat, some (cards, tail)) =>
+          let work := .autoPlay cards .default false :: .afterPlay play source tail :: rest
+          runCardTasks env actionOwner stepIdx deferAutomatic n work { r with combat }
+  | n + 1, .runEffect play source ctx eff :: rest, r =>
+      let st0 : EffectState := { combat := r.combat, stream := r.stream }
+      match eff ctx st0 with
+      | .done () st' =>
+          let next :=
+            { r with
+              combat := st'.combat
+              history := r.history ++ st'.history
+              attributions := r.attributions ++ st'.attributions
+              stream := st'.stream }
+          let (afterNext, work) := beginAfterPlay env stepIdx next play source
+          runCardTasks env actionOwner stepIdx deferAutomatic n (work :: rest) afterNext
+      | .fail message _ => { r with error := some message }
+      | .autoPlay cards tp forceExhaust st' resume =>
+          let next :=
+            { r with
+              combat := st'.combat
+              history := r.history ++ st'.history
+              attributions := r.attributions ++ st'.attributions
+              stream := st'.stream }
+          let resumeTask := CardTask.runEffect play source ctx (fun c s => resume c s) :: rest
+          runCardTasks env actionOwner stepIdx deferAutomatic n
+            (prependAutoPlay cards tp forceExhaust resumeTask) next
+      | .awaitChoice req st' resume =>
+          let next :=
+            { r with
+              combat := st'.combat
+              history := r.history ++ st'.history
+              attributions := r.attributions ++ st'.attributions
+              stream := st'.stream }
+          let cs := next.combat
+          let reg := env.behaviorReg cs
+          let pid := req.chooser
+          if !cs.isInProgress || cs.isEnding || isCombatEnding cs reg ||
+              !((cs.findPlayer pid).bind (fun p => cs.findCreature p.creatureId)).any Creature.isAlive then
+            let skipTask := CardTask.runEffect play source ctx (fun c s => resume [] c s) :: rest
+            runCardTasks env actionOwner stepIdx deferAutomatic n skipTask next
+          else
+            let cs := (tryUndoReadyToEndTurn cs pid).1
+            let (sync, id) := next.sync.reserveChoiceId pid
+            let ids := req.action.candidates env.upgradeSpec cs pid
+            let ready := { next with combat := cs, sync }
+            let resumeFn := fun (chosen : List CardInstanceId) =>
+              CardTask.runEffect play source ctx (fun c s => resume chosen c s) :: rest
+            if !deferAutomatic && automaticCardChoice ids req.minimum req.maximum then
+              let (queue, afterChoice) := applyChoiceTask env pid req.action ids (resumeFn ids) ready
+              runCardTasks env actionOwner stepIdx deferAutomatic n queue afterChoice
+            else
+              let pending : PendingCardChoice :=
+                ⟨actionOwner, pid, id, req.action, ids, req.minimum, req.maximum, n, env.upgradeSpec, resumeFn⟩
+              { ready with pending := some pending }
+
+/-- Validate only the result for the reserved player/ID. Automatic selection never consumes a result. -/
+def PendingCardChoice.selection (p : PendingCardChoice) (cs : CombatState) (stream : ChoiceStream) :
+    Except String (List CardInstanceId × ChoiceStream) := do
+  let pid := p.chooser
+  if p.automatic then
+    let current := p.action.candidates p.upgradeSpec cs pid
+    unless p.candidates.all (current.contains ·) do throw "automatic choice candidate left its source pile"
+    pure (p.candidates, stream)
+  else
+    let (result, rest) := PlayerChoiceSynchronizer.consumeFromStream pid p.choiceId stream
+    let some (.cards ids) := result | throw s!"missing or invalid card choice for player {pid}, choice {p.choiceId}"
+    if !p.accepts cs pid p.choiceId (.cards ids) ||
+        rest.any (fun (p', i, _) => p' == pid && i == p.choiceId) then
+      throw s!"invalid card choice for player {pid}, choice {p.choiceId}"
+    pure (ids, rest)
+
+/-- Resume only the suspended tail, in the original action's resume slot. -/
+def resumeCardPlay (env : EffectEnv) (cs : CombatState) (p : PendingCardChoice)
+    (stepIdx : Nat) (stream : ChoiceStream) (sync : PlayerChoiceSynchronizer)
+    (deferAutomatic : Bool := false) : Except String HeadlessCardResult := do
+  let (ids, rest) ← p.selection cs stream
+  let (work, next) := applyChoiceTask env p.chooser p.action ids (p.resumeTasks ids)
+    { combat := cs, accepted := true, stream := rest, sync }
+  pure (runCardTasks env p.actionOwner stepIdx deferAutomatic p.fuel work next)
+
+/-- Begin paying and resolving a play. A pending choice leaves the same card in Play.
+    Native queue callers defer even automatic choices to the recorded resume slot. -/
+def execPlayCardHeadless (env : EffectEnv) (cs : CombatState) (pid : PlayerId)
+    (cid : CardInstanceId) (targetId : Option CreatureId) (stepIdx : Nat := 0)
+    (choiceStream : ChoiceStream := []) (sync : PlayerChoiceSynchronizer := {})
+    (deferAutomatic : Bool := false) : HeadlessCardResult :=
+  let rejected : HeadlessCardResult := { combat := cs, stream := choiceStream, sync := sync }
+  let reg := env.behaviorReg cs
+  match cs.findPlayer pid with
+  | none => rejected
+  | some player =>
+      match player.combatState with
+      | none => rejected
+      | some pcs =>
+          match pcs.piles.hand.find? (·.instanceId == cid) with
+          | none => rejected
+          | some card =>
+              if cardSeriesNeedsHistory cs card || (!cs.historyComplete && Mechanics.melodyCostNeedsHistory card) then
+                { rejected with error := some s!"missing combat history for card: {card.modelId.entry}" }
+              else
+                let (ok, _) := Sts2Model.Command.canPlay cs reg pid card .none []
+                if !ok || ((reg card.modelId).cardTargetType cs card == .anyAlly &&
+                    (livingAllyPlayer cs pid targetId).isNone) then rejected
+                else match resolveCardPlaySpec env cs pid card with
+                | .error e => { rejected with error := some e }
+                | .ok spec =>
+                  let (csSpent, eSpent, sSpent) := spendResources cs reg pid card
+                  let play : CardPlay :=
+                    { cardId := cid, playerId := pid, targetId, energySpent := eSpent, starsSpent := sSpent }
+                  let (prepared, play, source) := enterCardPlay env csSpent player card play (·.capturePayments eSpent sSpent)
+                  let preHist : List CombatHistoryEntryEx :=
+                    (if eSpent > 0 then [.energySpent cs.roundNumber cs.currentSide pid eSpent] else []) ++
+                    (if sSpent > 0 then [.starsModified cs.roundNumber cs.currentSide pid (-(sSpent : Int))] else [])
+                  runCardTasks env pid stepIdx deferAutomatic cardWorkLimit [.startSegment play source (some spec)]
+                    { combat := prepared, accepted := true, history := preHist, stream := choiceStream, sync := sync }
+
+/-- Execute using a potion at `slotIdx` headlessly. -/
+def execUsePotionHeadless (env : EffectEnv) (cs : CombatState) (pid : PlayerId)
+    (slotIdx : Nat) (targetId : Option CreatureId) (stepIdx : Nat := 0)
+    (choiceStream : ChoiceStream := []) :
+    CombatState × Bool × List CombatHistoryEntryEx × List DamageAttribution × ChoiceStream × CombatOutcome :=
+  match cs.findPlayer pid with
+  | none => (cs, false, [], [], choiceStream, .ongoing)
+  | some player =>
+      if !cs.isInProgress then (cs, false, [], [], choiceStream, .ongoing)
+      else
+        let resolved := do
+          let pot ← player.potions[slotIdx]?.join
+          let prog ← env.potionEffect pot.modelId
+          let target ← resolvePotionTarget cs player.creatureId prog.targetType targetId
+          pure (pot, prog, target)
+        match resolved with
+        | some (pot, prog, target) =>
+            let csConsumed := cs.updatePlayer pid fun p =>
+              { p with potions := p.potions.zipIdx.map fun (opt, idx) => if idx == slotIdx then none else opt }
+            let (csAfterEff, effHist, attrs, stream') :=
+              let recipient := match prog.targetType with
+                | .anyPlayer | .anyAlly | .self =>
+                    target.bind (cs.findCreature ·) |>.bind (·.playerId)
+                | _ => some pid
+              runEffectM env csConsumed recipient player.creatureId target none stepIdx choiceStream
+                prog.effect (if prog.powerFromTarget then target else none)
+            let (afterUse, hist) :=
+              if let some cleaned := finishDeadOwnerEffect csAfterEff pid then (cleaned, effHist)
+              else
+                let refs := snapshotRunListeners { players := csAfterEff.players } (some csAfterEff)
+                let afterHook := refs.foldl (fun state ref =>
+                  if containsRunDeckListener state ref || containsListener state ref then
+                    let reg := env.behaviorReg state
+                    let effects := (reg ref.modelId).afterPotionUsed
+                      (resolveListenerCtx state ref) state pid pot target
+                    executeHookEffects state reg effects
+                  else state) csAfterEff
+                let hist := if csAfterEff.isInProgress then
+                  effHist ++ [CombatHistoryEntryEx.potionUsed cs.roundNumber cs.currentSide pid pot.modelId target]
+                else effHist
+                (afterHook, hist)
+            let (csChecked, outcome) := checkWinCondition (checkAllPlayersDead afterUse) (env.behaviorReg afterUse)
+            (csChecked, true, hist, attrs, stream', outcome)
+        | _ => (cs, false, [], [], choiceStream, .ongoing)
+
+/-- End player turn, roll and execute every living enemy's AI move via `MonsterStateMachine`,
+    check win/loss, and begin the next player round if still in progress. -/
+def execEnemyTurnHeadless (env : EffectEnv) (cs : CombatState) (stepIdx : Nat := 0)
+    (choiceStream : ChoiceStream := []) :
+    Except String (CombatState × List CombatHistoryEntryEx × List DamageAttribution × ChoiceStream × CombatOutcome) := do
+  if !cs.isInProgress then return (cs, [], [], choiceStream, .ongoing)
+  else
+    let reg := env.behaviorReg cs
+    let (csSide, outcome) ← runSideTurnEndLifecycle cs reg .player []
+    if !csSide.isInProgress || csSide.currentSide != .enemy then
+      return (csSide, [], [], choiceStream, outcome)
+    else
+        let (csEnemyStart, outcome) := runSideTurnStartLifecycle csSide (env.behaviorReg csSide) .enemy []
+        if !csEnemyStart.isInProgress then return (csEnemyStart, [], [], choiceStream, outcome)
+        else
+          let livingEnemyIds := (csEnemyStart.enemies.filter (·.isAlive)).map (·.id)
+          let (csAfterMonsters, mHist, mAttrs, stream', moveOutcome) ←
+            livingEnemyIds.foldlM (fun acc@(s, hAcc, aAcc, strm, _) eid => do
+              if !s.isInProgress then return acc
+              else
+                match s.findCreature eid with
+                | none => return acc
+                | some enemy =>
+                    if enemy.isDead then return acc
+                    else
+                      let modelId := (enemy.monster.map (·.modelId)).getD enemy.modelId
+                      match env.monsterBlueprint modelId with
+                      | none => return acc
+                      | some bp =>
+                          let baseSm := bp.stateMachine
+                          let mi := enemy.monster.getD { modelId := modelId }
+                          let pastLog := mi.stateLog
+                          let runtimeSm : MonsterStateMachine :=
+                            { baseSm with
+                              currentStateId := if mi.currentMoveId == "" then baseSm.initialStateId else mi.currentMoveId
+                            , performedFirstMove := !pastLog.isEmpty
+                            , stateLog := pastLog }
+                          let rng := s.monsterAiRng.getD s.rng
+                          let rolled := if mi.nextMoveId == "" then MonsterStateMachine.rollMoveFuel 16 runtimeSm s enemy rng
+                            else some (mi.nextMoveId, runtimeSm, rng)
+                          match rolled with
+                          | none => throw s!"missing or invalid monster move state: {modelId.entry}"
+                          | some (moveId, sm', rng') =>
+                              let stunned := moveId == "STUNNED"
+                              let nextLog := if stunned then pastLog
+                                else if sm'.stateLog.length == pastLog.length then pastLog ++ [moveId] else sm'.stateLog
+                              let withRng := if s.monsterAiRng.isSome then { s with monsterAiRng := some rng' }
+                                             else { s with rng := rng' }
+                              let sRng := withRng.updateCreature eid fun c =>
+                                let mi' : MonsterInfo :=
+                                  { (c.monster.getD { modelId := modelId }) with
+                                    currentMoveId := moveId
+                                  , nextMoveId := if stunned then mi.stunFollowUp.getD baseSm.initialStateId else ""
+                                  , stunFollowUp := none
+                                  , stateLog := nextLog }
+                                { c with monster := some mi' }
+                              let defaultPlayerCid :=
+                                (sRng.allies.find? (fun c => c.isAlive && c.isPlayer)).map (·.id)
+                              let moveOpt := if stunned then none else bp.moveEffects moveId
+                              if sRng.shuffleRng.isNone && moveOpt.any (·.requiresShuffleRng) then
+                                throw "missing Shuffle stream for enemy card placements"
+                              let moveEff : EffectM Unit := moveOpt.elim (pure ()) (·.effect)
+                              let (sMoved, moveHist, moveAttrs, strm') :=
+                                runEffectM env sRng none eid defaultPlayerCid none stepIdx strm moveEff
+                              let targets := sRng.allCreatures.filterMap fun c => if c.isPlayer then some c.id else none
+                              let moveEntry := CombatHistoryEntryEx.monsterPerformedMove
+                                sRng.roundNumber .enemy eid modelId moveId targets
+                              let (checked, outcome) :=
+                                checkWinCondition (checkAllPlayersDead sMoved) (env.behaviorReg sMoved)
+                              return (checked, hAcc ++ [moveEntry] ++ moveHist, aAcc ++ moveAttrs, strm', outcome))
+            (csEnemyStart, [], [], choiceStream, .ongoing)
+          let (csChecked, outcome) := if moveOutcome != .ongoing then (csAfterMonsters, moveOutcome)
+            else checkWinCondition (checkAllPlayersDead csAfterMonsters) (env.behaviorReg csAfterMonsters)
+          if outcome != .ongoing || !csChecked.isInProgress then
+            return (csChecked, mHist, mAttrs, stream', outcome)
+          else
+            let (csEnemyEnd, outcome) ← runSideTurnEndLifecycle csChecked (env.behaviorReg csChecked) .enemy []
+            if !csEnemyEnd.isInProgress then
+              return (csEnemyEnd, mHist, mAttrs, stream', outcome)
+            else
+              let csNextRound := endEnemyTurn csEnemyEnd (env.behaviorReg csEnemyEnd) []
+              let csReadyPlayers ← csNextRound.players.foldlM (fun acc p =>
+                setupPlayerTurn acc (env.behaviorReg acc) p.playerId 5 []) csNextRound
+              let (csPlayerStart, outcome) := runSideTurnStartLifecycle csReadyPlayers (env.behaviorReg csReadyPlayers) .player []
+              return (csPlayerStart, mHist, mAttrs, stream', outcome)
+
+end Sts2Model.Combat

@@ -10,8 +10,9 @@ namespace Sts2Proofs
 
 open Sts2Model.Core
 open Sts2Model.Model
+open Sts2Model.Command
 open Sts2Model.Multiplayer
-open Sts2Model.Sim
+open Sts2Model.Combat
 open Sts2Model.Replay
 
 -- ============================================================================
@@ -602,5 +603,44 @@ theorem sample_combat_card_isolates_rngs (state : CombatState) (card : CardInsta
     result.map (·.combatEnergyCostsRng) = some state.combatEnergyCostsRng ∧
     result.bind (fun s => s.combatCardSelectionRng.map (·.counter)) = some (rng.counter + 1) := by
   exact ⟨rfl, rfl, rfl⟩
+
+theorem ownFinishedThisTurn_ignores_other_player (cs : CombatState) (player : PlayerId)
+    (play : CardPlay) (card : CardInstance) (kind : Option CardType) (h : player ≠ play.playerId) :
+    HistoryCount.eval (cs.recordCardPlayFinished play card) (some player) (.ownFinishedThisTurn kind) =
+      HistoryCount.eval cs (some player) (.ownFinishedThisTurn kind) := by
+  simp [HistoryCount.eval, CombatState.recordCardPlayFinished, CombatState.recordHistory, h,
+    CombatState.matchesTurnStamp, CombatState.findPlayer]
+
+theorem ostyAttackCount_ignores_other_attacker (cs : CombatState) (pid : PlayerId)
+    (osty : Creature) (attacker : CreatureId) (turn : CombatTurnStamp)
+    (found : findOsty cs pid = some osty) (other : attacker ≠ osty.id) :
+    HistoryCount.eval (cs.recordHistory (.creatureAttacked turn attacker)) (some pid) .ostyAttacksThisTurn =
+      HistoryCount.eval cs (some pid) .ostyAttacksThisTurn := by
+  simp only [findOsty] at found
+  simp [HistoryCount.eval, CombatState.recordHistory, findOsty, found, CombatState.matchesTurnStamp,
+    CombatState.findPlayer, other]
+
+theorem ownCardExhausted_ignores_other_actor (cs : CombatState) (actor owner : CreatureId)
+    (turn : CombatTurnStamp) (cid : CardInstanceId) (other : actor ≠ owner) :
+    TurnOccurrence.eval (cs.recordHistory (.cardExhausted turn owner cid)) actor .ownCardExhausted =
+      TurnOccurrence.eval cs actor .ownCardExhausted := by
+  have noMatch : (actor == owner) = false := beq_eq_false_iff_ne.mpr other
+  simp [TurnOccurrence.eval, CombatState.recordHistory, CombatState.matchesTurnStamp, CombatState.findPlayer, noMatch]
+
+theorem ownHpLoss_ignores_other_receiver (cs : CombatState) (actor : CreatureId)
+    (turn : CombatTurnStamp) (dealer : Option CreatureId) (result : DamageResult)
+    (other : result.receiverId ≠ actor) :
+    TurnOccurrence.eval (cs.recordHistory (.damageDealt turn dealer result)) actor .ownHpLoss =
+      TurnOccurrence.eval cs actor .ownHpLoss := by
+  have noMatch : (result.receiverId == actor) = false := beq_eq_false_iff_ne.mpr other
+  simp [TurnOccurrence.eval, CombatState.recordHistory, CombatState.matchesTurnStamp, CombatState.findPlayer, noMatch]
+
+theorem countPoweredHits_ignores_different_receiver (cs : CombatState) (turn : CombatTurnStamp)
+    (target dealer : CreatureId) (result : DamageResult) (dealerMatches : CreatureId → Bool)
+    (other : result.receiverId ≠ target) :
+    countPoweredHits (cs.recordHistory (.damageDealt turn (some dealer) result)) target dealerMatches =
+      countPoweredHits cs target dealerMatches := by
+  have mismatch : (result.receiverId == target) = false := beq_eq_false_iff_ne.mpr other
+  simp [countPoweredHits, CombatState.recordHistory, mismatch] <;> rfl
 
 end Sts2Proofs

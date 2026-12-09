@@ -1,8 +1,8 @@
-import Sts2Model.Sim.EffectIR
+import Sts2Model.Combat.CardExec
 
 namespace Sts2Model.Run
 
-open Sts2Model.Core Sts2Model.Model Sts2Model.Sim
+open Sts2Model.Core Sts2Model.Model Sts2Model.Combat
 
 /-- A resolved encounter member in native creation order. -/
 structure EncounterMember where

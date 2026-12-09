@@ -8,7 +8,7 @@ using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Text;
 
-namespace Sts2AstExtractor;
+namespace Sts2VersionAudit;
 
 internal static class BehaviorInventory
 {

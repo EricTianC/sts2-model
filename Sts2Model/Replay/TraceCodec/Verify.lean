@@ -8,7 +8,7 @@ namespace Sts2Model.Replay
 
 open Sts2Model.Core
 open Sts2Model.Model
-open Sts2Model.Sim
+open Sts2Model.Combat
 
 -- ============================================================================
 -- Generic Keyframe Checksum Verification & Headless Step Inspector

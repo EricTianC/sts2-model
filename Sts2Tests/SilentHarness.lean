@@ -1,13 +1,12 @@
 import Sts2Model.Run.EncounterSetup
-import Sts2Model.Catalog.Cards
-import Sts2Model.Sim.VanillaEffects
+import Sts2Model.Content.Registry
 
 /-! No-save/load Silent policy interface over the ordinary Expedition executor. A course is
 resolved content, not serialized mutable run state. Only the current room's offers are policy input. -/
 namespace Sts2Tests.SilentHarness
 
 open Sts2Model
-open Core Model Run Sim Command Multiplayer
+open Core Model Run Combat Content Command Multiplayer
 
 def allowedCards : List String :=
   ["STRIKE_SILENT", "DEFEND_SILENT", "NEUTRALIZE", "SURVIVOR", "BACKFLIP", "DAGGER_THROW",
@@ -16,21 +15,8 @@ def allowedCards : List String :=
 /-- Mutable metadata for A0 Silent only. The existing programs execute both upgrade levels. -/
 def makeCard (entry : String) (id : CardInstanceId := 0) : Except String CardInstance := do
   unless allowedCards.contains entry do throw s!"unsupported Silent card: {entry}"
-  let some model := Catalog.allCards.find? (·.id == entry) | throw s!"missing Silent card metadata: {entry}"
-  let (damage, block) := match entry with
-    | "STRIKE_SILENT" | "SLICE" => (6, 0)
-    | "NEUTRALIZE" => (3, 0)
-    | "DAGGER_THROW" => (9, 0)
-    | "DAGGER_SPRAY" => (4, 0)
-    | "DEFEND_SILENT" | "BACKFLIP" => (0, 5)
-    | "SURVIVOR" => (0, 8)
-    | _ => (0, 0)
-  let card : CardInstance :=
-    { instanceId := id, ownerId := 1, modelId := ModelId.mkCard entry
-      energyCost := CardEnergyCost.mkCanonical model.baseCost model.costsX
-      baseStarCost := -1, cardType := model.cardType, rarity := model.rarity
-      targetType := model.targetType, tags := model.tags, keywords := model.keywords
-      baseDamage := Dec.ofNat damage, baseBlock := Dec.ofNat block, gainsBlock := block > 0 }
+  let some base := instantiateCard entry 1 id | throw s!"missing Silent card metadata: {entry}"
+  let card := { base with isCanonical := false }
   unless (vanillaCardEffect card).isSome && (vanillaCardEffect { card with upgradeLevel := 1 }).isSome do
     throw s!"missing Silent card behavior: {entry}"
   return card
@@ -81,7 +67,7 @@ structure Episode where
   course : Course
   run : Expedition
   neowResolved : Bool := false
-  deriving Repr, DecidableEq
+  deriving Repr, BEq
 
 inductive Action where
   | travel (coord : MapCoord)
@@ -243,7 +229,7 @@ def offered (s : Episode) : List OfferedAction := Id.run do
   | .room =>
       if run.nav.runState.currentRoom == .restSite then
         return [option .heal (!run.usedRestSite) "campfire already used"] ++
-          p.deck.map (fun c => option (.smith c.instanceId) (!run.usedRestSite && canOfferCardUpgrade c)
+          p.deck.map (fun c => option (.smith c.instanceId) (!run.usedRestSite && vanillaCanOfferCardUpgrade c)
             "campfire already used or card cannot be upgraded") ++ [⟨.proceed, none⟩]
       if let some stock := run.merchantStock then
         let gold := run.nav.runState.gold
@@ -341,15 +327,15 @@ def roomRuleVector : Except String String := do
   let rejected := fun (r : Except String (Player × MerchantStock × Nat)) => match r with
     | .ok _ => 0
     | .error _ => 1
-  let (bought, stock, gold) ← buyMerchantCard p stock 1 200 1000
+  let (bought, stock, gold) ← buyMerchantCard lookupCardUpgrade p stock 1 200 1000
   let prices := String.intercalate "," (stock.cards.map (·.elim "-" (toString ∘ MerchantCardOffer.price)))
   let buy := s!"buy={gold}:{ids bought}:{prices}"
-  let rebuy := rejected (buyMerchantCard bought stock 1 gold 1001)
+  let rebuy := rejected (buyMerchantCard lookupCardUpgrade bought stock 1 gold 1001)
   let eternalRejected := rejected (removeMerchantCard bought stock 13 5 0 gold)
   let (removed, used, gold) ← removeMerchantCard bought stock 12 5 0 gold
   let repeatRemoval := rejected (removeMerchantCard removed used 11 5 1 200)
   let nextRemoval := rejected (removeMerchantCard removed {} 11 5 1 gold)
-  let smithed ← smithRestSiteCard removed first.instanceId
+  let smithed ← smithRestSiteCard lookupCardUpgrade removed first.instanceId
   let some after := smithed.deck.head? | throw "smith lost the deck"
   let nav ← obtainRunRelic { runState := { players := [p] }, actMap := {}, currentCoord := ⟨0, 0⟩ }
     1 (ModelId.mkRelic "GOLDEN_PEARL")

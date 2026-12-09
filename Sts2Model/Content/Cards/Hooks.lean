@@ -14,7 +14,7 @@ open Sts2Model.Model
 open Sts2Model.Hook
 open Sts2Model.Mechanics
 
-private def mkMelodyDiscountBehavior (discount : MelodyDiscount) (cs : CombatState) : HookBehavior :=
+def mkMelodyDiscountBehavior (discount : MelodyDiscount) (cs : CombatState) : HookBehavior :=
   { modifyEnergyCostInCombat := fun ctx card amount =>
       match ctx.ref with
       | .card owner id _ =>
@@ -23,51 +23,51 @@ private def mkMelodyDiscountBehavior (discount : MelodyDiscount) (cs : CombatSta
           else amount
       | _ => amount }
 
-private def powerScaledCardTarget (powerEntry : String) : HookBehavior :=
+def powerScaledCardTarget (powerEntry : String) : HookBehavior :=
   let power := ModelId.mkPower powerEntry
   { cardTargetType := fun cs card =>
       let owner := (cs.findPlayer card.ownerId).bind (fun p => cs.findCreature p.creatureId)
       if !card.isCanonical && owner.any (·.hasPower power) then .allEnemies else .anyEnemy }
 
-private def returnFromDefaultDiscard (pile : PileType) (position : CardPilePosition) : HookBehavior :=
+def returnFromDefaultDiscard (pile : PileType) (position : CardPilePosition) : HookBehavior :=
   { getCardPlayResultLocation := fun _ play =>
       if play.resultPile == .discard then { play with resultPile := pile, resultPosition := position } else play }
 
-private def trickShotBehavior : HookBehavior :=
+def trickShotBehavior : HookBehavior :=
   { getCardPlayResultLocation := fun cs play =>
       if play.resultPile == .discard &&
           ((cs.findPlayer play.playerId).bind (·.combatState)).any (·.arrows.any ArrowSlot.isAvailable) then
         { play with resultPile := .hand }
       else play }
 
-private def voidCardBehavior : HookBehavior :=
+def voidCardBehavior : HookBehavior :=
   { afterCardDrawn := fun ctx _ card _ =>
       match ctx.ref with
       | .card owner id _ =>
           if owner == card.ownerId && id == card.instanceId then [.loseEnergy owner 1] else []
       | _ => [] }
 
-private def handEndSelfDamage (damage : CardInstance → Dec) (props : ValueProp) : HookBehavior :=
+def handEndSelfDamage (damage : CardInstance → Dec) (props : ValueProp) : HookBehavior :=
   { hasTurnEndInHandEffect := true
     onTurnEndInHand := fun cs card =>
       match cs.findPlayer card.ownerId with
       | none => []
       | some p => [.dealDamage (some p.creatureId) p.creatureId (damage card) props] }
 
-private def handEndDebuff (powerId : ModelId) : HookBehavior :=
+def handEndDebuff (powerId : ModelId) : HookBehavior :=
   { hasTurnEndInHandEffect := true
     onTurnEndInHand := fun cs card =>
       match cs.findPlayer card.ownerId with
       | none => []
       | some p => [.applyPowerById p.creatureId powerId 1 .debuff false none true] }
 
-private def whistlingArrowsBehavior : HookBehavior :=
+def whistlingArrowsBehavior : HookBehavior :=
   { afterArrowShot := fun ctx _ shooter slot _ =>
       match ctx.ref with
       | .card pid id _ => if pid == shooter.playerId && slot.isSome then [.moveDiscardCardToHand pid id] else []
       | _ => [] }
 
-private def epicRetrievalBehavior : HookBehavior :=
+def epicRetrievalBehavior : HookBehavior :=
   { afterArrowDislodged := fun ctx shooter applier source =>
       match ctx.ref, source with
       | .card pid id _, some card =>
@@ -79,7 +79,7 @@ private def epicRetrievalBehavior : HookBehavior :=
 private def flattenCost (pid : PlayerId) (cid : CardInstanceId) : HookEffect :=
   .modifyCardEnergyCost pid cid ⟨0, .absolute, .onlyEndOfTurn, false⟩
 
-private def flattenBehavior : HookBehavior :=
+def flattenBehavior : HookBehavior :=
   { afterAttack := fun ctx cs attack =>
       match ctx.ref with
       | .card pid cid _ =>
@@ -96,7 +96,7 @@ private def flattenBehavior : HookBehavior :=
             if attacked then [flattenCost pid cid] else []
       | _ => [] }
 
-private def rightHandHandBehavior : HookBehavior :=
+def rightHandHandBehavior : HookBehavior :=
   { afterCardPlayedLate := fun ctx _ _ play =>
       match ctx.ref with
       | .card pid cid _ =>
@@ -104,7 +104,7 @@ private def rightHandHandBehavior : HookBehavior :=
             [.moveDiscardCardToHand pid cid] else []
       | _ => [] }
 
-private def kinglyKickBehavior : HookBehavior :=
+def kinglyKickBehavior : HookBehavior :=
   { afterCardDrawn := fun ctx _ drawn _ =>
       match ctx.ref with
       | .card pid cid _ =>

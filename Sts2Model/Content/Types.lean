@@ -1,0 +1,239 @@
+/-
+  Unified declarative content definitions for Cards (`CardDef`), Potions (`PotionDef`),
+  and Monsters (`MonsterDef`), plus reusable `EffectM` builders and power templates.
+-/
+import Sts2Model.Combat.CardExec
+
+namespace Sts2Model.Content
+
+open Sts2Model.Core
+open Sts2Model.Model
+open Sts2Model.Hook
+open Sts2Model.Combat
+open Sts2Model.Mechanics
+
+/-- Unified card definition: static metadata, constructor defaults, upgrade spec,
+    resumable `onPlay` effect, and card-instance hooks. -/
+structure CardDef where
+  id                  : String
+  className           : String
+  baseCost            : Int
+  costsX              : Bool := false
+  baseStarCost        : Int := -1
+  hasStarCostX        : Bool := false
+  cardType            : CardType
+  rarity              : CardRarity
+  targetType          : TargetType
+  keywords            : List CardKeyword := []
+  tags                : List CardTag := []
+  baseDamage          : Dec := Dec.zero
+  baseBlock           : Dec := Dec.zero
+  gainsBlock          : Bool := false
+  maxUpgradeLevel     : Nat := 1
+  upgradeOps          : Option (List UpgradeInstruction) := some []
+  inheritsEmptyOnPlay : Bool := false
+  onPlay              : Option (Bool → CardPlaySpec) := none
+  hooks               : Option (CombatState → HookBehavior) := none
+
+/-- Construct a canonical runtime `CardInstance` from a unified `CardDef`. -/
+def CardDef.instantiate (d : CardDef) (owner : PlayerId) (id : CardInstanceId) : CardInstance :=
+  { instanceId := id
+  , modelId := ModelId.mkCard d.id
+  , ownerId := owner
+  , cardType := d.cardType
+  , rarity := d.rarity
+  , targetType := d.targetType
+  , keywords := d.keywords
+  , tags := d.tags
+  , energyCost := CardEnergyCost.mkCanonical d.baseCost d.costsX
+  , baseStarCost := d.baseStarCost
+  , hasStarCostX := d.hasStarCostX
+  , baseDamage := d.baseDamage
+  , baseBlock := d.baseBlock
+  , gainsBlock := d.gainsBlock }
+
+/-- Unified potion definition combining model ID and executable `PotionProgram`. -/
+structure PotionDef where
+  id      : String
+  program : PotionProgram
+
+/-- Structural node definition for a monster AI state machine. -/
+structure MonsterNodeDef where
+  id              : String
+  followUpId      : String := ""
+  isRandomBranch  : Bool := false
+  randomTargets   : List (String × Nat) := []
+  mustPerformOnce : Bool := false
+  deriving Repr, DecidableEq
+
+/-- Unified monster definition combining AI state machine, moves, and room-entry setup. -/
+structure MonsterDef where
+  id               : String
+  initialStateId   : String
+  startEmpty       : Bool := false
+  nodes            : List MonsterNodeDef
+  moves            : List MonsterMove
+  afterAddedToRoom : EffectM Unit := pure ()
+
+def MonsterDef.toBlueprint (m : MonsterDef) : MonsterBlueprint :=
+  let initId := if m.startEmpty then "" else m.initialStateId
+  { modelId := ModelId.mkMonster m.id
+  , stateMachine :=
+      { initialStateId := initId
+      , currentStateId := initId
+      , nodes := fun sid =>
+          match m.nodes.find? (·.id == sid) with
+          | none => none
+          | some n =>
+              let kind : MonsterStateKind :=
+                if n.isRandomBranch then .randomBranch n.randomTargets
+                else .move n.followUpId true n.mustPerformOnce
+              some { id := n.id, kind := kind, shouldAppearInLogs := !n.isRandomBranch } }
+  , moveEffects := fun mid => m.moves.find? (·.moveId == mid)
+  , afterAddedToRoom := m.afterAddedToRoom }
+
+/-- Pure kernel-decidable structural well-formedness check for `MonsterDef`. -/
+def monsterDefWellFormed (m : MonsterDef) : Bool :=
+  let hasNode (sid : String) : Bool := m.nodes.any (·.id == sid)
+  let hasMove (mid : String) : Bool := m.moves.any (·.moveId == mid)
+  !m.id.isEmpty && !m.initialStateId.isEmpty && hasNode m.initialStateId &&
+  m.nodes.all fun n =>
+    if n.isRandomBranch then
+      !n.randomTargets.isEmpty && n.randomTargets.all (fun (tid, w) => hasNode tid && w > 0)
+    else
+      hasMove n.id && (n.followUpId.isEmpty || hasNode n.followUpId)
+
+-- ============================================================================
+-- Canonical Power Templates
+-- ============================================================================
+
+@[inline] def mkGenPower (entry : String) (pType : PowerType) (sType : PowerStackType)
+    (iType : PowerInstanceType) (allowNeg : Bool) : PowerInstance :=
+  { instanceId := 0, modelId := ModelId.mkPower entry, ownerId := 0
+  , powerType := pType, stackType := sType, instanceType := iType
+  , allowNegative := allowNeg, amount := 1 }
+
+def mkStrengthPower (amt : Int) (ownerId : CreatureId := 0) : PowerInstance :=
+  { instanceId := 0, modelId := ModelId.mkPower "STRENGTH_POWER", ownerId := ownerId
+  , powerType := .buff, stackType := .counter, allowNegative := true, amount := amt }
+
+def mkDexterityPower (amt : Int) (ownerId : CreatureId := 0) : PowerInstance :=
+  { instanceId := 0, modelId := ModelId.mkPower "DEXTERITY_POWER", ownerId := ownerId
+  , powerType := .buff, stackType := .counter, allowNegative := true, amount := amt }
+
+def mkVulnerablePower (amt : Int) (ownerId : CreatureId := 0) : PowerInstance :=
+  { instanceId := 0, modelId := ModelId.mkPower "VULNERABLE_POWER", ownerId := ownerId
+  , powerType := .debuff, stackType := .counter, allowNegative := false, amount := amt }
+
+def mkWeakPower (amt : Int) (ownerId : CreatureId := 0) : PowerInstance :=
+  { instanceId := 0, modelId := ModelId.mkPower "WEAK_POWER", ownerId := ownerId
+  , powerType := .debuff, stackType := .counter, allowNegative := false, amount := amt }
+
+def mkFrailPower (amt : Int) (ownerId : CreatureId := 0) : PowerInstance :=
+  { instanceId := 0, modelId := ModelId.mkPower "FRAIL_POWER", ownerId := ownerId
+  , powerType := .debuff, stackType := .counter, allowNegative := false, amount := amt }
+
+def mkArtifactPower (amt : Int) (ownerId : CreatureId := 0) : PowerInstance :=
+  { instanceId := 0, modelId := ModelId.mkPower "ARTIFACT_POWER", ownerId := ownerId
+  , powerType := .buff, stackType := .counter, allowNegative := false, amount := amt }
+
+def mkIntangiblePower (amt : Int) (ownerId : CreatureId := 0) : PowerInstance :=
+  { instanceId := 0, modelId := ModelId.mkPower "INTANGIBLE_POWER", ownerId := ownerId
+  , powerType := .buff, stackType := .counter, allowNegative := false, amount := amt }
+
+def mkBarricadePower (ownerId : CreatureId := 0) : PowerInstance :=
+  { instanceId := 0, modelId := ModelId.mkPower "BARRICADE_POWER", ownerId := ownerId
+  , powerType := .buff, stackType := .single, allowNegative := false, amount := 1 }
+
+def mkPoisonPower (amt : Int) (ownerId : CreatureId := 0) : PowerInstance :=
+  { instanceId := 0, modelId := ModelId.mkPower "POISON_POWER", ownerId := ownerId
+  , powerType := .debuff, stackType := .counter, allowNegative := false, amount := amt }
+
+def mkFocusPower (amt : Int) (ownerId : CreatureId := 0) : PowerInstance :=
+  { instanceId := 0, modelId := ModelId.mkPower "FOCUS_POWER", ownerId := ownerId
+  , powerType := .buff, stackType := .counter, allowNegative := true, amount := amt }
+
+def mkDoomPower (amt : Int) (ownerId : CreatureId := 0) : PowerInstance :=
+  { instanceId := 0, modelId := ModelId.mkPower "DOOM_POWER", ownerId := ownerId
+  , powerType := .debuff, stackType := .counter, allowNegative := false, amount := amt }
+
+def mkThornsPower (amt : Int) (ownerId : CreatureId := 0) : PowerInstance :=
+  { instanceId := 0, modelId := ModelId.mkPower "THORNS_POWER", ownerId := ownerId
+  , powerType := .buff, stackType := .counter, allowNegative := false, amount := amt }
+
+def mkPlatingPower (amt : Int) (ownerId : CreatureId := 0) : PowerInstance :=
+  { instanceId := 0, modelId := ModelId.mkPower "PLATING_POWER", ownerId := ownerId
+  , powerType := .buff, stackType := .counter, allowNegative := false, amount := amt }
+
+def mkRitualPower (amt : Int) (ownerId : CreatureId := 0) : PowerInstance :=
+  { instanceId := 0, modelId := ModelId.mkPower "RITUAL_POWER", ownerId := ownerId
+  , powerType := .buff, stackType := .counter, allowNegative := false, amount := amt }
+
+-- ============================================================================
+-- Concise EffectM Builders for Content Tables
+-- ============================================================================
+
+def emptyPlaySpec : Bool → CardPlaySpec := fun _ => { effect := pure () }
+
+def effSpec (mk : Bool → EffectM Unit) : Bool → CardPlaySpec :=
+  fun up => { effect := mk up }
+
+def constSpec (eff : EffectM Unit) : Bool → CardPlaySpec :=
+  fun _ => { effect := eff }
+
+def histSpec (req : CombatState → PlayerId → Bool) (mk : Bool → EffectM Unit) :
+    Bool → CardPlaySpec :=
+  fun up => { effect := mk up, requiresHistory := req }
+
+@[inline] def simplePlay (mk : Nat → EffectM Unit) (base upgraded : Nat) : Bool → CardPlaySpec :=
+  fun up => { effect := mk (if up then upgraded else base) }
+
+def simpleAttack (tgt : EffectTarget) (base upgraded : Nat) (hits : Nat := 1) :
+    Bool → CardPlaySpec :=
+  simplePlay (fun n => EffectM.attack tgt (Dec.ofNat n) hits) base upgraded
+
+def simpleBlock (base upgraded : Nat) : Bool → CardPlaySpec :=
+  simplePlay (fun n => EffectM.gainBlock .self (Dec.ofNat n)) base upgraded
+
+def simpleShot (base upgraded : Nat) : Bool → CardPlaySpec :=
+  simplePlay (fun n => EffectM.shootArrow .chosenTarget (Dec.ofNat n)) base upgraded
+
+def energyXAttack (tgt : EffectTarget) (base upgraded : Nat)
+    (doubleAt : Option Nat := none) : Bool → CardPlaySpec :=
+  simplePlay (fun n => do
+    let hits ← EffectM.evalEnergyX 0 doubleAt
+    EffectM.attack tgt (Dec.ofNat n) hits) base upgraded
+
+def repeatFromHistorySpec (tgt : EffectTarget) (query : HistoryCount)
+    (base upgraded : Nat) (offset : Nat := 0) : Bool → CardPlaySpec :=
+  histSpec (fun _ _ => true) (fun up => do
+    let n := if up then upgraded else base
+    let hits := (← EffectM.getHistoryCount query) + offset
+    EffectM.attack tgt (Dec.ofNat n) hits)
+
+def historyAttackSpec (query : HistoryCount) (base extra upBase upExtra : Nat) :
+    Bool → CardPlaySpec :=
+  histSpec (fun _ _ => true) (fun up => do
+    let b := if up then upBase else base
+    let e := if up then upExtra else extra
+    let c ← EffectM.getHistoryCount query
+    EffectM.attack .chosenTarget (Dec.ofNat (b + e * c)) 1)
+
+def attackFollowUpSpec (base upgraded : Nat)
+    (onHit : Bool → List DamageResult → EffectM Unit)
+    (req : CombatState → PlayerId → Bool := fun _ _ => false) :
+    Bool → CardPlaySpec :=
+  histSpec req (fun up => do
+    let n := if up then upgraded else base
+    if let some results ← EffectM.attackWithResults .chosenTarget (Dec.ofNat n) then
+      onHit up results)
+
+def findInDrawSpec (filter : CardChoiceFilter) : Bool → CardPlaySpec :=
+  constSpec (EffectM.moveFromCombatPile .draw .hand filter)
+
+def ostyAttackFixedSpec (tgt : EffectTarget) (base upgraded : Nat) : Bool → CardPlaySpec :=
+  simplePlay (fun n => do
+    let _ ← EffectM.attackFromOsty tgt (Dec.ofNat n)
+    pure ()) base upgraded
+
+end Sts2Model.Content

@@ -1,13 +1,15 @@
 /-
-  Unified O(1) HashMap-backed `vanillaBehaviorRegistry` with kernel-verified
-  duplicate-free key lists (`Nodup`).
+  Unified O(1) HashMap-backed Content registries (`CardDef`, `PotionDef`, `MonsterDef`,
+  `vanillaBehaviorRegistry`, and `vanillaEffectEnv`) with kernel-verified `Nodup` key lists.
 -/
 import Std.Data.HashMap
 import Sts2Model.Content.Powers.Character
 import Sts2Model.Content.Powers.Temporary
 import Sts2Model.Content.Relics.Opening
 import Sts2Model.Content.Relics.CardFlow
-import Sts2Model.Content.Cards.Hooks
+import Sts2Model.Content.Cards.Verify
+import Sts2Model.Content.Potions.Verify
+import Sts2Model.Content.Monsters.Verify
 import Sts2Model.Content.Enchantments
 import Sts2Model.Content.Monsters.Hooks
 
@@ -16,6 +18,7 @@ namespace Sts2Model.Content
 open Sts2Model.Core
 open Sts2Model.Model
 open Sts2Model.Hook
+open Sts2Model.Combat
 
 def powerEntries : List (String × (CombatState → HookBehavior)) :=
   corePowerEntries ++ combatPowerEntries ++ characterPowerEntries
@@ -69,6 +72,87 @@ private def lookupMonsterHookFast (k : String) : Option (CombatState → HookBeh
 def lookupMonsterHookBehavior (k : String) : Option (CombatState → HookBehavior) :=
   monsterHookEntries.lookup k
 
+private def cardDefEntries : List (String × CardDef) :=
+  allCardDefs.map fun d => (d.id, d)
+
+private def cardDefMap : Std.HashMap String CardDef :=
+  Std.HashMap.ofList cardDefEntries
+private def lookupCardDefFast (k : String) : Option CardDef := cardDefMap[k]?
+
+private def lookupCardDefPool (pool : List CardDef) (k : String) : Option CardDef :=
+  pool.find? (·.id == k)
+
+@[implemented_by lookupCardDefFast]
+def lookupCardDef (k : String) : Option CardDef :=
+  match lookupCardDefPool ironcladCards k with
+  | some d => some d
+  | none => match lookupCardDefPool silentCards k with
+  | some d => some d
+  | none => match lookupCardDefPool defectCards k with
+  | some d => some d
+  | none => match lookupCardDefPool necrobinderCards k with
+  | some d => some d
+  | none => match lookupCardDefPool regentCards k with
+  | some d => some d
+  | none => match lookupCardDefPool foolCards k with
+  | some d => some d
+  | none => match lookupCardDefPool colorlessCards k with
+  | some d => some d
+  | none => match lookupCardDefPool tokensCards k with
+  | some d => some d
+  | none => lookupCardDefPool specialCards k
+
+private def potionEntries : List (String × PotionProgram) :=
+  allPotionDefs.map fun p => (p.id, p.program)
+
+private def potionMap : Std.HashMap String PotionProgram :=
+  Std.HashMap.ofList potionEntries
+private def lookupPotionFast (k : String) : Option PotionProgram := potionMap[k]?
+
+@[implemented_by lookupPotionFast]
+def lookupPotionProgram (k : String) : Option PotionProgram :=
+  potionEntries.lookup k
+
+private def monsterBlueprintEntries : List (String × MonsterBlueprint) :=
+  allMonsterDefs.map fun m => (m.id, m.toBlueprint)
+
+private def monsterMap : Std.HashMap String MonsterBlueprint :=
+  Std.HashMap.ofList monsterBlueprintEntries
+private def lookupMonsterFast (k : String) : Option MonsterBlueprint := monsterMap[k]?
+
+@[implemented_by lookupMonsterFast]
+def lookupMonsterBlueprintByEntry (k : String) : Option MonsterBlueprint :=
+  monsterBlueprintEntries.lookup k
+
+/-- Instantiate any vanilla `CardDef` (all 717 cards) into a mutable `CardInstance`. -/
+def instantiateCard (entry : String) (owner : PlayerId) (id : CardInstanceId) : Option CardInstance :=
+  (lookupCardDef entry).map (·.instantiate owner id)
+
+/-- Upgrade lookup table over all 717 vanilla cards. -/
+def lookupCardUpgrade : CardUpgradeLookup :=
+  fun entry => (lookupCardDef entry).map fun d => (d.maxUpgradeLevel, d.upgradeOps)
+
+def vanillaUpgradeCard (card : CardInstance) : Except String CardInstance :=
+  Sts2Model.Command.upgradeCardWith lookupCardUpgrade card
+
+def vanillaCanOfferCardUpgrade (card : CardInstance) : Bool :=
+  Sts2Model.Command.canOfferCardUpgradeWith lookupCardUpgrade card
+
+/-- Missing OnPlay behavior (`none`) is distinct from an explicitly empty program. -/
+def vanillaCardEffect (card : CardInstance) : Option CardPlaySpec :=
+  if card.modelId.category != ModelCategory.card.slug then none
+  else match lookupCardDef card.modelId.entry with
+    | none => none
+    | some defn =>
+        if defn.costsX != card.energyCost.costsX then none
+        else defn.onPlay.map (· (card.upgradeLevel > 0))
+
+def lookupVanillaPotion (mid : ModelId) : Option PotionProgram :=
+  if mid.category == ModelCategory.potion.slug then lookupPotionProgram mid.entry else none
+
+def lookupVanillaMonster (mid : ModelId) : Option MonsterBlueprint :=
+  if mid.category == ModelCategory.monster.slug then lookupMonsterBlueprintByEntry mid.entry else none
+
 /-- Complete original-game hook behavior registry dispatched by `ModelCategory` & `entry`. -/
 def vanillaBehaviorRegistry (cs : CombatState) : BehaviorRegistry := fun mid =>
   if mid.category == ModelCategory.power.slug then
@@ -78,11 +162,35 @@ def vanillaBehaviorRegistry (cs : CombatState) : BehaviorRegistry := fun mid =>
   else if mid.category == ModelCategory.relic.slug then
     (lookupRelicBehavior mid.entry).elim HookBehavior.neutral (· cs)
   else if mid.category == ModelCategory.card.slug then
-    (lookupCardHookBehavior mid.entry).elim HookBehavior.neutral (· cs)
+    let hooks := (lookupCardHookBehavior mid.entry).elim HookBehavior.neutral (· cs)
+    { hooks with
+      instantiateCard := (lookupCardDef mid.entry).map CardDef.instantiate
+      cardUpgradeSpec := (lookupCardDef mid.entry).map fun d => (d.maxUpgradeLevel, d.upgradeOps) }
   else if mid.category == ModelCategory.enchantment.slug then
     (lookupEnchantmentBehavior mid.entry).elim HookBehavior.neutral (· cs)
   else if mid.category == ModelCategory.monster.slug then
     (lookupMonsterHookBehavior mid.entry).elim HookBehavior.neutral (· cs)
   else HookBehavior.neutral
+
+/-- Default original-game simulation environment over unified `Content`. -/
+def vanillaEffectEnv : EffectEnv :=
+  { behaviorReg := vanillaBehaviorRegistry
+  , cardFactory := instantiateCard
+  , upgradeSpec := lookupCardUpgrade
+  , cardEffect := vanillaCardEffect
+  , potionEffect := lookupVanillaPotion
+  , monsterBlueprint := lookupVanillaMonster }
+
+private def approximateCardEffect (card : CardInstance) : Option CardPlaySpec :=
+  if card.cardType == .attack && Dec.zero < card.baseDamage then
+    some { effect := EffectM.dealDamage .chosenTarget card.baseDamage }
+  else if card.gainsBlock && Dec.zero < card.baseBlock then
+    some { effect := EffectM.gainBlock .self card.baseBlock }
+  else none
+
+/-- Opt in to damage/block approximations from explicit card instance data. -/
+def exploratoryVanillaEffectEnv : EffectEnv :=
+  { vanillaEffectEnv with cardEffect := fun card =>
+      (vanillaCardEffect card).orElse fun _ => approximateCardEffect card }
 
 end Sts2Model.Content

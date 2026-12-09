@@ -6,7 +6,7 @@ import Sts2Model
 
 namespace Sts2Sim.SampleTrace
 
-open Sts2Model.Core Sts2Model.Model Sts2Model.Multiplayer Sts2Model.Sim Sts2Model.Replay
+open Sts2Model.Core Sts2Model.Model Sts2Model.Multiplayer Sts2Model.Combat Sts2Model.Content Sts2Model.Replay
 
 private def sampleBashCard : CardInstance :=
   { instanceId := 1001, modelId := ModelId.mkCard "BASH", ownerId := 1

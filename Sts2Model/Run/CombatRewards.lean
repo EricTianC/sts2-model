@@ -58,7 +58,8 @@ def rollPotionCandidate (pool : List RewardPotionCandidate) (rng : Rng) :
 /-- `RewardsSet.WithRewardsFromRoom` rolls the drop first; population then happens in
     gold, potion, card order on the same player Rewards stream. Scope: ordinary A0
     monster rooms and bosses, no replacements or extras. Final bosses have no defaults. -/
-def rollStandardCombatRewards (pool : StandardCombatRewardPools) (actIndex : Nat)
+def rollStandardCombatRewards (upgradeSpec : CardUpgradeLookup)
+    (pool : StandardCombatRewardPools) (actIndex : Nat)
     (room : RoomType) (potionOdds : PotionRewardOdds) (rarityOdds : CardRarityOddsF32) (rng : Rng)
     (forcePotion : Bool := false) : Except String RolledCombatRewards := do
   unless actIndex < 3 && !rarityOdds.isScarcity && (room == .monster || room == .boss) do
@@ -74,12 +75,13 @@ def rollStandardCombatRewards (pool : StandardCombatRewardPools) (actIndex : Nat
     let (potion, next) ← rollPotionCandidate pool.potions afterGold
     pure (some potion.modelId, next)
   else pure (none, afterGold)
-  let (cards, rarityOdds, rewardsRng) ← rollStandardCombatCards pool.cards actIndex kind rarityOdds afterPotion
+  let (cards, rarityOdds, rewardsRng) ← rollStandardCombatCards upgradeSpec pool.cards actIndex kind rarityOdds afterPotion
   return { gold := some (minGold + offset), potion, cards, potionOdds, rarityOdds, rewardsRng }
 
-theorem lastBoss_doesNotRollDefaults (pool : StandardCombatRewardPools) (odds : PotionRewardOdds)
+theorem lastBoss_doesNotRollDefaults (upgradeSpec : CardUpgradeLookup)
+    (pool : StandardCombatRewardPools) (odds : PotionRewardOdds)
     (rarity : CardRarityOddsF32) (rng : Rng) (forced : Bool) (h : rarity.isScarcity = false) :
-    rollStandardCombatRewards pool 2 .boss odds rarity rng forced =
+    rollStandardCombatRewards upgradeSpec pool 2 .boss odds rarity rng forced =
       .ok { potionOdds := odds, rarityOdds := rarity, rewardsRng := rng } := by
   simp [rollStandardCombatRewards, h] <;> rfl
 
