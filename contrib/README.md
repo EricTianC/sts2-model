@@ -1,6 +1,9 @@
 # `contrib/` — 归档外围工具与下游示例
 
-本目录收录非核心主库的实验工具、离线查看器与下游参考示例，**不参与默认核心 Lake 构建**（`Sts2Model`、`Sts2Proofs`、`sts2sim`）。
+本目录收录非核心主库的实验工具、离线查看器与下游参考示例，**不参与默认核心 Lake 构建与测试**（`Sts2Model`、`Sts2Proofs`、`Sts2Tests`、`sts2sim`）。
+
+> [!NOTE]
+> 以下外围示例及实验环境基于 v0.2.0 架构重构前的早期接口归档；若后续决定重新启用，请先将其引用的旧模块（如 `Sts2Model.Sim.*`、`Sts2Model.Proofs.*`、`Sts2Model.Run.Silent*`）迁移对接至当前的 `Sts2Model.Content.*`、`Sts2Model.Combat.EffectM` 与 `Sts2Proofs.*` 公共 API。
 
 | 目录 | 来源 | 说明 |
 |---|---|---|

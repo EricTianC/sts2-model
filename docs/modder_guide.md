@@ -1,6 +1,6 @@
 # Slay the Spire 2 Mod 开发者 Lean 4 逻辑验证指南
 
-本指南面向《杀戮尖塔 2》（STS2）Mod 开发者，介绍如何利用 `sts2_ideal` 中的 Lean 4 形式化引擎与 `.NET 9` 差分对拍体系，在动手写 C# Harmony/ModHelper 补丁或实装前，于数学层面预先验证自定义能力、遗物、卡牌与钩子的安全性与原版一致性。
+本指南面向《杀戮尖塔 2》（STS2）Mod 开发者，介绍如何利用 `sts2_ideal` 中的纯 Lean 4 形式化引擎与独立不变量证明集，在动手写 C# Harmony/ModHelper 补丁或实装前，于数学层面预先验证自定义能力、遗物、卡牌与钩子的安全性与原版一致性。更多整体架构细节参见 [架构与扩展指南](./architecture.md)。
 
 定位原版实现时，先从同版本安装的 `sts2.dll` [重建本地 C# 参考树](../README.md#从本机安装重建-c-参考源码)。反编译表达式有歧义时，在 ILSpy 中对照同一 DLL 的 IL；原版程序集和反编译产物均不入库。
 
@@ -11,65 +11,61 @@
 ```text
 sts2_ideal/
 ├── Sts2Model/
-│   ├── Core/        # Dec 定点十进制、Enums、ModelId、Bit-exact RNG (SplitMix64 + Xoshiro256**)
-│   ├── Model/       # Cost、Card、Power、Creature、Orb、Player、CombatState/RunState
-│   ├── Hook/        # Registry (154 hooks)、ModHelper (HookBehavior / Pool & Hook 注册表)、Pipeline
-│   ├── Command/     # AttackCommand、CreatureCmd、CardCmd、PowerCmd、OrbCmd
-│   ├── Combat/      # GameAction 队列、MonsterAI 状态机、Hook 驱动的回合生命周期
-│   ├── Multiplayer/ # 多玩家并发 ActionQueueSet 与 PlayerChoiceSynchronizer
-│   ├── Sim/         # EffectIR、OpaqueStateDelta、统一卡牌入口与 Generated/ 效果表
-│   ├── Replay/      # 18+9 语义历史与通用步索引、关键帧 Seek / forkTimeline 分叉原语 / FNV-1a、外部 JSON Trace 线协议 (TraceCodec)
-│   ├── Mechanics/   # Orbs、Necrobinder (Osty/Doom)、Regent (Stars/Forge)、Fool (Arrow/Melody)、Dread
-│   ├── Run/         # ActMap DAG、CardRarityOdds / UnknownMapPointOdds / RelicGrabBag、RunLoop
-│   ├── Catalog/     # 从 reference/sts2/ 自动抽取的 717 Cards / 316 Relics / 304 Powers 与核证明
-│   ├── Examples/    # 核心演示 (`VanillaShowcase`/`ModTemplates`/`TimelineShowcase`) 与独立下游示例 (`ReplayAnalyzerExample`)
-│   └── Proofs/      # 9 个主题定理证明模块（全项目零 sorry / zero axiom / zero native_decide）
-├── Sts2Sim/         # 可执行验证入口 (`lake exe sts2sim`、`--timeline-demo`、`--export-sample-trace`、`--inspect`、`--diff`)
-├── DiffTest/        # .NET 9 C# 对拍预言机 (`Sts2Oracle`, 零第三方依赖)
-├── scripts/         # `extract_catalog.py` 与 `run_diff_test.py` (`uv run python`)
-├── tools/           # Sts2AstExtractor：.NET 9 SDK 内置 Roslyn 离线提取
-└── docs/            # 溯源、Mod 指南与 tier2_extraction_audit.md
+│   ├── Core/         # Dec 定点十进制、Enums、ModelId、Bit-exact RNG (SplitMix64 + Xoshiro256**)、SortedList
+│   ├── Model/        # Cost、Card、Power、Creature、Orb、Player、CombatState/RunState、18+9 History、InternalData
+│   ├── Hook/         # Registry (154 hooks)、分组 HookBehavior、ModHelper 注册表、Pipeline
+│   ├── Command/      # AttackCommand、CreatureCmd、CardCmd、PowerCmd、OrbCmd、PlayerCmd、OstyCmd、ArrowCmd
+│   ├── Mechanics/    # Orbs、Necrobinder (Osty/Doom)、Regent (Stars/Forge)、Fool (Arrow)、Melody、Dread
+│   ├── Multiplayer/  # 多玩家并发 ActionQueueSet 与 PlayerChoiceSynchronizer
+│   ├── Combat/       # EffectM 续体单子、CardExec、GameAction 队列、MonsterAI 状态机、TurnLoop
+│   ├── Replay/       # Timeline（seek / forkTimeline / switchViewer / 64 位 FNV-1a）、TraceCodec/
+│   ├── Run/          # 7 个通用局外引擎模块：Map、Odds、Rewards、Merchant、Acquisition、Rooms、Expedition
+│   ├── Catalog/      # 静态目录 Relics (316) / Powers (304) / TemporaryPowers (22) 与 Verify.lean
+│   └── Content/      # Cards/ (717 CardDef)、Powers/、Relics/、Potions/、Monsters/、Characters/、Encounters/、Registry
+├── Sts2Proofs/       # 10 个独立形式化证明模块（全项目零 sorry / zero axiom / zero native_decide）
+├── Sts2Tests/        # 独立测试套 (`lake test`)：164 项单元/见证测试 + 2,456 条黄金回归向量 (`Data/*.tsv`)
+├── Sts2Sim/          # 极简可执行 CLI (`lake exe sts2sim`)
+├── scripts/          # `decompile_reference.py` 与原生存档只读审计测试 (`test_*_audit.py`)
+├── tools/            # `Sts2VersionAudit/` (Roslyn 版本行为索引/diff) 与 `Sts2StateRecorderMod/`
+├── contrib/          # 归档外围工具与 Mod 示例 (`contrib/examples/ModTemplates.lean` 等，不参与默认核心构建)
+└── docs/             # architecture.md、card_extraction_status.md、modder_guide.md、traceability.md
 ```
 
 核心工程约束：
-1. **核心库独立性与泛用性**：核心 `Sts2Model/` 仅建模 STS2 原版语义与通用无 UI 时间线原语，绝不包含业务启发式分析器或特定搜索算法（且绝不反向 `import Sts2Model.Examples.*`）；下游 Mod 工具应独立构筑在核心公共 API 之上（参见 [ReplayAnalyzerExample.lean](../Sts2Model/Examples/ReplayAnalyzerExample.lean)）。
+1. **四库分离与核心纯洁性**：核心 `Sts2Model/` 仅建模 STS2 原版规则与通用无 UI 时间线原语，绝不包含业务启发式分析器或特定搜索算法（且绝不导入 `Sts2Proofs` / `Sts2Tests` / `Sts2Sim` / `contrib/`）；下游参考示例如 [ReplayAnalyzerExample.lean](../contrib/examples/ReplayAnalyzerExample.lean) 归档于 `contrib/`，严格建构在公共 API 之上。
 2. **纯粹 Lean 4.36.0（零 `Mathlib`）**：编译快速轻量，仅使用标准库与核心 Tactics（`omega`、`simp`、`decide`）。
-3. **双精度与浮点严格分离**：所有遵循 C# `System.Decimal` 的金额/伤害/格挡/费用使用精确有理定点数 [Dec](../Sts2Model/Core/Dec.lean) 建模；而原版显式使用 32 位浮点的 `CardRarityOdds` 与 RNG 序列同时提供 [IEEE-754 `Float32` / `UInt64` 位精确模型](../Sts2Model/Run/Odds.lean) 用于与 `.NET 9` 逐比特对拍。
-4. **无禁用公理**：`Sts2Model/` 与 `Sts2Sim/` 内严格禁用 `sorry`、`axiom` 与 `native_decide`，一切性质均经 Lean 内核直接检验。
+3. **双精度与浮点严格分离**：所有遵循 C# `System.Decimal` 的金额/伤害/格挡/费用使用精确有理定点数 [Dec](../Sts2Model/Core/Dec.lean) 建模；而原版显式使用 32 位浮点的 `CardRarityOdds` 与 RNG 序列同时提供 [IEEE-754 `Float32` / `UInt64` 位精确模型](../Sts2Model/Run/Odds.lean) 以对齐 C# 行为。
+4. **无禁用公理**：`Sts2Model/`、`Sts2Proofs/`、`Sts2Tests/` 与 `Sts2Sim/` 内严格禁用 `sorry`、`axiom` 与 `native_decide`，一切性质均经 Lean 内核直接检验。
 
 ---
 
 ## 2. 快速上手与常用命令
 
 ```bash
-# 1. 编译全量 Lean 模型与证明
+# 1. 编译全量 Lean 模型、证明、测试驱动与 CLI
 lake build
+lake build sts2test
 
-# 100 项回归（含嵌套出牌、卡牌严格执行与跨战斗状态边界）
-lake exe sts2sim
-lake exe sts2sim --timeline-demo
+# 2. 一键运行全量 164 项单元/见证测试 + 2,456 条黄金回归向量
+lake test
+
+# 3. 审计全量 717 卡牌行为覆盖及导出/验证 Trace
+lake exe sts2sim --audit-card-programs
 mkdir -p .agent_works
 lake exe sts2sim --export-sample-trace .agent_works/sample_trace.json
 lake exe sts2sim --inspect .agent_works/sample_trace.json --verify --viewer 2 --seek 2
 
-# 3. 19 族 2454 条差分向量及双向 v1 JSON 交接
-dotnet build DiffTest/Sts2Oracle/Sts2Oracle.csproj --nologo
-uv run python scripts/run_diff_test.py
-
-# 4. 可选：从 reference/sts2/ 重新生成原版 Cards/Relics/Powers 目录与 Nodup 证明
-uv run python scripts/extract_catalog.py
-
-# 5. 可选：从 reference/sts2/ 重建 Tier-2 Lean/C# 效果表和提取审计
-dotnet build tools/Sts2AstExtractor/Sts2AstExtractor.csproj --nologo
-dotnet run --no-build --project tools/Sts2AstExtractor/Sts2AstExtractor.csproj -- .
-uv run python scripts/check_tier2_cards.py --check-continuation
+# 4. 可选：使用 Roslyn 版本审计器生成并对比 C# 行为清单
+dotnet build tools/Sts2VersionAudit/Sts2VersionAudit.csproj --nologo
+dotnet run --no-build --project tools/Sts2VersionAudit/Sts2VersionAudit.csproj -- --inventory
+dotnet run --no-build --project tools/Sts2VersionAudit/Sts2VersionAudit.csproj -- --diff docs/model_behavior_inventory.json docs/model_behavior_inventory.json
 ```
 
 ---
 
 ## 3. 在 Lean 4 中建模并验证自己的 Mod（四大模板实战）
 
-[Sts2Model/Examples/ModTemplates.lean](../Sts2Model/Examples/ModTemplates.lean) 内置了四个可直接仿写的 Mod 建模模板，涵盖最常见的 Power、Relic、Card 以及多 Mod 协同注册场景。
+[contrib/examples/ModTemplates.lean](../contrib/examples/ModTemplates.lean) 收录了四个归档的可仿写 Mod 建模示例模板，展示 Power、Relic、Card 以及多 Mod 协同注册与契约证明写法（如重新启用请对照 [architecture.md](./architecture.md) 调整至最新模块导入）。
 
 ### 3.1 模板一：自定义 Power（遵守 `ValueProp` 动力隔离）
 
@@ -131,15 +127,15 @@ Regent 风格的费星双资源攻击牌 `modStarStrikeCardId`（由 `mkModStarS
 
 ### 3.5 脱机无 UI 多人时间线底座与独立下游扩展示例
 
-如果你在编写**多人复盘时间线 Mod**、**对局分析工具**或需要在脱离 Godot UI/动画的无头环境中做反事实推演，核心库已经为你准备好通用基础设施，无需自己重造协议轮子（核心用法见 [TimelineShowcase.lean](../Sts2Model/Examples/TimelineShowcase.lean)）：
-1. **关键帧归档、随机跳转与通用分叉原语**：使用 [Timeline.lean](../Sts2Model/Replay/Timeline.lean) 中的 `buildArchive vanillaEffectEnv initSt events keyframeStride viewer` 归档任意局内/局外事件，用 `seek` 跳回任意事件号、用 `forkTimeline` 在任意节点分叉重放替代事件后缀、用 `switchViewer` 切换检视玩家视角（`keyframe_seek_exact_equivalence`、`forkTimeline_exact_equivalence` 与 `viewer_switch_preserves_seek_and_checksum` 保证状态及 64 位 FNV-1a 校验和严格一致），同时每条 `TimedCombatHistoryEntry`（[History.lean](../Sts2Model/Replay/History.lean)）均自带精确 `stepIdx` 供下游任意查询；
-2. **自定义/长尾机制平滑接入**：在 [EffectIR.lean](../Sts2Model/Sim/EffectIR.lean) 中用纯代数 `EffectOp` 描述常规卡牌/药水/怪物 AI，对尚未手写建模的 Mod 事件或复杂特殊效果，直接插入 `TimelineEventKind.opaqueStep`（携带 `OpaqueStateDelta`）实现混合无头重放；
-3. **版本化外部 JSON Trace 线协议（实机 Mod ↔ Lean 无缝对接）**：通过 [TraceCodec.lean](../Sts2Model/Replay/TraceCodec.lean)（`schemaVersion = 1`），游戏内 `.NET 9` C# 录制 Mod 可把 `WireTraceBundle` 导出为 JSON（所有 64 位无符号整数 `runSeed`、`rng.s0..s3`、`checksum` 均以十进制字符串编码避免双精度浮点 `2^53` 截断，并由 [ReplayTimeline.lean](../Sts2Model/Proofs/ReplayTimeline.lean) 证明事件层双向无损与关键帧审计完备性），随后在命令行直接执行：
+如果你在编写**多人复盘时间线 Mod**、**对局分析工具**或需要在脱离 Godot UI/动画的无头环境中做反事实推演，核心库已经为你准备好通用基础设施，无需自己重造协议轮子（回归用法见 [TimelineTests.lean](../Sts2Tests/TimelineTests.lean)）：
+1. **关键帧归档、随机跳转与通用分叉原语**：使用 [Timeline.lean](../Sts2Model/Replay/Timeline.lean) 中的 `buildArchive vanillaEffectEnv initSt events keyframeStride viewer` 归档任意局内/局外事件，用 `seek` 跳回任意事件号、用 `forkTimeline` 在任意节点分叉重放替代事件后缀、用 `switchViewer` 切换检视玩家视角（`keyframe_seek_exact_equivalence`、`forkTimeline_exact_equivalence` 与 `viewer_switch_preserves_seek_and_checksum` 保证状态及 64 位 FNV-1a 校验和严格一致），同时每条 `TimedCombatHistoryEntry`（[History.lean](../Sts2Model/Model/History.lean)）均自带精确 `stepIdx` 供下游任意查询；
+2. **自定义/长尾机制平滑接入**：在 [EffectM.lean](../Sts2Model/Combat/EffectM.lean) 中用一等续体单子与正交 `CombatStep` 描述常规卡牌/药水/怪物 AI，对尚未手写建模的 Mod 事件或复杂特殊效果，直接插入 `TimelineEventKind.opaqueStep`（携带 `OpaqueStateDelta`）实现混合无头重放；
+3. **版本化外部 JSON Trace 线协议（实机 Mod ↔ Lean 无缝对接）**：通过 [TraceCodec.lean](../Sts2Model/Replay/TraceCodec.lean)（`schemaVersion = 1`），游戏内 `.NET 9` C# 录制 Mod 可把 `WireTraceBundle` 导出为 JSON（所有 64 位无符号整数 `runSeed`、`rng.s0..s3`、`checksum` 均以十进制字符串编码避免双精度浮点 `2^53` 截断，并由 [ReplayTimeline.lean](../Sts2Proofs/ReplayTimeline.lean) 证明事件层双向无损与关键帧审计完备性），随后在命令行直接执行：
    ```bash
    lake exe sts2sim --inspect .agent_works/match_trace.json --verify --viewer 2 --seek 3
    ```
    即可在脱离 Godot/游戏本体的纯命令行中校验全部关键帧 FNV-1a 校验和、切换检视视角并跳转检查任意一步完整状态；
-4. **如何作为独立下游项目构建特定分析器（参考示例）**：具体业务层的分析与求解（例如局后迟打易伤扫描 `analyzeMissedVulnerable`、针对敌我总血量的 `branchCounterfactual`、有限步联机斩杀搜索 `findLethalActionOrder` 及专属案例见证定理 `late_vulnerable_counterfactual_witness`）并未硬编码进核心库，而是作为**独立的下游参考项目**放置在 [ReplayAnalyzerExample.lean](../Sts2Model/Examples/ReplayAnalyzerExample.lean) 中展示写法（可运行 `lake exe sts2sim --timeline-demo` 查看演示报告）。你在开发自己的 Mod 分析工具时，直接参照该文件在独立项目/命名空间内调用核心公共 API 即可。
+4. **如何作为独立下游项目构建特定分析器（归档参考）**：具体业务层的分析与求解（例如局后迟打易伤扫描 `analyzeMissedVulnerable`、针对敌我总血量的 `branchCounterfactual`、有限步联机斩杀搜索 `findLethalActionOrder` 及专属案例见证定理 `late_vulnerable_counterfactual_witness`）并未硬编码进核心库，而是作为**独立的下游参考示例**归档放置在 [ReplayAnalyzerExample.lean](../contrib/examples/ReplayAnalyzerExample.lean) 中。你在开发自己的 Mod 分析工具时，直接参照该思路在独立项目/命名空间内调用核心公共 API 即可。
 
 `vanillaEffectEnv` 是唯一默认原版卡牌环境；`EffectEnv.cardEffect` 返回 `none` 表示没有程序，`some []` 才表示已确认的空行为。增加牌面时选择生成或手写，不为同一 ID 注册两份 `OnPlay`。缺行为的出牌不会扣费，回放停在首个出错事件。只做近似探索时，可显式传入 `exploratoryVanillaEffectEnv` 或使用 `--inspect FILE --approximate`；该选项不能和 `--verify` 同用。外部 Trace 仍是 `schemaVersion = 1`。
 
@@ -213,17 +209,17 @@ Confused 只在拥有者实际抽到牌时随机修改该牌的本场费用。Sn
 
 ### 3.6 从一场遭遇推进到下一间房
 
-用 [`Expedition.step`](../Sts2Model/Run/Expedition.lean) 提交地图坐标、遭遇、战斗输入或奖励操作。`Except.error` 不返回任何后继；保留原状态即可重试。战斗从永久牌组成独立实例，结束后只提交永久状态。多选手牌的动作可暂停；用 `answerCardChoice` 回传本次预订的玩家、同步 ID、实例 ID，不能用手牌位置替代。示例见 [`ExpeditionShowcase`](../Sts2Model/Examples/ExpeditionShowcase.lean)。它不生成地图、房型、遭遇或奖励 RNG，也不把 v1 Trace 当作局存档。
+用 [`Expedition.step`](../Sts2Model/Run/Expedition.lean) 提交地图坐标、遭遇、战斗输入或奖励操作。`Except.error` 不返回任何后继；保留原状态即可重试。战斗从永久牌组成独立实例，结束后只提交永久状态。多选手牌的动作可暂停；用 `answerCardChoice` 回传本次预订的玩家、同步 ID、实例 ID，不能用手牌位置替代。示例见 [`ExpeditionTests`](../Sts2Tests/ExpeditionTests.lean)。它不生成地图、房型、遭遇或奖励 RNG，也不把 v1 Trace 当作局存档。
 
 药水奖励传入 `.potion modelId`，通过 `.claimPotion rewardIndex` 填首个空槽。满槽时奖励保留待处理；用战斗外的 `.discardPotion slot` 腾出原槽，或用 `.skipReward` 跳过。领取和丢弃不抽随机数；下一场用 `.combatInput (.usePotion slot target)`。这不生成掉落、扩充药水栏或支持战斗外使用。
 
 普通 A0 遭遇也可用 `Expedition.standardRewardPools`：传入保持原顺序、已经按解锁和资格筛选的**完整**卡牌与药水候选池，交给胜利转移滚出金币、药水和三张牌。不要同时传已填充奖励，也不要只传已建模的候选。末幕首领不会抽取默认奖励；精英、逃跑后的金币比例、奖励替换、教学以及改变池或奖励的未建模遗物不在范围内。
 
-单人猎手可用 [`silentRewardPools`](../Sts2Model/Run/SilentRewardPools.lean) 从已揭示的 `SilentRewardUnlocks` 构建候选池。卡牌按原版顺序应用 Epoch 与多人资格，药水先职业池、后共享池。可选的精确卡牌模板只用于领取：缺构造或效果的牌仍占有原版抽选位置，报价保留原 ID 和升级结果；选中时才拒绝，不重抽。用 `uv run python scripts/extract_silent_reward_pools.py --check` 对照本地反编译源码校验池表。
+单人猎手可用 [`silentRewardPools`](../Sts2Model/Content/Characters/Silent.lean) 从已揭示的 `SilentRewardUnlocks` 构建候选池（基于 [SharedPools.lean](../Sts2Model/Content/Characters/SharedPools.lean) 与 `CharacterTemplate`）。卡牌按原版顺序应用 Epoch 与多人资格，药水先职业池、后共享池。可选的精确卡牌模板只用于领取：缺构造或效果的牌仍占有原版抽选位置，报价保留原 ID 和升级结果；选中时才拒绝，不重抽。
 
-单人 A0 猎手可在进第一间房前用 `Expedition.initializeSilentNativePools` 初始化普通奖励和个人、共享遗物袋。提供已揭示 Epoch 后，调用 `Expedition.step .stockSilentMerchant` 生成报价；地图、古神选项仍可由调用者提供。其他单人 A0 场景可用 `.stockNativeMerchant pools` 传入有序候选与遗物资格。报价只推进玩家 Shops 流；购买按已报价的槽扣费。变价遗物和补货不在此范围。
+单人 A0 猎手可在进第一间房前用 `Expedition.initializeSilentNativePools` 初始化普通奖励和个人、共享遗物袋（通用入口为 `Expedition.initializeNativeRunPools`）。提供已揭示 Epoch 后，调用 `Expedition.step .stockCharacterMerchant` 生成报价；地图、古神选项仍可由调用者提供。其他单人 A0 场景可用 `.stockNativeMerchant pools` 传入有序候选与遗物资格。报价只推进玩家 Shops 流；购买按已报价的槽扣费。变价遗物和补货不在此范围。
 
-用 [`Expedition.startVantomBoss`](../Sts2Model/Run/EncounterSetup.lean) 启动已进入的一幕 A0 首领房。可以传填好的首领奖励，或启用原版抽取并传空奖励。敌人生命消耗 Niche 流，开局和行动走共用战斗状态机。击败首领只进入战后奖励和换幕，不是整局胜利。
+用 [`Expedition.startVantomBoss`](../Sts2Model/Content/Encounters/Acts.lean) 启动已进入的一幕 A0 首领房。可以传填好的首领奖励，或启用原版抽取并传空奖励。敌人生命消耗 Niche 流，开局和行动走共用战斗状态机。击败首领只进入战后奖励和换幕，不是整局胜利。
 
 一幕 Overgrowth 的 `Expedition.startFuzzyWurmCrawlerWeak` 同样接受已进入的普通房和已解析奖励。按 Niche 流抽取单只敌人的生命（A8 改区间）；先 Acid Goop、后 Inhale 加 7 力量、再两次 Acid Goop，之后重复。酸液基础伤害独立按 A9 缩放。
 
@@ -231,9 +227,9 @@ Confused 只在拥有者实际抽到牌时随机修改该牌的本场费用。Sn
 
 `Expedition.startShrinkerBeetleWeak` 消耗 Niche 流抽取甲虫生命。甲虫首招施加无限 Shrink，再交替 Chomp 和 Stomp；Beetle Juice 对敌人施加 4 层。Shrink 只影响持有者的动力攻击，有限层数在持有者一侧回合结束时减少；真实死亡的非玩家施加者会移除其 Shrink。回放需要有效的层数和施加者 ID，不猜来源。
 
-二幕起点可提交 `.enterPael offers`，其中三件已解析的遗物按原版池顺序给出。入场先结算治疗；选中已建模的 Pael’s Claw 或 Pael’s Blood 后才可 `.leaveRoom`。这不生成古神或候选，也不把未建模的遗物当成无效果领取。
+二幕起点可调用 [`Expedition.enterPael`](../Sts2Model/Content/Encounters/Ancients.lean)（经由通用 `Expedition.enterAncient paelAncient offers`），其中三件已解析的遗物按原版池顺序给出。入场先结算治疗；选中已建模的 Pael’s Claw 或 Pael’s Blood 后才可 `.leaveRoom`。这不生成古神或候选，也不把未建模的遗物当成无效果领取。
 
-三幕同样走 `.enterNonupeipe offers`、`.chooseAncientRelic slot` 和 `.leaveRoom`。三个已解析选项来自一个池，可按任意原版显示顺序提交，但不能重复；Beautiful Bracelet 要求至少四张能附 Swift 的永久牌。已支持领取 Diadem、Antler、Bracelet 与 Glitter。
+三幕同样走 [`Expedition.enterNonupeipe`](../Sts2Model/Content/Encounters/Ancients.lean)（经由通用 `Expedition.enterAncient nonupeipeAncient offers`）、`.chooseAncientRelic slot` 和 `.leaveRoom`。三个已解析选项来自一个池，可按任意原版显示顺序提交，但不能重复；Beautiful Bracelet 要求至少四张能附 Swift 的永久牌。已支持领取 Diadem、Antler、Bracelet 与 Glitter。
 
 用 `Expedition.startTunnelerWeak` 启动已进入的二幕普通房。潜地格挡跨回合保留；打破时替换下一次行动为一轮眩晕，之后回到 Bite。未破盾则一直使用 From Below。奖励仍由调用方给出。
 
@@ -241,31 +237,32 @@ Confused 只在拥有者实际抽到牌时随机修改该牌的本场费用。Sn
 
 `Expedition.startAeonglassBoss` 启动三幕首领。Withering Presence 每六次本人出牌向手牌生成一张 Wither；Increasing Intensity 提高现有及后续 Wither 的伤害，不增加普通升级等级。末幕首领不生成默认奖励；双首领时第一战离开奖励页后回地图，最后一战才可进入 Architect。标准 Aeonglass 在空奖励页用 `.leaveRewards`，再 `.enterFinalEvent` 和 `.confirmVictory`。通用 `.startEncounter` 将默认首领奖励和已解析的特殊附加奖励分开，末幕只允许后者。
 
-`lake exe sts2sim --replay-silent-victory` 可复查完整用法：从原版 A0 猎手起始牌组开始，跨七战检查生命、金币、永久牌与战斗牌的关联、药水和命名随机流，最终由 Architect 确认整局胜利。固定路线给出已解析房间、库存和奖励，不生成原版地图，也不加载存档。
+[SilentVictoryFixture.lean](../Sts2Tests/Fixtures/SilentVictoryFixture.lean)（作为 `lake test` 中的 `replay_silent_victory_3_acts`）从原版 A0 猎手起始牌组开始，跨七战检查生命、金币、永久牌与战斗牌的关联、药水和命名随机流，最终由 Architect 确认整局胜利。固定路线给出已解析房间、库存和奖励，不生成原版地图，也不加载存档。
 
 原生审核请分别运行 `--audit-run-history FILE`（schema 9，逐点有符号账目）和 `--audit-act-map FILE`（schema 16，当前幕地图与已走边）。退出码 `1` 是账目差异或路线错误，`2` 是不支持或输入错误。两项审核都不重演战斗。
 
-## 4. 利用静态目录查找原版模型细节
+## 4. 利用静态目录与统一内容库查找原版模型细节
 
-编写兼容性 Mod 时经常需要检索原版卡牌关键词、能力叠层模式与遗物稀有度。[Sts2Model/Catalog/Verify.lean](../Sts2Model/Catalog/Verify.lean) 提供了经内核证明覆盖全量 **717 张卡牌 / 316 个遗物 / 304 个能力**（外加 [traceability.md](./traceability.md) 中列明的辅助/抽象基类注释）的查询函数：
-- `lookupCard "SOVEREIGN_BLADE"` → `Option CardCatalogEntry`
-- `lookupRelic "..."` → `Option RelicCatalogEntry`
+编写兼容性 Mod 时经常需要检索原版卡牌构造、升级与能力/遗物元数据。[Sts2Model/Catalog/Verify.lean](../Sts2Model/Catalog/Verify.lean) 与 [Sts2Model/Content/Registry.lean](../Sts2Model/Content/Registry.lean) 提供了经内核证明覆盖全量 **717 张卡牌 / 316 个遗物 / 304 个能力** 的 O(1) 查询入口：
+- `lookupCardDef "SOVEREIGN_BLADE"` / `instantiateCard` / `lookupCardUpgrade`
+- `lookupRelic "PAPER_PHROG"` → `Option RelicCatalogEntry`
 - `lookupPower "DOOM_POWER"` → `Option PowerCatalogEntry`（含 `powerType`、`stackType`、`instanceType`、`allowNegative`）
 
-若参考游戏版本更新导致 `reference/sts2/` 内容变动，只需再次运行：
+若参考游戏版本更新导致 `reference/sts2/` 内容变动，只需先生成并对比版本行为差异：
 
 ```bash
-uv run python scripts/extract_catalog.py
-lake build
+dotnet build tools/Sts2VersionAudit/Sts2VersionAudit.csproj --nologo
+dotnet run --no-build --project tools/Sts2VersionAudit/Sts2VersionAudit.csproj -- --inventory . .agent_works/new_inventory.json
+dotnet run --no-build --project tools/Sts2VersionAudit/Sts2VersionAudit.csproj -- --diff docs/model_behavior_inventory.json .agent_works/new_inventory.json
 ```
 
-即可全自动重新生成 `Cards.lean` / `Relics.lean` / `Powers.lean` 与纯内核 `Nodup` 证明（不使用 `native_decide`）。
+再依据差异列表定点更新 `Sts2Model/Content/` 下对应卡池/能力/遗物文件并运行 `lake build && lake test`。
 
-[行为清单](model_behavior_inventory.json)随 Roslyn 提取器生成。按类别及 ID 定位 C# 定义、基类和成员行号，再追到 `Hook` 或具体命令核对时序。清单记录的是声明，不代表已经建模；例如牌面的 `OnPlay` 可生成，并不意味着它所施加的能力钩子也已实现。
+[行为清单](model_behavior_inventory.json) 记录 717 卡、316 遗物、304 能力、68 药水与 122 怪物共 1,527 个具体模型的 C# 定义、基类与覆盖成员；详见 [card_extraction_status.md](./card_extraction_status.md)。
 
-静态目录是元数据，不是可执行行为覆盖。[全量卡牌提取清单](tier2_cards.json)包含 **410 项生成 / 307 项未提取**；未提取项中 179 张在 `VanillaEffects.lean` 手写注册，其余 128 张未注册 `OnPlay` 程序。`lake exe sts2sim --audit-card-programs` 逐张查询统一入口，报告缺基础版、升级版或两者的 ID；不检查牌外钩子的覆盖。`inheritsEmptyOnPlay` 标记已核实继承原版空实现的卡，仍由共用规则处理 `Unplayable`、`Ethereal`、支付及归堆。生成入堆依赖 [CardDefaults.lean](../Sts2Model/Sim/Generated/CardDefaults.lean) 的构造元数据。另见[提取审计](tier2_extraction_audit.md)的药水 **38/68** 与怪物 **19/122**。
+静态目录与构造表覆全部 717 张卡牌，其中 **589/717** 已实现基础与升级双变体 `OnPlay`（128 张缺项）。`lake exe sts2sim --audit-card-programs` 逐张查询 [Content/Registry.lean](../Sts2Model/Content/Registry.lean) 并列出缺项；`inheritsEmptyOnPlay` 标记已核实继承原版空实现的卡，仍由共用规则处理 `Unplayable`、`Ethereal`、支付及归堆。另有药水 **40** 个与怪物 **28** 个。
 
-运行时升级查独立的 [CardUpgrades.lean](../Sts2Model/Catalog/CardUpgrades.lean)：只升级现有战斗实例，保留身份、所有者和未被原版升级规则改写的费用修饰。自动出牌批次在任何牌开打前升级本批实例；需要的升级规则未建模时停止，和 `OnPlay` 是否已登记是两个不同的判断。
+运行时升级查 `CardDef.upgradeOps` / `lookupCardUpgrade`：只升级现有战斗实例，保留身份、所有者和未被原版升级规则改写的费用修饰。自动出牌批次在任何牌开打前升级本批实例；需要的升级规则未建模时停止，和 `OnPlay` 是否已登记是两个不同的判断。
 
 `Apotheosis` 升级自己的五个战斗牌堆并排除当前实例；`Armaments` 先获得格挡，基础版选择一张可升级手牌，升级版升级所有合格手牌。它们不改变关联的永久牌，也不把升级当成移堆或生成事件。
 
@@ -325,49 +322,45 @@ v1 牌张快照用可选的 `canonicalCost`、`energyCostModifiers`（应用顺�
 
 ---
 
-## 5. 添加可执行测试与 `.NET 9` 差分对拍
+## 5. 添加 Lean 可执行测试与黄金回归向量
 
-### 5.1 增加 Lean 可执行断言
-1. 在 `Sts2Model/Examples/ModTemplates.lean` 的 `allModTemplateTests`（或新建模块）中追加一条 `(testName, Bool)` 断言函数；
-2. 运行 `lake build && lake exe sts2sim`，确认输出 `Summary: N/N tests passed (failed=0)`。
+### 5.1 增加单元或见证测试
+1. 按领域在 [Sts2Tests/VanillaTests.lean](../Sts2Tests/VanillaTests.lean)、[TimelineTests.lean](../Sts2Tests/TimelineTests.lean)、[ExpeditionTests.lean](../Sts2Tests/ExpeditionTests.lean) 或 [WitnessTests.lean](../Sts2Tests/WitnessTests.lean) 中新增 `(testName, Bool)` 测试项（并通过 [Core.lean](../Sts2Tests/Core.lean) / [Combat.lean](../Sts2Tests/Combat.lean) / [Cards.lean](../Sts2Tests/Cards.lean) / [Replay.lean](../Sts2Tests/Replay.lean) / [Run.lean](../Sts2Tests/Run.lean) 接入）；
+2. 运行 `lake build sts2test && lake test`，确认输出 `Unit/Witness summary: N/N passed (failed=0)`。
 
-### 5.2 增加 C# ↔ Lean 差分测试向量
-如果你想把一条自己的复杂算法（比如某种全新 Buff 叠加公式或牌费修正逻辑）纳入跨语言对拍：
-1. 在 `Sts2Sim/Main.lean` 的 `evalDiffLine` 中增加新的操作码分支；
-2. 在 `DiffTest/Sts2Oracle/Program.cs` 的 `EvalLine` 分发中用独立 C# 实现同一输入格式；
-3. 在 `scripts/run_diff_test.py` 加入正常值、边界值及可从原版源码独立推导的固定预期，分别核对 Lean 与 C# 的结果；
-4. 构建后运行 `uv run python scripts/run_diff_test.py`，要求 `mismatches: 0` 与 `Bi-directional C# <-> Lean JSON trace handoff: PASS`。临时 TSV 和 JSON 由驱动放在 `.agent_works/diff-*`。
-
-`TIER2_EFFECTS` 的卡牌分支直接测试生成程序，不检查费用支付；`found` 是生成表命中位，不是完整行为标记。`TIER2_CARD` 的 `PLAY` 路径则走统一入口，也覆盖手写程序和缺行为拒绝。两端共享生成结果，逐行一致不构成原版等价证明。
+### 5.2 增加向量回归用例
+1. 在 [Sts2Tests/VectorEval.lean](../Sts2Tests/VectorEval.lean) 添加或扩展向量指令解析；
+2. 将经原版源码或固定期望确认的 `<expected>\t<vector>` 行追加至对应的 [Sts2Tests/Data/*.tsv](../Sts2Tests/Data/core.tsv)，并同步更新 [Corpus.lean](../Sts2Tests/Corpus.lean) 中的预期计数；
+3. 运行 `lake test`，要求 `Corpus summary` 全域通过且 `failed=0`。
 
 ---
 
 ## 6. STS2 Mod 开发高频避坑指南（基于形式化证明总结）
 
 1. **误对非动力效果施加力量/敏捷/易伤/虚弱**
-   - *依据定理*：`unpowered_ignores_powered_damage_modifiers`、`unpowered_ignores_powered_block_modifiers`（[DamagePipeline.lean](../Sts2Model/Proofs/DamagePipeline.lean)）。
+   - *依据定理*：`unpowered_ignores_powered_damage_modifiers`、`unpowered_ignores_powered_block_modifiers`（[DamagePipeline.lean](../Sts2Proofs/DamagePipeline.lean)）。
    - *实践建议*：自定义增伤/加甲钩子时务必检查 `props.isPoweredAttack` 或 `props.isPoweredCardOrMonsterBlock`，否则会让毒、反伤、`Unpowered` 生命损失等技能意外吃到倍率。
 
 2. **假设多 Mod 的“加伤”和“乘伤”钩子位置可互换**
-   - *依据定理*：`mod_additive_hooks_commute`、`mod_multiplicative_hooks_commute` 与反例定理 `mod_mixed_add_mul_noncommutative`（[HookSafety.lean](../Sts2Model/Proofs/HookSafety.lean)）。
+   - *依据定理*：`mod_additive_hooks_commute`、`mod_multiplicative_hooks_commute` 与反例定理 `mod_mixed_add_mul_noncommutative`（[HookSafety.lean](../Sts2Proofs/HookSafety.lean)）。
    - *实践建议*：不要在同一个 `ModifyDamageMultiplicative` 阶段里靠侧效应做加法，严格按阶段拆入 `modifyDamageAdditive` / `modifyDamageMultiplicative` / `modifyDamageMultiplicativeLate`；否则极易受 Mod 安装顺序影响而失衡（虽有 `ModHelper` Ordinal 排序兜底确定性）。
 
 3. **在 `After*` 钩子里动态召唤随从或贴新 Power，却期望同轮钩子立刻回调它**
-   - *依据定理*：`snapshot_ignores_newly_added_listeners`、`snapshot_skips_removed_listeners`（[HookSafety.lean](../Sts2Model/Proofs/HookSafety.lean)）。
+   - *依据定理*：`snapshot_ignores_newly_added_listeners`、`snapshot_skips_removed_listeners`（[HookSafety.lean](../Sts2Proofs/HookSafety.lean)）。
    - *实践建议*：`Hook.cs` 通过 `snapshotCombatListeners` 拍摄当拍监听器快照，并在分发每个监听器前检查 `isListenerAlive`。触发途中新增的单位/能力在本轮剩余钩子阶段中**不会被调用**，已被移除的则会被立即跳过。
 
 4. **牌费局部减成负数后的全局 Hook 早返回机制**
-   - *依据事实*：`Hook.cs:1626`（`if (originalCost < 0m) return originalCost;`）及 `.NET 9` ↔ Lean 对拍 #505/#513。
+   - *依据事实*：`Hook.cs:1626`（`if (originalCost < 0m) return originalCost;`）及 `CARD_COST` 向量回归。
    - *实践建议*：只要局部修正把牌费降到 `< 0`，战斗内全局费用修改钩子（`ModifyEnergyCostInCombat` / `Late`）将完全跳过不执行，随后外层再取 `max 0`。设计“本回合费用 +2”的负面状态/怪物能力时要注意它无法抬高已经被减到负数的牌费。
 
 5. **`DieForYou` 与 `Osty` 溢伤传导 + `Unblockable` 分界**
-   - *依据定理*：`dieForYou_ignores_unpowered`、`dieForYou_ignores_dead_osty`（[Mechanics.lean](../Sts2Model/Proofs/Mechanics.lean)）及 `osty_redirection_conservation`（[DamagePipeline.lean](../Sts2Model/Proofs/DamagePipeline.lean)）。
+   - *依据定理*：`dieForYou_ignores_unpowered`、`dieForYou_ignores_dead_osty`（[Mechanics.lean](../Sts2Proofs/Mechanics.lean)）及 `osty_redirection_conservation`（[DamagePipeline.lean](../Sts2Proofs/DamagePipeline.lean)）。
    - *实践建议*：`Unblockable` 跳过格挡（`unblockable_bypasses_block`），而对 Necrobinder 本体打出的动力攻击若由活 Osty 代挡，Osty 阵亡后的过量伤害 `overkillDamage` 仍会回流并扣减主人本体 HP（注意自身带有护甲封顶或 `Intangible` 时 `ModifyHpLost` 四阶段 `BeforeOsty` vs `AfterOsty` 的触发差异）。
 
 6. **AllowNegative Counter Power 在负值时的 Artifact 判定**
-   - *依据源码*：`PowerInstance.getTypeForAmount` 与 `PowerCmd.lean`、`artifact_blocks_visible_debuff`（[PowerSystem.lean](../Sts2Model/Proofs/PowerSystem.lean)）。
+   - *依据源码*：`PowerInstance.getTypeForAmount` 与 `PowerCmd.lean`、`artifact_blocks_visible_debuff`（[PowerSystem.lean](../Sts2Proofs/PowerSystem.lean)）。
    - *实践建议*：对于允许负数的计数能力（如可扣成负数的力量/敏捷），向对方施加负值时其瞬时类型会被判作 `Debuff`，因此能触发对方持有的 `Artifact` 并消耗 1 层人工制品将其格挡；但若是一个**不允许负数**且本身标为 Debuff 的能力收到负delta（如减少毒层数），类型反而会被视为 `Buff` 而绕过 Artifact。
 
 7. **千万不要在 `Should*` 或 RNG 流里混用非确定性迭代顺序**
-   - *依据定理*：`actionQueue_multiplayer_deterministic`（[Determinism.lean](../Sts2Model/Proofs/Determinism.lean)）与 `unstableShuffle_deterministic`。
+   - *依据定理*：`actionQueue_multiplayer_deterministic`（[Determinism.lean](../Sts2Proofs/Determinism.lean)）与 `unstableShuffle_deterministic`。
    - *实践建议*：STS2 支持多人联机确定性同步，凡遍历状态字典或从卡池/奖励池抽取条目，务必经 `DeterministicModelComparer` / 固定 ID 排序后再消费 `Rng` 子流；不要直接依赖无序集合遍历顺序。

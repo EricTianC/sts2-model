@@ -1,0 +1,90 @@
+# `sts2_ideal` 架构与扩展指南（v0.2.0）
+
+本文档说明经过五阶段架构重构后的纯 Lean 4.36.0（零 `Mathlib`、零 `sorry`/`axiom`/`native_decide`）核心代码组织、单向分层边界、`EffectM` / `InternalData` / `CardDef` 核心抽象以及新增游戏内容的标准流程。
+
+---
+
+## 1. 四库分离与严格单向分层
+
+[lakefile.toml](../lakefile.toml) 将仓库划分为四个职责隔离的 Lake 构建目标：
+
+| Lake 目标 | 类型 | 职责与依赖边界 |
+|---|---|---|
+| `Sts2Model` | `lean_lib` | 核心规则引擎 + 局外状态机 + 原版静态/行为内容库（零 `Sts2Proofs` / `Sts2Tests` / `Sts2Sim` / `contrib/` 导入） |
+| `Sts2Proofs` | `lean_lib` | 10 个独立形式化证明模块（单向依赖 `Sts2Model`，不参与运行时体积） |
+| `Sts2Tests` / `sts2test` | `lean_lib` / `testDriver` | `lake test` 一键执行 164 项 Lean 单元/见证测试 + 5 域 2,456 条黄金回归向量（`Sts2Tests/Data/*.tsv`） |
+| `Sts2Sim` / `sts2sim` | `lean_lib` / `lean_exe` | 极简 CLI：卡牌程序覆盖审计、样例 Trace 导出与 `--inspect --verify`、只读原生 `.run`/`.save` 审计 |
+
+严格无环依赖顺序如下：
+
+```mermaid
+flowchart TD
+    Core["Core (Dec / Enums / Ids / Rng / SortedList)"]
+    Model["Model (Cost / Card / Power / Creature / Orb / Player / State / History / InternalData)"]
+    Hook["Hook (Registry · Behavior · Pipeline · ModHelper)"]
+    Command["Command (Attack / Creature / Card / Power / Orb / Player / Osty / Arrow / HookEffects)"]
+    Mechanics["Mechanics (Orbs / Necrobinder / Regent / Fool / Melody / Dread)"]
+    Multiplayer["Multiplayer (ActionQueueSet · PlayerChoiceSynchronizer)"]
+    Combat["Combat (EffectM · CardExec · GameAction · MonsterAI · TurnLoop)"]
+    Replay["Replay (Timeline · TraceCodec/{Wire,Encode,Decode,Verify})"]
+    Run["Run (Map · Odds · Rewards · Merchant · Acquisition · Rooms · Expedition)"]
+    Content["Content (Cards/* · Powers/* · Relics/* · Potions/* · Monsters/* · Characters/* · Encounters/* · Registry)"]
+    Proofs["Sts2Proofs (10 个独立证明模块)"]
+    Tests["Sts2Tests (5 域单元/见证 + 2,456 黄金向量)"]
+    CLI["Sts2Sim (sts2sim 极简 CLI)"]
+
+    Core --> Model --> Hook --> Command --> Mechanics --> Combat
+    Command --> Multiplayer --> Combat
+    Combat --> Replay
+    Combat --> Run
+    Model --> Content
+    Hook --> Content
+    Command --> Content
+    Combat --> Content
+    Run --> Content
+    Content --> Proofs
+    Content --> Tests
+    Content --> CLI
+    Replay --> CLI
+    Run --> CLI
+```
+
+关键隔离红线：
+- **Engine 与 Content 彻底分离**：`Core`、`Model`、`Hook`、`Command`、`Mechanics`、`Multiplayer`、`Combat`、`Replay`、`Run` 一律不得 `import Sts2Model.Content.*`；新增或修改单张卡/遗物/能力/角色仅重编 `Content/` 对应小文件与 `Registry.lean`。
+- **`Run` 与具体角色/幕解耦**：`Sts2Model/Run/` 仅含 7 个通用模块（[Map.lean](../Sts2Model/Run/Map.lean)、[Odds.lean](../Sts2Model/Run/Odds.lean)、[Rewards.lean](../Sts2Model/Run/Rewards.lean)、[Merchant.lean](../Sts2Model/Run/Merchant.lean)、[Acquisition.lean](../Sts2Model/Run/Acquisition.lean)、[Rooms.lean](../Sts2Model/Run/Rooms.lean)、[Expedition.lean](../Sts2Model/Run/Expedition.lean)），不含猎手、Pael 或 Nonupeipe 等特定内容。
+- **`Replay` 与 `Run` 解耦**：`Sts2Model/Replay/` 不依赖 `Sts2Model/Run/`。
+
+---
+
+## 2. 四大核心抽象设计
+
+1. **统一键有序私有状态 `InternalData`**（[Sts2Model/Model/InternalData.lean](../Sts2Model/Model/InternalData.lean)）
+   - `PowerInstance`、`RelicInstance`、`CardInstance` 仅保留原版通用基类字段，各具体实体的私有状态（如 `ImpaledArrows`、计数器、触发标志、局内状态）统一由按键字典序去重维护的 `InternalData` 存取。
+   - 新增带私有状态的原版或 Mod 实体无需改动 `Model/` 或 `TraceCodec/`，并保持 `DecidableEq`、JSON 往返与 64 位 FNV-1a 校验和规范唯一。
+
+2. **一等续体单子 `EffectM`**（[Sts2Model/Combat/EffectM.lean](../Sts2Model/Combat/EffectM.lean)）
+   - 用正交底层原语 `CombatStep`（伤害、格挡、能力、抽弃消耗、资源、充能球、Osty、Fool 箭矢、`autoPlayTop`、`awaitChoice`）与续体单子 `EffectM` 表达全部卡牌、药水与怪物招式。
+   - 选牌暂停点统一为 `awaitChoice`，纯数据 `ChoiceMeta` 与运行态续体分层，`seek` / `forkTimeline` 通过重演保持严格确定性与关键帧等价。
+
+3. **五合一 `CardDef` 与 717 全量造牌**（[Sts2Model/Content/Types.lean](../Sts2Model/Content/Types.lean)、[Sts2Model/Content/Cards/](../Sts2Model/Content/Cards/Verify.lean)）
+   - 每张卡聚合为单一 `CardDef`（静态属性、默认实例化、`upgradeOps`、`onPlay : Option (Bool → CardPlaySpec)`、及关联钩子），按原版卡池拆分 9 个文件（`Ironclad` / `Silent` / `Defect` / `Necrobinder` / `Regent` / `Fool` / `Colorless` / `Tokens` / `Special`）。
+   - `instantiateCard` 唯一覆盖全部 **717 张卡牌**（`589/717` 具备双变体可执行 `onPlay`，`128` 张未建模并在严格模式明确报错）。`inheritsEmptyOnPlay` 与未建模 `none` 严格区分。
+
+4. **`HashMap` O(1) `Registry` 与字符/遭遇模板**（[Sts2Model/Content/Registry.lean](../Sts2Model/Content/Registry.lean)、[Sts2Model/Content/Characters/SharedPools.lean](../Sts2Model/Content/Characters/SharedPools.lean)）
+   - `vanillaBehaviorRegistry` 与 `vanillaEffectEnv` 通过编译期证明 `Nodup`、运行期 `Std.HashMap` 实现 O(1) 查表。
+   - [SharedPools.lean](../Sts2Model/Content/Characters/SharedPools.lean) 与 [Silent.lean](../Sts2Model/Content/Characters/Silent.lean) 提供 `CharacterTemplate` 范式，[Ancients.lean](../Sts2Model/Content/Encounters/Ancients.lean) 与 [Acts.lean](../Sts2Model/Content/Encounters/Acts.lean) 使用通用 `AncientSpec` 与遭遇构造原语。
+
+---
+
+## 3. 扩展新内容与版本追赶流程
+
+- **新增卡牌行为 / 补齐剩余 128 张牌**：编辑对应卡池文件（如 `Sts2Model/Content/Cards/Ironclad.lean`）中对应 `CardDef` 的 `onPlay`（如需自定义卡牌钩子则同步挂入 [Content/Cards/Hooks.lean](../Sts2Model/Content/Cards/Hooks.lean)），无需修改任何引擎文件。
+- **新增遗物 / 能力 / 药水 / 怪物**：在 `Sts2Model/Content/{Relics,Powers,Potions,Monsters}/` 对应文件中添加实现，并在 [Content/Registry.lean](../Sts2Model/Content/Registry.lean)（或对应 `Verify.lean`）完成注册；全量 `Nodup` 由内核分块 `isStrictlySorted` + `decide` 自动验证。
+- **新增可玩角色 / 古神 / 遭遇**：仿照 [Content/Characters/Silent.lean](../Sts2Model/Content/Characters/Silent.lean) 实例化 `CharacterTemplate` 与 `CharacterPoolSpec`，或仿照 [Content/Encounters/Ancients.lean](../Sts2Model/Content/Encounters/Ancients.lean) 编写 `AncientSpec`。
+- **原版游戏版本更新雷达**：使用 [scripts/decompile_reference.py](../scripts/decompile_reference.py) 反编译新版 `sts2.dll` 后，运行：
+  ```bash
+  dotnet build tools/Sts2VersionAudit/Sts2VersionAudit.csproj --nologo
+  dotnet run --no-build --project tools/Sts2VersionAudit/Sts2VersionAudit.csproj -- --inventory . .agent_works/new_inventory.json
+  dotnet run --no-build --project tools/Sts2VersionAudit/Sts2VersionAudit.csproj -- --diff docs/model_behavior_inventory.json .agent_works/new_inventory.json
+  ```
+  精准定位新增/删改的类签名与覆盖成员，再逐一更新对应 `.lean` 文件。

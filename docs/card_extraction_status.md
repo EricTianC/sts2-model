@@ -1,20 +1,21 @@
-# 卡牌提取验收快照
+# 卡牌与模型行为覆盖现状快照
 
-规则来源为 STS2 `v0.113.1`（`d09d48e5`）的本地反编译 C#。目录、程序生成和完整出牌结算是三个不同层次。
+规则来源为 STS2 `v0.113.1`（`d09d48e5`）的本地反编译 C# 参考树（`reference/sts2/`）。静态目录、基础实例构造与完整可执行行为分属不同层次：
 
-| 范围 | 已生成出牌程序 | 提取器拒绝 |
-|---|---:|---:|
-| 已入库基线 `ad7c8a0` | 373 / 717 | 344 |
-| 当前提交 | 410 / 717 | 307 |
+| 模型类别 | 全量静态目录 / 实例化覆盖 | 当前已建模可执行数 | 审计命令 / 位置 |
+|---|---:|---:|---|
+| **Cards (`CardDef`)** | **717 / 717** | **589 / 717**（基础与升级均覆盖；128 缺项） | `lake exe sts2sim --audit-card-programs` / [Cards/Verify.lean](../Sts2Model/Content/Cards/Verify.lean) |
+| **Relics** | **316**（不含辅助选择器 `VakuuCardSelector`） | 按 `Content/Relics/*` 注册 | [Catalog/Verify.lean](../Sts2Model/Catalog/Verify.lean) |
+| **Powers** | **304**（不含 4 个 `Temporary*Power` 抽象基类，另含 22 临时属性） | 按 `Content/Powers/*` 注册 | [Catalog/Verify.lean](../Sts2Model/Catalog/Verify.lean) |
+| **Potions** | 68（参考源码总数） | **40** 个 `PotionDef` | [Potions/Verify.lean](../Sts2Model/Content/Potions/Verify.lean) |
+| **Monsters** | 122（参考源码总数） | **28** 个 `MonsterDef` | [Monsters/Verify.lean](../Sts2Model/Content/Monsters/Verify.lean) |
+| **Hooks** | **154** 公开静态钩子 | 全量快照/存活管线 | [Hook/Registry.lean](../Sts2Model/Hook/Registry.lean) |
 
-当前生成表比基线 `ad7c8a0` 净增 **37** 个生成 ID，原有 373 个 ID 均保留。例如：`DAGGER_SPRAY`、`NEUTRALIZE`、`SLICE`、`FLASH_OF_STEEL`、`SPINNER`、`HYPERBEAM`。新增 ID 也包含没有专用 `OnPlay`、走原版默认流程的牌；不能把净增数当作 37 个新机制。未由提取器生成的 307 张也不等于 307 张未建模牌：执行器另有手写规则；结合手写 `OnPlay` 处理程序，`lake exe sts2sim --audit-card-programs` 报告 `589 / 717`（同时覆盖基础与升级版），另有 `128` 缺项。
+- **717 全量造牌入口**：`Sts2Model/Content/Registry.lean` 通过 `instantiateCard` 与 `lookupCardUpgrade` 统一覆盖全部 717 张卡牌；`inheritsEmptyOnPlay` 卡（`Spore Mind` 等）具备显式空程序并走完整费用与归堆逻辑，未建模卡牌（`onPlay := none`）在严格回放与 `Expedition` 中显式拒绝，绝不静默跳过。
+- **版本源码行为清单与版本比对**：[model_behavior_inventory.json](model_behavior_inventory.json) 记录全部 **1,527** 个具体模型（717 卡、316 遗物、304 能力、68 药水、122 怪物）的源码文件、基类、覆盖成员与行号，由轻量化 Roslyn 工具 [tools/Sts2VersionAudit/](../tools/Sts2VersionAudit/Sts2VersionAudit.csproj) 生成与比对，仅作源码索引，不计为可执行覆盖：
 
-307 条拒绝中，最多的三类是未支持的命令（97）、自定义卡牌钩子（57）、未支持的动态变量（49）。继续扩展时先补共享规则，再迁移牌面；不能把缺失的钩子或必需历史默认为空效果。
-
-[源码行为索引](model_behavior_inventory.json)及独立生成入口包含全部 717 张卡，以及遗物、能力、药水和怪物，共 1,527 个具体模型；记录源码位置、基类、覆盖成员与源码指纹，仅作源码索引，不计为可执行覆盖。
-
-```sh
-dotnet run --project tools/Sts2AstExtractor/Sts2AstExtractor.csproj -- . --behavior-inventory
+```bash
+dotnet build tools/Sts2VersionAudit/Sts2VersionAudit.csproj --nologo
+dotnet run --no-build --project tools/Sts2VersionAudit/Sts2VersionAudit.csproj -- --inventory
+dotnet run --no-build --project tools/Sts2VersionAudit/Sts2VersionAudit.csproj -- --diff old.json new.json
 ```
-
-此命令只写 `docs/model_behavior_inventory.json`。[生成清单](tier2_cards.json)与[提取审计](tier2_extraction_audit.md)均已对应当前提交的 410 张生成表、共享执行器及 Lean/C# 差分校验。

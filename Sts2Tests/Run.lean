@@ -1,0 +1,17 @@
+import Sts2Tests.ExpeditionTests
+import Sts2Tests.WitnessTests
+import Sts2Tests.Corpus
+
+namespace Sts2Tests.RunDomain
+
+def unitTests : List (String × Bool) :=
+  Sts2Tests.allExpeditionTests ++
+    Sts2Tests.WitnessTests.nativeMerchantWitnesses ++
+    Sts2Tests.WitnessTests.nativeRewardWitnesses ++
+    Sts2Tests.WitnessTests.runRelicWitnesses ++
+    Sts2Tests.WitnessTests.silentStartupWitnesses ++
+    Sts2Tests.WitnessTests.replayWitnesses
+
+def corpus : Sts2Tests.Corpus.CorpusSpec := Sts2Tests.Corpus.runCorpus
+
+end Sts2Tests.RunDomain

@@ -4,4 +4,10 @@ import Sts2Tests.ExpeditionTests
 import Sts2Tests.SilentHarness
 import Sts2Tests.VectorEval
 import Sts2Tests.WitnessTests
+import Sts2Tests.Corpus
+import Sts2Tests.Core
+import Sts2Tests.Combat
+import Sts2Tests.Cards
+import Sts2Tests.Replay
+import Sts2Tests.Run
 import Sts2Tests.Main

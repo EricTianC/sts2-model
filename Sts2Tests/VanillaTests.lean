@@ -143,7 +143,36 @@ private def checkDelayedDrawUsesStartSnapshot : Bool := Id.run do
   return fresh == ([1, 2, 3, 4, 5], some 2) &&
     reinforced == ([1, 2, 3, 4, 5, 6, 7, 8], some 0)
 
-def allVanillaTests : List (String × Bool) :=
+def coreVanillaTests : List (String × Bool) :=
+  let odds28 : CardRarityOddsDec := { offset := Dec.ofScaled 10 2 }
+  let (rBoss, oddsBoss) := odds28.rollFromSample .bossEncounter (Dec.ofScaled 5 1)
+  let (rCom, oddsCom) := odds28.rollFromSample .regularEncounter (Dec.ofScaled 95 2)
+  let t28 := ("28_card_rarity_odds_pity_and_boss",
+    rBoss == .rare && oddsBoss.offset == CardRarityOddsDec.baseOffset &&
+    rCom == .common && decide (Dec.eqVal oddsCom.offset (Dec.ofScaled 11 2)))
+
+  let bag29 : RelicGrabBag := { common := [ModelId.mkRelic "VAJRA"], fallback := [ModelId.mkRelic "AKABEKO"] }
+  let (bag29', r1) := bag29.pullFromFront .shop -- Shop empty -> pulls Common VAJRA
+  let (bag29'', r2) := bag29'.pullFromFront .common -- Now queues empty -> pulls Fallback AKABEKO
+  let t29 := ("29_relic_grab_bag_fallback",
+    r1 == some (ModelId.mkRelic "VAJRA") && r2 == some (ModelId.mkRelic "AKABEKO") && bag29''.totalCount == 0)
+
+  let map30 : ActMap :=
+    { mapLength := 2
+    , startPoint := ⟨3, 0⟩
+    , bossPoint := ⟨3, 2⟩
+    , points :=
+        [ { coord := ⟨3, 0⟩, pointType := .unassigned, children := [⟨3, 1⟩] }
+        , { coord := ⟨3, 1⟩, pointType := .monster, children := [⟨3, 2⟩] }
+        , { coord := ⟨3, 2⟩, pointType := .boss, children := [] } ] }
+  let t30 := ("30_act_map_and_catalog_lookup",
+    map30.hasEdge ⟨3, 0⟩ ⟨3, 1⟩ && map30.hasEdge ⟨3, 1⟩ ⟨3, 2⟩ &&
+    (lookupCardDef "STRIKE_IRONCLAD").map (·.baseCost) == some 1 &&
+    (lookupRelic "PAPER_PHROG").isSome &&
+    (lookupPower "VULNERABLE_POWER").isSome)
+  [t28, t29, t30]
+
+def combatVanillaTests : List (String × Bool) :=
   -- 1. Strike (6) + Strength (3) + Vulnerable (1.5) = 13.5 -> truncate 13
   let cs1 : CombatState :=
     { allies := [mkPlayerCreature 100 1 80 0 [mkPow 10 100 "STRENGTH_POWER" 3]]
@@ -424,40 +453,13 @@ def allVanillaTests : List (String × Bool) :=
     rs27Act.players.head?.map (·.deck.length) == some 1 &&
     rs27Boss.dominion.isNone && cs27Boss.dominion.isNone)
 
-  -- 28. CardRarityOdds: Boss yields Rare & Rare resets offset to -0.05; non-Rare grows by +0.01
-  let odds28 : CardRarityOddsDec := { offset := Dec.ofScaled 10 2 }
-  let (rBoss, oddsBoss) := odds28.rollFromSample .bossEncounter (Dec.ofScaled 5 1)
-  let (rCom, oddsCom) := odds28.rollFromSample .regularEncounter (Dec.ofScaled 95 2)
-  let t28 := ("28_card_rarity_odds_pity_and_boss",
-    rBoss == .rare && oddsBoss.offset == CardRarityOddsDec.baseOffset &&
-    rCom == .common && decide (Dec.eqVal oddsCom.offset (Dec.ofScaled 11 2)))
-
-  -- 29. RelicGrabBag fallback chain (`Shop -> Common -> Uncommon -> Rare -> fallback`)
-  let bag29 : RelicGrabBag := { common := [ModelId.mkRelic "VAJRA"], fallback := [ModelId.mkRelic "AKABEKO"] }
-  let (bag29', r1) := bag29.pullFromFront .shop -- Shop empty -> pulls Common VAJRA
-  let (bag29'', r2) := bag29'.pullFromFront .common -- Now queues empty -> pulls Fallback AKABEKO
-  let t29 := ("29_relic_grab_bag_fallback",
-    r1 == some (ModelId.mkRelic "VAJRA") && r2 == some (ModelId.mkRelic "AKABEKO") && bag29''.totalCount == 0)
-
-  -- 30. ActMap path traversal & Catalog sanity lookup (`STRIKE_IRONCLAD`, 717/316/304)
-  let map30 : ActMap :=
-    { mapLength := 2
-    , startPoint := ⟨3, 0⟩
-    , bossPoint := ⟨3, 2⟩
-    , points :=
-        [ { coord := ⟨3, 0⟩, pointType := .unassigned, children := [⟨3, 1⟩] }
-        , { coord := ⟨3, 1⟩, pointType := .monster, children := [⟨3, 2⟩] }
-        , { coord := ⟨3, 2⟩, pointType := .boss, children := [] } ] }
-  let t30 := ("30_act_map_and_catalog_lookup",
-    map30.hasEdge ⟨3, 0⟩ ⟨3, 1⟩ && map30.hasEdge ⟨3, 1⟩ ⟨3, 2⟩ &&
-    (lookupCardDef "STRIKE_IRONCLAD").map (·.baseCost) == some 1 &&
-    (lookupRelic "PAPER_PHROG").isSome &&
-    (lookupPower "VULNERABLE_POWER").isSome)
-
   [ t1, t2, t3, t4, t5, t6, t7, t8, t9, t10
   , t11, t12, t13, t14, t15, t16, t17, t18, t19, t20
-  , t21, t22, t23, t24, t25, t26, t27, t28, t29, t30
+  , t21, t22, t23, t24, t25, t26, t27
   , ("31_hand_draw_hook_phases_and_callbacks", checkHandDrawHookPhases)
   , ("32_delayed_draw_uses_start_snapshot", checkDelayedDrawUsesStartSnapshot) ]
+
+def allVanillaTests : List (String × Bool) :=
+  combatVanillaTests ++ coreVanillaTests
 
 end Sts2Tests

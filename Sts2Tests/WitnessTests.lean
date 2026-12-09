@@ -21,7 +21,7 @@ private def checkEval (label : String) (fn : String → Except String String) (i
 private def checkVec (label input expected : String) : String × Bool :=
   (label, Sts2Tests.VectorEval.evalLine input == expected)
 
-private def cardUpgradeWitnesses : List (String × Bool) :=
+def cardUpgradeWitnesses : List (String × Bool) :=
   [ checkEval "witness_upgrade_melodic_shot" CardUpgradeCatalogFixture.evalLine "CARD_UPGRADE_SPEC\tMELODIC_SHOT" "1|energy:-1,damage:1"
   , checkEval "witness_upgrade_graveblast" CardUpgradeCatalogFixture.evalLine "CARD_UPGRADE_SPEC\tGRAVEBLAST" "1|damage:2,remove:exhaust"
   , checkEval "witness_upgrade_afterimage" CardUpgradeCatalogFixture.evalLine "CARD_UPGRADE_SPEC\tAFTERIMAGE" "1|add:innate"
@@ -31,7 +31,7 @@ private def cardUpgradeWitnesses : List (String × Bool) :=
   , checkEval "witness_upgrade_dingy_dagger" CardUpgradeCatalogFixture.evalLine "CARD_UPGRADE_SPEC\tDINGY_DAGGER" "999999999|unsupported"
   , checkEval "witness_upgrade_missing" CardUpgradeCatalogFixture.evalLine "CARD_UPGRADE_SPEC\tMISSING_UPGRADE_ENTRY" "missing" ]
 
-private def combatRngSeedWitnesses : List (String × Bool) :=
+def combatRngSeedWitnesses : List (String × Bool) :=
   [ checkVec "witness_combat_cost_seed_0" "COMBAT_COST_SEED\t0" "5056441935615883832"
   , checkVec "witness_combat_cost_seed_max" "COMBAT_COST_SEED\t18446744073709551615" "7434108189465028363"
   , checkVec "witness_native_run_streams_43_0" "NATIVE_RUN_STREAMS\t43\t0"
@@ -47,7 +47,7 @@ private def combatRngSeedWitnesses : List (String × Bool) :=
        "8528206454739807460,7434108189465028363,6562433443177916144,11814466004376938889,8226184297238922849," ++
        "6714299378321608767,5060137957332407167,10385144778748160861,14110772946349554713,14689845808807669512,8825349242005179549") ]
 
-private def nativeMerchantWitnesses : List (String × Bool) :=
+def nativeMerchantWitnesses : List (String × Bool) :=
   [ checkEval "witness_merchant_twice_3175926989" MerchantStockFixture.evalLine
       "NATIVE_MERCHANT\ttwice\t43\t3175926989"
       ("DAGGER_THROW:51:0,BACKSTAB:75:0,ACROBATICS:72:0,ADRENALINE:151:0,AFTERIMAGE:73:1,FLASH_OF_STEEL:89:0,MASTER_OF_STRATEGY:177:0|" ++
@@ -69,7 +69,7 @@ private def nativeMerchantWitnesses : List (String × Bool) :=
       ("DAGGER_THROW:51:0,BACKSTAB:75:0,ACROBATICS:72:0,ADRENALINE:151:0,AFTERIMAGE:73:1,FLASH_OF_STEEL:89:0,MASTER_OF_STRATEGY:177:0|" ++
        "CIRCLET:1,CIRCLET:1,CIRCLET:1|ENERGY_POTION:49,POISON_POTION:49,VULNERABLE_POTION:50|42|-;-;-;-") ]
 
-private def nativeRewardWitnesses : List (String × Bool) :=
+def nativeRewardWitnesses : List (String × Bool) :=
   [ checkEval "witness_reward_43" NativeRewardRollFixture.evalLine
       "NATIVE_REWARD\tnativeRewards\t43\tm0,m0,f0,b0,m1,m2,z2"
       ("20:ENERGY_POTION:ACCELERANT,BOUNCING_FLASK,DEADLY_POISON:1050253722:3164854026:13|" ++
@@ -136,14 +136,14 @@ private def nativeRewardWitnesses : List (String × Bool) :=
        "14:EXPLOSIVE_AMPOULE:POISONED_STAB,LEADING_STRIKE,BLADE_DANCE+:1056964608:3164854026:35|" ++
        "-:-:-:1056964608:3164854026:35") ]
 
-private def oddsAndBagWitnesses : List (String × Bool) :=
+def oddsAndBagWitnesses : List (String × Bool) :=
   [ checkVec "witness_potion_reward_odds_thresholds"
       "POTION_REWARD_ODDS\t1053609164,1053609165,1053609166,1057384037,1057384038,1057384039"
       ("1,1050253722:1,1050253722|0,1056964608:1,1050253722|0,1056964608:1,1050253722|" ++
        "0,1056964608:1,1050253722|0,1056964608:0,1056964608|0,1056964608:0,1056964608")
   , checkVec "witness_relic_bag_remove" "RELIC_BAG_REMOVE" "B,H,B;C;;D;E;F|A,B|A|B|E,F|B:B,H:D" ]
 
-private def runRelicWitnesses : List (String × Bool) :=
+def runRelicWitnesses : List (String × Bool) :=
   let deck := "1@-,2@-,7@-,3@-,4@-,5@-,6@-,8@SWIFT:2"
   let pickup := fun (entry outDeck : String) (gold : Nat) (shuffles : Bool) =>
     let rng := if shuffles then "8:9600361134598540522" else "7:12966619160104079557"
@@ -171,7 +171,7 @@ private def runRelicWitnesses : List (String × Bool) :=
   , checkEval "witness_run_relic_encounter_native" RunRelicsFixture.evalLine "RUN_RELICS\tencounter\tnative" "41,44|162|45|4"
   , checkEval "witness_run_relic_encounter_overlap" RunRelicsFixture.evalLine "RUN_RELICS\tencounter\toverlap" "42,43,42|3" ]
 
-private def silentStartupWitnesses : List (String × Bool) :=
+def silentStartupWitnesses : List (String × Bool) :=
   [ checkEval "witness_silent_startup_43_0_0" SilentStartupFixture.evalLine "SILENT_STARTUP\t43\t0\t0"
       "103:3675361768441338083|101:973764758452388437|10|39:12078315374218312148"
   , checkEval "witness_silent_startup_43_127_31" SilentStartupFixture.evalLine "SILENT_STARTUP\t43\t127\t31"
@@ -197,7 +197,7 @@ private def silentStartupWitnesses : List (String × Bool) :=
   , checkEval "witness_silent_startup_wrap_85_18" SilentStartupFixture.evalLine "SILENT_STARTUP\t16534267426030469504\t85\t18"
       "112:2684116839976322038|113:17860417463159594884|10|45:4778249380834294057" ]
 
-private def replayWitnesses : List (String × Bool) :=
+def replayWitnesses : List (String × Bool) :=
   [ ("replay_silent_victory_3_acts", SilentVictoryFixture.replay.isOk)
   , ("replay_silent_native_shops", NativeMerchantFixture.replayStartup.isOk) ]
 

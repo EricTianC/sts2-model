@@ -1,0 +1,22 @@
+import Sts2Model
+import Sts2Tests.WitnessTests
+import Sts2Tests.Corpus
+
+namespace Sts2Tests.CardsDomain
+
+open Sts2Model.Catalog Sts2Model.Content
+
+def catalogTests : List (String × Bool) :=
+  [ ("catalog_cards_717", allCardDefs.length == 717)
+  , ("modeled_card_onplay_589", (allCardDefs.filter (·.onPlay.isSome)).length == 589)
+  , ("catalog_relics_316", allRelics.length == 316)
+  , ("catalog_powers_304", allPowers.length == 304)
+  , ("content_potions_40", allPotionDefs.length == 40)
+  , ("content_monsters_28", allMonsterDefs.length == 28) ]
+
+def unitTests : List (String × Bool) :=
+  catalogTests ++ Sts2Tests.WitnessTests.cardUpgradeWitnesses
+
+def corpus : Sts2Tests.Corpus.CorpusSpec := Sts2Tests.Corpus.cardsCorpus
+
+end Sts2Tests.CardsDomain
