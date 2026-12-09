@@ -18,23 +18,6 @@ open Sts2Model.Core
 open Sts2Model.Model
 open Sts2Model.Hook
 
-/-- Remove card by `instanceId` from a list, returning `(removed?, remaining)`. -/
-def removeCardById (cid : CardInstanceId) : List CardInstance → Option CardInstance × List CardInstance
-  | [] => (none, [])
-  | c :: cs =>
-      if c.instanceId == cid then
-        (some c, cs)
-      else
-        let (found, rest) := removeCardById cid cs
-        (found, c :: rest)
-
-/-- Insert a card into a pile list at `pos`. Ref: `CardPile.AddInternal`. -/
-def insertIntoPileList (pos : CardPilePosition) (c : CardInstance) (xs : List CardInstance) :
-    List CardInstance :=
-  match pos with
-  | .top => c :: xs
-  | _    => xs ++ [c]
-
 private def insertNewCombatCard (cs : CombatState) (reg : BehaviorRegistry)
     (card : CardInstance) (pile : PileType) (pos : CardPilePosition)
     (modSubscribers : List (ModId × ModelId)) : Option CombatState := Id.run do
@@ -67,7 +50,8 @@ private def dispatchCardEnteredCombat (behaviorReg : CombatState → BehaviorReg
   runSnapshotHooks (snapshotCombatListeners cs subs) cs fun current ref =>
     let current := if isClone then current else swordSageCardEntered current ref card
     let reg := behaviorReg current
-    executeHookEffects current reg ((reg ref.modelId).afterCardEnteredCombat (resolveListenerCtx current ref) current card)
+    executeHookEffects current reg
+      ((reg ref.modelId).afterCardEnteredCombat (resolveListenerCtx current ref) current card isClone)
       subs
 
 private def dispatchCardGenerated (behaviorReg : CombatState → BehaviorRegistry) (cs : CombatState)
@@ -88,27 +72,6 @@ def finishGeneratedCard (behaviorReg : CombatState → BehaviorRegistry) (cs : C
     dispatchCardEnteredCombat behaviorReg s card modSubscribers isClone
   if !inserted.isInProgress || inserted.isEnding || isCombatEnding inserted (behaviorReg inserted) modSubscribers then inserted
   else dispatchCardGenerated behaviorReg inserted card creator modSubscribers
-
-/-- Atomically move a card from whichever combat pile currently holds it into `destPile`.
-    Preserves total card count and pile disjointness.
-    Ref: `CardPileCmd.Add` + `CardModel.RemoveFromCurrentPile`. -/
-def moveCard (piles : PlayerPiles) (cid : CardInstanceId) (destPile : PileType)
-    (pos : CardPilePosition := .bottom) (transformCard : CardInstance → CardInstance := id) :
-    PlayerPiles × Option CardInstance :=
-  match piles.findPileOf cid with
-  | none => (piles, none)
-  | some srcPile =>
-      let (optCard, srcRest) := removeCardById cid (piles.getPile srcPile)
-      match optCard with
-      | none => (piles, none)
-      | some card =>
-          let piles1 := piles.setPile srcPile srcRest
-          let card' := transformCard card
-          if destPile == .none || destPile == .deck then
-            (piles1, some card')
-          else
-            let dstList := insertIntoPileList pos card' (piles1.getPile destPile)
-            (piles1.setPile destPile dstList, some card')
 
 /-- Add an existing combat instance to the bottom of the hand or, when full, discard. -/
 def moveExistingCardToHand (piles : PlayerPiles) (cid : CardInstanceId) : PlayerPiles × Option CardInstance :=
@@ -368,15 +331,6 @@ def executeCardPileHookSteps (cs : CombatState) (reg : BehaviorRegistry) (steps 
           finishGeneratedCard (fun _ => reg) allocated clone (some card.ownerId) .hand .bottom modSubscribers
             (isClone := true)) cs
 
-/-- Move into discard without invoking `CardCmd.Discard`, as during hand cleanup. -/
-def discardCard (cs : CombatState) (pid : PlayerId) (cid : CardInstanceId) : CombatState :=
-  cs.updatePlayer pid fun p =>
-    match p.combatState with
-    | none => p
-    | some pcs =>
-        let (piles', _) := moveCard pcs.piles cid .discard .bottom
-        { p with combatState := some { pcs with piles := piles' } }
-
 /-- The `CardCmd.Discard` batch opens once, then moves and notifies for each instance
     in order. A mid-batch win suppresses later moves and new dispatches, not the
     discard entries for the batch that was already issued. -/
@@ -469,10 +423,11 @@ def canPlay (cs : CombatState) (reg : BehaviorRegistry) (pid : PlayerId)
             (reg card.modelId).cardTargetType cs card == .anyAlly &&
               cs.allies.countP (fun c => c.isPlayer && c.isAlive) ≤ 1
           let blockedByHook := !(shouldPlay cs reg card autoPlay modSubscribers).1
+          let blockedByCardLogic := !(reg card.modelId).cardIsPlayable cs card
           let reason : UnplayableReason :=
             { hasUnplayableKeyword := unplayableKw
             , blockedByHook := blockedByHook
-            , blockedByCardLogic := false
+            , blockedByCardLogic := blockedByCardLogic
             , energyCostTooHigh := resReason.energyCostTooHigh
             , starCostTooHigh := resReason.starCostTooHigh
             , noLivingAllies := noLivingAllies }
@@ -640,6 +595,20 @@ def runCardEnchantmentOnPlay (cs : CombatState) (reg : BehaviorRegistry) (card :
     let some owner := cs.findPlayer card.ownerId | return (cs, none)
     let (next, gained) := gainBlock cs reg owner.creatureId block BlockProps.card (some card) subs (some play)
     return (next, if gained > Dec.zero then some (.block owner.creatureId gained.truncate) else none)
+  if enchantment.modelId == ModelId.mkEnchantment "INKY" then
+    if enchantment.disabled then return (cs, none)
+    let some owner := cs.findPlayer card.ownerId | return (cs, none)
+    let targets :=
+      if (reg card.modelId).cardTargetType cs card == .allEnemies then
+        cs.hittableEnemies.map (·.id)
+      else play.targetId.toList
+    let weakTmpl : PowerInstance :=
+      { instanceId := 0, modelId := ModelId.mkPower "WEAK_POWER", ownerId := 0,
+        powerType := .debuff, stackType := .counter }
+    let next := targets.foldl (fun state tid =>
+      (applyPower state reg { weakTmpl with ownerId := tid } tid
+        (Dec.ofInt enchantment.amount) (some owner.creatureId) subs).1) cs
+    return (next, none)
   if enchantment.modelId == ModelId.mkEnchantment "CORRUPTED" then
     let some owner := cs.findPlayer card.ownerId | return (cs, none)
     let amount := Dec.ofNat 2

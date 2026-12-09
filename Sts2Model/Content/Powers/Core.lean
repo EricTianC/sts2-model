@@ -72,12 +72,17 @@ def shrinkBehavior : HookBehavior :=
     afterSideTurnEnd := fun ctx _ _ participants =>
       if ctx.amount > 0 then decrementAtOwnerTurnEnd ctx participants else [] }
 
-def weakBehavior : HookBehavior :=
+def weakBehavior (cs : CombatState) : HookBehavior :=
   { HookBehavior.neutral with
-    modifyDamageMultiplicative := fun ctx _ _ props dealer _ =>
+    modifyDamageMultiplicative := fun ctx target _ props dealer _ =>
       match dealer, ctx.ownerId with
       | some d, some oid =>
-          if d.id == oid && props.isPoweredAttack then Dec.ofScaled 75 2 else Dec.one
+          if d.id == oid && props.isPoweredAttack then
+            let hasPaperKrane :=
+              ((target.bind (·.playerId)).bind cs.findPlayer).any fun p =>
+                p.relics.any fun r => !r.isMelted && r.modelId == ModelId.mkRelic "PAPER_KRANE"
+            if hasPaperKrane then Dec.ofScaled 60 2 else Dec.ofScaled 75 2
+          else Dec.one
       | _, _ => Dec.one
     afterSideTurnEnd := fun ctx _ side _ =>
       if side == .enemy then
@@ -289,7 +294,7 @@ def corePowerEntries : List (String × (CombatState → HookBehavior)) :=
   [ ("STRENGTH_POWER", fun _ => strengthBehavior)
   , ("DEXTERITY_POWER", dexterityBehavior)
   , ("VULNERABLE_POWER", vulnerableBehavior)
-  , ("WEAK_POWER", fun _ => weakBehavior)
+  , ("WEAK_POWER", weakBehavior)
   , ("SHRINK_POWER", fun _ => shrinkBehavior)
   , ("FRAIL_POWER", fun _ => frailBehavior)
   , ("INTANGIBLE_POWER", fun _ => intangibleBehavior)
@@ -309,7 +314,14 @@ def corePowerEntries : List (String × (CombatState → HookBehavior)) :=
   , ("RITUAL_POWER", fun _ => ritualBehavior)
   , ("ACCURACY_POWER", fun _ => accuracyBehavior)
   , ("FOCUS_POWER", fun _ => focusBehavior)
-  , ("MINION_POWER", fun _ => { shouldPowerBeRemovedOnDeath := fun _ _ => false })
+  , ("MINION_POWER", fun _ =>
+      { shouldPowerBeRemovedOnDeath := fun _ _ => false
+      , shouldOwnerDeathTriggerFatal := fun _ _ => false })
+  , ("REATTACH_POWER", fun _ =>
+      { shouldCreatureBeRemovedFromCombatAfterDeath := fun ctx c => ctx.ownerId != some c.id
+      , shouldPowerBeRemovedOnDeath := fun _ _ => false
+      , shouldOwnerDeathTriggerFatal := fun ctx cs =>
+          cs.enemies.all fun e => ctx.ownerId == some e.id || !e.hasPower (ModelId.mkPower "REATTACH_POWER") || e.isDead })
   , ("NO_ENERGY_GAIN_POWER", fun _ => noEnergyGainBehavior)
   , ("NO_DRAW_POWER", fun _ => noDrawBehavior)
   , ("CONFUSED_POWER", fun _ => confusedBehavior)

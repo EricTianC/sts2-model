@@ -90,6 +90,7 @@ structure CombatState where
   nextInstanceId   : Nat := 1000
   turnReady        : List PlayerTurnReadyState := []
   ascensionLevel   : Nat := 0
+  extraCardRewards : List PlayerId := []
   /-- Independent run streams; legacy v1 traces may omit them. -/
   shuffleRng        : Option Rng := none
   monsterAiRng      : Option Rng := none

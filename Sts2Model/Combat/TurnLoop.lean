@@ -236,6 +236,14 @@ private def runBeforeHandDraw (cs : CombatState) (reg : BehaviorRegistry)
                     s := s.allocInstanceId.2
               return cards.foldl (fun current card =>
                 finishGeneratedCard (fun _ => reg) current card (some pid) pile pos) s
+          | .cloneStoredCard template count pile pos =>
+              count.fold (fun _ _ s =>
+                if !s.isInProgress then s
+                else
+                  let (clone, allocated) := allocCombatCardClone s template
+                  finishGeneratedCard (fun _ => reg) allocated clone (some pid) pile pos mods true) acc
+          | .removePower ownerId instId =>
+              removePowerCommand acc reg ownerId (·.instanceId == instId) mods
 
 /-- Reset energy, modify and draw the opening hand, then move to `AutoPrePlay`/`Play`.
     Ref: `CombatManager.SetupPlayerTurn` and `CardPileCmd.DrawInternal`. -/
@@ -410,7 +418,8 @@ def endPlayerTurnPhaseTwo (cs : CombatState) (reg : BehaviorRegistry)
       let some pcs := pl.combatState | return acc
       let flushed :=
         if shouldFlush acc reg pl modSubscribers then
-          let toFlush := (pcs.piles.hand.filter fun card => !card.hasKeyword .retain).map (·.instanceId)
+          let toFlush := (pcs.piles.hand.filter fun card =>
+            !cardHasKeywordInCombat acc reg card .retain modSubscribers).map (·.instanceId)
           toFlush.foldl (fun s cid => discardCard s pl.playerId cid) acc
         else acc
       let after ← runAfterFlush flushed pl

@@ -377,6 +377,16 @@ def shouldPlayerResetEnergy (cs : CombatState) (reg : BehaviorRegistry) (player 
   let listeners := (snapshotCombatListeners cs modSubscribers).map (resolveListenerCtx cs)
   (evalShouldAll listeners fun ctx => (reg ctx.ref.modelId).shouldPlayerResetEnergy ctx player).1
 
+def cardHasKeywordInCombat (cs : CombatState) (reg : BehaviorRegistry) (card : CardInstance)
+    (kw : CardKeyword) (modSubscribers : List (ModId × ModelId) := []) : Bool :=
+  card.hasKeyword kw ||
+    (snapshotCombatListeners cs modSubscribers).any fun ref =>
+      ((reg ref.modelId).tryModifyKeywordsInCombat (resolveListenerCtx cs ref) cs card).contains kw
+
+def shouldOwnerDeathTriggerFatal (cs : CombatState) (reg : BehaviorRegistry) (target : Creature) : Bool :=
+  target.powers.all fun p =>
+    (reg p.modelId).shouldOwnerDeathTriggerFatal (resolveListenerCtx cs (.power target.id p.instanceId p.modelId)) cs
+
 -- ============================================================================
 -- Turn Lifecycle & Reactive Hook Effect Collectors
 -- ============================================================================

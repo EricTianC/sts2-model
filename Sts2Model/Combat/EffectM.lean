@@ -209,11 +209,12 @@ inductive CardChoiceAction where
   | addHandReplay (count : Int) (combatCost : Int)
   | upgradeHand
   | transformFromPile (origin : PileType) (entry : String) (upgrade : ReplacementUpgrade)
+  | storeInPower (powerId : ModelId) (amount : Int)
   deriving Repr, DecidableEq
 
 def CardChoiceAction.cancelsOtherPlays : CardChoiceAction → Bool
   | .discardHand | .exhaustHand | .cloneFromHand .. | .addKeywordToHand _ | .giveSingleTurnSly |
-      .addHandReplay .. | .upgradeHand => true
+      .addHandReplay .. | .upgradeHand | .storeInPower .. => true
   | .moveFromPile origin _ _ _ => origin == .hand
   | .transformFromPile origin _ _ => origin == .hand
   | .exhaustFromPile _ => false
@@ -230,6 +231,7 @@ def CardChoiceAction.candidates (upgradeSpec : CardUpgradeLookup) (action : Card
     | .addHandReplay .. => (.hand, .all)
     | .upgradeHand => (.hand, .upgradable)
     | .transformFromPile origin _ _ => (origin, .all)
+    | .storeInPower .. => (.hand, .all)
   let cards := ((cs.findPlayer pid).bind (·.combatState)).elim [] (·.piles.getPile pile)
   cards.filterMap fun card => if filter.matches upgradeSpec card then some card.instanceId else none
 
@@ -542,6 +544,32 @@ def applyCardChoice (cs : CombatState) (behaviorReg : CombatState → BehaviorRe
                   (moveCard piles cid actual (if top then .top else .bottom)).1) pcs.piles
                 { pcs with piles } }
             .ok (next, [])
+  | .storeInPower powerId amount =>
+      match ids.head? with
+      | none => .ok (cs, [])
+      | some cid =>
+          match cs.findPlayer pid with
+          | none => .ok (cs, [])
+          | some player =>
+              match player.combatState.bind (·.piles.hand.find? (·.instanceId == cid)) with
+              | none => .ok (cs, [])
+              | some selected =>
+                  let cleaned :=
+                    { selected with deckVersionId := none, exhaustOnNextPlay := false, affliction := none }.endOfTurnCleanup
+                  let tmpl : PowerInstance :=
+                    { instanceId := 0
+                    , modelId := powerId
+                    , ownerId := player.creatureId
+                    , powerType := .buff
+                    , stackType := .counter
+                    , instanceType := .instanced
+                    , storedCard := some cleaned }
+                  let (next, applied) :=
+                    Sts2Model.Command.applyPower cs reg tmpl player.creatureId (Dec.ofInt amount) (some player.creatureId) []
+                  let hist := applied.elim [] fun _ =>
+                    [CombatHistoryEntryEx.powerReceived cs.roundNumber cs.currentSide powerId
+                      player.creatureId (some player.creatureId) amount]
+                  .ok (next, hist)
 
 -- ============================================================================
 -- EffectM Resumption Monad
@@ -578,6 +606,7 @@ inductive EffectStep (α : Type) : Type where
   | awaitChoice (req : CardChoiceRequest) (state : EffectState)
       (resume : List CardInstanceId → EffectCtx → EffectState → EffectStep α)
   | autoPlay (cards : List CardInstance) (type : AutoPlayType) (forceExhaust : Bool)
+      (forcedTarget : Option CreatureId := none) (upgradeBeforePlay : Bool := false)
       (state : EffectState) (resume : EffectCtx → EffectState → EffectStep α)
 
 abbrev EffectM (α : Type) : Type := EffectCtx → EffectState → EffectStep α
@@ -593,8 +622,8 @@ def bindStep (ctx : EffectCtx) (f : α → EffectM β) : EffectStep α → Effec
   | .fail msg st => .fail msg st
   | .awaitChoice req st k =>
       .awaitChoice req st (fun ids c s => bindStep ctx f (k ids c s))
-  | .autoPlay cards tp exh st k =>
-      .autoPlay cards tp exh st (fun c s => bindStep ctx f (k c s))
+  | .autoPlay cards tp exh tgt upg st k =>
+      .autoPlay cards tp exh tgt upg st (fun c s => bindStep ctx f (k c s))
 
 def bind (ma : EffectM α) (f : α → EffectM β) : EffectM β := fun ctx st =>
   bindStep ctx f (ma ctx st)
@@ -610,7 +639,8 @@ instance : MonadExceptOf String EffectM where
       | .done a st' => .done a st'
       | .fail msg st' => handler msg ctx st'
       | .awaitChoice req st' k => .awaitChoice req st' (fun ids c s => catchStep (k ids c s))
-      | .autoPlay cards tp exh st' k => .autoPlay cards tp exh st' (fun c s => catchStep (k c s))
+      | .autoPlay cards tp exh tgt upg st' k =>
+          .autoPlay cards tp exh tgt upg st' (fun c s => catchStep (k c s))
     catchStep (x ctx st)
 
 @[inline] def getCtx : EffectM EffectCtx := fun ctx st => .done ctx st
@@ -1221,9 +1251,10 @@ def transformChosen (origin : PileType) (entry : String) (minimum maximum : Nat)
   let _ ← awaitChoice pid (.transformFromPile origin entry upgrade) minimum maximum
 
 def autoPlayCards (cards : List CardInstance) (type : AutoPlayType := .default)
-    (forceExhaust : Bool := false) : EffectM Unit := fun _ st =>
+    (forceExhaust : Bool := false) (forcedTarget : Option CreatureId := none)
+    (upgradeBeforePlay : Bool := false) : EffectM Unit := fun _ st =>
   if cards.isEmpty then .done () st
-  else .autoPlay cards type forceExhaust st (fun _ st' => .done () st')
+  else .autoPlay cards type forceExhaust forcedTarget upgradeBeforePlay st (fun _ st' => .done () st')
 
 def autoPlayDrawTop (count : Nat) (forceExhaust : Bool := false)
     (upgrade : Bool := false) : EffectM Unit := do
@@ -1461,34 +1492,97 @@ def addGeneratedCardPlacements (entry : String)
   setCombat next
   emitHistory revHist.reverse
 
-def createShivs (count : Nat) (upgradeAfterInsertion : Bool := false) : EffectM Unit := do
+def createShivsFor (targetPid : PlayerId) (count : Nat)
+    (upgradeAfterInsertion : Bool := false)
+    (enchantAfterInsertion : Option EnchantmentInstance := none) : EffectM Unit := do
   let ctx ← getCtx
-  let some pid := ctx.actorPid | return ()
   let cs ← getCombat
-  if !cs.isInProgress || cs.isEnding || isCombatEnding cs (ctx.behaviorReg cs) then return ()
-  let (next, hist) := generateCardBatch ctx cs (some pid) [pid] "SHIV" .hand .bottom count false
-  if !upgradeAfterInsertion || hist.isEmpty || next.isEnding || isCombatEnding next (ctx.behaviorReg next) then
+  if count == 0 || !cs.isInProgress || cs.isEnding || isCombatEnding cs (ctx.behaviorReg cs) then return ()
+  let (next, hist) := generateCardBatch ctx cs ctx.actorPid [targetPid] "SHIV" .hand .bottom count false
+  if (!upgradeAfterInsertion && enchantAfterInsertion.isNone) || hist.isEmpty ||
+      next.isEnding || isCombatEnding next (ctx.behaviorReg next) then
     setCombat next
     emitHistory hist
   else
     let shiv := ModelId.mkCard "SHIV"
-    let upgrade := fun (card : CardInstance) =>
+    let finishCard (card : CardInstance) : CardInstance :=
       if cs.nextInstanceId ≤ card.instanceId && card.instanceId < cs.nextInstanceId + count &&
-          card.modelId == shiv && card.upgradeLevel == 0 then
-        { card with upgradeLevel := 1, baseDamage := card.baseDamage.add (Dec.ofInt 2) }
+          card.modelId == shiv then
+        let c1 := if upgradeAfterInsertion && card.upgradeLevel == 0 then
+          { card with upgradeLevel := 1, baseDamage := card.baseDamage.add (Dec.ofInt 2) }
+        else card
+        match enchantAfterInsertion with
+        | some ench => { c1 with enchantment := some ench }
+        | none => c1
       else card
-    let finished := next.updatePlayer pid fun p =>
-      let combatState := p.combatState.map fun pcs =>
-        let piles := pcs.piles
-        { pcs with piles :=
-            { hand := piles.hand.map upgrade
-              discard := piles.discard.map upgrade
-              draw := piles.draw.map upgrade
-              exhaust := piles.exhaust.map upgrade
-              play := piles.play.map upgrade } }
-      { p with combatState }
+    let finished := next.updatePlayer targetPid fun p =>
+      { p with combatState := p.combatState.map fun pcs =>
+          { pcs with piles := pcs.piles.mapCards finishCard } }
     setCombat finished
     emitHistory hist
+
+def createShivs (count : Nat) (upgradeAfterInsertion : Bool := false)
+    (enchantAfterInsertion : Option EnchantmentInstance := none) : EffectM Unit := do
+  let some pid := (← getCtx).actorPid | return ()
+  createShivsFor pid count upgradeAfterInsertion enchantAfterInsertion
+
+def createShivsForChosenPlayer (count : Nat) (upgradeAfterInsertion : Bool := false) : EffectM Unit := do
+  let ctx ← getCtx
+  let cs ← getCombat
+  let targetPid := (ctx.chosenTarget.bind cs.findCreature).bind (·.playerId) |>.orElse fun _ => ctx.actorPid
+  let some pid := targetPid | return ()
+  createShivsFor pid count upgradeAfterInsertion none
+
+def autoPlayExhaustedTagged (tag : CardTag) (upgradeBeforePlay : Bool := false) : EffectM Unit := do
+  let ctx ← getCtx
+  let some pid := ctx.actorPid | return ()
+  let cs ← getCombat
+  let cards := ((cs.findPlayer pid).bind (·.combatState)).elim [] fun pcs =>
+    pcs.piles.exhaust.filter (·.hasTag tag)
+  autoPlayCards cards .default false ctx.chosenTarget upgradeBeforePlay
+
+def chooseHandForNightmare (powerId : ModelId) (amount : Int) : EffectM Unit := do
+  let some pid := (← getCtx).actorPid | return ()
+  let _ ← awaitChoice pid (.storeInPower powerId amount) 1 1
+
+def triggerPoisonAllHittableEnemies : EffectM Unit := do
+  let ctx ← getCtx
+  let cs0 ← getCombat
+  for eid in cs0.hittableEnemies.map (·.id) do
+    let cs ← getCombat
+    let reg := ctx.behaviorReg cs
+    if cs.isInProgress && !cs.isEnding && !isCombatEnding cs reg then
+      if let some enemy := (cs.findCreature eid).filter Creature.isAlive then
+        if let some poison := enemy.powers.find? (·.modelId == ModelId.mkPower "POISON_POWER") then
+          setCombat (Sts2Model.Command.triggerPoison cs reg eid poison.instanceId [])
+
+def discardAllHandForShivs (upgradeAfterInsertion : Bool := false) : EffectM Unit := do
+  let ctx ← getCtx
+  let some pid := ctx.actorPid | return ()
+  let cs ← getCombat
+  let hand := ((cs.findPlayer pid).bind (·.combatState)).elim [] (·.piles.hand)
+  let sourceId := ctx.cardSource.map (·.instanceId)
+  let cards := if sourceId.isSome then hand.filter (fun c => some c.instanceId != sourceId) else hand
+  let handSize := cards.length
+  let (next, hist, sly) := execDiscard cs ctx.behaviorReg cards
+  setCombat next
+  emitHistory hist
+  autoPlayCards sly .slyDiscard false
+  createShivs handSize upgradeAfterInsertion
+
+def fatalAttackForCardReward (damage : Dec) (powerId : ModelId) : EffectM Unit := do
+  let ctx ← getCtx
+  let cs ← getCombat
+  let reg := ctx.behaviorReg cs
+  let shouldTriggerFatal := (ctx.chosenTarget.bind cs.findCreature).any fun t =>
+    Hook.shouldOwnerDeathTriggerFatal cs reg t
+  let resultsOpt ← attackWithResults .chosenTarget damage 1
+  if shouldTriggerFatal && resultsOpt.any (·.any (·.wasTargetKilled)) then
+    if let some pid := ctx.actorPid then
+      modifyCombat fun s => { s with extraCardRewards := s.extraCardRewards ++ [pid] }
+    applyPower .self
+      { instanceId := 0, modelId := powerId, ownerId := ctx.actorCid,
+        powerType := .buff, stackType := .counter } (Dec.ofInt 1)
 
 def cloneSourceToDiscard (cost : Option Int := none) : EffectM Unit := do
   let ctx ← getCtx
@@ -1834,7 +1928,7 @@ def runSync (ctx : EffectCtx) (st : EffectState) (eff : EffectM Unit) (fuel : Na
         | .done _ st' => .ok st'
         | .fail msg _ => .error msg
         | .awaitChoice _ st' _ => .ok st'
-        | .autoPlay _ _ _ st' _ => .ok st'
+        | .autoPlay _ _ _ _ _ st' _ => .ok st'
     | _ + 1, .done _ st' => .ok st'
     | _ + 1, .fail msg _ => .error msg
     | n + 1, .awaitChoice req st' k =>
@@ -1850,7 +1944,7 @@ def runSync (ctx : EffectCtx) (st : EffectState) (eff : EffectM Unit) (fuel : Na
             let stNext := { st' with combat := next, history := st'.history ++ hist }
             drive n (k ids ctx stNext)
           else drive n (k [] ctx st')
-    | n + 1, .autoPlay _ _ _ st' k =>
+    | n + 1, .autoPlay _ _ _ _ _ st' k =>
         drive n (k ctx st')
   drive fuel (eff ctx st)
 

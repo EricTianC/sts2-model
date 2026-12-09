@@ -92,6 +92,7 @@ inductive CardTask where
   | startSegment (info : CardPlay) (source : CardInstance) (initialSpec : Option CardPlaySpec := none)
   | runEffect (info : CardPlay) (source : CardInstance) (ctx : EffectCtx) (eff : EffectM Unit)
   | autoPlay (cards : List CardInstance) (type : AutoPlayType) (forceExhaust : Bool)
+      (forcedTarget : Option CreatureId := none) (upgradeBeforePlay : Bool := false)
   | afterPlay (info : CardPlay) (source : CardInstance) (listeners : List ListenerRef)
 
 /-- Suspended `CardSelectCmd` request; payment and preceding operations already ran. -/
@@ -231,8 +232,9 @@ private def finishCardSeries (env : EffectEnv) (play : CardPlay)
   { r with combat := checked, outcome := outcome, history := r.history ++ post }
 
 private def prependAutoPlay (cards : List CardInstance) (type : AutoPlayType) (forceExhaust : Bool)
+    (forcedTarget : Option CreatureId := none) (upgradeBeforePlay : Bool := false)
     (rest : List CardTask) : List CardTask :=
-  if cards.isEmpty then rest else .autoPlay cards type forceExhaust :: rest
+  if cards.isEmpty then rest else .autoPlay cards type forceExhaust forcedTarget upgradeBeforePlay :: rest
 
 private def reserveAutoPlays (env : EffectEnv) (cs : CombatState) (pid : PlayerId) (count : Nat) :
     Except String (CombatState × List CardInstance) :=
@@ -261,7 +263,7 @@ private def applyChoiceTask (env : EffectEnv) (pid : PlayerId) (action : CardCho
   | .discardHand =>
       let (next, hist, sly) := execDiscard r.combat env.behaviorReg
         (selectedHandCards r.combat pid ids)
-      (prependAutoPlay sly .slyDiscard false rest, { r with combat := next, history := r.history ++ hist })
+      (prependAutoPlay sly .slyDiscard false none false rest, { r with combat := next, history := r.history ++ hist })
   | _ =>
       match applyCardChoice r.combat env.behaviorReg env.upgradeSpec pid action ids with
       | .ok (next, hist) => (rest, { r with combat := next, history := r.history ++ hist })
@@ -285,7 +287,8 @@ private def skipAutoPlay (cs : CombatState) (reg : BehaviorRegistry) (card : Car
             { pcs with piles := (moveCard pcs.piles card.instanceId pile).1 } } }
 
 private def prepareAutoPlay (env : EffectEnv) (r : HeadlessCardResult) (candidate : CardInstance)
-    (type : AutoPlayType) (forceExhaust : Bool) : Option CardTask × HeadlessCardResult := Id.run do
+    (type : AutoPlayType) (forceExhaust : Bool) (forcedTarget : Option CreatureId := none)
+    (upgradeBeforePlay : Bool := false) : Option CardTask × HeadlessCardResult := Id.run do
   let cs := r.combat
   let reg := env.behaviorReg cs
   if !cs.isInProgress || cs.isEnding || isCombatEnding cs reg then return (none, r)
@@ -295,6 +298,17 @@ private def prepareAutoPlay (env : EffectEnv) (r : HeadlessCardResult) (candidat
   if owner.isDead then return (none, r)
   let some pcs := player.combatState | return (none, r)
   let some current := pcs.piles.findCard candidate.instanceId | return (none, r)
+  let (cs, current) ←
+    if !upgradeBeforePlay then pure (cs, current)
+    else match upgradeCardWith env.upgradeSpec current with
+      | .error e => return (none, { r with error := some e })
+      | .ok upgraded =>
+          let next := cs.updatePlayer pid fun p =>
+            { p with combatState := p.combatState.map fun st =>
+                { st with piles := st.piles.mapCards fun c =>
+                    if c.instanceId == upgraded.instanceId then upgraded else c } }
+          pure (next, upgraded)
+  let reg := env.behaviorReg cs
   let card := if type == .default then { current with exhaustOnNextPlay := forceExhaust } else current
   if card.hasKeyword .unplayable || !(shouldPlay cs reg card type).1 then
     return (none, skipAutoPlay cs reg card r)
@@ -302,9 +316,11 @@ private def prepareAutoPlay (env : EffectEnv) (r : HeadlessCardResult) (candidat
     | .anyEnemy => some cs.hittableEnemies
     | .anyAlly => some (cs.allies.filter fun c => c.isAlive && c.isPlayer && c.id != owner.id)
     | _ => none
-  let (picked, cs) := match targets with
-    | none | some [] => (none, cs)
-    | some eligible =>
+  let (picked, cs) := match targets, forcedTarget with
+    | none, _ => (none, cs)
+    | some _, some tid => (some tid, cs)
+    | some [], none => (none, cs)
+    | some eligible, none =>
         let (i, rng) := cs.rng.nextInt eligible.length
         ((eligible[i]?).map Creature.id, { cs with rng })
   if targets.isSome && picked.isNone then return (none, skipAutoPlay cs reg card r)
@@ -324,12 +340,12 @@ private def runCardTasks (env : EffectEnv) (actionOwner : PlayerId) (stepIdx : N
     (deferAutomatic : Bool) : Nat → List CardTask → HeadlessCardResult → HeadlessCardResult
   | _, [], r => r
   | 0, _ :: _, r => { r with error := some "card effect exceeded the execution limit" }
-  | n + 1, .autoPlay [] _ _ :: rest, r => runCardTasks env actionOwner stepIdx deferAutomatic n rest r
-  | n + 1, .autoPlay (card :: cards) type forceExhaust :: rest, r =>
-      let (task, next) := prepareAutoPlay env r card type forceExhaust
+  | n + 1, .autoPlay [] _ _ _ _ :: rest, r => runCardTasks env actionOwner stepIdx deferAutomatic n rest r
+  | n + 1, .autoPlay (card :: cards) type forceExhaust forcedTarget upgradeBeforePlay :: rest, r =>
+      let (task, next) := prepareAutoPlay env r card type forceExhaust forcedTarget upgradeBeforePlay
       if next.error.isSome then next
       else
-        let rest := prependAutoPlay cards type forceExhaust rest
+        let rest := prependAutoPlay cards type forceExhaust forcedTarget upgradeBeforePlay rest
         runCardTasks env actionOwner stepIdx deferAutomatic n (task.elim rest (· :: rest)) next
   | n + 1, .startSegment play source initialSpec :: rest, r =>
       let cs := r.combat
@@ -365,7 +381,7 @@ private def runCardTasks (env : EffectEnv) (actionOwner : PlayerId) (stepIdx : N
           else
             runCardTasks env actionOwner stepIdx deferAutomatic n rest (finishCardSeries env play next rest.isEmpty)
       | .ok (combat, some (cards, tail)) =>
-          let work := .autoPlay cards .default false :: .afterPlay play source tail :: rest
+          let work := .autoPlay cards .default false none false :: .afterPlay play source tail :: rest
           runCardTasks env actionOwner stepIdx deferAutomatic n work { r with combat }
   | n + 1, .runEffect play source ctx eff :: rest, r =>
       let st0 : EffectState := { combat := r.combat, stream := r.stream }
@@ -380,7 +396,7 @@ private def runCardTasks (env : EffectEnv) (actionOwner : PlayerId) (stepIdx : N
           let (afterNext, work) := beginAfterPlay env stepIdx next play source
           runCardTasks env actionOwner stepIdx deferAutomatic n (work :: rest) afterNext
       | .fail message _ => { r with error := some message }
-      | .autoPlay cards tp forceExhaust st' resume =>
+      | .autoPlay cards tp forceExhaust forcedTarget upgradeBeforePlay st' resume =>
           let next :=
             { r with
               combat := st'.combat
@@ -389,7 +405,7 @@ private def runCardTasks (env : EffectEnv) (actionOwner : PlayerId) (stepIdx : N
               stream := st'.stream }
           let resumeTask := CardTask.runEffect play source ctx (fun c s => resume c s) :: rest
           runCardTasks env actionOwner stepIdx deferAutomatic n
-            (prependAutoPlay cards tp forceExhaust resumeTask) next
+            (prependAutoPlay cards tp forceExhaust forcedTarget upgradeBeforePlay resumeTask) next
       | .awaitChoice req st' resume =>
           let next :=
             { r with

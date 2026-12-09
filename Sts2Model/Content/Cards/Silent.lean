@@ -143,7 +143,10 @@ def silentCardsChunk0 : List CardDef := [
   , baseCost := 1
   , cardType := .skill
   , rarity := .rare
-  , targetType := .self },
+  , targetType := .self
+  , upgradeOps := some [.energy 0]
+  , onPlay := some (effSpec fun up =>
+      EffectM.createShivs (if up then 3 else 2) false (some { modelId := ModelId.mkEnchantment "INKY", amount := 1 })) },
   { id := "BLADE_SYMPHONY"
   , className := "BladeSymphony"
   , baseCost := 2
@@ -522,7 +525,8 @@ def silentCardsChunk1 : List CardDef := [
   , baseCost := 2
   , cardType := .skill
   , rarity := .rare
-  , targetType := .anyEnemy },
+  , targetType := .anyEnemy
+  , onPlay := some (effSpec fun up => EffectM.autoPlayExhaustedTagged .shiv up) },
   { id := "LEADING_STRIKE"
   , className := "LeadingStrike"
   , baseCost := 1
@@ -628,7 +632,8 @@ def silentCardsChunk2 : List CardDef := [
   , rarity := .rare
   , targetType := .self
   , keywords := [.exhaust]
-  , upgradeOps := some [.energy (-1)] },
+  , upgradeOps := some [.energy (-1)]
+  , onPlay := some (constSpec (EffectM.chooseHandForNightmare (ModelId.mkPower "NIGHTMARE_POWER") 3)) },
   { id := "NOXIOUS_FUMES"
   , className := "NoxiousFumes"
   , baseCost := 1
@@ -643,7 +648,11 @@ def silentCardsChunk2 : List CardDef := [
   , baseCost := 3
   , cardType := .skill
   , rarity := .rare
-  , targetType := .allEnemies },
+  , targetType := .allEnemies
+  , onPlay := some (effSpec fun up => do
+      EffectM.applyPower .allEnemies (mkGenPower "POISON_POWER" .debuff .counter .none false)
+        (Dec.ofNat (if up then 12 else 9))
+      EffectM.triggerPoisonAllHittableEnemies) },
   { id := "PHANTOM_BLADES"
   , className := "PhantomBlades"
   , baseCost := 1
@@ -670,7 +679,8 @@ def silentCardsChunk2 : List CardDef := [
   , rarity := .uncommon
   , targetType := .anyEnemy
   , baseDamage := Dec.ofInt 15
-  , upgradeOps := some [.damage (Dec.ofInt 4)] },
+  , upgradeOps := some [.damage (Dec.ofInt 4)]
+  , onPlay := some (simpleAttack .chosenTarget 15 19) },
   { id := "POISONED_STAB"
   , className := "PoisonedStab"
   , baseCost := 1
@@ -854,7 +864,8 @@ def silentCardsChunk3 : List CardDef := [
   , baseCost := 1
   , cardType := .skill
   , rarity := .rare
-  , targetType := .self },
+  , targetType := .self
+  , onPlay := some (effSpec fun up => EffectM.discardAllHandForShivs up) },
   { id := "STRANGLE"
   , className := "Strangle"
   , baseCost := 1
@@ -947,7 +958,9 @@ def silentCardsChunk3 : List CardDef := [
   , targetType := .anyEnemy
   , keywords := [.exhaust]
   , baseDamage := Dec.ofInt 10
-  , upgradeOps := some [.damage (Dec.ofInt 5)] },
+  , upgradeOps := some [.damage (Dec.ofInt 5)]
+  , onPlay := some (effSpec fun up =>
+      EffectM.fatalAttackForCardReward (Dec.ofNat (if up then 15 else 10)) (ModelId.mkPower "THE_HUNT_POWER")) },
   { id := "TOOLS_OF_THE_TRADE"
   , className := "ToolsOfTheTrade"
   , baseCost := 1

@@ -85,7 +85,7 @@ def flattenBehavior : HookBehavior :=
       | .card pid cid _ =>
           if (findOsty cs pid).any (·.id == attack.attacker) then [.run (flattenCost pid cid)] else []
       | _ => []
-    afterCardEnteredCombat := fun ctx cs entered =>
+    afterCardEnteredCombat := fun ctx cs entered _ =>
       match ctx.ref with
       | .card pid cid _ =>
           if entered.ownerId != pid || entered.instanceId != cid then []
@@ -113,6 +113,30 @@ def kinglyKickBehavior : HookBehavior :=
           else []
       | _ => [] }
 
+def pinpointBehavior : HookBehavior :=
+  { afterCardEnteredCombat := fun ctx cs entered isClone =>
+      match ctx.ref with
+      | .card pid cid _ =>
+          if entered.ownerId != pid || entered.instanceId != cid || isClone then []
+          else
+            let amount := cs.history.countP fun
+              | .cardPlayFinished turn play _ kind _ =>
+                  play.playerId == pid && kind == .skill && cs.matchesTurnStamp turn
+              | _ => false
+            if amount > 0 then [.modifyCardEnergyCost pid cid ⟨-(amount : Int), .relative, .onlyEndOfTurn, false⟩] else []
+      | _ => []
+    afterCardPlayed := fun ctx _ card play =>
+      match ctx.ref with
+      | .card pid cid _ =>
+          if play.playerId == pid && card.cardType == .skill then
+            [.modifyCardEnergyCost pid cid ⟨-1, .relative, .onlyEndOfTurn, false⟩]
+          else []
+      | _ => [] }
+
+def grandFinaleBehavior : HookBehavior :=
+  { cardIsPlayable := fun cs card =>
+      ((cs.findPlayer card.ownerId).bind (·.combatState)).any (·.piles.draw.isEmpty) }
+
 def cardHookEntries : List (String × (CombatState → HookBehavior)) :=
   [ ("CODA", mkMelodyDiscountBehavior .distinct)
   , ("CHO_LIMBS", mkMelodyDiscountBehavior .wahOrKi)
@@ -136,6 +160,8 @@ def cardHookEntries : List (String × (CombatState → HookBehavior)) :=
   , ("FLATTEN", fun _ => flattenBehavior)
   , ("RIGHT_HAND_HAND", fun _ => rightHandHandBehavior)
   , ("KINGLY_KICK", fun _ => kinglyKickBehavior)
+  , ("PINPOINT", fun _ => pinpointBehavior)
+  , ("GRAND_FINALE", fun _ => grandFinaleBehavior)
   ]
 
 end Sts2Model.Content

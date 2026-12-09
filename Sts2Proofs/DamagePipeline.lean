@@ -166,13 +166,33 @@ theorem unpowered_ignores_powered_damage_modifiers (cs : CombatState) (ctx : Lis
     (hUnpowered : props.unpowered = true) :
     strengthBehavior.modifyDamageAdditive ctx target dmg props dealer card = Dec.zero ∧
     (vulnerableBehavior cs).modifyDamageMultiplicative ctx target dmg props dealer card = Dec.one ∧
-    weakBehavior.modifyDamageMultiplicative ctx target dmg props dealer card = Dec.one := by
+    (weakBehavior cs).modifyDamageMultiplicative ctx target dmg props dealer card = Dec.one := by
   have hp : props.isPoweredAttack = false := by
     simp [ValueProp.isPoweredAttack, hUnpowered]
   refine ⟨?_, ?_, ?_⟩
   · simp only [strengthBehavior, hp]; split <;> simp
   · simp only [vulnerableBehavior, hp]; split <;> simp
   · simp only [weakBehavior, hp]; split <;> simp
+
+/-- Paper Krane lowers Weak's powered attack multiplier from 0.75 to 0.60,
+    while unpowered attacks still bypass Weak + Paper Krane completely. -/
+theorem weak_with_paper_krane_powered_and_unpowered (cs : CombatState) (ctx : ListenerCtx)
+    (targetC dealerC : Creature) (targetP : Player) (dmg : Dec) (props : ValueProp)
+    (card : Option CardInstance) (oid : CreatureId)
+    (hOwner : ctx.ownerId = some oid)
+    (hDealer : dealerC.id = oid)
+    (hTargetPid : targetC.playerId = some targetP.playerId)
+    (hFindPlayer : cs.findPlayer targetP.playerId = some targetP)
+    (hKrane : targetP.relics.any (fun r => !r.isMelted && r.modelId == ModelId.mkRelic "PAPER_KRANE") = true) :
+    (props.isPoweredAttack = true →
+      (weakBehavior cs).modifyDamageMultiplicative ctx (some targetC) dmg props (some dealerC) card = Dec.ofScaled 60 2) ∧
+    (props.isPoweredAttack = false →
+      (weakBehavior cs).modifyDamageMultiplicative ctx (some targetC) dmg props (some dealerC) card = Dec.one) := by
+  constructor
+  · intro hp
+    simp [weakBehavior, hOwner, hDealer, hp, hTargetPid, hFindPlayer, hKrane]
+  · intro hp
+    simp [weakBehavior, hOwner, hDealer, hp]
 
 /-- Unpowered block (`props.unpowered = true`) is immune to Dexterity and Frail. -/
 theorem unpowered_ignores_powered_block_modifiers (cs : CombatState) (ctx : ListenerCtx)

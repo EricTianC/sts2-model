@@ -6,6 +6,7 @@
 -/
 import Sts2Model.Core.Ids
 import Sts2Model.Core.Enums
+import Sts2Model.Model.Card
 import Sts2Model.Model.InternalData
 
 namespace Sts2Model.Model
@@ -86,6 +87,7 @@ structure PowerInstance where
   amountOnTurnStart     : Int := 0
   skipNextDurationTick  : Bool := false
   ownerIsSecondaryEnemy : Bool := false
+  storedCard            : Option CardInstance := none
   internalData          : InternalData := {}
   deriving Repr, DecidableEq, Inhabited
 

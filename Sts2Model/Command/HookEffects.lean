@@ -6,6 +6,53 @@ namespace Sts2Model.Command
 
 open Sts2Model.Core Sts2Model.Model Sts2Model.Hook
 
+/-- Remove card by `instanceId` from a list, returning `(removed?, remaining)`. -/
+def removeCardById (cid : CardInstanceId) : List CardInstance → Option CardInstance × List CardInstance
+  | [] => (none, [])
+  | c :: cs =>
+      if c.instanceId == cid then
+        (some c, cs)
+      else
+        let (found, rest) := removeCardById cid cs
+        (found, c :: rest)
+
+/-- Insert a card into a pile list at `pos`. Ref: `CardPile.AddInternal`. -/
+def insertIntoPileList (pos : CardPilePosition) (c : CardInstance) (xs : List CardInstance) :
+    List CardInstance :=
+  match pos with
+  | .top => c :: xs
+  | _    => xs ++ [c]
+
+/-- Atomically move a card from whichever combat pile currently holds it into `destPile`.
+    Preserves total card count and pile disjointness.
+    Ref: `CardPileCmd.Add` + `CardModel.RemoveFromCurrentPile`. -/
+def moveCard (piles : PlayerPiles) (cid : CardInstanceId) (destPile : PileType)
+    (pos : CardPilePosition := .bottom) (transformCard : CardInstance → CardInstance := id) :
+    PlayerPiles × Option CardInstance :=
+  match piles.findPileOf cid with
+  | none => (piles, none)
+  | some srcPile =>
+      let (optCard, srcRest) := removeCardById cid (piles.getPile srcPile)
+      match optCard with
+      | none => (piles, none)
+      | some card =>
+          let piles1 := piles.setPile srcPile srcRest
+          let card' := transformCard card
+          if destPile == .none || destPile == .deck then
+            (piles1, some card')
+          else
+            let dstList := insertIntoPileList pos card' (piles1.getPile destPile)
+            (piles1.setPile destPile dstList, some card')
+
+/-- Move into discard without invoking `CardCmd.Discard`, as during hand cleanup. -/
+def discardCard (cs : CombatState) (pid : PlayerId) (cid : CardInstanceId) : CombatState :=
+  cs.updatePlayer pid fun p =>
+    match p.combatState with
+    | none => p
+    | some pcs =>
+        let (piles', _) := moveCard pcs.piles cid .discard .bottom
+        { p with combatState := some { pcs with piles := piles' } }
+
 private def modifyCardInPiles (cs : CombatState) (pid : PlayerId) (cid : CardInstanceId)
     (update : CardInstance → CardInstance) : CombatState :=
   cs.updatePlayer pid fun p =>
@@ -38,7 +85,7 @@ def randomizeHandEnergyCosts (cs : CombatState) (pid : PlayerId) : CombatState :
 
 /-- `PoisonPower.Trigger` fixes its iteration budget at entry, but each hit reads the
     current stack. Decrement uses the normal power command, with no applier. -/
-private def triggerPoison (cs : CombatState) (reg : BehaviorRegistry) (ownerId : CreatureId)
+def triggerPoison (cs : CombatState) (reg : BehaviorRegistry) (ownerId : CreatureId)
     (iid : PowerInstanceId) (subs : List (ModId × ModelId)) : CombatState := Id.run do
   let some owner := cs.findCreature ownerId | return cs
   let some initial := owner.powers.find? (·.instanceId == iid) | return cs
@@ -86,105 +133,128 @@ def removePowerCommand (cs : CombatState) (reg : BehaviorRegistry) (owner : Crea
   let power := (cs.findCreature owner).bind fun c => c.powers.find? select
   power.elim cs fun p => settlePowerRemoval (removePower cs owner p.instanceId) reg p subs
 
+/-- Execute a single non-batch hook effect. -/
+private def executeHookEffectOne (acc : CombatState) (reg : BehaviorRegistry) (eff : HookEffect)
+    (modSubscribers : List (ModId × ModelId)) (source : Option CardInstance) : CombatState :=
+  match eff with
+  | .tickDownDuration oid instId => tickDownDuration acc oid instId
+  | .clearSkipDurationTick oid instId => clearSkipDurationTick acc oid instId
+  | .decrementPower oid instId =>
+      if (acc.findCreature oid).any Creature.isAlive then decrementPowerById acc oid instId else acc
+  | .triggerPoison oid instId => triggerPoison acc reg oid instId modSubscribers
+  | .modifyPowerAmount oid instId delta => modifyPowerCommand acc reg oid instId (Dec.ofInt delta) none modSubscribers
+  | .updatePowerData oid instId patches => acc.patchPowerData oid instId patches
+  | .removePower oid instId => removePowerCommand acc reg oid (·.instanceId == instId) modSubscribers
+  | .applyPowerById tid pid amt pType allowNeg applier skipNew stackType =>
+      let tmpl : PowerInstance :=
+        { instanceId := 0, modelId := pid, ownerId := tid, powerType := pType, stackType, allowNegative := allowNeg }
+      let (next, applied) := applyPower acc reg tmpl tid (Dec.ofInt amt) applier modSubscribers
+      if skipNew && !(acc.findCreature tid).any (·.hasPower pid) then
+        applied.elim next fun power =>
+          next.updateCreature tid fun c =>
+            { c with powers := c.powers.map fun p =>
+                if p.instanceId == power.instanceId then { p with skipNextDurationTick := true } else p }
+      else next
+  | .dealDamage dealerId targetId amt props =>
+      (damageSingleTarget acc reg targetId amt props dealerId source .all modSubscribers).1
+  | .damageEnemies dealer amount props =>
+      (damage acc reg (acc.hittableEnemies.map (·.id)) amount props (some dealer) source .all modSubscribers).1
+  | .damageRandomEnemy dealer amount props =>
+      let targets := acc.hittableEnemies
+      if targets.isEmpty then acc
+      else
+        let (index, rng) := acc.rng.nextInt targets.length
+        match targets[index]? with
+        | none => acc
+        | some enemy =>
+            (damageSingleTarget { acc with rng } reg enemy.id amount props dealer none .all modSubscribers).1
+  | .gainBlock targetId amt props =>
+      (gainBlock acc reg targetId amt props source modSubscribers).1
+  | .doomKillSide side => triggerSideDoomKill acc reg side modSubscribers
+  | .channelOrb pid kind count =>
+      count.fold (fun _ _ state => channelOrb state reg pid kind modSubscribers) acc
+  | .activateFirstOrbPassives pid count => activateFirstOrbPassives reg pid modSubscribers count acc
+  | .activateCountedOrbQueue pid => activateCountedOrbQueue acc reg pid modSubscribers
+  | .addOrbSlots pid count =>
+      if !acc.isInProgress || isCombatEnding acc reg modSubscribers then acc
+      else addOrbSlots acc pid count
+  | .gainEnergy pid amount => gainPlayerEnergy acc reg pid (Dec.ofNat amount) modSubscribers
+  | .gainStars pid amount => (gainPlayerStars acc reg pid amount modSubscribers).1
+  | .summonOsty pid amount =>
+      (summonOsty acc reg pid amount modSubscribers).1
+  | .setRelicCounter pid mid value => acc.setRelicCounter pid mid value
+  | .updateRelicData pid mid patches => acc.patchRelicData pid mid patches
+  | .heal cid amount => heal acc cid amount
+  | .addCombatCardDamage pid cid delta =>
+      modifyCardInPiles acc pid cid (·.addCombatBaseDamage delta)
+  | .modifyCardEnergyCost pid cid modifier =>
+      modifyCardInPiles acc pid cid fun c => { c with energyCost := c.energyCost.addModifier modifier }
+  | .randomizeDrawnCardCost pid cid =>
+      match acc.combatEnergyCostsRng with
+      | none => acc
+      | some rng =>
+          let (cost, next) := rollEnergyCost rng
+          modifyCardInPiles { acc with combatEnergyCostsRng := some next } pid cid fun c =>
+            { c with energyCost := c.energyCost.setThisCombat cost }
+  | .addCardKeyword pid cid keyword =>
+      modifyCardInPiles acc pid cid (·.addKeyword keyword)
+  | .disableCardEnchantment pid cid =>
+      modifyCardInPiles acc pid cid fun c =>
+        { c with enchantment := c.enchantment.map fun e => { e with disabled := true } }
+  | .advanceMomentum pid cid amount =>
+      modifyCardInPiles acc pid cid fun c =>
+        { c with enchantment := c.enchantment.map fun e => { e with momentumDamage := e.momentumDamage + amount } }
+  | .advanceGoopy pid cid deckVersion =>
+      let grow (c : CardInstance) :=
+        { c with enchantment := c.enchantment.map fun e => { e with amount := e.amount + 1 } }
+      let played := modifyCardInPiles acc pid cid grow
+      match deckVersion with
+      | none => played
+      | some id =>
+          match played.players.find? (fun p => p.deck.any (·.instanceId == id)) with
+          | none => played
+          | some owner =>
+              played.updatePlayer owner.playerId fun p =>
+                { p with deck := p.deck.modify (p.deck.findIdx (·.instanceId == id)) grow }
+  | .markArrowForDestruction pid slot =>
+      updateArrowSlot acc pid slot fun arrow => { arrow with destroyAfterImpaled := true }
+  | .moveDiscardCardToHand pid cid =>
+      if !acc.isInProgress || acc.isEnding || isCombatEnding acc reg modSubscribers then acc
+      else acc.updatePlayer pid fun p =>
+        if !(acc.findCreature p.creatureId).any Creature.isAlive then p
+        else { p with combatState := p.combatState.map fun pcs => Id.run do
+          let some index := pcs.piles.discard.findIdx? (·.instanceId == cid) | return pcs
+          let some card := pcs.piles.discard[index]? | return pcs
+          let discard := pcs.piles.discard.eraseIdx index
+          if pcs.piles.hand.length ≥ PlayerPiles.maxCardsInHand then
+            return { pcs with piles.discard := discard ++ [card] }
+          else
+            return { pcs with piles := { pcs.piles with discard, hand := pcs.piles.hand ++ [card] } } }
+  | .discardHandCards .. => acc
+  | .loseEnergy pid amount =>
+      losePlayerEnergy acc reg pid amount modSubscribers
+
 /-- Execute emitted hook commands in order. A card callback can attribute damage to its source. -/
 def executeHookEffects (cs : CombatState) (reg : BehaviorRegistry) (effects : List HookEffect)
     (modSubscribers : List (ModId × ModelId) := []) (source : Option CardInstance := none) : CombatState :=
   effects.foldl (fun acc eff =>
     match eff with
-    | .tickDownDuration oid instId => tickDownDuration acc oid instId
-    | .clearSkipDurationTick oid instId => clearSkipDurationTick acc oid instId
-    | .decrementPower oid instId =>
-        if (acc.findCreature oid).any Creature.isAlive then decrementPowerById acc oid instId else acc
-    | .triggerPoison oid instId => triggerPoison acc reg oid instId modSubscribers
-    | .modifyPowerAmount oid instId delta => modifyPowerCommand acc reg oid instId (Dec.ofInt delta) none modSubscribers
-    | .updatePowerData oid instId patches => acc.patchPowerData oid instId patches
-    | .removePower oid instId => removePowerCommand acc reg oid (·.instanceId == instId) modSubscribers
-    | .applyPowerById tid pid amt pType allowNeg applier skipNew stackType =>
-        let tmpl : PowerInstance :=
-          { instanceId := 0, modelId := pid, ownerId := tid, powerType := pType, stackType, allowNegative := allowNeg }
-        let (next, applied) := applyPower acc reg tmpl tid (Dec.ofInt amt) applier modSubscribers
-        if skipNew && !(acc.findCreature tid).any (·.hasPower pid) then
-          applied.elim next fun power =>
-            next.updateCreature tid fun c =>
-              { c with powers := c.powers.map fun p =>
-                  if p.instanceId == power.instanceId then { p with skipNextDurationTick := true } else p }
-        else next
-    | .dealDamage dealerId targetId amt props =>
-        (damageSingleTarget acc reg targetId amt props dealerId source .all modSubscribers).1
-    | .damageEnemies dealer amount props =>
-        (damage acc reg (acc.hittableEnemies.map (·.id)) amount props (some dealer) source .all modSubscribers).1
-    | .damageRandomEnemy dealer amount props =>
-        let targets := acc.hittableEnemies
-        if targets.isEmpty then acc
-        else
-          let (index, rng) := acc.rng.nextInt targets.length
-          match targets[index]? with
-          | none => acc
-          | some enemy =>
-              (damageSingleTarget { acc with rng } reg enemy.id amount props dealer none .all modSubscribers).1
-    | .gainBlock targetId amt props =>
-        (gainBlock acc reg targetId amt props source modSubscribers).1
-    | .doomKillSide side => triggerSideDoomKill acc reg side modSubscribers
-    | .channelOrb pid kind count =>
-        count.fold (fun _ _ state => channelOrb state reg pid kind modSubscribers) acc
-    | .activateFirstOrbPassives pid count => activateFirstOrbPassives reg pid modSubscribers count acc
-    | .activateCountedOrbQueue pid => activateCountedOrbQueue acc reg pid modSubscribers
-    | .addOrbSlots pid count =>
-        if !acc.isInProgress || isCombatEnding acc reg modSubscribers then acc
-        else addOrbSlots acc pid count
-    | .gainEnergy pid amount => gainPlayerEnergy acc reg pid (Dec.ofNat amount) modSubscribers
-    | .gainStars pid amount => (gainPlayerStars acc reg pid amount modSubscribers).1
-    | .summonOsty pid amount =>
-        (summonOsty acc reg pid amount modSubscribers).1
-    | .setRelicCounter pid mid value => acc.setRelicCounter pid mid value
-    | .updateRelicData pid mid patches => acc.patchRelicData pid mid patches
-    | .heal cid amount => heal acc cid amount
-    | .addCombatCardDamage pid cid delta =>
-        modifyCardInPiles acc pid cid (·.addCombatBaseDamage delta)
-    | .modifyCardEnergyCost pid cid modifier =>
-        modifyCardInPiles acc pid cid fun c => { c with energyCost := c.energyCost.addModifier modifier }
-    | .randomizeDrawnCardCost pid cid =>
-        match acc.combatEnergyCostsRng with
-        | none => acc
-        | some rng =>
-            let (cost, next) := rollEnergyCost rng
-            modifyCardInPiles { acc with combatEnergyCostsRng := some next } pid cid fun c =>
-              { c with energyCost := c.energyCost.setThisCombat cost }
-    | .addCardKeyword pid cid keyword =>
-        modifyCardInPiles acc pid cid (·.addKeyword keyword)
-    | .disableCardEnchantment pid cid =>
-        modifyCardInPiles acc pid cid fun c =>
-          { c with enchantment := c.enchantment.map fun e => { e with disabled := true } }
-    | .advanceMomentum pid cid amount =>
-        modifyCardInPiles acc pid cid fun c =>
-          { c with enchantment := c.enchantment.map fun e => { e with momentumDamage := e.momentumDamage + amount } }
-    | .advanceGoopy pid cid deckVersion =>
-        let grow (c : CardInstance) :=
-          { c with enchantment := c.enchantment.map fun e => { e with amount := e.amount + 1 } }
-        let played := modifyCardInPiles acc pid cid grow
-        match deckVersion with
-        | none => played
-        | some id =>
-            match played.players.find? (fun p => p.deck.any (·.instanceId == id)) with
-            | none => played
-            | some owner =>
-                played.updatePlayer owner.playerId fun p =>
-                  { p with deck := p.deck.modify (p.deck.findIdx (·.instanceId == id)) grow }
-    | .markArrowForDestruction pid slot =>
-        updateArrowSlot acc pid slot fun arrow => { arrow with destroyAfterImpaled := true }
-    | .moveDiscardCardToHand pid cid =>
-        if !acc.isInProgress || acc.isEnding || isCombatEnding acc reg modSubscribers then acc
-        else acc.updatePlayer pid fun p =>
-          if !(acc.findCreature p.creatureId).any Creature.isAlive then p
-          else { p with combatState := p.combatState.map fun pcs => Id.run do
-            let some index := pcs.piles.discard.findIdx? (·.instanceId == cid) | return pcs
-            let some card := pcs.piles.discard[index]? | return pcs
-            let discard := pcs.piles.discard.eraseIdx index
-            if pcs.piles.hand.length ≥ PlayerPiles.maxCardsInHand then
-              return { pcs with piles.discard := discard ++ [card] }
-            else
-              return { pcs with piles := { pcs.piles with discard, hand := pcs.piles.hand ++ [card] } } }
-    | .loseEnergy pid amount =>
-        losePlayerEnergy acc reg pid amount modSubscribers) cs
+    | .discardHandCards pid cids =>
+        if cids.isEmpty || !acc.isInProgress || acc.isEnding || isCombatEnding acc reg modSubscribers then acc
+        else cids.foldl (fun state cid =>
+          let ongoing := state.isInProgress && !state.isEnding && !isCombatEnding state reg modSubscribers
+          let player := state.findPlayer pid
+          let alive := (player.bind (state.findCreature ∘ Player.creatureId)).any Creature.isAlive
+          let handCard := (player.bind (·.combatState)).bind fun pcs => pcs.piles.hand.find? (·.instanceId == cid)
+          match handCard with
+          | none => state
+          | some card =>
+              let moved := if ongoing && alive then discardCard state pid cid else state
+              let logged := moved.recordHistory (.cardDiscarded moved.turnStamp pid cid)
+              if !ongoing then logged
+              else runSnapshotHooks (snapshotCombatListeners logged modSubscribers) logged fun s ref =>
+                let react := (reg ref.modelId).afterCardDiscarded (resolveListenerCtx s ref) s card
+                react.foldl (fun s' subEff => executeHookEffectOne s' reg subEff modSubscribers source) s) acc
+    | _ => executeHookEffectOne acc reg eff modSubscribers source) cs
 
 end Sts2Model.Command

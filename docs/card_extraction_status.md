@@ -4,10 +4,10 @@
 
 | 模型类别 | 全量静态目录 / 实例化覆盖 | 当前已建模可执行数 | 审计命令 / 位置 |
 |---|---:|---:|---|
-| **Cards (`CardDef`)** | **717 / 717** | **589 / 717**（基础与升级均覆盖；128 缺项） | `lake exe sts2sim --audit-card-programs` / [Cards/Verify.lean](../Sts2Model/Content/Cards/Verify.lean) |
+| **Cards (`CardDef`)** | **717 / 717** | **596 / 717**（基础与升级均覆盖；Silent 91/91 全量；121 缺项） | `lake exe sts2sim --audit-card-programs` / [Cards/Verify.lean](../Sts2Model/Content/Cards/Verify.lean) |
 | **Relics** | **316**（不含辅助选择器 `VakuuCardSelector`） | 按 `Content/Relics/*` 注册 | [Catalog/Verify.lean](../Sts2Model/Catalog/Verify.lean) |
 | **Powers** | **304**（不含 4 个 `Temporary*Power` 抽象基类，另含 22 临时属性） | 按 `Content/Powers/*` 注册 | [Catalog/Verify.lean](../Sts2Model/Catalog/Verify.lean) |
-| **Potions** | 68（参考源码总数） | **40** 个 `PotionDef` | [Potions/Verify.lean](../Sts2Model/Content/Potions/Verify.lean) |
+| **Potions** | 68（参考源码总数） | **41** 个 `PotionDef` | [Potions/Verify.lean](../Sts2Model/Content/Potions/Verify.lean) |
 | **Monsters** | 122（参考源码总数） | **28** 个 `MonsterDef` | [Monsters/Verify.lean](../Sts2Model/Content/Monsters/Verify.lean) |
 | **Hooks** | **154** 公开静态钩子 | 全量快照/存活管线 | [Hook/Registry.lean](../Sts2Model/Hook/Registry.lean) |
 

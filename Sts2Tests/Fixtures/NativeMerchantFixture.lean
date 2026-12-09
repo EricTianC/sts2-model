@@ -69,13 +69,13 @@ private def checkPurchases (room first : Expedition) : Except String Unit := do
   let unmodeledStock : RolledMerchantStock :=
     { cards :=
       [ none
-      , some { candidate := ⟨ModelId.mkCard "KNIFE_TRAP", .uncommon, none⟩, price := 10, onSale := false }
+      , some { candidate := ⟨ModelId.mkCard "FEED", .rare, none⟩, price := 10, onSale := false }
       , some { candidate := ⟨ModelId.mkCard "UNKNOWN_CARD_999", .common, none⟩, price := 10, onSale := false } ]
     , relics := [], potions := [] }
   let fakeShop := { first with merchantStock := some { cards := [], native := some unmodeledStock } }
   unless backstabPerm.modelId.entry == "BACKSTAB" && backstabPerm.baseDamage == Dec.ofNat 11 &&
       backstabPerm.keywords == [.exhaust, .innate] &&
-      rejects (go fakeShop (.buyMerchantCard 1)) "unmodeled merchant card behavior: KNIFE_TRAP" &&
+      rejects (go fakeShop (.buyMerchantCard 1)) "unmodeled merchant card behavior: FEED" &&
       rejects (go fakeShop (.buyMerchantCard 2)) "unmodeled merchant card construction: UNKNOWN_CARD_999" &&
       rejects (go first (.buyMerchantRelic 0)) "insufficient gold for merchant relic" &&
       rejects (go first (.buyMerchantRelic 1)) "unmodeled merchant relic purchase: HAPPY_FLOWER" do

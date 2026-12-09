@@ -257,7 +257,7 @@ private def validateStandardRewards (s : Expedition) (p : Player) (e : Expeditio
       (s.nav.rngsFor p.playerId).rewards.isSome do throw "missing player Rewards RNG"
 
 private def resolveCombatRewards (upgradeSpec : CardUpgradeLookup) (s : Expedition) (p : Player)
-    (rng : Option Rng) (escaped : Bool) :
+    (rng : Option Rng) (escaped : Bool) (extraCardRewards : List PlayerId) :
     Except String (RunNavigationState × List ExpeditionReward × List RelicInstance × Option Rng) := do
   let some pool := s.standardRewardPools |
     let (offers, relics, next) ← populateCardRewards upgradeSpec p s.rewards rng
@@ -271,11 +271,22 @@ private def resolveCombatRewards (upgradeSpec : CardUpgradeLookup) (s : Expediti
   let force := p.relics.any fun r => !r.isMelted && r.modelId == ModelId.mkRelic "WHITE_BEAST_STATUE"
   let rolled ← rollStandardCombatRewards upgradeSpec pool rs.currentActIndex rs.currentRoom s.nav.potionOdds
     s.nav.rarityOdds stream force
+  let kind : CardRarityOddsType := if rs.currentRoom == .boss then .bossEncounter else .regularEncounter
+  let extraCount := extraCardRewards.countP (· == p.playerId)
+  let mut curOdds := rolled.rarityOdds
+  let mut curRng := rolled.rewardsRng
+  let mut extraOffers : List ExpeditionReward := []
+  for _ in [:extraCount] do
+    let (extraCards, nextOdds, nextRng) ←
+      rollStandardCombatCards upgradeSpec pool.cards rs.currentActIndex kind curOdds curRng
+    extraOffers := extraOffers ++ [.independent (.rolledCards extraCards)]
+    curOdds := nextOdds
+    curRng := nextRng
   let offers := (rolled.gold.toList.map fun n => ExpeditionReward.independent (.gold n)) ++
     (rolled.potion.toList.map fun mid => ExpeditionReward.independent (.potion mid)) ++
-    [.independent (.rolledCards rolled.cards)]
-  let nav := { s.nav with potionOdds := rolled.potionOdds, rarityOdds := rolled.rarityOdds }
-  return (nav, offers, p.relics, some rolled.rewardsRng)
+    [.independent (.rolledCards rolled.cards)] ++ extraOffers
+  let nav := { s.nav with potionOdds := rolled.potionOdds, rarityOdds := curOdds }
+  return (nav, offers, p.relics, some curRng)
 
 private def acceptCombat (upgradeSpec : CardUpgradeLookup) (s : Expedition) (cs : CombatState)
     (outcome : CombatOutcome) : Except String Expedition := do
@@ -289,7 +300,7 @@ private def acceptCombat (upgradeSpec : CardUpgradeLookup) (s : Expedition) (cs 
     let won := outcome == .victory
     let rngs := s.nav.rngsFor p.playerId
     let (nav, rewards, relics, next) ← if won then
-        resolveCombatRewards upgradeSpec s p rngs.rewards (!cs.escapedCreatures.isEmpty)
+        resolveCombatRewards upgradeSpec s p rngs.rewards (!cs.escapedCreatures.isEmpty) cs.extraCardRewards
       else pure (s.nav, [], p.relics, rngs.rewards)
     let rs' := { rs with
       players := [{ p with relics, combatState := none }]
@@ -446,7 +457,7 @@ private def checkPotionInventory (s : Expedition) (p : Player) : Except String U
     establish that all of the potion's hooks and legal use windows are modeled. -/
 private def canClaimResolvedPotion (env : EffectEnv) (mid : ModelId) : Bool :=
   mid.category == ModelCategory.potion.slug &&
-    ["BEETLE_JUICE", "BLOCK_POTION", "DEXTERITY_POTION", "ENERGY_POTION", "EXPLOSIVE_AMPOULE",
+    ["BEETLE_JUICE", "BLOCK_POTION", "CUNNING_POTION", "DEXTERITY_POTION", "ENERGY_POTION", "EXPLOSIVE_AMPOULE",
      "FIRE_POTION", "POISON_POTION", "STRENGTH_POTION", "VULNERABLE_POTION"].contains mid.entry &&
     (env.potionEffect mid).any (!·.isOpaque)
 

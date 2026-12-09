@@ -23,11 +23,13 @@ open Sts2Model.Model
 structure ListenerCtx where
   ref               : ListenerRef
   ownerId           : Option CreatureId := none
+  applierId         : Option CreatureId := none
   targetId          : Option CreatureId := none
   playerId          : Option PlayerId := none
   amount            : Int := 0
   amountOnTurnStart : Int := 0
   escalation        : Nat := 0
+  storedCard        : Option CardInstance := none
   internalData      : InternalData := {}
   deriving Repr, DecidableEq, Inhabited
 
@@ -35,9 +37,12 @@ def resolveListenerCtx (cs : CombatState) (ref : ListenerRef) : ListenerCtx :=
   match ref with
   | .power ownerId instId _ =>
       let power := (cs.findCreature ownerId).bind fun c => c.powers.find? (·.instanceId == instId)
-      { ref := ref, ownerId := some ownerId, targetId := power.bind (·.targetId),
+      { ref := ref, ownerId := some ownerId,
+        applierId := power.bind (·.applierId),
+        targetId := power.bind (·.targetId),
         amount := power.elim 0 (·.amount),
         amountOnTurnStart := power.elim 0 (·.amountOnTurnStart),
+        storedCard := power.bind (·.storedCard),
         internalData := power.elim {} (·.internalData) }
   | .monster cid _ =>
       { ref := ref, ownerId := some cid, escalation := ((cs.findCreature cid).bind (·.monster)).elim 0 (·.escalation) }
@@ -102,6 +107,7 @@ inductive HookEffect where
   | advanceMomentum (player : PlayerId) (card : CardInstanceId) (amount : Int)
   | advanceGoopy (player : PlayerId) (card : CardInstanceId) (deckVersion : Option CardInstanceId)
   | moveDiscardCardToHand (player : PlayerId) (card : CardInstanceId)
+  | discardHandCards (player : PlayerId) (cards : List CardInstanceId)
   | markArrowForDestruction (owner : PlayerId) (slot : Nat)
   | heal (target : CreatureId) (amount : Dec)
   deriving Repr, DecidableEq
@@ -145,6 +151,9 @@ inductive BeforeHandDrawEffect where
   | generate (model : String) (count : Nat) (pile : PileType := .hand) (position : CardPilePosition := .bottom)
   | generateBatch (models : List (String × Nat)) (pile : PileType := .hand)
       (position : CardPilePosition := .bottom) (requireOngoing : Bool := false)
+  | cloneStoredCard (template : CardInstance) (count : Nat) (pile : PileType := .hand)
+      (position : CardPilePosition := .bottom)
+  | removePower (ownerId : CreatureId) (instId : PowerInstanceId)
 
 /-- One receipt group per damage call, ordered as in `AttackCommand.Results`. -/
 structure AttackResolution where
@@ -238,7 +247,9 @@ structure HookBehavior where
   afterCardPlayedLate : ListenerCtx → CombatState → CardInstance → CardPlay → List HookEffect := fun _ _ _ _ => []
   afterPotionUsed : ListenerCtx → CombatState → PlayerId → PotionInstance → Option CreatureId → List HookEffect :=
     fun _ _ _ _ _ => []
+  cardIsPlayable : CombatState → CardInstance → Bool := fun _ _ => true
   cardTargetType : CombatState → CardInstance → TargetType := fun _ c => c.targetType
+  tryModifyKeywordsInCombat : ListenerCtx → CombatState → CardInstance → List CardKeyword := fun _ _ _ => []
   getCardPlayResultLocation : CombatState → CardPlay → CardPlay := fun _ => id
   modifyCardPlayResultLocation : ListenerCtx → Player → CardInstance → CardPlay →
     PileType × CardPilePosition := fun _ _ _ play => (play.resultPile, play.resultPosition)
@@ -262,7 +273,7 @@ structure HookBehavior where
     fun _ _ _ => pure []
   afterPlayerTurnStartLate : ListenerCtx → CombatState → Player → Except String (List HookEffect) :=
     fun _ _ _ => pure []
-  afterCardEnteredCombat : ListenerCtx → CombatState → CardInstance → List HookEffect := fun _ _ _ => []
+  afterCardEnteredCombat : ListenerCtx → CombatState → CardInstance → Bool → List HookEffect := fun _ _ _ _ => []
   afterCardGenerated : ListenerCtx → CardInstance → Option Player → List HookEffect := fun _ _ _ => []
   afterShuffle : ListenerCtx → Player → List ShuffleHookEffect := fun _ _ => []
   afterCardDrawn : ListenerCtx → CombatState → CardInstance → Bool → List HookEffect := fun _ _ _ _ => []
@@ -297,6 +308,7 @@ structure HookBehavior where
   shouldPlayerResetEnergy : ListenerCtx → Player → Bool := fun _ _ => true
   shouldCreatureBeRemovedFromCombatAfterDeath : ListenerCtx → Creature → Bool := fun _ _ => true
   shouldPowerBeRemovedOnDeath : ListenerCtx → PowerInstance → Bool := fun _ _ => true
+  shouldOwnerDeathTriggerFatal : ListenerCtx → CombatState → Bool := fun _ _ => true
   afterCombatRoomEntered : ListenerCtx → CombatState → List HookEffect := fun _ _ => []
   beforeCombatStart : ListenerCtx → CombatState → List HookEffect := fun _ _ => []
   beforeCombatStartLate : ListenerCtx → CombatState → List HookEffect := fun _ _ => []

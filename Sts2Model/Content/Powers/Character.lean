@@ -187,20 +187,130 @@ private def arrowPercentDamageBehavior (atTarget : Bool) : HookBehavior :=
       | .power owner id _ => if atTarget && side == .player then [.removePower owner id] else []
       | _ => [] }
 
-private def freeCardApplies (cs : CombatState) (ctx : ListenerCtx) (card : CardInstance) : Bool :=
+private def freeCardApplies (onlyType : Option CardType) (cs : CombatState) (ctx : ListenerCtx)
+    (card : CardInstance) : Bool :=
+  onlyType.all (· == card.cardType) &&
   (cs.findPlayer card.ownerId).any fun p =>
     ctx.ownerId == some p.creatureId && p.combatState.any fun pcs =>
       pcs.piles.hand.any (·.instanceId == card.instanceId) ||
         pcs.piles.play.any (·.instanceId == card.instanceId)
 
-private def freeCardBehavior (cs : CombatState) : HookBehavior :=
+private def freeCardBehavior (onlyType : Option CardType := none) (cs : CombatState) : HookBehavior :=
   { modifyEnergyCostInCombatLate := fun ctx card amount =>
-      if freeCardApplies cs ctx card then Dec.zero else amount
+      if freeCardApplies onlyType cs ctx card then Dec.zero else amount
     beforeCardPlayed := fun ctx state card _ =>
       match ctx.ref with
       | .power owner id _ =>
-          if freeCardApplies state ctx card then [.modifyPowerAmount owner id (-1)] else []
+          if freeCardApplies onlyType state ctx card then [.modifyPowerAmount owner id (-1)] else []
       | _ => [] }
+
+private def removeAtOwnerTurnEnd (ctx : ListenerCtx) (participants : List CreatureId) : List HookEffect :=
+  match ctx.ref with
+  | .power owner iid _ => if participants.contains owner then [.removePower owner iid] else []
+  | _ => []
+
+private def capturePlayAmountBehavior
+    (shouldCapture : ListenerCtx → CombatState → CardInstance → Bool)
+    (onTriggered : CreatureId → Int → HookEffect) : HookBehavior :=
+  { captureBeforeCardPlayed := fun ctx cs card =>
+      if shouldCapture ctx cs card then some ctx.amount else none
+  , afterCardPlayed := fun ctx _ _ play =>
+      match ctx.ref with
+      | .power owner id _ =>
+          match play.capturedPowerAmounts.find? (·.1 == id) with
+          | some (_, amount) => if amount > 0 then [onTriggered owner amount] else []
+          | none => []
+      | _ => [] }
+
+private def nightmareBehavior : HookBehavior :=
+  { beforeHandDraw := fun ctx player =>
+      if ctx.ownerId != some player.creatureId then []
+      else match ctx.ref with
+        | .power owner iid _ =>
+            match ctx.storedCard with
+            | some stored => [.cloneStoredCard stored ctx.amount.toNat .hand .bottom, .removePower owner iid]
+            | none => [.removePower owner iid]
+        | _ => [] }
+
+private def flankingBehavior : HookBehavior :=
+  { modifyDamageMultiplicative := fun ctx target _ props dealer _ =>
+      if target.any (fun t => ctx.ownerId == some t.id) && props.isPoweredAttack &&
+          dealer.map (·.id) != ctx.applierId then
+        Dec.ofInt ctx.amount
+      else Dec.one
+  , afterSideTurnEnd := fun ctx _ _ participants => removeAtOwnerTurnEnd ctx participants }
+
+private def infiniteBladesBehavior : HookBehavior :=
+  { beforeHandDraw := fun ctx player =>
+      if ctx.ownerId == some player.creatureId && ctx.amount > 0 then
+        [.generateBatch [("SHIV", ctx.amount.toNat)] .hand .bottom true]
+      else [] }
+
+private def phantomBladesBehavior (cs : CombatState) : HookBehavior :=
+  { tryModifyKeywordsInCombat := fun ctx state card =>
+      if card.hasTag .shiv &&
+          (state.findPlayer card.ownerId).any (fun p => ctx.ownerId == some p.creatureId) then
+        [.retain]
+      else []
+  , modifyDamageAdditive := fun ctx _ _ props dealer cardSource =>
+      if !props.isPoweredAttack || !cardSource.any (·.hasTag .shiv) ||
+          !dealer.any (fun d => ctx.ownerId == some d.id) then
+        Dec.zero
+      else
+        let playedShiv := cs.history.any fun
+          | .cardPlayFinished turn play tags _ _ =>
+              (cs.findPlayer play.playerId).any (fun p => ctx.ownerId == some p.creatureId) &&
+                tags.contains .shiv && cs.matchesTurnStamp turn
+          | _ => false
+        if playedShiv then Dec.zero else Dec.ofInt ctx.amount }
+
+private def serpentFormBehavior : HookBehavior :=
+  capturePlayAmountBehavior
+    (fun ctx cs card => (cs.findPlayer card.ownerId).any (fun p => ctx.ownerId == some p.creatureId))
+    (fun owner amount => .damageRandomEnemy (some owner) (Dec.ofInt amount) DamageProps.nonCardUnpowered)
+
+private def shadowmeldBehavior : HookBehavior :=
+  { modifyBlockMultiplicative := fun ctx target _ _ _ =>
+      if ctx.ownerId == some target.id && ctx.amount > 0 then Dec.ofNat (2 ^ ctx.amount.toNat) else Dec.one
+  , afterSideTurnEnd := fun ctx _ _ participants => removeAtOwnerTurnEnd ctx participants }
+
+private def strangleBehavior : HookBehavior :=
+  let base := capturePlayAmountBehavior
+    (fun ctx cs card => (cs.findPlayer card.ownerId).any (fun p => ctx.applierId == some p.creatureId))
+    (fun owner amount => .dealDamage none owner (Dec.ofInt amount) DamageProps.nonCardHpLoss)
+  { base with afterSideTurnEnd := fun ctx _ _ participants => removeAtOwnerTurnEnd ctx participants }
+
+private def toolsOfTheTradeBehavior : HookBehavior :=
+  { modifyHandDraw := fun ctx player count =>
+      if ctx.ownerId == some player.creatureId then Dec.add count (Dec.ofInt ctx.amount) else count
+  , afterPlayerTurnStart := fun ctx _ player =>
+      if ctx.ownerId != some player.creatureId then pure []
+      else
+        let hand := (player.combatState.map (·.piles.hand)).getD []
+        if hand.isEmpty then pure []
+        else if hand.length ≤ ctx.amount.toNat && !hand.any (·.isSlyThisTurn) then
+          pure [.discardHandCards player.playerId (hand.map (·.instanceId))]
+        else
+          .error "Tools of the Trade turn-start discard requires interactive card choice" }
+
+private def trackingBehavior (cs : CombatState) : HookBehavior :=
+  { modifyDamageMultiplicative := fun ctx target _ props dealer cardSource =>
+      let ownerMatches := dealer.any fun d =>
+        ctx.ownerId == some d.id ||
+          (d.petOwnerId.isSome && (ctx.ownerId.bind cs.findCreature).bind (·.playerId) == d.petOwnerId)
+      if props.isPoweredAttack && cardSource.isSome && ownerMatches &&
+          target.any (·.hasPower (ModelId.mkPower "WEAK_POWER")) then
+        Dec.add Dec.one (Dec.ofScaled ctx.amount 2)
+      else Dec.one }
+
+private def wraithFormBehavior : HookBehavior :=
+  { afterSideTurnStart := fun ctx _ _ participants =>
+      match ctx.ownerId with
+      | some owner =>
+          if participants.contains owner then
+            [.applyPowerById owner (ModelId.mkPower "DEXTERITY_POWER") (-ctx.amount) .buff true (some owner)]
+          else []
+      | none => [] }
 
 private def tuneBehavior : HookBehavior :=
   { afterSideTurnEnd := fun ctx cs side _ =>
@@ -269,7 +379,19 @@ def characterPowerEntries : List (String × (CombatState → HookBehavior)) :=
   , ("QUIETUS_POWER", fun _ => quietusBehavior)
   , ("HONING_POWER", fun _ => arrowPercentDamageBehavior false)
   , ("DISLIKE_YOU_POWER", fun _ => arrowPercentDamageBehavior true)
-  , ("FREE_CARD_POWER", freeCardBehavior)
+  , ("FREE_CARD_POWER", freeCardBehavior none)
+  , ("FREE_SKILL_POWER", freeCardBehavior (some .skill))
+  , ("NIGHTMARE_POWER", fun _ => nightmareBehavior)
+  , ("THE_HUNT_POWER", fun _ => HookBehavior.neutral)
+  , ("FLANKING_POWER", fun _ => flankingBehavior)
+  , ("INFINITE_BLADES_POWER", fun _ => infiniteBladesBehavior)
+  , ("PHANTOM_BLADES_POWER", phantomBladesBehavior)
+  , ("SERPENT_FORM_POWER", fun _ => serpentFormBehavior)
+  , ("SHADOWMELD_POWER", fun _ => shadowmeldBehavior)
+  , ("STRANGLE_POWER", fun _ => strangleBehavior)
+  , ("TOOLS_OF_THE_TRADE_POWER", fun _ => toolsOfTheTradeBehavior)
+  , ("TRACKING_POWER", trackingBehavior)
+  , ("WRAITH_FORM_POWER", fun _ => wraithFormBehavior)
   , ("TUNE_POWER", fun _ => tuneBehavior)
   , ("LOST_LUTE_POWER", fun _ => lostLuteBehavior)
   , ("VIOLENT_CHORD_POWER", fun _ => violentChordBehavior)
