@@ -79,6 +79,7 @@ internal sealed class RngOracle
 
     public RngOracle(ulong seed) { _random = new MegaRandomOracle(seed); Counter = 0; }
     private RngOracle(MegaRandomOracle state, int counter) { _random = state; Counter = counter; }
+    public static RngOracle FromSeed(ulong seed, int counter) => new(new MegaRandomOracle(seed), counter);
     public static RngOracle FromState(int counter, ulong s0, ulong s1, ulong s2, ulong s3) =>
         new(MegaRandomOracle.FromState(s0, s1, s2, s3), counter);
     public RngOracle Clone() => new(_random.Clone(), Counter);
@@ -392,7 +393,7 @@ public static partial class Program
 
     private static bool ShouldRemovePower(int amt, bool allowNeg) => allowNeg ? amt == 0 : amt <= 0;
 
-    private static int GetPowerTypeForAmount(bool isDebuff, int amt, bool isSingle, bool allowNeg)
+    private static int GetPowerTypeForAmount(bool isDebuff, decimal amt, bool isSingle, bool allowNeg)
     {
         // 0=Buff, 1=Debuff (PowerModel.GetTypeForAmount)
         if (!isSingle && allowNeg && amt < 0) return 1;
@@ -856,11 +857,53 @@ public static partial class Program
         return h;
     }
 
+    private readonly record struct TCardPlay(TCard Card, TCreature? CardOwner, long Id = 0,
+        int PlayIndex = 0, int PlayCount = 1)
+    {
+        public bool IsLastInSeries => PlayIndex == PlayCount - 1;
+    }
+
+    private struct TStretchCapture(long playId, int amountAtStart)
+    {
+        public readonly long PlayId = playId;
+        public readonly int AmountAtStart = amountAtStart;
+        public bool GaveBlock;
+    }
+
+    private readonly record struct TAttackPowerBinding(long CommandId, int? SourceCardId, int Started);
+
+    private sealed class TImpaled(List<int> slots, int hitCounter = 3)
+    {
+        public List<int> Slots = slots;
+        public int HitCounter = hitCounter;
+        public TImpaled Clone() => new(new(Slots), HitCounter);
+    }
+
     private sealed class TPower
     {
         public int InstId; public string Entry = ""; public bool IsDebuff; public bool AllowNeg; public bool IsSingle; public int Amt;
         public bool SkipNextDurationTick;
-        public TPower Clone() => (TPower)MemberwiseClone();
+        public int AmountOnTurnStart;
+        public int? ApplierId;
+        public TImpaled? Impaled;
+        public bool YahTriggered;
+        public bool SkittishTriggered;
+        public bool LullabyTriggered;
+        public uint DarkEmbraceEtherealCount;
+        public uint? DrawsUntilTrigger;
+        public uint? PlaysUntilTrigger;
+        public TStretchCapture Stretch;
+        public TAttackPowerBinding? AttackBinding;
+
+        public bool MatchesAttackCard(TCard? card) =>
+            card == null || AttackBinding is not { } binding || card.InstId == binding.SourceCardId;
+
+        public TPower Clone()
+        {
+            var copy = (TPower)MemberwiseClone();
+            copy.Impaled = Impaled?.Clone();
+            return copy;
+        }
     }
     private sealed class TOrb
     {
@@ -883,54 +926,277 @@ public static partial class Program
         public int GetPowerAmt(string entry) => Powers.FirstOrDefault(p => p.Entry == entry)?.Amt ?? 0;
         public bool HasPower(string entry) => Powers.Any(p => p.Entry == entry);
     }
+    [Flags]
+    private enum CostExpiry { Combat = 0, Turn = 1, Played = 2 }
+    private enum CostKind { None, Absolute, Relative }
+    private readonly record struct TLocalCost(int Amount, CostKind Kind, CostExpiry Expiry, bool ReduceOnly);
+    private readonly record struct TStarCost(int Cost, CostExpiry Expiry);
+
+    private enum CardEnchantmentKind
+    {
+        None, Glam, Spiral, SlumberingEssence, Adroit, Sharp, Nimble, Instinct, Corrupted, Momentum, Vigorous,
+        Swift, Sown, Goopy
+    }
+
     private sealed class TCard
     {
         public int InstId; public string Entry = ""; public string CardType = "attack"; public int Cost; public int UpgradeLevel;
-        public decimal BaseDamage; public int BaseBlock; public bool GainsBlock; public bool IsDupe;
-        public bool Exhausts;
-        public int CombatCostDelta;
-        public int CurrentCost => Cost < 0 ? Cost : (int)Math.Clamp((long)Cost + CombatCostDelta, 0, int.MaxValue);
-        public TCard Clone() => (TCard)MemberwiseClone();
+        public int OwnerId = 1;
+        public int? DeckVersionId;
+        public string TargetType = "anyEnemy";
+        public int StarCost;
+        public bool StarCostX;
+        public bool CostsX, HasStrikeTag, HasShootTag, HasShivTag, HasOstyAttackTag, HasMinionTag;
+        public int Melodies;
+        public uint? FlorescenceExhausted;
+        public int BaseReplayCount, ExtraReplayThisTurn;
+        public CardEnchantmentKind Enchantment;
+        public int EnchantmentAmount;
+        public bool EnchantmentDisabled;
+        public int MomentumDamage;
+        public decimal BaseDamage, BaseBlock;
+        public bool GainsBlock;
+        public bool Exhausts, Unplayable;
+        public bool ExhaustOnNextPlay;
+        public bool Innate; public bool Imbued;
+        public bool Ethereal; public bool Retain;
+        public bool Sly, SingleTurnSly;
+        public bool IsSlyThisTurn => Sly || SingleTurnSly;
+        public int? CanonicalCost;
+        public int CanonicalEnergyCost => CostsX ? 0 : CanonicalCost ?? Cost;
+        public List<TLocalCost>? EnergyCostModifiers;
+        public List<TStarCost>? StarCostModifiers;
+
+        public int CurrentCost
+        {
+            get
+            {
+                if (CostsX || Cost < 0 || EnergyCostModifiers == null) return Cost;
+                int cost = Cost;
+                foreach (var modifier in EnergyCostModifiers)
+                {
+                    int next = modifier.Kind switch
+                    {
+                        CostKind.Absolute => modifier.Amount,
+                        CostKind.Relative => cost + modifier.Amount,
+                        _ => cost
+                    };
+                    cost = modifier.ReduceOnly ? Math.Min(cost, next) : next;
+                }
+                return Math.Max(0, cost);
+            }
+        }
+
+        public int CurrentStarCost => StarCostModifiers is { Count: > 0 } costs && (costs[^1].Cost != 0 || StarCost >= 0)
+            ? costs[^1].Cost : StarCost;
+
+        public void SetEnergyCost(int cost, CostExpiry expiry, bool reduceOnly = false)
+        {
+            if (cost != 0 || CanonicalEnergyCost >= 0)
+                (EnergyCostModifiers ??= []).Add(new(cost, CostKind.Absolute, expiry, reduceOnly));
+        }
+
+        public void AddEnergyCost(int amount, CostExpiry expiry)
+        {
+            if (amount != 0) (EnergyCostModifiers ??= []).Add(new(amount, CostKind.Relative, expiry, false));
+        }
+
+        public void CleanupCosts(CostExpiry eventFlag)
+        {
+            ExhaustOnNextPlay = false;
+            if (eventFlag == CostExpiry.Turn)
+            {
+                SingleTurnSly = false;
+                ExtraReplayThisTurn = 0;
+                EnergyCostModifiers?.RemoveAll(static m => (m.Expiry & CostExpiry.Turn) != 0);
+                StarCostModifiers?.RemoveAll(static m => (m.Expiry & CostExpiry.Turn) != 0);
+            }
+            else
+            {
+                EnergyCostModifiers?.RemoveAll(static m => (m.Expiry & CostExpiry.Played) != 0);
+                StarCostModifiers?.RemoveAll(static m => (m.Expiry & CostExpiry.Played) != 0);
+            }
+        }
+
+        public TCard Clone()
+        {
+            var copy = (TCard)MemberwiseClone();
+            copy.EnergyCostModifiers = EnergyCostModifiers is { Count: > 0 } energy ? new(energy) : null;
+            copy.StarCostModifiers = StarCostModifiers is { Count: > 0 } stars ? new(stars) : null;
+            return copy;
+        }
     }
+    private readonly record struct TRelic(string Entry, bool IsMelted = false, int Counter = -1,
+        uint JossPaperEtherealCount = 0, uint PocketwatchPlayedLastTurn = 0, int? AttackToDoubleCardId = null,
+        int TreasureRoomsEntered = 0);
+    private enum TArrowStatus { Retrieved, Away, Destroyed }
+    private readonly record struct TArrowSlot(TArrowStatus Status, bool DestroyAfterImpaled = false)
+    {
+        public char Project()
+        {
+            char code = Status switch
+            {
+                TArrowStatus.Retrieved => 'r', TArrowStatus.Away => 'a', TArrowStatus.Destroyed => 'd',
+                _ => throw new InvalidOperationException($"Unknown arrow status: {Status}")
+            };
+            return DestroyAfterImpaled ? char.ToUpperInvariant(code) : code;
+        }
+    }
+    private readonly record struct TTurnStamp(int Round, int Side, (int Id, int Turn)[] PlayerTurns)
+    {
+        public bool Matches(TSimState state)
+        {
+            if (Round != state.RoundNumber || Side != state.Side) return false;
+            foreach (var (id, turn) in PlayerTurns)
+                if (state.FindP(id)?.TurnNumber != turn) return false;
+            return true;
+        }
+    }
+
+    private readonly record struct TDrawStamp(TTurnStamp Turn, bool Opening)
+    {
+        public bool IsExtraDrawThisTurn(TSimState state) => !Opening && Turn.Matches(state);
+    }
+
+    private readonly record struct TPlayHistory(TTurnStamp Turn, long PlayId, int PlayIndex, int PlayCount,
+        int CardId, string Kind, int Melodies, bool Ethereal)
+    {
+        public TPlayHistory(TSimState st, TCardPlay play) : this(st.TurnStamp(), play.Id, play.PlayIndex,
+            play.PlayCount, play.Card.InstId, play.Card.CardType, play.Card.Melodies, play.Card.Ethereal) { }
+    }
+
+    private static int MelodyFlags(IReadOnlyList<string> tags)
+    {
+        int result = 0;
+        for (int i = 0; i < tags.Count; i++)
+            result |= tags[i] switch { "wah" => 1, "cho" => 2, "ki" => 4, _ => 0 };
+        return result;
+    }
+
     private sealed class TPlayer
     {
         public int Pid; public int Cid; public int Energy; public int BaseMaxEnergy; public int Stars; public int TurnNumber;
         public int OrbCapacity = 3;
+        public int LightningChanneled;
+        public int SadnessGenerated;
+        public int CardsGenerated;
+        public List<TDrawStamp> DrawHistory = new();
+        public List<TPlayHistory> StartedPlays = new();
+        public List<TPlayHistory> FinishedPlays = new();
+        public List<(TTurnStamp Turn, int Amount)> EnergySpent = new(), StarsGained = new();
+        public List<(TTurnStamp Turn, int Attacker)> OstyAttacks = new();
+        public TTurnStamp? LastExhaust, LastDoomApplication;
+        public int UnblockedDamageHits;
+        public TTurnStamp? LastUnblockedDamage;
+        public int LastNonFullyBlockedTurn, EarlierNonFullyBlockedTurn, LoadedDuringTurn;
         public List<TOrb> Orbs = new();
+        public List<TArrowSlot> Arrows = new();
         public List<string?> Potions = new();
-        public List<string> Relics = new();
+        public List<TRelic> Relics = new();
         public List<TCard> Hand = new(); public List<TCard> Draw = new(); public List<TCard> Discard = new(); public List<TCard> Exhaust = new();
         public List<TCard> Play = new();
+        public List<TCard>? Deck;
         public List<int> PetIds = new();
-        public decimal SovereignBladeBonus;
+
+        public bool HasRelic(string entry) => Relics.Any(r => !r.IsMelted && r.Entry == entry);
+
+        public IEnumerable<TCard> CombatCards()
+        {
+            foreach (var card in Hand) yield return card;
+            foreach (var card in Draw) yield return card;
+            foreach (var card in Discard) yield return card;
+            foreach (var card in Exhaust) yield return card;
+            foreach (var card in Play) yield return card;
+        }
+
         public TPlayer Clone()
         {
             var copy = (TPlayer)MemberwiseClone();
             copy.Orbs = Orbs.Select(o => o.Clone()).ToList();
+            copy.Arrows = new(Arrows);
             copy.Potions = new(Potions);
             copy.Relics = new(Relics);
+            copy.DrawHistory = new(DrawHistory);
+            copy.StartedPlays = new(StartedPlays);
+            copy.FinishedPlays = new(FinishedPlays);
+            copy.EnergySpent = new(EnergySpent);
+            copy.StarsGained = new(StarsGained);
+            copy.OstyAttacks = new(OstyAttacks);
             copy.Hand = Hand.Select(c => c.Clone()).ToList();
             copy.Draw = Draw.Select(c => c.Clone()).ToList();
             copy.Discard = Discard.Select(c => c.Clone()).ToList();
             copy.Exhaust = Exhaust.Select(c => c.Clone()).ToList();
             copy.Play = Play.Select(c => c.Clone()).ToList();
+            copy.Deck = Deck?.ConvertAll(static c => c.Clone());
             copy.PetIds = new(PetIds);
             return copy;
         }
     }
+    private readonly record struct PoweredHit(TTurnStamp Turn, int Target, int Dealer, int DealerSide);
+    private readonly record struct TMonsterPerformedMove(int Round, int Side, int CreatureId, string ModelEntry,
+        string MoveId, IReadOnlyList<int> Targets);
+
     private sealed class TSimState
     {
         public ulong RunSeed = 0; public int ActIndex = 0; public int AscensionLevel = 0; public int Gold = 99; public int TotalFloors = 0;
         public int CombatId = 1; public int RoundNumber = 1; public int Side = 1; public bool IsInProgress = true; public bool IsEnding = false;
         public bool HasCombat = true;
+        public bool HistoryComplete = true;
+        public int CardPlaysFinished;
+        public long NextCardPlayId;
+        public long NextAttackPowerBindingId;
+        public int AutoPlayDepth;
+        public List<PoweredHit>? PoweredHits;
+        public List<TMonsterPerformedMove>? MonsterMoveHistory;
         public RngOracle Rng = new(1);
+        public RngOracle? ShuffleRng;
+        public RngOracle? CombatEnergyCostsRng;
+        public RngOracle? CombatCardSelectionRng;
         public int NextInstanceId = 1000;
         public int NextActionId = 0; public int NextHookId = 0; public bool IsInCombat = true; public int CanceledCount = 0; public int NextChecksumId = 0;
         public List<TCreature> Creatures = new();
+        public List<TCreature>? EscapedCreatures;
         public List<TPlayer> Players = new();
-        public TSimState Clone() => new() { RunSeed = RunSeed, ActIndex = ActIndex, AscensionLevel = AscensionLevel, Gold = Gold, TotalFloors = TotalFloors, CombatId = CombatId, RoundNumber = RoundNumber, Side = Side, IsInProgress = IsInProgress, IsEnding = IsEnding, HasCombat = HasCombat, Rng = Rng.Clone(), NextInstanceId = NextInstanceId, NextActionId = NextActionId, NextHookId = NextHookId, IsInCombat = IsInCombat, CanceledCount = CanceledCount, NextChecksumId = NextChecksumId, Creatures = Creatures.Select(c => c.Clone()).ToList(), Players = Players.Select(p => p.Clone()).ToList() };
+        public TSimState Clone() => new()
+        {
+            RunSeed = RunSeed, ActIndex = ActIndex, AscensionLevel = AscensionLevel, Gold = Gold,
+            TotalFloors = TotalFloors, CombatId = CombatId, RoundNumber = RoundNumber, Side = Side,
+            IsInProgress = IsInProgress, IsEnding = IsEnding, HasCombat = HasCombat, HistoryComplete = HistoryComplete,
+            CardPlaysFinished = CardPlaysFinished, NextCardPlayId = NextCardPlayId, NextAttackPowerBindingId = NextAttackPowerBindingId,
+            PoweredHits = PoweredHits is { } hits ? new(hits) : null, Rng = Rng.Clone(), ShuffleRng = ShuffleRng?.Clone(),
+            CombatEnergyCostsRng = CombatEnergyCostsRng?.Clone(),
+            CombatCardSelectionRng = CombatCardSelectionRng?.Clone(),
+            MonsterMoveHistory = MonsterMoveHistory is { } moves ? new(moves) : null,
+            NextInstanceId = NextInstanceId, NextActionId = NextActionId, NextHookId = NextHookId,
+            IsInCombat = IsInCombat, CanceledCount = CanceledCount, NextChecksumId = NextChecksumId,
+            EscapedCreatures = EscapedCreatures?.ConvertAll(static c => c.Clone()),
+            Creatures = Creatures.Select(c => c.Clone()).ToList(), Players = Players.Select(p => p.Clone()).ToList()
+        };
         public TCreature? FindC(int id) => Creatures.FirstOrDefault(c => c.Id == id);
         public TPlayer? FindP(int pid) => Players.FirstOrDefault(p => p.Pid == pid);
+        public TCard? FindDeckCard(int id)
+        {
+            foreach (var player in Players)
+            {
+                if (player.Deck is not { } deck) continue;
+                foreach (var card in deck)
+                    if (card.InstId == id) return card;
+            }
+            return null;
+        }
+
+        private TTurnStamp? lastTurnStamp;
+        public TTurnStamp TurnStamp()
+        {
+            if (lastTurnStamp is { } stamp && stamp.PlayerTurns.Length == Players.Count && stamp.Matches(this))
+                return stamp;
+            var turns = new (int, int)[Players.Count];
+            for (int i = 0; i < turns.Length; i++)
+                turns[i] = (Players[i].Pid, Players[i].TurnNumber);
+            var next = new TTurnStamp(RoundNumber, Side, turns);
+            lastTurnStamp = next;
+            return next;
+        }
     }
 
     private static ulong ComputeTimelineChecksum(TSimState st)
@@ -994,62 +1260,397 @@ public static partial class Program
         return h;
     }
 
-    private static void TApplyDamageHitCore(TSimState st, int? dealerCid, int targetCid, decimal baseAmt, ValuePropFlags props)
+    private readonly record struct DamageReceipt(TCreature Receiver, int HpLost, bool Killed, bool BlockBroken = false,
+        ValuePropFlags Props = ValuePropFlags.None, TCard? Source = null, int Blocked = 0, int Overkill = 0,
+        bool SkipCallbacks = false)
     {
-        var d = dealerCid.HasValue ? st.FindC(dealerCid.Value) : null;
-        if (d != null && d.Hp <= 0) return;
-        var t = st.FindC(targetCid);
-        if (t == null || t.Hp <= 0) return;
-        decimal num = baseAmt;
-        if (props.IsPoweredAttack())
+        public int TotalIncludingOverkill => Blocked + HpLost + Overkill;
+    }
+    private enum DamageMeasure { None, TotalDamage, IncludingOverkill, Kills, ResultCount }
+
+    private static void RecordPoweredHit(TSimState st, TCreature? dealer, int receiver, ValuePropFlags props)
+    {
+        if (dealer == null || !st.HistoryComplete || !props.IsPoweredAttack() || !CanRunCombatEffect(st)) return;
+        (st.PoweredHits ??= []).Add(new(st.TurnStamp(), receiver, dealer.Id, dealer.Side));
+    }
+
+    private static int CountPoweredHits(TSimState st, int target, int caster, int? otherDealerSide = null)
+    {
+        if (st.PoweredHits is not { } hits) return 0;
+        int count = 0;
+        foreach (var hit in hits)
+            if (hit.Target == target && (otherDealerSide is int side ? hit.Dealer != caster && hit.DealerSide == side : hit.Dealer == caster)
+                && hit.Turn.Matches(st))
+                count++;
+        return count;
+    }
+
+    private static decimal ApplyPenNibDamageMultiplier(TSimState st, TCreature dealer, TCard source, decimal damage)
+    {
+        bool? sourceInPlay = null;
+        foreach (var owner in st.Players)
         {
-            if (d != null) num += d.GetPowerAmt("STRENGTH_POWER");
-            if (d != null && d.Pid.HasValue && (st.FindP(d.Pid.Value)?.Relics.Contains("VAJRA") ?? false))
-                num += 1m;
-            if (d != null && d.HasPower("WEAK_POWER")) num *= 0.75m;
-            if (t.HasPower("VULNERABLE_POWER"))
+            if (dealer.Id != owner.Cid &&
+                (dealer.PetOwnerId != owner.Pid || dealer.Entry != "OSTY" || FindOsty(st, owner.Pid)?.Id != dealer.Id))
+                continue;
+            foreach (var relic in owner.Relics)
             {
-                bool phrog = d != null && d.Pid.HasValue && (st.FindP(d.Pid.Value)?.Relics.Contains("PAPER_PHROG") ?? false);
-                num *= phrog ? 1.75m : 1.5m;
+                if (relic.IsMelted || relic.Entry != "PEN_NIB") continue;
+                if (relic.AttackToDoubleCardId is int boundCardId)
+                {
+                    if (source.OwnerId == owner.Pid && source.InstId == boundCardId) damage *= 2m;
+                }
+                else if (relic.Counter == 9)
+                {
+                    sourceInPlay ??= IsDamageSourceInPlay(st, source);
+                    if (sourceInPlay == false) damage *= 2m;
+                }
             }
         }
+        return damage;
+    }
+
+    private static bool IsDamageSourceInPlay(TSimState st, TCard source)
+    {
+        if (st.FindP(source.OwnerId) is not { } owner) return false;
+        foreach (var card in owner.Play)
+            if (card.InstId == source.InstId && card.OwnerId == source.OwnerId) return true;
+        return false;
+    }
+
+    private static decimal VitruvianMinionFactor(TSimState st, TCard? source)
+    {
+        if (source is not { HasMinionTag: true } || st.FindP(source.OwnerId) is not { } owner) return 1m;
+        decimal factor = 1m;
+        foreach (var relic in owner.Relics)
+            if (!relic.IsMelted && relic.Entry == "VITRUVIAN_MINION")
+                factor *= 2m;
+        return factor;
+    }
+
+    private static int TApplyDamageHit(TSimState st, int? dealerCid, int targetCid, decimal baseAmt,
+        ValuePropFlags props, TCard? source = null, bool dealerAlreadyChecked = false,
+        List<DamageReceipt>? receipts = null, DamageMeasure measure = DamageMeasure.None,
+        bool deferCallbacks = false, bool capOnly = false)
+    {
+        var d = dealerCid.HasValue ? st.FindC(dealerCid.Value) : null;
+        if (!dealerAlreadyChecked && d != null && d.Hp <= 0) return 0;
+        var t = st.FindC(targetCid);
+        if (t == null || t.Hp <= 0) return 0;
+        decimal num = baseAmt;
+        if (!capOnly && props.IsPoweredAttack())
+        {
+            num = source switch
+            {
+                { Enchantment: CardEnchantmentKind.Sharp, EnchantmentAmount: var amount } => num + amount,
+                { Enchantment: CardEnchantmentKind.Instinct } => num * 2m,
+                { Enchantment: CardEnchantmentKind.Corrupted } => num * 1.5m,
+                { Enchantment: CardEnchantmentKind.Momentum, MomentumDamage: var damage } => num + damage,
+                { Enchantment: CardEnchantmentKind.Vigorous, EnchantmentDisabled: false, EnchantmentAmount: var amount } => num + amount,
+                _ => num
+            };
+            if (d != null) num += d.GetPowerAmt("STRENGTH_POWER");
+            if (d != null && source is { HasShivTag: true }) num += d.GetPowerAmt("ACCURACY_POWER");
+            var dealer = d?.Pid is int dealerPid ? st.FindP(dealerPid) : null;
+            if (source is { HasStrikeTag: true })
+                foreach (var relicOwner in st.Players)
+                    if (relicOwner.Cid == dealerCid || relicOwner.Pid == source.OwnerId)
+                        foreach (var relic in relicOwner.Relics)
+                            if (!relic.IsMelted)
+                                num += relic.Entry switch { "STRIKE_DUMMY" => 3m, "FAKE_STRIKE_DUMMY" => 1m, _ => 0m };
+            bool fromArrow = props.HasFlag(ValuePropFlags.FromArrow);
+            if (d != null)
+                foreach (var power in d.Powers)
+                    switch (power.Entry)
+                    {
+                        case "VIGOR_POWER" when power.MatchesAttackCard(source):
+                            num += power.Amt;
+                            break;
+                        case "AIM_POWER" when fromArrow && power.MatchesAttackCard(source):
+                            num += (source?.Entry == "HEAVY_SHOT" ? 2m : 1m) * power.Amt;
+                            break;
+                    }
+            if (d != null && d.HasPower("WEAK_POWER")) num *= 0.75m;
+            if (d != null && d.HasPower("SHRINK_POWER")) num *= 0.7m;
+            if (t.HasPower("VULNERABLE_POWER"))
+            {
+                bool phrog = dealer?.Relics.Any(r => !r.IsMelted && r.Entry == "PAPER_PHROG") == true;
+                num *= phrog ? 1.75m : 1.5m;
+            }
+            if (source?.Entry == "SOVEREIGN_BLADE" && t.HasPower("CONQUEROR_POWER")) num *= 2m;
+            if (source != null && d != null)
+            {
+                if (d.HasPower("DOUBLE_DAMAGE_POWER")) num *= 2m;
+                if (d.PetOwnerId is int summonerId && st.FindP(summonerId) is { } summoner &&
+                    summoner.PetIds.Contains(d.Id) && st.FindC(summoner.Cid)?.HasPower("DOUBLE_DAMAGE_POWER") == true)
+                    num *= 2m;
+                num = ApplyPenNibDamageMultiplier(st, d, source, num);
+            }
+            if (source != null && FindAttackCardOwner(st, d, source) is { } cardOwner)
+                foreach (var power in cardOwner.Powers)
+                    if (power.Entry == "GIGANTIFICATION_POWER" && power.MatchesAttackCard(source))
+                        num *= 3m;
+            if (fromArrow)
+            {
+                if (d != null)
+                    foreach (var power in d.Powers)
+                        switch (power.Entry)
+                        {
+                            case "HONING_POWER": num *= 1m + power.Amt / 100m; break;
+                            case "QUIETUS_POWER" when power.MatchesAttackCard(source): num *= power.Amt; break;
+                        }
+                foreach (var power in t.Powers)
+                    if (power.Entry == "DISLIKE_YOU_POWER")
+                        num *= 1m + power.Amt / 100m;
+            }
+        }
+        if (!capOnly) num *= VitruvianMinionFactor(st, source);
         if (t.HasPower("INTANGIBLE_POWER")) num = Math.Min(num, 1m);
         num = Math.Max(0m, num);
+        // The command committed this hit before invoking BeforeDamageReceived.
+        if (d != null && props.IsPoweredAttack())
+        {
+            // A retaliation can trigger another death and mutate this target's powers.
+            TPower? firstThorns = null;
+            List<TPower>? remaining = null;
+            foreach (var power in t.Powers)
+                if (power.Entry == "THORNS_POWER" && power.Amt > 0)
+                {
+                    if (firstThorns == null) firstThorns = power;
+                    else (remaining ??= []).Add(power);
+                }
+            if (firstThorns != null)
+                TApplyDamageHit(st, t.Id, d.Id, firstThorns.Amt, ValuePropFlags.Unpowered);
+            if (remaining != null)
+                foreach (var power in remaining)
+                    if (power.Amt > 0)
+                        TApplyDamageHit(st, t.Id, d.Id, power.Amt, ValuePropFlags.Unpowered);
+        }
         var blockHolder = t.PetOwnerId is int ownerId && st.FindP(ownerId) is { } owner
             ? st.FindC(owner.Cid) ?? t : t;
         decimal blockedDec = props.HasFlag(ValuePropFlags.Unblockable) ? 0m : Math.Min(blockHolder.Block, num);
         blockHolder.Block -= (int)blockedDec;
+        bool blockBroken = t.Block == 0 && blockedDec > 0m;
+        bool canBeFullyBlocked = !props.HasFlag(ValuePropFlags.Unblockable) && (blockedDec > 0m || t.Block > 0);
         decimal rem = Math.Max(0m, num - blockedDec);
         if (props.IsPoweredAttack() && t.Pid is int pid && st.Creatures.Find(c =>
                 c.PetOwnerId == pid && c.Hp > 0 && c.HasPower("DIE_FOR_YOU_POWER")) is { } pet)
         {
-            int spill = LoseTimelineHp(pet, rem);
-            LoseTimelineHp(t, spill);
+            int petBefore = pet.Hp, ownerBefore = t.Hp;
+            int spill = LoseTimelineHp(st, pet, rem, source, out bool petDamageRoundsToZero);
+            int overflowOverkill = LoseTimelineHp(st, t, spill, source, out _);
+            RecordNonFullyBlockedTurn(st, t, canBeFullyBlocked && petDamageRoundsToZero);
+            var absorbed = new DamageReceipt(pet, petBefore - pet.Hp, pet.Hp == 0, Props: props, Source: source,
+                Overkill: spill);
+            var overflow = new DamageReceipt(t, ownerBefore - t.Hp, ownerBefore > 0 && t.Hp == 0, blockBroken, props, source,
+                (int)blockedDec, overflowOverkill, SkipCallbacks: spill == 0 && !blockBroken && !t.HasPower("IMPALED_POWER"));
+            RecordPoweredHit(st, d, pet.Id, props);
+            RecordPoweredHit(st, d, t.Id, props);
+            // Both receipts are attack results, even when the owner has no damage callbacks.
+            receipts?.Add(absorbed);
+            receipts?.Add(overflow);
+            if (!deferCallbacks)
+            {
+                DispatchTimelineDamage(st, d, absorbed);
+                DispatchTimelineDamage(st, d, overflow);
+                FinalizeTimelineDeath(st, absorbed);
+                FinalizeTimelineDeath(st, overflow);
+            }
+            return measure switch
+            {
+                DamageMeasure.TotalDamage => (int)blockedDec + absorbed.HpLost + overflow.HpLost,
+                DamageMeasure.IncludingOverkill => (int)blockedDec + absorbed.HpLost + overflow.HpLost + spill + overflowOverkill,
+                DamageMeasure.Kills => (absorbed.Killed ? 1 : 0) + (overflow.Killed ? 1 : 0),
+                DamageMeasure.ResultCount => 2,
+                _ => 0
+            };
         }
         else
-            LoseTimelineHp(t, rem);
+        {
+            int before = t.Hp;
+            int overkill = LoseTimelineHp(st, t, rem, source, out bool damageRoundsToZero);
+            RecordNonFullyBlockedTurn(st, t, canBeFullyBlocked && damageRoundsToZero);
+            var receipt = new DamageReceipt(t, before - t.Hp, before > 0 && t.Hp == 0, blockBroken, props, source,
+                (int)blockedDec, overkill);
+            RecordPoweredHit(st, d, t.Id, props);
+            receipts?.Add(receipt);
+            if (!deferCallbacks)
+            {
+                DispatchTimelineDamage(st, d, receipt);
+                FinalizeTimelineDeath(st, receipt);
+            }
+            return measure switch
+            {
+                DamageMeasure.TotalDamage => (int)blockedDec + receipt.HpLost,
+                DamageMeasure.IncludingOverkill => (int)blockedDec + receipt.HpLost + overkill,
+                DamageMeasure.Kills => receipt.Killed ? 1 : 0,
+                DamageMeasure.ResultCount => 1,
+                _ => 0
+            };
+        }
     }
 
-    private static int LoseTimelineHp(TCreature target, decimal amount)
+    private static void DispatchTimelineDamage(TSimState st, TCreature? dealer, DamageReceipt receipt)
+    {
+        if (receipt.SkipCallbacks) return;
+        var receiver = receipt.Receiver;
+        if (receipt.BlockBroken) DispatchWireBlockBroken(st, receiver, dealer);
+        DispatchOstyHpLost(st, receiver, receipt.HpLost);
+        if (dealer != null && receipt.HpLost > 0 && receipt.Props.IsPoweredAttack())
+            ApplyAttackPoison(st, dealer, receiver);
+        if (dealer is { Entry: "OSTY", PetOwnerId: int pid } && st.FindP(pid) is { } summoner)
+            foreach (var power in receiver.Powers)
+                if (power.Entry == "SIC_EM_POWER" && power.ApplierId == summoner.Cid)
+                    SummonOsty(st, summoner, power.Amt);
+        if ((!receipt.Killed || receiver.Hp > 0) && dealer != null && receipt.Props.IsPoweredAttack())
+            AfterPoweredHitOnImpaled(st, receiver, dealer.Id, receipt.Source);
+        AfterTimelineDamageReceived(st, receiver, receipt.HpLost, receipt.Props);
+    }
+
+    private static void ApplyAttackPoison(TSimState st, TCreature dealer, TCreature receiver)
+    {
+        // Keep listener order even when a self-hit adds Poison or removes Artifact from the dealer.
+        TPower? first = null;
+        List<TPower>? rest = null;
+        foreach (var power in dealer.Powers)
+            if (power.Entry is "ENVENOM_POWER" or "CONCOCT_POWER")
+            {
+                if (first == null) first = power;
+                else (rest ??= []).Add(power);
+            }
+        if (first == null) return;
+        WireApplyPower(st, receiver.Id, "POISON_POWER", true, false, first.Amt, applier: dealer.Id);
+        if (rest != null)
+            foreach (var power in rest)
+                WireApplyPower(st, receiver.Id, "POISON_POWER", true, false, power.Amt, applier: dealer.Id);
+    }
+
+    private static void DispatchOstyHpLost(TSimState st, TCreature pet, int hpLost)
+    {
+        if (hpLost <= 0 || pet is not { Entry: "OSTY", PetOwnerId: int pid } ||
+            st.FindP(pid) is not { } player || st.FindC(player.Cid) is not { Hp: > 0 } owner)
+            return;
+        int stacks = owner.GetPowerAmt("NECRO_MASTERY_POWER");
+        if (stacks <= 0) return;
+        var receipts = new List<DamageReceipt>();
+        foreach (var enemy in st.Creatures)
+            if (enemy.Side == 2 && enemy.Hp > 0)
+                TApplyDamageHit(st, owner.Id, enemy.Id, (decimal)hpLost * stacks,
+                    ValuePropFlags.Unblockable | ValuePropFlags.Unpowered, receipts: receipts, deferCallbacks: true);
+        DispatchDamageBatch(st, owner, receipts);
+    }
+
+    private static void DispatchDamageBatch(TSimState st, TCreature dealer, List<DamageReceipt> receipts)
+    {
+        // Complete this batch before the next group selects its targets.
+        foreach (var receipt in receipts) DispatchTimelineDamage(st, dealer, receipt);
+        foreach (var receipt in receipts) FinalizeTimelineDeath(st, receipt);
+    }
+
+    private static void FinalizeTimelineDeath(TSimState st, DamageReceipt receipt)
+    {
+        if (receipt.Killed && receipt.Receiver.Hp == 0)
+            FinalizeTimelineDeath(st, receipt.Receiver, receipt.Source);
+    }
+
+    private static void FinalizeTimelineDeath(TSimState st, TCreature creature, TCard? source)
+    {
+        bool primary = creature.Side == 2 && !creature.HasPower("MINION_POWER");
+        ReleaseImpaled(st, creature, source, onDeath: true);
+        ReleaseShrinkFromDeadApplier(st, creature);
+        if (creature.PetOwnerId != null)
+            creature.Powers.RemoveAll(static power => power.Entry is not ("DIE_FOR_YOU_POWER" or "PAINFUL_STABS_POWER"));
+        else
+            creature.Powers.RemoveAll(static power => power.Entry is
+                "VIGOR_POWER" or "AIM_POWER" or "QUIETUS_POWER" or "GIGANTIFICATION_POWER" or "SKITTISH_POWER" or
+                "TUNE_POWER" or "FREE_CARD_POWER" or "DARK_EMBRACE_POWER" or "SPEEDSTER_POWER" or "CORROSIVE_WAVE_POWER" or
+                "AUTOMATION_POWER" or "CACOPHONY_POWER" or "PANACHE_POWER" or "POISON_POWER" or "ACCELERANT_POWER" or
+                "ENVENOM_POWER" or "CONCOCT_POWER" or "NOXIOUS_FUMES_POWER" or "SUCK_POWER" or "SHRINK_POWER");
+        if (creature.Powers.Find(static power => power.Entry == "SWORD_SAGE_POWER") is { } swordSage)
+            RemoveTimelinePower(st, creature, swordSage);
+        if (primary && !st.Creatures.Any(c => c.Side == 2 && c.Hp > 0 && !c.HasPower("MINION_POWER")))
+            foreach (var minion in st.Creatures.Where(c => c.Side == 2 && c.Hp > 0).ToArray())
+            {
+                if (minion.Hp <= 0) continue;
+                minion.Hp = 0;
+                ReleaseImpaled(st, minion, source, onDeath: true);
+                ReleaseShrinkFromDeadApplier(st, minion);
+                minion.Powers.RemoveAll(static power => power.Entry is not ("MINION_POWER" or "PAINFUL_STABS_POWER"));
+            }
+    }
+
+    private static void ReleaseShrinkFromDeadApplier(TSimState st, TCreature creature)
+    {
+        if (creature.Pid.HasValue) return;
+        foreach (var target in st.Creatures)
+            target.Powers.RemoveAll(power => power.Entry == "SHRINK_POWER" && power.ApplierId == creature.Id);
+    }
+
+    private static void AfterTimelineDamageReceived(TSimState st, TCreature receiver, int hpLost, ValuePropFlags props)
+    {
+        if (hpLost <= 0) return;
+        if (st.HistoryComplete && receiver.Pid is int owner && st.FindP(owner) is { } player)
+        {
+            player.UnblockedDamageHits++;
+            player.LastUnblockedDamage = st.TurnStamp();
+        }
+        if (receiver.Hp <= 0) return;
+        if (receiver.HasPower("SLIPPERY_POWER"))
+            WireApplyPower(st, receiver.Id, "SLIPPERY_POWER", false, false, -1);
+        if (receiver.Pid is int pid && st.FindP(pid) is { } p)
+            for (int i = 0; i < p.Relics.Count; i++)
+            {
+                var relic = p.Relics[i];
+                if (relic.IsMelted) continue;
+                if (relic.Entry == "SELF_FORMING_CLAY" && st.IsInProgress)
+                    WireApplyPower(st, receiver.Id, "SELF_FORMING_CLAY_POWER", false, false, 3);
+                else if (relic.Entry == "LAVA_LAMP" && st.HasCombat && !props.HasFlag(ValuePropFlags.Unblockable))
+                    p.Relics[i] = relic with { Counter = 1 };
+                else if (relic.Entry == "BEATING_REMNANT" && st.IsInProgress)
+                    p.Relics[i] = relic with { Counter = Math.Max(0, relic.Counter) + hpLost };
+                else if (relic.Entry == "DEMON_TONGUE" && relic.Counter <= 0 && receiver.Side == st.Side)
+                {
+                    p.Relics[i] = relic with { Counter = 1 };
+                    receiver.Hp = Math.Min(receiver.MaxHp, receiver.Hp + hpLost);
+                }
+            }
+    }
+
+    // Record the actual receiver before dispatch. Zero HP loss is eligible when not fully blocked.
+    private static void RecordNonFullyBlockedTurn(TSimState st, TCreature receiver, bool fullyBlocked)
+    {
+        if (!st.IsInProgress || st.IsEnding || fullyBlocked || receiver.Pid is not int pid ||
+            st.FindP(pid) is not { } owner || owner.LastNonFullyBlockedTurn == owner.TurnNumber) return;
+        owner.EarlierNonFullyBlockedTurn = owner.LastNonFullyBlockedTurn;
+        owner.LastNonFullyBlockedTurn = owner.TurnNumber;
+    }
+
+    private static int LoseTimelineHp(TSimState st, TCreature target, decimal amount, TCard? source,
+        out bool damageRoundsToZero)
     {
         if (target.HasPower("INTANGIBLE_POWER")) amount = Math.Min(amount, 1m);
+        if (target.HasPower("SLIPPERY_POWER")) amount = Math.Min(amount, 1m);
+        if (target.Pid is int pid && st.FindP(pid) is { } owner)
+            foreach (var relic in owner.Relics)
+            {
+                if (relic.IsMelted) continue;
+                if (relic.Entry == "TUNGSTEN_ROD")
+                    amount = Math.Max(0m, amount - 1m);
+                else if (relic.Entry == "BEATING_REMNANT" && st.IsInProgress)
+                    amount = Math.Min(amount, 20m - Math.Max(0, relic.Counter));
+            }
+        damageRoundsToZero = decimal.Truncate(amount) == 0m;
+        if (source?.Entry != "BRIGHTEST_FLAME" && target.Powers.Find(p => p.Entry == "BUFFER_POWER") is { } buffer)
+        {
+            if (!damageRoundsToZero && (!st.IsInProgress || CanRunCombatEffect(st)))
+                OracleModifyPowerAmount(st, target.Id, buffer.InstId, -1);
+            damageRoundsToZero = true;
+            return 0;
+        }
         int hpLoss = (int)Math.Clamp(amount, 0m, StatCap);
         int lost = Math.Min(target.Hp, hpLoss);
         target.Hp -= lost;
         return hpLoss - lost;
-    }
-
-    private static void TApplyDamageHit(TSimState st, int? dealerCid, int targetCid, decimal baseAmt, ValuePropFlags props)
-    {
-        var d = dealerCid.HasValue ? st.FindC(dealerCid.Value) : null;
-        var t = st.FindC(targetCid);
-        if ((d == null || d.Hp > 0) && t != null && t.Hp > 0 && d != null && props.IsPoweredAttack())
-        {
-            foreach (var pw in t.Powers)
-                if (pw.Entry == "THORNS_POWER" && pw.Amt > 0)
-                    TApplyDamageHitCore(st, t.Id, d.Id, pw.Amt, ValuePropFlags.Unpowered);
-        }
-        TApplyDamageHitCore(st, dealerCid, targetCid, baseAmt, props);
     }
 
     private static void OracleModifyPowerAmount(TSimState st, int targetCid, int instId, int delta)
@@ -1058,9 +1659,45 @@ public static partial class Program
         var c = st.FindC(targetCid);
         var p = c?.Powers.FirstOrDefault(x => x.InstId == instId);
         if (c == null || p == null) return;
-        p.Amt = Math.Clamp(p.Amt + delta, -StatCap, StatCap);
-        bool rem = p.AllowNeg ? p.Amt == 0 : p.Amt <= 0;
-        if (rem) c.Powers.Remove(p);
+        bool remove = ModifyPowerAmountAndCheckRemoval(p, delta);
+        AfterTimelinePowerAmountChanged(st, c, p.Entry, delta);
+        if (remove) RemoveTimelinePower(st, c, p);
+    }
+
+    private static bool ModifyPowerAmountAndCheckRemoval(TPower power, int delta)
+    {
+        power.Amt = Math.Clamp(power.Amt + delta, -StatCap, StatCap);
+        if (power.Entry == "SHRINK_POWER") power.IsSingle = power.Amt < 0;
+        return ShouldRemovePower(power.Amt, power.AllowNeg);
+    }
+
+    private static void AdjustBladeReplay(TPlayer player, int delta, bool checkOwner)
+    {
+        if (delta == 0) return;
+        static void Adjust(List<TCard> pile, int ownerId, int amount, bool checkOwner)
+        {
+            foreach (var card in pile)
+                if (card.Entry == "SOVEREIGN_BLADE" && (!checkOwner || card.OwnerId == ownerId))
+                    card.BaseReplayCount += amount;
+        }
+        Adjust(player.Hand, player.Pid, delta, checkOwner);
+        Adjust(player.Draw, player.Pid, delta, checkOwner);
+        Adjust(player.Discard, player.Pid, delta, checkOwner);
+        Adjust(player.Exhaust, player.Pid, delta, checkOwner);
+        Adjust(player.Play, player.Pid, delta, checkOwner);
+    }
+
+    private static void AfterTimelinePowerAmountChanged(TSimState st, TCreature owner, string entry, int delta)
+    {
+        if (entry == "SWORD_SAGE_POWER" && owner.Pid is int pid && st.FindP(pid) is { } player)
+            AdjustBladeReplay(player, delta, checkOwner: true);
+    }
+
+    private static void RemoveTimelinePower(TSimState st, TCreature owner, TPower power)
+    {
+        owner.Powers.Remove(power);
+        if (power.Entry == "SWORD_SAGE_POWER" && owner.Pid is int pid && st.FindP(pid) is { } player)
+            AdjustBladeReplay(player, -power.Amt, checkOwner: false);
     }
 
     private static void OracleTickDownDuration(TSimState st, int targetCid, int instId)
@@ -1076,19 +1713,26 @@ public static partial class Program
 
     private static void OracleTriggerOrbPassiveWithFocus(TSimState st, TPlayer pl, TOrb orb)
     {
-        if (st.IsEnding) return;
+        // OrbQueue calls OrbModel.TriggerPassive directly, not the guarded OrbCmd.Passive.
+        if (!st.IsInProgress || st.IsEnding) return;
+        int count = 1;
+        if (pl.Orbs.Count != 0 && ReferenceEquals(pl.Orbs[0], orb))
+            foreach (var relic in pl.Relics)
+                if (!relic.IsMelted && relic.Entry == "GOLD_PLATED_CABLES") count++;
+        for (int i = 0; i < count; i++) OracleApplyOrbPassive(st, pl, orb);
+    }
+
+    private static void OracleApplyOrbPassive(TSimState st, TPlayer pl, TOrb orb, int? explicitTarget = null)
+    {
         var pCreature = st.FindC(pl.Cid);
-        int focus = pCreature?.GetPowerAmt("FOCUS_POWER") ?? 0;
-        decimal effectivePassive = orb.Kind == "plasma"
-            ? orb.BasePassive
-            : Math.Max(0m, orb.BasePassive + focus);
+        decimal effectivePassive = orb.Kind == "plasma" ? orb.BasePassive : ModifyOrbValue(st, pl, orb.Kind, orb.BasePassive);
         switch (orb.Kind)
         {
             case "lightning":
             {
-                var target = st.Creatures.FirstOrDefault(c => c.Side == 2 && c.Hp > 0);
-                if (target != null)
-                    TApplyDamageHit(st, pl.Cid, target.Id, effectivePassive, ValuePropFlags.Move | ValuePropFlags.Unpowered);
+                var target = explicitTarget is int selected ? st.FindC(selected) : RandomLivingEnemy(st);
+                if (target is { Hp: > 0 })
+                    TApplyDamageHit(st, pl.Cid, target.Id, effectivePassive, UnpoweredDamage);
                 break;
             }
             case "frost":
@@ -1108,7 +1752,7 @@ public static partial class Program
                 orb.BaseEvoke += effectivePassive;
                 break;
             case "plasma":
-                pl.Energy = Math.Min(StatCap, pl.Energy + Math.Max(0, (int)decimal.Truncate(orb.BasePassive)));
+                GainEnergy(st, pl, orb.BasePassive);
                 break;
             case "glass":
             {
@@ -1126,20 +1770,23 @@ public static partial class Program
     {
         if (!st.IsInProgress) return;
         var participants = st.Creatures.Where(c => c.Side == side && c.Hp > 0).Select(c => c.Id).ToHashSet();
+        bool runPoisonHooks = CanRunCombatEffect(st);
         var effects = new List<Action>();
         foreach (var c in st.Creatures)
         {
             foreach (var pw in c.Powers)
             {
-                if (pw.Entry == "POISON_POWER" && participants.Contains(c.Id) && pw.Amt > 0)
-                {
-                    int cid = c.Id; int instId = pw.InstId; decimal amt = pw.Amt;
+                if (runPoisonHooks && pw.Entry == "POISON_POWER" && participants.Contains(c.Id))
+                    effects.Add(() => RunPoisonTurnStart(st, c, pw));
+                else if (runPoisonHooks && pw.Entry == "NOXIOUS_FUMES_POWER" && participants.Contains(c.Id))
                     effects.Add(() =>
                     {
-                        TApplyDamageHit(st, null, cid, amt, ValuePropFlags.Move | ValuePropFlags.Unpowered | ValuePropFlags.Unblockable);
-                        if (st.FindC(cid) is { Hp: > 0 })
-                            OracleModifyPowerAmount(st, cid, instId, -1);
+                        if (c.Powers.Contains(pw)) ApplyPoisonToHittableEnemies(st, c, pw.Amt);
                     });
+                else if (pw.Entry == "BLUR_POWER" && participants.Contains(c.Id))
+                {
+                    int cid = c.Id, instId = pw.InstId;
+                    effects.Add(() => OracleModifyPowerAmount(st, cid, instId, -1));
                 }
                 else if (pw.Entry == "PLATING_POWER" && participants.Contains(c.Id))
                 {
@@ -1151,6 +1798,80 @@ public static partial class Program
                         int decr = c.Side == 2 ? -Math.Max(1, st.Players.Count) : -1;
                         effects.Add(() => OracleModifyPowerAmount(st, cid, instId, decr));
                     }
+                }
+                else if (pw.Entry == "CLARITY_POWER" && participants.Contains(c.Id))
+                {
+                    int cid = c.Id, instId = pw.InstId;
+                    effects.Add(() => OracleModifyPowerAmount(st, cid, instId, -1));
+                }
+                else if (pw.Entry == "SHADOW_STEP_POWER" && participants.Contains(c.Id))
+                {
+                    effects.Add(() =>
+                    {
+                        if (!c.Powers.Contains(pw)) return;
+                        WireApplyPower(st, c.Id, "DOUBLE_DAMAGE_POWER", false, false, pw.Amt, applier: c.Id);
+                        c.Powers.Remove(pw);
+                    });
+                }
+                else if (pw.Entry == "FURNACE_POWER" && participants.Contains(c.Id) &&
+                         c.Pid is int forgerId && st.FindP(forgerId) is { } forger)
+                {
+                    effects.Add(() => { if (c.Powers.Contains(pw)) Forge(st, forger, pw.Amt); });
+                }
+            }
+            if (!participants.Contains(c.Id) || c.Pid is not int pid || st.FindP(pid) is not { } owner) continue;
+            for (int i = 0; i < owner.Relics.Count; i++)
+            {
+                var relic = owner.Relics[i];
+                if (relic.IsMelted) continue;
+                if (relic.Entry == "LETTER_OPENER")
+                {
+                    if (owner.TurnNumber != 1)
+                    {
+                        int relicIndex = i;
+                        effects.Add(() =>
+                        {
+                            if (c.Hp > 0)
+                                owner.Relics[relicIndex] = owner.Relics[relicIndex] with { Counter = 0 };
+                        });
+                    }
+                    continue;
+                }
+                if (relic.Entry == "PHYLACTERY_UNBOUND")
+                {
+                    effects.Add(() => SummonOsty(st, owner, 2m));
+                    continue;
+                }
+                if (relic.Entry == "SAI")
+                {
+                    effects.Add(() => WireGainBlock(st, owner.Cid, 7m, ValuePropFlags.Unpowered));
+                    continue;
+                }
+                if (owner.TurnNumber > 1) continue;
+                switch (relic.Entry)
+                {
+                    case "FENCING_MANUAL":
+                        effects.Add(() => { if (c.Hp > 0) Forge(st, owner, 10m); });
+                        break;
+                    case "AKABEKO":
+                        effects.Add(() => WireApplyPower(st, owner.Cid, "VIGOR_POWER", false, false, 8m, applier: owner.Cid));
+                        break;
+                    case "LANTERN":
+                        effects.Add(() => GainEnergy(st, owner, 1m));
+                        break;
+                    case "RUNIC_CAPACITOR":
+                        effects.Add(() => { if (CanRunCombatEffect(st)) owner.OrbCapacity = Math.Min(10, owner.OrbCapacity + 3); });
+                        break;
+                    case "INFUSED_CORE":
+                        effects.Add(() => { for (int i = 0; i < 3; i++) ChannelOrb(st, owner, "lightning"); });
+                        break;
+                    case "DIAMOND_DIADEM":
+                        effects.Add(() =>
+                        {
+                            WireGainBlock(st, owner.Cid, 20m, ValuePropFlags.Unpowered);
+                            WireApplyPower(st, owner.Cid, "BLUR_POWER", false, false, 1, applier: owner.Cid);
+                        });
+                        break;
                 }
             }
         }
@@ -1169,47 +1890,62 @@ public static partial class Program
     private static void RunSideTurnEndLifecycle(TSimState st, int side)
     {
         if (!st.IsInProgress) return;
-        var participants = st.Creatures.Where(c => c.Side == side && c.Hp > 0).Select(c => c.Id).ToHashSet();
-        var beforeEffects = new List<Action>();
-        foreach (var c in st.Creatures)
+        var participants = st.Creatures.Where(c => c.Side == side && c.Hp > 0 && (side != 1 || c.Pid.HasValue)).ToArray();
+        if (side == 1)
+            foreach (var owner in participants)
+                if (owner.Pid is int pid && st.FindP(pid) is { } player)
+                    CaptureWireTurnEndRelics(player, owner);
+        foreach (var creature in participants)
         {
-            foreach (var pw in c.Powers)
-            {
-                if (pw.Entry == "PLATING_POWER" && participants.Contains(c.Id) && pw.Amt > 0)
-                {
-                    int cid = c.Id; decimal amt = pw.Amt;
-                    beforeEffects.Add(() => WireGainBlock(st, cid, amt, ValuePropFlags.Unpowered));
-                }
-                else if (pw.Entry == "DOOM_POWER" && side == 2)
-                {
-                    beforeEffects.Add(() =>
-                    {
-                        if (st.IsEnding) return;
-                        foreach (var en in st.Creatures.Where(x => x.Side == 2 && x.Hp > 0).ToList())
-                        {
-                            int doomAmt = en.GetPowerAmt("DOOM_POWER");
-                            if (doomAmt > 0 && en.Hp <= doomAmt)
-                            {
-                                en.Hp = 0;
-                                // The modeled death hook removes all powers; Kill does not reset block.
-                                en.Powers.Clear();
-                            }
-                        }
-                    });
-                }
-            }
+            int plating = creature.GetPowerAmt("PLATING_POWER");
+            if (plating > 0)
+                WireGainBlock(st, creature.Id, plating, ValuePropFlags.Unpowered);
         }
-        foreach (var act in beforeEffects) act();
+        if (side == 2 && !st.IsEnding)
+            foreach (var enemy in participants)
+            {
+                int doom = enemy.GetPowerAmt("DOOM_POWER");
+                if (doom <= 0 || enemy.Hp > doom) continue;
+                enemy.Hp = 0;
+                FinalizeTimelineDeath(st, enemy, null);
+                enemy.Powers.RemoveAll(static power => power.Entry != "PAINFUL_STABS_POWER");
+            }
         if (side == 1)
         {
+            foreach (var owner in participants)
+                if (owner.Pid is int pid && st.FindP(pid) is { } player)
+                    RunWireTurnEndRelics(st, player, owner, after: false);
+            TCheckWin(st);
+            if (!st.IsInProgress) return;
             foreach (var p in st.Players)
             {
                 foreach (var orb in p.Orbs.Where(o => o.Kind != "plasma").ToList())
                     OracleTriggerOrbPassiveWithFocus(st, p, orb);
+                ResolveWireEndInHand(st, p);
             }
         }
         TCheckWin(st);
         if (!st.IsInProgress) return;
+        if (side == 1)
+        {
+            // Complete BeforeFlush for all players before flushing any hand.
+            foreach (var player in st.Players)
+            {
+                if (st.FindC(player.Cid) is not { Hp: > 0 }) continue;
+                foreach (var card in player.Hand)
+                    if (card.OwnerId == player.Pid && card.Enchantment == CardEnchantmentKind.SlumberingEssence)
+                        card.AddEnergyCost(-1, CostExpiry.Played);
+            }
+        }
+        foreach (var player in st.Players)
+        {
+            if (side == 1) FlushWireHand(st, player);
+            foreach (var card in player.Hand) card.CleanupCosts(CostExpiry.Turn);
+            foreach (var card in player.Draw) card.CleanupCosts(CostExpiry.Turn);
+            foreach (var card in player.Discard) card.CleanupCosts(CostExpiry.Turn);
+            foreach (var card in player.Exhaust) card.CleanupCosts(CostExpiry.Turn);
+            foreach (var card in player.Play) card.CleanupCosts(CostExpiry.Turn);
+        }
         var afterParticipants = st.Creatures.Where(c => c.Side == side && c.Hp > 0).Select(c => c.Id).ToHashSet();
         var afterEffects = new List<Action>();
         foreach (var c in st.Creatures)
@@ -1221,7 +1957,19 @@ public static partial class Program
                     int cid = c.Id; int instId = pw.InstId;
                     afterEffects.Add(() => OracleTickDownDuration(st, cid, instId));
                 }
+                else if (pw.Entry == "PANACHE_POWER" && afterParticipants.Contains(c.Id))
+                    afterEffects.Add(() =>
+                    {
+                        if (pw.PlaysUntilTrigger.HasValue && c.Powers.Contains(pw))
+                            pw.PlaysUntilTrigger = PanachePlayCount;
+                    });
                 else if (pw.Entry == "INTANGIBLE_POWER" && side == 2)
+                {
+                    int cid = c.Id; int instId = pw.InstId;
+                    afterEffects.Add(() => OracleModifyPowerAmount(st, cid, instId, -1));
+                }
+                else if ((pw.Entry is "CONQUEROR_POWER" or "DOUBLE_DAMAGE_POWER" ||
+                          pw.Entry == "SHRINK_POWER" && pw.Amt > 0) && afterParticipants.Contains(c.Id))
                 {
                     int cid = c.Id; int instId = pw.InstId;
                     afterEffects.Add(() => OracleModifyPowerAmount(st, cid, instId, -1));
@@ -1239,11 +1987,62 @@ public static partial class Program
                     else if (amt > 0)
                         afterEffects.Add(() => WireApplyPower(st, cid, "STRENGTH_POWER", false, true, amt));
                 }
+                else if (pw.Entry == "DARK_EMBRACE_POWER" && side == 1 && afterParticipants.Contains(c.Id) &&
+                    c.Pid is int embracePid && st.FindP(embracePid) is { } embraceOwner && embraceOwner.Cid == c.Id)
+                    afterEffects.Add(() =>
+                    {
+                        if (pw.DarkEmbraceEtherealCount == 0 || st.FindC(c.Id) is not { Hp: > 0 } liveOwner ||
+                            !liveOwner.Powers.Contains(pw)) return;
+                        WireDrawCards(st, embraceOwner, (decimal)pw.Amt * pw.DarkEmbraceEtherealCount);
+                        pw.DarkEmbraceEtherealCount = 0;
+                    });
+                else if ((pw.Entry is "NO_ENERGY_GAIN_POWER" or "NO_DRAW_POWER" or "REBOUND_POWER" or "SIC_EM_POWER" or
+                    "CORROSIVE_WAVE_POWER" or "DUPLICATION_POWER" or "BURST_POWER" or "ONE_TWO_PUNCH_POWER" or
+                    "KI_VERSE_POWER")
+                    && afterParticipants.Contains(c.Id))
+                    afterEffects.Add(() => c.Powers.Remove(pw));
+                else if (pw.Entry == "CONCOCT_POWER" && c.Side != side)
+                    afterEffects.Add(() => c.Powers.Remove(pw));
+                else if (pw.Entry == "SKITTISH_POWER" && side != c.Side && pw.SkittishTriggered)
+                    afterEffects.Add(() => pw.SkittishTriggered = false);
+                else if ((pw.Entry == "DISLIKE_YOU_POWER" && side == 1) ||
+                    (pw.Entry == "QUIETUS_POWER" && participants.Contains(c)))
+                    afterEffects.Add(() => c.Powers.Remove(pw));
+                else if (Tier2OracleData.TemporaryPowerLinks.TryGetValue(pw.Entry, out var link) &&
+                    (link.Stat == "THORNS_POWER" ? c.Side != side : afterParticipants.Contains(c.Id)))
+                {
+                    afterEffects.Add(() =>
+                    {
+                        if (!c.Powers.Remove(pw)) return;
+                        bool thorns = link.Stat == "THORNS_POWER";
+                        if (!thorns || c.HasPower(link.Stat))
+                            WireApplyPower(st, c.Id, link.Stat, false, !thorns, -link.Sign * pw.Amt);
+                    });
+                }
+                else if (pw.Entry == "RETAIN_HAND_POWER" && side == 1 && c.Pid.HasValue)
+                {
+                    int cid = c.Id, instId = pw.InstId;
+                    afterEffects.Add(() => OracleModifyPowerAmount(st, cid, instId, -1));
+                }
+                else if (pw.Entry == "TUNE_POWER" && side == 1 &&
+                    c.Pid is int tunePid && st.FindP(tunePid) is { } tuneOwner)
+                    afterEffects.Add(() =>
+                    {
+                        if (PlayedKiThisTurn(st, tuneOwner))
+                            WireApplyPower(st, c.Id, "FREE_CARD_POWER", false, false, pw.Amt, applier: c.Id);
+                    });
             }
+            if (side == 1 && c.Pid is int pid && afterParticipants.Contains(c.Id) &&
+                st.FindP(pid) is { } owner && owner.Cid == c.Id)
+                afterEffects.Add(() => RunWireTurnEndRelics(st, owner, c, after: true));
         }
         foreach (var act in afterEffects) act();
         TCheckWin(st);
     }
+
+    private static bool HasLivingPrimaryEnemy(TSimState st) =>
+        st.Creatures.Exists(static c => c.Side == 2 && c.Hp > 0 &&
+            !c.Powers.Exists(static p => p.Entry == "MINION_POWER"));
 
     private static void TCheckWin(TSimState st)
     {
@@ -1252,9 +2051,27 @@ public static partial class Program
         {
             st.IsInProgress = false; st.IsEnding = true; return;
         }
-        if (!st.Creatures.Any(c => c.Side == 2 && c.Hp > 0))
+        if (!HasLivingPrimaryEnemy(st))
         {
             st.IsInProgress = false; st.IsEnding = true;
+            foreach (var player in st.Players)
+                if (st.FindC(player.Cid) is { Hp: 0 } dead) Heal(st, dead.Id, 1m);
+            foreach (var player in st.Players)
+            {
+                ResetWireTurnRelics(player);
+                ResetWireCombatRelics(player, afterCombat: true);
+            }
+            foreach (var player in st.Players)
+                if (st.FindC(player.Cid) is { Hp: > 0 } owner && owner.Hp <= owner.MaxHp / 2 &&
+                    player.HasRelic("MEAT_ON_THE_BONE")) Heal(st, owner.Id, 12m);
+            foreach (var player in st.Players)
+                if (st.FindC(player.Cid) is { Hp: > 0 } owner)
+                    foreach (var relic in player.Relics)
+                        if (!relic.IsMelted)
+                        {
+                            if (relic.Entry == "BURNING_BLOOD") Heal(st, owner.Id, 6m);
+                            else if (relic.Entry == "BLACK_BLOOD") Heal(st, owner.Id, 12m);
+                        }
         }
     }
 
@@ -1269,11 +2086,8 @@ public static partial class Program
         void UseFirePot()
         {
             st.NextActionId++;
-            var p = st.FindP(1);
-            if (p == null || !st.IsInProgress || p.Potions.Count == 0 || p.Potions[0] == null) return;
-            p.Potions[0] = null;
-            ExecPotionEffect(st, p, "FIRE_POTION", EnemyCreatureId);
-            TCheckWin(st);
+            if (UseWirePotion(st, st.FindP(1), 0, EnemyCreatureId) is string error)
+                throw new InvalidOperationException(error);
         }
 
         switch (tok)
@@ -1318,9 +2132,9 @@ public static partial class Program
             Pid = 2, Cid = 102, Energy = 5, BaseMaxEnergy = 3, TurnNumber = 1, Potions = new List<string?>(),
             Hand = new()
             {
-                new TCard { InstId = 2001, Entry = "DEFEND_IRONCLAD", Cost = 1 },
-                new TCard { InstId = 2002, Entry = "STRIKE_IRONCLAD", Cost = 1, UpgradeLevel = 1 },
-                new TCard { InstId = 2003, Entry = "UPPERCUT", Cost = 2 }
+                new TCard { InstId = 2001, Entry = "DEFEND_IRONCLAD", Cost = 1, OwnerId = 2 },
+                new TCard { InstId = 2002, Entry = "STRIKE_IRONCLAD", Cost = 1, UpgradeLevel = 1, OwnerId = 2 },
+                new TCard { InstId = 2003, Entry = "UPPERCUT", Cost = 2, OwnerId = 2 }
             }
         });
 
@@ -1370,10 +2184,69 @@ public static partial class Program
     {
         [JsonPropertyName("instanceId")] public int InstanceId { get; set; }
         [JsonPropertyName("modelEntry")] public string ModelEntry { get; set; } = "";
+        [JsonPropertyName("applierId")] public int? ApplierId { get; set; }
+        [JsonPropertyName("targetId"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public int? TargetId { get; set; }
         [JsonPropertyName("powerType")] public string PowerType { get; set; } = "buff";
         [JsonPropertyName("stackType")] public string StackType { get; set; } = "counter";
         [JsonPropertyName("allowNegative")] public bool AllowNegative { get; set; }
         [JsonPropertyName("amount")] public int Amount { get; set; }
+        [JsonPropertyName("impaled"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public JsonElement Impaled { get; set; }
+        [JsonPropertyName("yahTriggered"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public bool YahTriggered { get; set; }
+        [JsonPropertyName("skittishTriggered"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public bool SkittishTriggered { get; set; }
+        [JsonPropertyName("lullabyTriggered"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public bool LullabyTriggered { get; set; }
+        private uint darkEmbraceEtherealCount;
+        [JsonPropertyName("darkEmbraceEtherealCount"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public uint DarkEmbraceEtherealCount
+        {
+            get => ModelEntry == "DARK_EMBRACE_POWER" ? darkEmbraceEtherealCount : 0;
+            set => darkEmbraceEtherealCount = value;
+        }
+        private uint? drawsUntilTrigger;
+        [JsonPropertyName("drawsUntilTrigger"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public uint? DrawsUntilTrigger
+        {
+            get => ModelEntry is "AUTOMATION_POWER" or "CACOPHONY_POWER" ? drawsUntilTrigger : null;
+            set => drawsUntilTrigger = value;
+        }
+        private uint? playsUntilTrigger;
+        [JsonPropertyName("playsUntilTrigger"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public uint? PlaysUntilTrigger
+        {
+            get => ModelEntry == "PANACHE_POWER" ? playsUntilTrigger : null;
+            set => playsUntilTrigger = value;
+        }
+    }
+
+    private sealed class WireLocalCost
+    {
+        [JsonPropertyName("amount")] public int Amount { get; set; }
+        [JsonPropertyName("type")] public string Kind { get; set; } = "none";
+        [JsonPropertyName("endOfTurn")] public bool EndOfTurn { get; set; }
+        [JsonPropertyName("whenPlayed")] public bool WhenPlayed { get; set; }
+        [JsonPropertyName("reduceOnly")] public bool ReduceOnly { get; set; }
+    }
+
+    private sealed class WireStarCost
+    {
+        [JsonPropertyName("cost")] public int Cost { get; set; }
+        [JsonPropertyName("endOfTurn")] public bool EndOfTurn { get; set; }
+        [JsonPropertyName("whenPlayed")] public bool WhenPlayed { get; set; }
+    }
+
+    private sealed class WireEnchantment
+    {
+        [JsonPropertyName("modelEntry")] public string ModelEntry { get; set; } = "";
+        [JsonPropertyName("amount"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public int Amount { get; set; }
+        [JsonPropertyName("disabled"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public bool Disabled { get; set; }
+        [JsonPropertyName("momentumDamage"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public int MomentumDamage { get; set; }
     }
 
     private sealed class WireCard
@@ -1381,22 +2254,73 @@ public static partial class Program
         [JsonPropertyName("instanceId")] public int InstanceId { get; set; }
         [JsonPropertyName("modelEntry")] public string ModelEntry { get; set; } = "";
         [JsonPropertyName("ownerId")] public int OwnerId { get; set; } = 1;
+        [JsonPropertyName("deckVersionId"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public JsonElement DeckVersionId { get; set; }
         [JsonPropertyName("cardType")] public string CardType { get; set; } = "attack";
         [JsonPropertyName("rarity")] public string Rarity { get; set; } = "common";
         [JsonPropertyName("targetType")] public string TargetType { get; set; } = "anyEnemy";
         [JsonPropertyName("baseCost")] public int BaseCost { get; set; } = 1;
         [JsonPropertyName("costsX")] public bool CostsX { get; set; }
+        [JsonPropertyName("canonicalCost"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public int? CanonicalCost { get; set; }
+        [JsonPropertyName("energyCostModifiers"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public List<WireLocalCost>? EnergyCostModifiers { get; set; }
+        [JsonPropertyName("temporaryStarCosts"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public List<WireStarCost>? TemporaryStarCosts { get; set; }
         [JsonPropertyName("starCost")] public int StarCost { get; set; }
+        [JsonPropertyName("starCostX")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public bool StarCostX { get; set; }
         [JsonPropertyName("upgradeLevel")] public int UpgradeLevel { get; set; }
+        [JsonPropertyName("baseReplayCount"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public int BaseReplayCount { get; set; }
+        [JsonPropertyName("extraReplayThisTurn"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public int ExtraReplayThisTurn { get; set; }
+        [JsonPropertyName("replayEnchantment"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public WireEnchantment? ReplayEnchantment { get; set; }
+        [JsonPropertyName("enchantment"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public WireEnchantment? Enchantment { get; set; }
+        [JsonPropertyName("florescenceExhausted"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public uint? FlorescenceExhausted { get; set; }
         [JsonPropertyName("baseDamage")] public int BaseDamage { get; set; }
         [JsonPropertyName("baseBlock")] public int BaseBlock { get; set; }
         [JsonPropertyName("gainsBlock")] public bool GainsBlock { get; set; }
+        [JsonPropertyName("singleTurnSly"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public bool SingleTurnSly { get; set; }
+        [JsonPropertyName("keywords")] public List<string> Keywords { get; set; } = [];
+        [JsonPropertyName("tags")] public List<string> Tags { get; set; } = [];
     }
 
     private sealed class WireRelic
     {
         [JsonPropertyName("modelEntry")] public string ModelEntry { get; set; } = "";
         [JsonPropertyName("rarity")] public string Rarity { get; set; } = "common";
+        [JsonPropertyName("isMelted")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public bool IsMelted { get; set; }
+        [JsonPropertyName("counter")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public int? Counter { get; set; }
+        [JsonPropertyName("treasureRoomsEntered"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public int TreasureRoomsEntered { get; set; }
+        private uint jossPaperEtherealCount;
+        [JsonPropertyName("jossPaperEtherealCount"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public uint JossPaperEtherealCount
+        {
+            get => ModelEntry == "JOSS_PAPER" ? jossPaperEtherealCount : 0;
+            set => jossPaperEtherealCount = value;
+        }
+        private uint pocketwatchPlayedLastTurn;
+        [JsonPropertyName("pocketwatchPlayedLastTurn"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public uint PocketwatchPlayedLastTurn
+        {
+            get => ModelEntry == "POCKETWATCH" ? pocketwatchPlayedLastTurn : 0;
+            set => pocketwatchPlayedLastTurn = value;
+        }
+        private int? attackToDoubleCardId;
+        [JsonPropertyName("attackToDoubleCardId"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public int? AttackToDoubleCardId
+        {
+            get => ModelEntry == "PEN_NIB" ? attackToDoubleCardId : null;
+            set => attackToDoubleCardId = value;
+        }
     }
 
     private sealed class WirePotion
@@ -1411,12 +2335,25 @@ public static partial class Program
         [JsonPropertyName("modelCategory")] public string ModelCategory { get; set; } = "MONSTER";
         [JsonPropertyName("side")] public string Side { get; set; } = "enemy";
         [JsonPropertyName("playerId")] public int? PlayerId { get; set; }
+        [JsonPropertyName("petOwnerId")] public int? PetOwnerId { get; set; }
         [JsonPropertyName("currentHp")] public int CurrentHp { get; set; }
         [JsonPropertyName("maxHp")] public int MaxHp { get; set; }
         [JsonPropertyName("block")] public int Block { get; set; }
         [JsonPropertyName("powers")] public List<WirePower> Powers { get; set; } = new();
         [JsonPropertyName("monsterMoveId")] public string? MonsterMoveId { get; set; }
         [JsonPropertyName("monsterStateLog")] public List<string> MonsterStateLog { get; set; } = new();
+        [JsonPropertyName("monsterNextMoveId"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? MonsterNextMoveId { get; set; }
+        [JsonPropertyName("monsterStunFollowUp"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? MonsterStunFollowUp { get; set; }
+        [JsonPropertyName("monsterEscalation"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public int? MonsterEscalation { get; set; }
+    }
+
+    private sealed class WireArrowSlot
+    {
+        [JsonPropertyName("status")] public string Status { get; set; } = "retrieved";
+        [JsonPropertyName("destroyAfterImpaled")] public bool DestroyAfterImpaled { get; set; }
     }
 
     private sealed class WirePlayer
@@ -1432,8 +2369,11 @@ public static partial class Program
         [JsonPropertyName("draw")] public List<WireCard> Draw { get; set; } = new();
         [JsonPropertyName("discard")] public List<WireCard> Discard { get; set; } = new();
         [JsonPropertyName("exhaust")] public List<WireCard> Exhaust { get; set; } = new();
+        [JsonPropertyName("deck"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public List<WireCard>? Deck { get; set; }
         [JsonPropertyName("relics")] public List<WireRelic> Relics { get; set; } = new();
         [JsonPropertyName("potions")] public List<WirePotion> Potions { get; set; } = new();
+        [JsonPropertyName("arrows")] public List<WireArrowSlot> Arrows { get; set; } = [];
     }
 
     private sealed class WireRng
@@ -1451,13 +2391,26 @@ public static partial class Program
         [JsonPropertyName("combatId")] public int CombatId { get; set; } = 1;
         [JsonPropertyName("roundNumber")] public int RoundNumber { get; set; } = 1;
         [JsonPropertyName("currentSide")] public string CurrentSide { get; set; } = "player";
+        [JsonPropertyName("historyStartsAtCombatStart"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public bool HistoryStartsAtCombatStart { get; set; }
         [JsonPropertyName("isInProgress")] public bool IsInProgress { get; set; } = true;
         [JsonPropertyName("isEnding")] public bool IsEnding { get; set; }
         [JsonPropertyName("nextInstanceId")] public int NextInstanceId { get; set; } = 1000;
         [JsonPropertyName("ascensionLevel")] public int? AscensionLevel { get; set; }
         [JsonPropertyName("rng")] public WireRng Rng { get; set; } = new();
+        [JsonPropertyName("combatEnergyCostsRng"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public WireRng? CombatEnergyCostsRng { get; set; }
+        [JsonPropertyName("combatCardSelectionRng"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public WireRng? CombatCardSelectionRng { get; set; }
         [JsonPropertyName("allies")] public List<WireCreature> Allies { get; set; } = new();
         [JsonPropertyName("enemies")] public List<WireCreature> Enemies { get; set; } = new();
+        private List<WireCreature>? escapedCreatures;
+        [JsonPropertyName("escapedCreatures"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public List<WireCreature>? EscapedCreatures
+        {
+            get => escapedCreatures is { Count: > 0 } ? escapedCreatures : null;
+            set => escapedCreatures = value;
+        }
         [JsonPropertyName("players")] public List<WirePlayer> Players { get; set; } = new();
     }
 
@@ -1588,17 +2541,162 @@ public static partial class Program
         [JsonPropertyName("expectedChecksums")] public List<WireChecksumEntry> ExpectedChecksums { get; set; } = new();
     }
 
-    private static TCard DecodeWireCard(WireCard w) => new()
+    private static CostExpiry DecodeCostExpiry(bool endOfTurn, bool whenPlayed) =>
+        (endOfTurn ? CostExpiry.Turn : CostExpiry.Combat) | (whenPlayed ? CostExpiry.Played : CostExpiry.Combat);
+
+    private static CostKind DecodeCostKind(string kind) => kind switch
+    {
+        "none" => CostKind.None,
+        "absolute" => CostKind.Absolute,
+        "relative" => CostKind.Relative,
+        _ => throw new InvalidOperationException($"Unknown local cost type: {kind}")
+    };
+
+    private static List<TStarCost>? DecodeStarCosts(List<WireStarCost>? modifiers)
+    {
+        if (modifiers is not { Count: > 0 }) return null;
+        var costs = new List<TStarCost>(modifiers.Count);
+        for (int i = modifiers.Count - 1; i >= 0; i--)
+        {
+            var m = modifiers[i];
+            costs.Add(new(m.Cost, DecodeCostExpiry(m.EndOfTurn, m.WhenPlayed)));
+        }
+        return costs;
+    }
+
+    private static CardEnchantmentKind DecodeWireEnchantment(WireCard w)
+    {
+        if (w.Enchantment != null && w.ReplayEnchantment != null)
+            throw new WireReplayRejected("card has both enchantment and replayEnchantment");
+        return (w.Enchantment ?? w.ReplayEnchantment) switch
+        {
+            null => CardEnchantmentKind.None,
+            { ModelEntry: "GLAM" } => CardEnchantmentKind.Glam,
+            { ModelEntry: "SPIRAL" } => CardEnchantmentKind.Spiral,
+            { ModelEntry: "SLUMBERING_ESSENCE" } when w.Enchantment != null => CardEnchantmentKind.SlumberingEssence,
+            { ModelEntry: "ADROIT" } when w.Enchantment != null => CardEnchantmentKind.Adroit,
+            { ModelEntry: "SHARP" } when w.Enchantment != null => CardEnchantmentKind.Sharp,
+            { ModelEntry: "NIMBLE" } when w.Enchantment != null => CardEnchantmentKind.Nimble,
+            { ModelEntry: "INSTINCT" } when w.Enchantment != null => CardEnchantmentKind.Instinct,
+            { ModelEntry: "CORRUPTED" } when w.Enchantment != null => CardEnchantmentKind.Corrupted,
+            { ModelEntry: "MOMENTUM" } when w.Enchantment != null => CardEnchantmentKind.Momentum,
+            { ModelEntry: "VIGOROUS" } when w.Enchantment != null => CardEnchantmentKind.Vigorous,
+            { ModelEntry: "SWIFT" } when w.Enchantment != null => CardEnchantmentKind.Swift,
+            { ModelEntry: "SOWN" } when w.Enchantment != null => CardEnchantmentKind.Sown,
+            { ModelEntry: "GOOPY" } when w.Enchantment != null => CardEnchantmentKind.Goopy,
+            var enchantment when w.Enchantment != null =>
+                throw new WireReplayRejected($"unsupported enchantment: {enchantment.ModelEntry}"),
+            var enchantment =>
+                throw new WireReplayRejected($"unsupported replay enchantment: {enchantment.ModelEntry}")
+        };
+    }
+
+    private static int? DecodeWireDeckVersionId(WireCard card, Dictionary<int, TCard>? deckCards)
+    {
+        bool goopy = card.Enchantment?.ModelEntry == "GOOPY";
+        var value = card.DeckVersionId;
+        if (value.ValueKind == JsonValueKind.Undefined)
+        {
+            if (goopy) throw new WireReplayRejected($"missing deckVersionId for Goopy card {card.InstanceId}");
+            return null;
+        }
+        if (value.ValueKind == JsonValueKind.Null) return null;
+        if (value.ValueKind != JsonValueKind.Number || !value.TryGetInt32(out int id) ||
+            deckCards == null || !deckCards.TryGetValue(id, out var deckCard) ||
+            deckCard.Entry != card.ModelEntry || (goopy && deckCard.Enchantment != CardEnchantmentKind.Goopy))
+            throw new WireReplayRejected($"invalid deckVersionId for card {card.InstanceId}");
+        return id;
+    }
+
+    private static TCard DecodeWireCard(WireCard w, Dictionary<int, TCard>? deckCards = null) => new()
     {
         InstId = w.InstanceId,
         Entry = w.ModelEntry,
         CardType = w.CardType,
+        TargetType = w.TargetType,
         Cost = w.CostsX ? 0 : w.BaseCost,
+        CanonicalCost = w.CanonicalCost,
+        EnergyCostModifiers = w.EnergyCostModifiers is { Count: > 0 } energy ? energy.ConvertAll(m =>
+            new TLocalCost(m.Amount, DecodeCostKind(m.Kind), DecodeCostExpiry(m.EndOfTurn, m.WhenPlayed), m.ReduceOnly)) : null,
+        StarCostModifiers = DecodeStarCosts(w.TemporaryStarCosts),
+        CostsX = w.CostsX,
+        OwnerId = w.OwnerId,
         UpgradeLevel = w.UpgradeLevel,
+        BaseReplayCount = w.BaseReplayCount,
+        ExtraReplayThisTurn = w.ExtraReplayThisTurn,
+        Enchantment = DecodeWireEnchantment(w),
+        DeckVersionId = DecodeWireDeckVersionId(w, deckCards),
+        EnchantmentAmount = w.Enchantment?.Amount ?? 0,
+        EnchantmentDisabled = (w.Enchantment ?? w.ReplayEnchantment)?.Disabled ?? false,
+        MomentumDamage = w.Enchantment?.MomentumDamage ?? 0,
+        FlorescenceExhausted = w.FlorescenceExhausted,
         BaseDamage = w.BaseDamage,
         BaseBlock = w.BaseBlock,
-        GainsBlock = w.GainsBlock
+        GainsBlock = w.GainsBlock,
+        StarCost = w.StarCost,
+        StarCostX = w.StarCostX,
+        HasStrikeTag = w.Tags.Contains("strike"), HasShootTag = w.Tags.Contains("shoot"),
+        HasMinionTag = w.Tags.Contains("minion"),
+        HasShivTag = w.Tags.Contains("shiv"),
+        HasOstyAttackTag = w.Tags.Contains("ostyAttack"),
+        Melodies = MelodyFlags(w.Tags),
+        Exhausts = w.Keywords.Contains("exhaust"), Innate = w.Keywords.Contains("innate"),
+        Retain = w.Keywords.Contains("retain"), Ethereal = w.Keywords.Contains("ethereal"),
+        Sly = w.Keywords.Contains("sly"), SingleTurnSly = w.SingleTurnSly,
+        Unplayable = w.Keywords.Contains("unplayable")
     };
+
+    private static TCreature DecodeWireCreature(WireCreature cr)
+    {
+        foreach (var power in cr.Powers)
+        {
+            if (power.ModelEntry == "SIC_EM_POWER" && power.ApplierId == null)
+                throw new WireReplayRejected($"missing applierId for Sic 'Em power {power.InstanceId}");
+            if (power.ModelEntry == "SHRINK_POWER" && (power.ApplierId == null || power.Amount == 0 ||
+                !power.AllowNegative || power.PowerType != "debuff" ||
+                power.StackType != (power.Amount < 0 ? "single" : "counter")))
+                throw new WireReplayRejected($"invalid Shrink state for power {power.InstanceId}");
+        }
+        return new TCreature
+        {
+            Id = cr.Id,
+            Entry = cr.ModelEntry,
+            Side = cr.Side == "enemy" ? 2 : (cr.Side == "none" ? 0 : 1),
+            Pid = cr.PlayerId,
+            PetOwnerId = cr.PetOwnerId,
+            Hp = cr.CurrentHp,
+            MaxHp = cr.MaxHp,
+            Block = cr.Block,
+            MoveId = cr.MonsterMoveId ?? "",
+            StateLog = new List<string>(cr.MonsterStateLog),
+            Powers = cr.Powers.Select(pw => new TPower
+            {
+                InstId = pw.InstanceId,
+                Entry = pw.ModelEntry,
+                ApplierId = pw.ApplierId,
+                IsDebuff = pw.PowerType == "debuff",
+                AllowNeg = pw.AllowNegative,
+                IsSingle = pw.StackType == "single",
+                YahTriggered = pw.YahTriggered,
+                SkittishTriggered = pw.SkittishTriggered,
+                LullabyTriggered = pw.LullabyTriggered,
+                DarkEmbraceEtherealCount = pw.DarkEmbraceEtherealCount,
+                DrawsUntilTrigger = pw.DrawsUntilTrigger,
+                PlaysUntilTrigger = pw.PlaysUntilTrigger,
+                Amt = pw.Amount
+            }).ToList()
+        };
+    }
+
+    private static RngOracle DecodeWireRng(WireRng wire)
+    {
+        if (wire.S0.Length == 0 && wire.S1.Length == 0 && wire.S2.Length == 0 && wire.S3.Length == 0 &&
+            wire.Seed is { } seed)
+            return RngOracle.FromSeed(ulong.Parse(seed, CultureInfo.InvariantCulture), wire.Counter);
+        return RngOracle.FromState(wire.Counter,
+            ulong.Parse(wire.S0, CultureInfo.InvariantCulture), ulong.Parse(wire.S1, CultureInfo.InvariantCulture),
+            ulong.Parse(wire.S2, CultureInfo.InvariantCulture), ulong.Parse(wire.S3, CultureInfo.InvariantCulture));
+    }
 
     private static TSimState DecodeWireInitialState(WireInitialState w)
     {
@@ -1620,6 +2718,9 @@ public static partial class Program
         if (w.Combat != null)
         {
             var c = w.Combat;
+            if (c.HistoryStartsAtCombatStart && (c.RoundNumber != 1 || c.CurrentSide != "player"))
+                throw new WireReplayRejected("combat history baseline is not at the start of combat");
+            st.HistoryComplete = c.HistoryStartsAtCombatStart;
             st.CombatId = c.CombatId;
             st.RoundNumber = c.RoundNumber;
             st.Side = c.CurrentSide == "enemy" ? 2 : (c.CurrentSide == "none" ? 0 : 1);
@@ -1627,43 +2728,45 @@ public static partial class Program
             st.IsEnding = c.IsEnding;
             st.NextInstanceId = c.NextInstanceId;
             st.AscensionLevel = c.AscensionLevel ?? w.Run.AscensionLevel;
-            if (string.IsNullOrEmpty(c.Rng.S0) && string.IsNullOrEmpty(c.Rng.S1) && !string.IsNullOrEmpty(c.Rng.Seed))
-            {
-                ulong rSeed = ulong.Parse(c.Rng.Seed, CultureInfo.InvariantCulture);
-                var tmp = new MegaRandomOracle(rSeed);
-                st.Rng = RngOracle.FromState(c.Rng.Counter, tmp.S0, tmp.S1, tmp.S2, tmp.S3);
-            }
-            else
-            {
-                ulong s0 = ulong.Parse(c.Rng.S0, CultureInfo.InvariantCulture);
-                ulong s1 = ulong.Parse(c.Rng.S1, CultureInfo.InvariantCulture);
-                ulong s2 = ulong.Parse(c.Rng.S2, CultureInfo.InvariantCulture);
-                ulong s3 = ulong.Parse(c.Rng.S3, CultureInfo.InvariantCulture);
-                st.Rng = RngOracle.FromState(c.Rng.Counter, s0, s1, s2, s3);
-            }
+            st.Rng = DecodeWireRng(c.Rng);
+            if (c.CombatEnergyCostsRng is { } costsRng)
+                st.CombatEnergyCostsRng = DecodeWireRng(costsRng);
+            if (c.CombatCardSelectionRng is { } selectionRng)
+                st.CombatCardSelectionRng = DecodeWireRng(selectionRng);
             foreach (var cr in c.Allies.Concat(c.Enemies))
+                st.Creatures.Add(DecodeWireCreature(cr));
+            if (c.EscapedCreatures is { } escaped)
             {
-                st.Creatures.Add(new TCreature
+                var ids = new HashSet<int>(st.Creatures.Select(static creature => creature.Id));
+                st.EscapedCreatures = new(escaped.Count);
+                foreach (var cr in escaped)
                 {
-                    Id = cr.Id,
-                    Entry = cr.ModelEntry,
-                    Side = cr.Side == "enemy" ? 2 : (cr.Side == "none" ? 0 : 1),
-                    Pid = cr.PlayerId,
-                    Hp = cr.CurrentHp,
-                    MaxHp = cr.MaxHp,
-                    Block = cr.Block,
-                    MoveId = cr.MonsterMoveId ?? "",
-                    StateLog = new List<string>(cr.MonsterStateLog),
-                    Powers = cr.Powers.Select(pw => new TPower
-                    {
-                        InstId = pw.InstanceId,
-                        Entry = pw.ModelEntry,
-                        IsDebuff = pw.PowerType == "debuff",
-                        AllowNeg = pw.AllowNegative,
-                        IsSingle = pw.StackType == "single",
-                        Amt = pw.Amount
-                    }).ToList()
-                });
+                    if (cr.CurrentHp <= 0 || cr.Powers is not { Count: 0 } || !ids.Add(cr.Id))
+                        throw new WireReplayRejected($"invalid escaped creature {cr.Id}");
+                    st.EscapedCreatures.Add(DecodeWireCreature(cr));
+                }
+            }
+            Dictionary<int, TCard>? deckCards = null;
+            foreach (var pl in c.Players)
+            {
+                if (pl.Deck is not { Count: > 0 } deck) continue;
+                deckCards ??= new();
+                foreach (var card in deck)
+                {
+                    if (card.OwnerId != pl.PlayerId ||
+                        card.DeckVersionId.ValueKind is not (JsonValueKind.Undefined or JsonValueKind.Null) ||
+                        deckCards.ContainsKey(card.InstanceId))
+                        throw new WireReplayRejected($"invalid deck card {card.InstanceId}");
+                    deckCards.Add(card.InstanceId, DecodeWireCard(card));
+                }
+            }
+            Converter<WireCard, TCard> decodeCombatCard = card => DecodeWireCard(card, deckCards);
+            int RelicCounter(WireRelic r, int playerId)
+            {
+                int count = r.Counter ?? -1;
+                if (count >= 0 || r.IsMelted || r.ModelEntry is not ("DEMON_TONGUE" or "BEATING_REMNANT")) return count;
+                if (c.HistoryStartsAtCombatStart) return 0;
+                throw new WireReplayRejected($"missing {r.ModelEntry} counter for player {playerId}");
             }
             foreach (var pl in c.Players)
             {
@@ -1675,16 +2778,85 @@ public static partial class Program
                     BaseMaxEnergy = pl.BaseMaxEnergy,
                     Stars = pl.Stars,
                     TurnNumber = pl.TurnNumber,
-                    Relics = pl.Relics.Select(r => r.ModelEntry).ToList(),
+                    LoadedDuringTurn = c.HistoryStartsAtCombatStart ? 0 : pl.TurnNumber,
+                    OrbCapacity = pl.CharacterEntry == "DEFECT" ? 3 : 0,
+                    Arrows = pl.Arrows.Select(DecodeWireArrow).ToList(),
+                    Relics = pl.Relics.Select(r => new TRelic(r.ModelEntry, r.IsMelted,
+                        RelicCounter(r, pl.PlayerId),
+                        r.JossPaperEtherealCount, r.PocketwatchPlayedLastTurn, r.AttackToDoubleCardId,
+                        r.TreasureRoomsEntered)).ToList(),
                     Potions = pl.Potions.Select(pt => pt.ModelEntry).ToList(),
-                    Hand = pl.Hand.Select(DecodeWireCard).ToList(),
-                    Draw = pl.Draw.Select(DecodeWireCard).ToList(),
-                    Discard = pl.Discard.Select(DecodeWireCard).ToList(),
-                    Exhaust = pl.Exhaust.Select(DecodeWireCard).ToList()
+                    Hand = pl.Hand.ConvertAll(decodeCombatCard),
+                    Draw = pl.Draw.ConvertAll(decodeCombatCard),
+                    Discard = pl.Discard.ConvertAll(decodeCombatCard),
+                    Exhaust = pl.Exhaust.ConvertAll(decodeCombatCard),
+                    Deck = pl.Deck is { Count: > 0 } deck ? deck.ConvertAll(card => deckCards![card.InstanceId]) : null
                 });
             }
+            if (st.CombatEnergyCostsRng == null &&
+                (st.Creatures.Exists(static creature => creature.HasPower("CONFUSED_POWER")) ||
+                    st.Players.Exists(static player => player.Potions.Contains("SNECKO_OIL"))))
+                throw new WireReplayRejected("missing combat energy cost RNG");
+            foreach (var ally in c.Allies)
+            {
+                if (ally.PetOwnerId is int owner)
+                {
+                    if (ally.Side != "player" || ally.PlayerId != null || st.FindP(owner) is not { } summoner)
+                        throw new WireReplayRejected($"invalid petOwnerId for creature {ally.Id}");
+                    summoner.PetIds.Add(ally.Id);
+                }
+                else if (ally.ModelCategory == "MONSTER" && ally.ModelEntry == "OSTY")
+                    throw new WireReplayRejected($"missing petOwnerId for Osty {ally.Id}");
+            }
+            foreach (var enemy in c.Enemies)
+                if (enemy.PetOwnerId != null)
+                    throw new WireReplayRejected($"invalid petOwnerId for creature {enemy.Id}");
+            DecodeWireImpaled(st, c);
         }
         return st;
+    }
+
+    private static TArrowSlot DecodeWireArrow(WireArrowSlot wire) => new(wire.Status switch
+    {
+        "retrieved" => TArrowStatus.Retrieved,
+        "away" => TArrowStatus.Away,
+        "destroyed" => TArrowStatus.Destroyed,
+        _ => throw new WireReplayRejected($"unknown arrow status: {wire.Status}")
+    }, wire.DestroyAfterImpaled);
+
+    private static void DecodeWireImpaled(TSimState st, WireCombatSnapshot combat)
+    {
+        HashSet<(int Applier, int Slot)>? attached = null;
+        int at = 0;
+        foreach (var creature in combat.Allies.Concat(combat.Enemies))
+        {
+            var owner = st.Creatures[at++];
+            HashSet<int>? appliers = null;
+            for (int i = 0; i < creature.Powers.Count; i++)
+            {
+                var wire = creature.Powers[i];
+                if (wire.ModelEntry != "IMPALED_POWER") continue;
+                var data = wire.Impaled;
+                if (wire.Amount != 1 || wire.ApplierId is not int applier ||
+                    st.FindC(applier)?.Pid is not int pid || st.FindP(pid) is not { } player || player.Cid != applier ||
+                    !(appliers ??= []).Add(applier) || data.ValueKind != JsonValueKind.Object ||
+                    !data.TryGetProperty("hitCounter", out var counter) || counter.ValueKind != JsonValueKind.Number ||
+                    !counter.TryGetInt32(out int hits) || hits < 1 || hits > 3 ||
+                    !data.TryGetProperty("slots", out var arrowSlots) || arrowSlots.ValueKind != JsonValueKind.Array ||
+                    arrowSlots.GetArrayLength() == 0)
+                    throw new WireReplayRejected($"invalid Impaled state for power {wire.InstanceId}");
+                var slots = new List<int>(arrowSlots.GetArrayLength());
+                foreach (var value in arrowSlots.EnumerateArray())
+                {
+                    if (value.ValueKind != JsonValueKind.Number || !value.TryGetInt32(out int slot) ||
+                        (uint)slot >= (uint)player.Arrows.Count || player.Arrows[slot].Status != TArrowStatus.Away ||
+                        !(attached ??= []).Add((applier, slot)))
+                        throw new WireReplayRejected($"invalid Impaled state for power {wire.InstanceId}");
+                    slots.Add(slot);
+                }
+                owner.Powers[i].Impaled = new TImpaled(slots, hits);
+            }
+        }
     }
 
     private static int ClampIntDelta(int cur, int delta, int maxBound)
@@ -1694,17 +2866,33 @@ public static partial class Program
     }
 
     private static void WireApplyPower(TSimState st, int targetCid, string entry, bool isDebuff, bool allowNeg,
-        decimal amount, bool isSingle = false)
+        decimal amount, bool isSingle = false, int? applier = null)
     {
-        if (st.IsEnding || amount == 0 || st.FindC(targetCid) is not { } target) return;
-        var existing = target.Powers.Find(p => p.Entry == entry);
+        if (st.IsEnding || amount == 0 || (st.IsInProgress && !CanRunCombatEffect(st)) ||
+            st.FindC(targetCid) is not { } target) return;
+        // A dead creature can still receive powers unless a hittability hook denies it.
+        if (target.Hp <= 0 && st.Creatures.Exists(static creature => creature.HasPower("DIE_FOR_YOU_POWER")))
+            return;
+        Tier2OracleData.NonSingletonPowerTypes.TryGetValue(entry, out var instanceType);
+        var existing = instanceType == "instanced" ? null :
+            target.Powers.Find(p => p.Entry == entry &&
+                (instanceType != "instancedPerApplier" || p.ApplierId == applier));
         // Apply allocates an ID before ModifyPowerAmountReceived, even when Artifact cancels it.
         int id = existing?.InstId ?? st.NextInstanceId++;
         bool debuff = existing?.IsDebuff ?? isDebuff;
         bool negative = existing?.AllowNeg ?? allowNeg;
-        bool single = existing?.IsSingle ?? isSingle;
+        bool shrink = entry == "SHRINK_POWER";
+        bool single = !shrink && (existing?.IsSingle ?? isSingle);
+        if (entry == "POISON_POWER" && applier is int giver &&
+            st.FindC(giver)?.Pid is int giverPid && st.FindP(giverPid) is { } player && player.Cid == giver)
+            foreach (var relic in player.Relics)
+                if (!relic.IsMelted && relic.Entry == "SNECKO_SKULL") amount += 1m;
         int delta = (int)Math.Clamp(amount, int.MinValue, int.MaxValue);
-        if (GetPowerTypeForAmount(debuff, delta, single, negative) == 1)
+        // Native ModifyAmount records a receipt even if Artifact cancels an existing stack.
+        var doomSource = entry == "DOOM_POWER" && applier is int actor && st.FindC(actor)?.Pid is int pid
+            ? st.FindP(pid) : null;
+        if (doomSource != null && existing != null) doomSource.LastDoomApplication = st.TurnStamp();
+        if (GetPowerTypeForAmount(debuff, amount, single, negative) == 1)
         {
             var artifact = target.Powers.Find(p => p.Entry == "ARTIFACT_POWER" && p.Amt > 0);
             if (artifact != null)
@@ -1713,60 +2901,201 @@ public static partial class Program
                 return;
             }
         }
+        if (existing == null && entry == "SLIPPERY_POWER" && target.Side == 2 && st.Players.Count > 1)
+            delta = (int)Math.Clamp((long)delta * st.Players.Count, int.MinValue, int.MaxValue);
+        if (existing == null && entry == "SKITTISH_POWER" && target.Side == 2 && st.Players.Count > 1)
+            delta = (int)Math.Clamp(amount * (1m + 0.5m * (st.Players.Count - 1)), int.MinValue, int.MaxValue);
         int next = ClampPowerAmount(single ? existing?.Amt ?? (delta == 0 ? 0 : 1)
             : (int)Math.Clamp((long)(existing?.Amt ?? 0) + delta, int.MinValue, int.MaxValue));
+        bool linked = Tier2OracleData.TemporaryPowerLinks.TryGetValue(entry, out var link);
         if (existing != null)
         {
-            if (ShouldRemovePower(next, negative)) target.Powers.Remove(existing);
-            else existing.Amt = next;
+            existing.Amt = next;
+            if (shrink) existing.IsSingle = next < 0;
+            if (linked && delta != 0 && amount != existing.Amt)
+                WireApplyPower(st, targetCid, link.Stat, false, link.Stat != "THORNS_POWER", link.Sign * amount);
+            AfterTimelinePowerAmountChanged(st, target, entry, single ? 0 : delta);
+            if (ShouldRemovePower(next, negative)) RemoveTimelinePower(st, target, existing);
         }
-        else if (!ShouldRemovePower(next, negative))
+        else
         {
+            if (linked) WireApplyPower(st, targetCid, link.Stat, false, link.Stat != "THORNS_POWER", link.Sign * amount);
+            if (doomSource != null) doomSource.LastDoomApplication = st.TurnStamp();
+            if (ShouldRemovePower(next, negative)) return;
             bool skip = st.Side == 2 && (target.Side == 1 && debuff || target.Side == 2 && entry == "RITUAL_POWER");
             target.Powers.Add(new TPower
             {
-                InstId = id, Entry = entry, IsDebuff = debuff, AllowNeg = negative, IsSingle = single,
-                Amt = next, SkipNextDurationTick = skip
+                InstId = id, Entry = entry, IsDebuff = debuff, AllowNeg = negative, IsSingle = shrink ? next < 0 : single,
+                Amt = next, SkipNextDurationTick = skip, ApplierId = applier,
+                LullabyTriggered = entry == "LULLABY_POWER" && target.Pid is int ownerPid &&
+                    st.FindP(ownerPid) is { } owner && HasCompletedMelody(st, owner)
             });
+            AfterTimelinePowerAmountChanged(st, target, entry, delta);
         }
     }
 
-    private static void WireGainBlock(TSimState st, int targetCid, decimal baseAmt, ValuePropFlags props, int? cardOwnerCid = null)
+    private static decimal ModifyWireBlock(TSimState st, TCreature target, decimal baseAmt, ValuePropFlags props, TCardPlay? cardPlay)
     {
-        if (st.IsEnding) return;
-        var t = st.FindC(targetCid);
-        if (t == null || t.Hp <= 0) return;
         decimal num = baseAmt;
+        if (cardPlay is { Card: var sourceCard })
+            num += sourceCard.Enchantment switch
+            {
+                CardEnchantmentKind.Nimble => sourceCard.EnchantmentAmount,
+                CardEnchantmentKind.Goopy => sourceCard.EnchantmentAmount - 1m,
+                _ => 0m
+            };
         if (props.IsPoweredBlock())
         {
-            var dexterityOwner = cardOwnerCid.HasValue ? st.FindC(cardOwnerCid.Value) : t;
-            num += dexterityOwner?.GetPowerAmt("DEXTERITY_POWER") ?? 0;
-            if (t.HasPower("FRAIL_POWER")) num *= 0.75m;
+            var cardOwner = cardPlay is { } source ? source.CardOwner : target;
+            num += cardOwner?.GetPowerAmt("DEXTERITY_POWER") ?? 0;
+            if (cardPlay is { Id: not 0 } play && cardOwner != null)
+                foreach (var power in cardOwner.Powers)
+                    if (power.Stretch.PlayId == play.Id)
+                    {
+                        power.Stretch.GaveBlock = true;
+                        num += power.Amt;
+                    }
+            if (target.HasPower("FRAIL_POWER")) num *= 0.75m;
         }
-        num = Math.Max(0m, num);
-        int gain = Math.Max(0, (int)decimal.Truncate(num));
-        t.Block = Math.Min(StatCap, t.Block + gain);
+        return Math.Max(0m, num * VitruvianMinionFactor(st, cardPlay?.Card));
     }
 
-    private static void WireDrawCards(TSimState st, TPlayer p, int count)
+    private static decimal WireGainBlock(TSimState st, int targetCid, decimal baseAmt, ValuePropFlags props, TCardPlay? cardPlay = null)
     {
-        for (int i = 0; i < count; i++)
+        if (!CanRunCombatEffect(st) || st.FindC(targetCid) is not { Hp: > 0 } t) return 0m;
+        decimal amount = ModifyWireBlock(st, t, baseAmt, props, cardPlay);
+        int gain = (int)decimal.Truncate(amount);
+        t.Block = Math.Min(StatCap, t.Block + gain);
+        return amount;
+    }
+
+    private static bool CanWireDraw(TSimState st, TPlayer player, bool fromHandDraw) =>
+        CanRunCombatEffect(st) && (fromHandDraw || st.FindC(player.Cid) is not { } owner ||
+            !(owner.HasPower("NO_DRAW_POWER") || (player.HasRelic("FIDDLE") && owner.Side == st.Side)));
+
+    private static void ShuffleWireIfDrawEmpty(TSimState st, TPlayer player)
+    {
+        if (player.Draw.Count != 0 || player.Discard.Count == 0 || !CanRunCombatEffect(st)) return;
+        player.Draw = RngOracle.UnstableShuffleGeneric(player.Discard, st.ShuffleRng ?? st.Rng);
+        player.Discard.Clear();
+        // Relic callbacks run in acquisition order and can update other relic slots.
+        int relicCount = player.Relics.Count;
+        for (int i = 0; i < relicCount; i++)
         {
-            if (p.Hand.Count >= 10) break;
-            if (p.Draw.Count == 0 && p.Discard.Count > 0)
+            var relic = player.Relics[i];
+            if (relic.IsMelted) continue;
+            switch (relic.Entry)
             {
-                p.Draw = RngOracle.UnstableShuffleGeneric(p.Discard, st.Rng);
-                p.Discard.Clear();
+                case "THE_ABACUS":
+                    WireGainBlock(st, player.Cid, 6m, ValuePropFlags.Unpowered);
+                    break;
+                case "WHITTLING_KNIFE":
+                    WireApplyPower(st, player.Cid, "AIM_POWER", false, false, 5m, applier: player.Cid);
+                    break;
+                case "BIIIG_HUG":
+                    AddGeneratedCards(st, player, "SOOT", "draw", 1, "random");
+                    break;
             }
-            if (p.Draw.Count == 0) break;
-            var top = p.Draw[0];
-            p.Draw.RemoveAt(0);
-            p.Hand.Add(top);
         }
     }
+
+    private static TCard? DrawWireCard(TSimState st, TPlayer player, bool fromHandDraw, ref TDrawStamp? stamp)
+    {
+        if (player.Hand.Count >= MaxCardsInHand || st.FindC(player.Cid) is not { Hp: > 0 } owner) return null;
+        ShuffleWireIfDrawEmpty(st, player);
+        if (player.Draw.Count == 0 || player.Hand.Count >= MaxCardsInHand || !CanRunCombatEffect(st)) return null;
+        var top = player.Draw[0];
+        player.Draw.RemoveAt(0);
+        player.Hand.Add(top);
+        stamp ??= new TDrawStamp(st.TurnStamp(), fromHandDraw);
+        player.DrawHistory.Add(stamp.Value);
+        RunWireAfterDrawPowers(st, player, top, top.OwnerId == player.Pid ? owner : null, fromHandDraw);
+        if (top.Entry == "VOID" && CanRunCombatEffect(st)) player.Energy = Math.Max(0, player.Energy - 1);
+        if (top.Entry == "KINGLY_KICK") top.AddEnergyCost(-1, CostExpiry.Combat);
+        return top;
+    }
+
+    private static void RunWireAfterDrawPowers(TSimState st, TPlayer player, TCard card, TCreature? cardOwner,
+        bool fromHandDraw)
+    {
+        bool triggerSpeedster = !fromHandDraw && cardOwner?.Side == st.Side;
+        var costRng = st.CombatEnergyCostsRng;
+        bool canRandomize = costRng != null && card.CanonicalEnergyCost >= 0;
+        List<(TCreature Owner, TPower Power)>? listeners = null;
+        foreach (var owner in st.Creatures)
+            foreach (var power in owner.Powers)
+                if (power.Entry == "CACOPHONY_POWER" ||
+                    (canRandomize && power.Entry == "CONFUSED_POWER" && owner.Pid == card.OwnerId) ||
+                    (owner == cardOwner && (power.Entry is "AUTOMATION_POWER" or "CORROSIVE_WAVE_POWER" ||
+                        (triggerSpeedster && power.Entry == "SPEEDSTER_POWER"))))
+                    (listeners ??= []).Add((owner, power));
+        if (listeners == null) return;
+
+        // The listener pass is already live; reselect targets, not listeners, after each reaction.
+        List<int>? targets = null;
+        foreach (var (owner, power) in listeners)
+        {
+            if (!owner.Powers.Contains(power)) continue;
+            switch (power.Entry)
+            {
+                case "CONFUSED_POWER":
+                    card.SetEnergyCost(costRng!.NextInt(4), CostExpiry.Combat);
+                    break;
+                case "AUTOMATION_POWER" when TickDrawCounter(power, 10):
+                    GainEnergy(st, player, power.Amt);
+                    power.DrawsUntilTrigger = null;
+                    break;
+                case "CACOPHONY_POWER" when TickDrawCounter(power, 33):
+                    var enemy = RandomLivingEnemy(st);
+                    power.DrawsUntilTrigger = null;
+                    if (enemy != null) TApplyDamageHit(st, owner.Id, enemy.Id, power.Amt, UnpoweredDamage);
+                    break;
+                case "SPEEDSTER_POWER":
+                    targets ??= [];
+                    SnapshotAttackTargets(st, targets, 2, false);
+                    if (targets.Count != 0)
+                        ExecuteDamageBatch(st, owner, targets, power.Amt, UnpoweredDamage, null,
+                            new List<DamageReceipt>(targets.Count));
+                    break;
+                case "CORROSIVE_WAVE_POWER":
+                    ApplyPoisonToHittableEnemies(st, owner, power.Amt, targets ??= []);
+                    break;
+            }
+        }
+    }
+
+    private static bool TickDrawCounter(TPower power, uint initial)
+    {
+        uint remaining = power.DrawsUntilTrigger ?? initial;
+        uint next = remaining > 0 ? remaining - 1u : 0u;
+        power.DrawsUntilTrigger = next;
+        return next == 0;
+    }
+
+    private static TCard? WireDrawOne(TSimState st, TPlayer player)
+    {
+        if (!CanWireDraw(st, player, false)) return null;
+        TDrawStamp? stamp = null;
+        return DrawWireCard(st, player, false, ref stamp);
+    }
+
+    private static void WireDrawCards(TSimState st, TPlayer player, decimal count, bool fromHandDraw = false)
+    {
+        if (!CanWireDraw(st, player, fromHandDraw)) return;
+        decimal drawsRequested = Math.Ceiling(count);
+        TDrawStamp? stamp = null;
+        for (int i = 0; i < drawsRequested; i++)
+            if ((i > 0 && !CanRunCombatEffect(st)) || DrawWireCard(st, player, fromHandDraw, ref stamp) == null) break;
+    }
+
+    private sealed class WireReplayRejected(string message) : InvalidOperationException(message);
 
     private static void ReplayWireEvent(TSimState st, WireTimelineEvent ev)
     {
+        if (ev is { Kind: "opaqueStep", Opaque: { } opaque } &&
+            opaque.PowerDeltas.Exists(delta => delta.Entry == "IMPALED_POWER"))
+            throw new WireReplayRejected("opaque delta cannot change IMPALED_POWER");
+
         if (ev.Kind == "combat" && ev.Combat != null)
         {
             var ce = ev.Combat;
@@ -1777,19 +3106,15 @@ public static partial class Program
                 st.NextActionId++;
                 if (pl.Type == "playCard" && pl.CardId.HasValue)
                 {
-                    TryPlayCombatCard(st, pid, pl.CardId.Value, pl.TargetId);
+                    string? error;
+                    try { TryPlayCombatCard(st, pid, pl.CardId.Value, pl.TargetId, out error); }
+                    catch (WireReplayRejected nested) { error = nested.Message; }
+                    if (error != null) throw new WireReplayRejected($"step {ev.SeqIdx}: {error}");
                 }
                 else if (pl.Type == "usePotion" && pl.SlotIdx.HasValue)
                 {
-                    int slot = pl.SlotIdx.Value;
-                    var p = st.FindP(pid);
-                    if (st.IsInProgress && p != null && slot >= 0 && slot < p.Potions.Count && p.Potions[slot] != null)
-                    {
-                        string potEntry = p.Potions[slot]!;
-                        p.Potions[slot] = null;
-                        ExecPotionEffect(st, p, potEntry, pl.TargetId);
-                        TCheckWin(st);
-                    }
+                    if (UseWirePotion(st, st.FindP(pid), pl.SlotIdx.Value, pl.TargetId) is string error)
+                        throw new WireReplayRejected($"step {ev.SeqIdx}: {error}");
                 }
                 else if (pl.Type == "discardPotion" && pl.SlotIdx.HasValue)
                 {
@@ -1806,7 +3131,18 @@ public static partial class Program
             }
         }
         else if (ev.Kind == "endRoundAndRunEnemies" && st.HasCombat)
-            RunRound(st, RunTier1Monster);
+        {
+            if (st.IsInProgress && st.Side == 1 && !st.HistoryComplete)
+            {
+                if (st.Players.Exists(player => st.FindC(player.Cid)?.HasPower("TUNE_POWER") == true))
+                    throw new WireReplayRejected($"step {ev.SeqIdx}: missing combat history for turn-end Tune");
+                if (!st.IsEnding && st.Players.Exists(player => player.HasRelic("RIPPLE_BASIN") &&
+                    st.FindC(player.Cid) is { Hp: > 0 } && !FinishedAttackThisTurn(st, player)))
+                    throw new WireReplayRejected($"step {ev.SeqIdx}: missing combat history for turn-end Ripple Basin");
+            }
+            try { RunRound(st, RunFullMonster); }
+            catch (WireReplayRejected nested) { throw new WireReplayRejected($"step {ev.SeqIdx}: {nested.Message}"); }
+        }
         else if (ev.Kind == "opaqueStep" && ev.Opaque != null && st.HasCombat)
         {
             var d = ev.Opaque;
@@ -1893,6 +3229,165 @@ public static partial class Program
     {
         var b = JsonSerializer.Deserialize<WireTraceBundle>(rawJson);
         if (b == null || b.SchemaVersion != 1) return "ERR:invalid_bundle";
+        try { return ProjectTraceJson(b); }
+        catch (WireReplayRejected error) { return $"ERR:{error.Message}"; }
+    }
+
+    private static string EvalTerminalTrace(string rawJson, Func<TSimState, string> project)
+    {
+        var bundle = JsonSerializer.Deserialize<WireTraceBundle>(rawJson);
+        if (bundle == null || bundle.SchemaVersion != 1) return "ERR:invalid_bundle";
+        try
+        {
+            var (keyframes, _) = BuildWireArchive(bundle);
+            return project(SeekWire(keyframes, bundle.Events, bundle.Events.Count));
+        }
+        catch (WireReplayRejected error) { return $"ERR:{error.Message}"; }
+    }
+
+    private static string ProjectArrowTrace(TSimState st)
+    {
+        var result = new StringBuilder();
+        result.Append(st.HasCombat && st.IsInProgress ? "1|" : "0|");
+        bool first = true;
+        foreach (var player in st.Players)
+        {
+            if (!first) result.Append(';');
+            first = false;
+            result.Append(player.Pid).Append(':').Append(player.Energy).Append(':')
+                .Append(st.FindC(player.Cid)?.Block ?? 0).Append(':');
+            if (player.Arrows.Count == 0) result.Append('-');
+            foreach (var slot in player.Arrows) result.Append(slot.Project());
+            result.Append(':');
+            AppendPile(player.Hand);
+            result.Append(':');
+            AppendPile(player.Discard);
+        }
+        result.Append('|');
+        first = true;
+        foreach (var enemy in st.Creatures)
+        {
+            if (enemy.Side != 2) continue;
+            if (!first) result.Append(';');
+            first = false;
+            result.Append(enemy.Id).Append(':').Append(enemy.Hp).Append(':').Append(enemy.Block).Append(':');
+            bool firstAttachment = true;
+            foreach (var power in enemy.Powers)
+            {
+                if (power.Impaled is not { } attachment) continue;
+                if (!firstAttachment) result.Append(',');
+                firstAttachment = false;
+                result.Append(power.ApplierId).Append('@').Append(attachment.HitCounter).Append('@');
+                result.AppendJoin('+', attachment.Slots);
+            }
+            if (firstAttachment) result.Append('-');
+        }
+        if (st.EscapedCreatures is { Count: > 0 } escaped)
+        {
+            result.Append("|escaped:");
+            for (int i = 0; i < escaped.Count; i++)
+            {
+                if (i > 0) result.Append(';');
+                result.Append(escaped[i].Id).Append(':').Append(escaped[i].Hp);
+            }
+        }
+        if (st.CombatCardSelectionRng is { } rng)
+            result.Append("|selection:").Append(rng.Counter);
+        bool combatGoopy = false;
+        foreach (var player in st.Players)
+            AppendGoopy(player.CombatCards(), "|goopy:", ref combatGoopy);
+        bool deckGoopy = false;
+        foreach (var player in st.Players)
+            if (player.Deck is { } deck)
+                AppendGoopy(deck, combatGoopy ? "/" : "|goopy:-/", ref deckGoopy);
+        if (combatGoopy && !deckGoopy) result.Append("/-");
+        return result.ToString();
+
+        void AppendPile(List<TCard> pile)
+        {
+            if (pile.Count == 0) result.Append('-');
+            for (int i = 0; i < pile.Count; i++)
+            {
+                if (i > 0) result.Append(',');
+                result.Append(pile[i].InstId);
+            }
+        }
+
+        void AppendGoopy(IEnumerable<TCard> cards, string prefix, ref bool any)
+        {
+            foreach (var card in cards)
+            {
+                if (card.Enchantment != CardEnchantmentKind.Goopy) continue;
+                result.Append(any ? "," : prefix);
+                result.Append(card.InstId).Append('@').Append(card.EnchantmentAmount);
+                any = true;
+            }
+        }
+    }
+
+    private static string ProjectAttackTrace(TSimState st)
+    {
+        if (!st.HasCombat) return "ERR:missing combat";
+        var result = new StringBuilder(st.IsInProgress ? "1|" : "0|");
+        for (int i = 0; i < st.Players.Count; i++)
+        {
+            if (i > 0) result.Append(';');
+            var player = st.Players[i];
+            int wounds = CountWounds(player.Hand) + CountWounds(player.Draw) + CountWounds(player.Discard) +
+                CountWounds(player.Exhaust) + CountWounds(player.Play);
+            result.Append(player.Pid).Append(':').Append(st.FindC(player.Cid)?.Hp ?? 0).Append(':').Append(wounds);
+        }
+        result.Append('|');
+        bool first = true;
+        foreach (var enemy in st.Creatures)
+        {
+            if (enemy.Side != 2) continue;
+            if (!first) result.Append(';');
+            first = false;
+            result.Append(enemy.Id).Append(':').Append(enemy.Hp).Append(':')
+                .Append(enemy.GetPowerAmt("STRENGTH_POWER")).Append(':').Append(enemy.GetPowerAmt("SUCK_POWER"))
+                .Append(':').Append(enemy.GetPowerAmt("PAINFUL_STABS_POWER"));
+        }
+        result.Append('|');
+        first = true;
+        foreach (var pet in st.Creatures)
+        {
+            if (!pet.PetOwnerId.HasValue) continue;
+            if (!first) result.Append(';');
+            first = false;
+            result.Append(pet.Id).Append(':').Append(pet.Hp);
+        }
+        if (first) result.Append('-');
+        bool anyDamageRelic = false;
+        foreach (var player in st.Players)
+            foreach (var relic in player.Relics)
+            {
+                if (relic.Entry is not ("DEMON_TONGUE" or "BEATING_REMNANT")) continue;
+                result.Append(anyDamageRelic ? ';' : '|').Append(player.Pid).Append(':')
+                    .Append(relic.Entry).Append(':').Append(relic.Counter);
+                anyDamageRelic = true;
+            }
+        bool anyEmotionChip = false;
+        foreach (var player in st.Players)
+        {
+            if (!player.Relics.Exists(static r => r.Entry == "EMOTION_CHIP")) continue;
+            result.Append(anyEmotionChip ? ';' : '|').Append(player.Pid).Append(":chipBlock:")
+                .Append(st.FindC(player.Cid)?.Block ?? 0);
+            anyEmotionChip = true;
+        }
+        return result.ToString();
+
+        static int CountWounds(List<TCard> pile)
+        {
+            int count = 0;
+            foreach (var card in pile)
+                if (card.Entry == "WOUND") count++;
+            return count;
+        }
+    }
+
+    private static string ProjectTraceJson(WireTraceBundle b)
+    {
         var (kfs, cur) = BuildWireArchive(b);
         int n = b.Events.Count;
         int mid = n / 2;
@@ -2008,9 +3503,38 @@ public static partial class Program
             "QUEUE_SET"     => EvalQueueSet(f),
             "TIMELINE_SEEK" => EvalTimelineSeek(f),
             "TRACE_JSON"    => EvalTraceJson(f[1]),
+            "ARROW_TRACE"   => EvalTerminalTrace(f[1], ProjectArrowTrace),
+            "ATTACK_TRACE"  => EvalTerminalTrace(f[1], ProjectAttackTrace),
             "TURN_LIFECYCLE" => EvalTurnLifecycle(f),
+            "HAND_DRAW"     => EvalHandDraw(f),
             "TIER2_EFFECTS"  => EvalTier2Effects(f),
             "TIER2_CARD"     => EvalTier2Card(f),
+            "EXPEDITION" when f.Length > 1 && f[1] == "obtainRelic" =>
+                EvalExpeditionRelicObtain(f.Length > 2 ? f[2] : ""),
+            "EXPEDITION" when f.Length > 1 && f[1] == "modifyRunCards" =>
+                EvalExpeditionRunCards(f.Length > 2 ? f[2] : ""),
+            "EXPEDITION" when f.Length > 1 && f[1] == "enterTreasure" =>
+                EvalExpeditionEnterTreasure(f.Length > 2 ? f[2] : ""),
+            "EXPEDITION" when f.Length > 1 && f[1] == "silentRooms" => EvalSilentRoomRules(),
+            "EXPEDITION" when f.Length > 2 && f[1] == "encounterHp" => EvalSilentEncounterHp(f[2]),
+            "EXPEDITION" when f.Length > 2 && f[1] == "vantomCycle" => EvalVantomCycle(f[2]),
+            "EXPEDITION" when f.Length > 1 && f[1] == "vantomSlippery" => EvalVantomSlippery(),
+            "EXPEDITION" when f.Length > 2 && f[1] == "fuzzyWurm" => EvalFuzzyWurm(f[2]),
+            "EXPEDITION" when f.Length > 2 && f[1] == "nibbits" => EvalNibbits(f[2]),
+            "EXPEDITION" when f.Length > 2 && f[1] == "shrink" => EvalShrink(f[2]),
+            "EXPEDITION" when f.Length > 2 && f[1] == "potionReward" => EvalExpeditionPotionReward(f[2] == "full"),
+            "EXPEDITION" when f.Length > 2 && f[1] == "pael" => EvalPaelVisit(f[2]),
+            "EXPEDITION" when f.Length > 2 && f[1] == "tunneler" => EvalTunneler(f[2]),
+            "EXPEDITION" when f.Length > 2 && f[1] == "insatiable" => EvalInsatiable(f[2]),
+            "EXPEDITION" when f.Length > 2 && f[1] == "aeonglass" => EvalAeonglass(f[2]),
+            "EXPEDITION" when f.Length > 2 && f[1] == "bossRewards" => EvalBossRewardBoundary(f[2] == "last"),
+            "EXPEDITION" when f.Length > 2 && f[1] == "nonupeipe" => EvalNonupeipe(f[2]),
+            "EXPEDITION" when f.Length > 3 && f[1] == "nativeRewards" => EvalNativeCombatRewards(f),
+            "EXPEDITION" when f.Length > 3 && f[1] == "nativeRewardUpgrade" => EvalNativeRewardUpgrade(f[2], f[3]),
+            "EXPEDITION" when f.Length > 2 && f[1] == "nativePotionEdges" => EvalNativePotionEdges(f[2]),
+            "EXPEDITION" when f.Length > 2 && f[1] == "silentPool" => EvalSilentRewardPool(f[2]),
+            "EXPEDITION" when f.Length > 4 && f[1] == "silentNativeRewards" => EvalSilentNativeRewards(f),
+            "EXPEDITION" when f.Length > 4 && f[1] == "nativeMerchant" => EvalNativeMerchant(f[2], f[3], f[4]),
             "EXPEDITION"     => EvalExpeditionReference(),
             _               => $"UNKNOWN_OP:{f[0]}"
         };
@@ -2034,7 +3558,16 @@ public static partial class Program
                 Console.Error.WriteLine("VERIFY_FAILED: unsupported or malformed trace JSON");
                 return 1;
             }
-            var (kfs, _) = BuildWireArchive(b);
+            List<(int idx, TSimState state, ulong cs)> kfs;
+            try
+            {
+                (kfs, _) = BuildWireArchive(b);
+            }
+            catch (InvalidOperationException error)
+            {
+                Console.Error.WriteLine($"VERIFY_FAILED: {error.Message}");
+                return 1;
+            }
             var mismatches = new List<string>();
             foreach (var exp in b.ExpectedChecksums)
             {

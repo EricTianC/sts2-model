@@ -22,6 +22,9 @@ structure RelicInstance where
   isMelted : Bool := false
   treasureRoomsEntered : Nat := 0
   counter  : Int := -1
+  jossPaperEtherealCount : Nat := 0
+  pocketwatchPlayedLastTurn : Nat := 0
+  attackToDoubleCardId : Option CardInstanceId := none
   deriving Repr, DecidableEq, Inhabited
 
 /-- Mutable potion instance in a player's potion slot. Ref: `Core.Models/PotionModel.cs`. -/
@@ -49,8 +52,6 @@ structure PlayerCombatState where
   orbQueue            : OrbQueue := {}
   arrows              : List ArrowSlot := []
   petIds              : List CreatureId := []
-  sovereignBladeForged : Bool := false
-  sovereignBladeBonus : Dec := Dec.zero
   playedTagsThisTurn  : List CardTag := []
   deriving Repr, DecidableEq, Inhabited
 
@@ -105,7 +106,7 @@ structure Player where
   potions         : List (Option PotionInstance) := []
   baseMaxEnergy   : Nat := 3
   baseOrbSlots    : Nat := 0
-  baseArrowSlots  : Nat := 0
+  baseArrowSlots  : Nat := if characterId.entry == "FOOL" then 1 else 0
   combatState     : Option PlayerCombatState := none
   deriving Repr, DecidableEq, Inhabited
 

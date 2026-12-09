@@ -4,7 +4,9 @@
   `CombatReplayEvent.cs` for C# (.NET 9) Mod -> Lean 4 interoperability.
 -/
 import Lean.Data.Json
+import Std.Data.HashMap
 import Sts2Model.Replay.Timeline
+import Sts2Model.Catalog.Powers
 
 namespace Sts2Model.Replay
 
@@ -252,52 +254,181 @@ instance : FromJson WireModelId where
     let ent ← getFieldReq j "entry"
     .ok { category := cat, entry := ent }
 
+private instance : ToJson ImpaledArrows where
+  toJson a := Json.mkObj [("slots", toJson a.slots), ("hitCounter", toJson a.hitCounter)]
+
+private instance : FromJson ImpaledArrows where
+  fromJson? j := do
+    let slots ← getFieldReq j "slots"
+    let hitCounter ← getFieldReq j "hitCounter"
+    return ⟨slots, hitCounter⟩
+
 structure WirePower where
   instanceId    : Nat := 0
   modelEntry    : String
+  applierId     : Option Nat := none
+  targetId      : Option Nat := none
   powerType     : String := "buff"
   stackType     : String := "counter"
   allowNegative : Bool := false
   amount        : Int := 0
+  impaled       : Option ImpaledArrows := none
+  yahTriggered  : Bool := false
+  skittishTriggered : Bool := false
+  lullabyTriggered : Bool := false
+  darkEmbraceEtherealCount : Nat := 0
+  drawsUntilTrigger : Option Nat := none
+  playsUntilTrigger : Option Nat := none
   deriving Repr, DecidableEq, Inhabited
 
 instance : ToJson WirePower where
-  toJson p := Json.mkObj
+  toJson p := Json.mkObj (
     [ ("instanceId", toJson p.instanceId)
     , ("modelEntry", toJson p.modelEntry)
     , ("powerType", toJson p.powerType)
     , ("stackType", toJson p.stackType)
     , ("allowNegative", toJson p.allowNegative)
-    , ("amount", toJson p.amount) ]
+    , ("amount", toJson p.amount) ] ++
+    (p.applierId.elim [] fun applier => [("applierId", toJson applier)]) ++
+    (p.targetId.elim [] fun target => [("targetId", toJson target)]) ++
+    (p.impaled.elim [] fun arrows => [("impaled", toJson arrows)]) ++
+    (if p.yahTriggered then [("yahTriggered", toJson true)] else []) ++
+    (if p.skittishTriggered then [("skittishTriggered", toJson true)] else []) ++
+    (if p.lullabyTriggered then [("lullabyTriggered", toJson true)] else []) ++
+    (if p.darkEmbraceEtherealCount != 0 then [("darkEmbraceEtherealCount", toJson p.darkEmbraceEtherealCount)] else []) ++
+    (p.drawsUntilTrigger.elim [] fun left => [("drawsUntilTrigger", toJson left)]) ++
+    (p.playsUntilTrigger.elim [] fun left => [("playsUntilTrigger", toJson left)]))
 
 instance : FromJson WirePower where
   fromJson? j := do
     let iid ← getFieldD j "instanceId" 0
     let ent ← getFieldReq j "modelEntry"
+    let applier ← getFieldOpt j "applierId"
+    let target ← getFieldOpt j "targetId"
     let pt ← getFieldD j "powerType" "buff"
     let st ← getFieldD j "stackType" "counter"
     let an ← getFieldD j "allowNegative" false
     let amt ← getFieldD j "amount" 0
-    .ok { instanceId := iid, modelEntry := ent, powerType := pt, stackType := st, allowNegative := an, amount := amt }
+    let impaled ← match getFieldOpt j "impaled" with
+      | .ok state => pure state
+      | .error err => if ent == "IMPALED_POWER" then throw s!"invalid Impaled state for power {iid}" else throw err
+    let yah ← getFieldD j "yahTriggered" false
+    let skittishTriggered ← getFieldD j "skittishTriggered" false
+    let lullabyTriggered ← getFieldD j "lullabyTriggered" false
+    let darkEmbraceEtherealCount ← getFieldD j "darkEmbraceEtherealCount" 0
+    let drawsUntilTrigger ← getFieldOpt j "drawsUntilTrigger"
+    let playsUntilTrigger ← getFieldOpt j "playsUntilTrigger"
+    .ok { instanceId := iid, modelEntry := ent, applierId := applier, targetId := target, powerType := pt, stackType := st,
+          allowNegative := an, amount := amt, impaled, yahTriggered := yah, skittishTriggered, lullabyTriggered,
+          darkEmbraceEtherealCount, drawsUntilTrigger, playsUntilTrigger }
+
+private def cardKeywordNames : List (String × CardKeyword) :=
+  [ ("none", .none), ("exhaust", .exhaust), ("ethereal", .ethereal), ("innate", .innate)
+  , ("unplayable", .unplayable), ("retain", .retain), ("sly", .sly), ("eternal", .eternal) ]
+
+private def cardTagNames : List (String × CardTag) :=
+  [ ("none", .none), ("strike", .strike), ("defend", .defend), ("minion", .minion)
+  , ("ostyAttack", .ostyAttack), ("shiv", .shiv), ("wah", .wah), ("cho", .cho), ("ki", .ki), ("shoot", .shoot) ]
+
+private def decodeCardNames (names : List (String × α))
+    (kind : String) (values : List String) : Except String (List α) :=
+  values.mapM fun name =>
+    match names.lookup name with
+    | some value => .ok value
+    | none => .error s!"unknown card {kind}: {name}"
+
+structure WireLocalCost where
+  amount : Int
+  «type» : String := "none"
+  endOfTurn : Bool := false
+  whenPlayed : Bool := false
+  reduceOnly : Bool := false
+  deriving Repr, DecidableEq, Inhabited, ToJson
+
+instance : FromJson WireLocalCost where
+  fromJson? j := do
+    let amount ← getFieldReq j "amount"
+    let kind ← getFieldD j "type" "none"
+    let endOfTurn ← getFieldD j "endOfTurn" false
+    let whenPlayed ← getFieldD j "whenPlayed" false
+    let reduceOnly ← getFieldD j "reduceOnly" false
+    pure ⟨amount, kind, endOfTurn, whenPlayed, reduceOnly⟩
+
+structure WireStarCost where
+  cost : Nat
+  endOfTurn : Bool := false
+  whenPlayed : Bool := false
+  deriving Repr, DecidableEq, Inhabited, ToJson
+
+instance : FromJson WireStarCost where
+  fromJson? j := do
+    let cost ← getFieldReq j "cost"
+    let endOfTurn ← getFieldD j "endOfTurn" false
+    let whenPlayed ← getFieldD j "whenPlayed" false
+    pure ⟨cost, endOfTurn, whenPlayed⟩
+
+/-- Behavior-bearing enchantment state supported by the v1 snapshot. -/
+structure WireEnchantment where
+  modelEntry : String
+  amount : Int := 0
+  momentumDamage : Int := 0
+  disabled : Bool := false
+  deriving Repr, DecidableEq, Inhabited
+
+instance : ToJson WireEnchantment where
+  toJson e := Json.mkObj ([("modelEntry", toJson e.modelEntry)] ++
+    (if e.amount != 0 then [("amount", toJson e.amount)] else []) ++
+    (if e.momentumDamage != 0 then [("momentumDamage", toJson e.momentumDamage)] else []) ++
+    (if e.disabled then [("disabled", toJson true)] else []))
+
+instance : FromJson WireEnchantment where
+  fromJson? j := do
+    let modelEntry ← getFieldReq j "modelEntry"
+    let amount ← getFieldD j "amount" 0
+    let momentumDamage ← getFieldD j "momentumDamage" 0
+    let disabled ← getFieldD j "disabled" false
+    return { modelEntry, amount, momentumDamage, disabled }
+
+private def isReplayEnchantment (entry : String) : Bool :=
+  entry == "GLAM" || entry == "SPIRAL"
+
+private def isModeledWireEnchantment (entry : String) : Bool :=
+  isReplayEnchantment entry ||
+    entry == "SLUMBERING_ESSENCE" || entry == "ADROIT" || entry == "SHARP" || entry == "NIMBLE" || entry == "INSTINCT"
+    || entry == "CORRUPTED" || entry == "MOMENTUM" || entry == "VIGOROUS"
+    || entry == "SWIFT" || entry == "SOWN" || entry == "GOOPY"
 
 structure WireCard where
   instanceId   : Nat
   modelEntry   : String
   ownerId      : Nat := 1
+  deckVersionId : Option Nat := none
+  deckVersionKnown : Bool := false
   cardType     : String := "attack"
   rarity       : String := "common"
   targetType   : String := "anyEnemy"
   baseCost     : Int := 1
   costsX       : Bool := false
+  canonicalCost : Option Int := none
+  energyCostModifiers : List WireLocalCost := []
+  temporaryStarCosts : List WireStarCost := []
   starCost     : Int := 0
+  starCostX    : Bool := false
   upgradeLevel : Nat := 0
+  baseReplayCount : Int := 0
+  extraReplayThisTurn : Int := 0
+  enchantment : Option WireEnchantment := none
   baseDamage   : Int := 0
   baseBlock    : Int := 0
+  florescenceExhausted : Option Nat := none
   gainsBlock   : Bool := false
+  singleTurnSly : Bool := false
+  keywords     : List String := []
+  tags         : List String := []
   deriving Repr, DecidableEq, Inhabited
 
 instance : ToJson WireCard where
-  toJson c := Json.mkObj
+  toJson c := Json.mkObj (
     [ ("instanceId", toJson c.instanceId)
     , ("modelEntry", toJson c.modelEntry)
     , ("ownerId", toJson c.ownerId)
@@ -310,40 +441,95 @@ instance : ToJson WireCard where
     , ("upgradeLevel", toJson c.upgradeLevel)
     , ("baseDamage", toJson c.baseDamage)
     , ("baseBlock", toJson c.baseBlock)
-    , ("gainsBlock", toJson c.gainsBlock) ]
+    , ("gainsBlock", toJson c.gainsBlock) ] ++
+    (c.florescenceExhausted.toList.map fun count => ("florescenceExhausted", toJson count)) ++
+    (if c.deckVersionKnown || c.deckVersionId.isSome then [("deckVersionId", toJson c.deckVersionId)] else []) ++
+    (c.canonicalCost.toList.map fun cost => ("canonicalCost", toJson cost)) ++
+    (if c.energyCostModifiers.isEmpty then [] else [("energyCostModifiers", toJson c.energyCostModifiers)]) ++
+    (if c.temporaryStarCosts.isEmpty then [] else [("temporaryStarCosts", toJson c.temporaryStarCosts)]) ++
+    (if c.starCostX then [("starCostX", toJson true)] else []) ++
+    (if c.singleTurnSly then [("singleTurnSly", toJson true)] else []) ++
+    (if c.baseReplayCount != 0 then [("baseReplayCount", toJson c.baseReplayCount)] else []) ++
+    (if c.extraReplayThisTurn != 0 then [("extraReplayThisTurn", toJson c.extraReplayThisTurn)] else []) ++
+    (c.enchantment.toList.map fun e =>
+      (if isReplayEnchantment e.modelEntry then "replayEnchantment" else "enchantment", toJson e)) ++
+    (if c.keywords.isEmpty then [] else [("keywords", toJson c.keywords)]) ++
+    (if c.tags.isEmpty then [] else [("tags", toJson c.tags)]))
 
 instance : FromJson WireCard where
   fromJson? j := do
     let iid ← getFieldReq j "instanceId"
     let ent ← getFieldReq j "modelEntry"
     let oid ← getFieldD j "ownerId" 1
+    let deckVersionId ← getFieldOpt j "deckVersionId"
+    let deckVersionKnown := (j.getObjVal? "deckVersionId").isOk
     let ct ← getFieldD j "cardType" "attack"
     let rar ← getFieldD j "rarity" "common"
     let tt ← getFieldD j "targetType" "anyEnemy"
     let bc ← getFieldD j "baseCost" 1
     let cx ← getFieldD j "costsX" false
+    let canonical ← getFieldOpt j "canonicalCost"
+    let energyModifiers ← getFieldD j "energyCostModifiers" []
+    let starModifiers ← getFieldD j "temporaryStarCosts" []
     let sc ← getFieldD j "starCost" 0
+    let sx ← getFieldD j "starCostX" false
     let upg ← getFieldD j "upgradeLevel" 0
     let bd ← getFieldD j "baseDamage" 0
     let bb ← getFieldD j "baseBlock" 0
+    let florescenceExhausted ← getFieldOpt j "florescenceExhausted"
     let gb ← getFieldD j "gainsBlock" false
+    let singleTurnSly ← getFieldD j "singleTurnSly" false
+    let baseReplayCount ← getFieldD j "baseReplayCount" 0
+    let extraReplayThisTurn ← getFieldD j "extraReplayThisTurn" 0
+    let general : Option WireEnchantment ← getFieldOpt j "enchantment"
+    let legacy : Option WireEnchantment ← getFieldOpt j "replayEnchantment"
+    if general.isSome && legacy.isSome then throw "card has both enchantment and replayEnchantment"
+    if let some e := legacy then
+      unless isReplayEnchantment e.modelEntry do throw s!"unsupported replay enchantment: {e.modelEntry}"
+    let enchantment := general.orElse (fun _ => legacy)
+    let kw ← getFieldD j "keywords" []
+    let tags ← getFieldD j "tags" []
     .ok { instanceId := iid, modelEntry := ent, ownerId := oid, cardType := ct
+        , deckVersionId, deckVersionKnown
         , rarity := rar, targetType := tt, baseCost := bc, costsX := cx
-        , starCost := sc, upgradeLevel := upg, baseDamage := bd, baseBlock := bb, gainsBlock := gb }
+        , canonicalCost := canonical, energyCostModifiers := energyModifiers, temporaryStarCosts := starModifiers
+        , starCost := sc, starCostX := sx, upgradeLevel := upg, baseDamage := bd, baseBlock := bb, gainsBlock := gb
+        , baseReplayCount, extraReplayThisTurn, enchantment
+        , florescenceExhausted, singleTurnSly, keywords := kw, tags }
 
 structure WireRelic where
   modelEntry : String
   rarity     : String := "common"
+  isMelted   : Bool := false
+  counter    : Int := -1
+  jossPaperEtherealCount : Nat := 0
+  pocketwatchPlayedLastTurn : Nat := 0
+  attackToDoubleCardId : Option Nat := none
+  treasureRoomsEntered : Nat := 0
   deriving Repr, DecidableEq, Inhabited
 
 instance : ToJson WireRelic where
-  toJson r := Json.mkObj [("modelEntry", toJson r.modelEntry), ("rarity", toJson r.rarity)]
+  toJson r := Json.mkObj (
+    [("modelEntry", toJson r.modelEntry), ("rarity", toJson r.rarity)] ++
+    (if r.isMelted then [("isMelted", toJson true)] else []) ++
+    (if r.counter != -1 then [("counter", toJson r.counter)] else []) ++
+    (if r.jossPaperEtherealCount != 0 then [("jossPaperEtherealCount", toJson r.jossPaperEtherealCount)] else []) ++
+    (if r.pocketwatchPlayedLastTurn != 0 then [("pocketwatchPlayedLastTurn", toJson r.pocketwatchPlayedLastTurn)] else []) ++
+    (if r.treasureRoomsEntered != 0 then [("treasureRoomsEntered", toJson r.treasureRoomsEntered)] else []) ++
+    (r.attackToDoubleCardId.elim [] fun id => [("attackToDoubleCardId", toJson id)]))
 
 instance : FromJson WireRelic where
   fromJson? j := do
     let ent ← getFieldReq j "modelEntry"
     let rar ← getFieldD j "rarity" "common"
-    .ok { modelEntry := ent, rarity := rar }
+    let melted ← getFieldD j "isMelted" false
+    let counter ← getFieldD j "counter" (-1 : Int)
+    let jossPaperEtherealCount ← getFieldD j "jossPaperEtherealCount" 0
+    let pocketwatchPlayedLastTurn ← getFieldD j "pocketwatchPlayedLastTurn" 0
+    let treasureRoomsEntered ← getFieldD j "treasureRoomsEntered" 0
+    let attackToDoubleCardId ← getFieldOpt j "attackToDoubleCardId"
+    .ok { modelEntry := ent, rarity := rar, isMelted := melted, counter, jossPaperEtherealCount, pocketwatchPlayedLastTurn,
+          attackToDoubleCardId, treasureRoomsEntered }
 
 structure WirePotion where
   modelEntry : Option String := none
@@ -363,16 +549,20 @@ structure WireCreature where
   modelCategory   : String := "MONSTER"
   side            : String := "enemy"
   playerId        : Option Nat := none
+  petOwnerId      : Option Nat := none
   currentHp       : Nat
   maxHp           : Nat
   block           : Nat := 0
   powers          : List WirePower := []
   monsterMoveId   : Option String := none
   monsterStateLog : List String := []
+  monsterNextMoveId : Option String := none
+  monsterStunFollowUp : Option String := none
+  monsterEscalation : Option Nat := none
   deriving Repr, DecidableEq, Inhabited
 
 instance : ToJson WireCreature where
-  toJson c := Json.mkObj
+  toJson c := Json.mkObj <|
     [ ("id", toJson c.id)
     , ("modelEntry", toJson c.modelEntry)
     , ("modelCategory", toJson c.modelCategory)
@@ -383,7 +573,11 @@ instance : ToJson WireCreature where
     , ("block", toJson c.block)
     , ("powers", toJson c.powers)
     , ("monsterMoveId", toJson c.monsterMoveId)
-    , ("monsterStateLog", toJson c.monsterStateLog) ]
+    , ("monsterStateLog", toJson c.monsterStateLog)
+    , ("petOwnerId", toJson c.petOwnerId) ]
+    ++ (c.monsterNextMoveId.toList.map fun mv => ("monsterNextMoveId", toJson mv))
+    ++ (c.monsterStunFollowUp.toList.map fun mv => ("monsterStunFollowUp", toJson mv))
+    ++ (c.monsterEscalation.toList.map fun n => ("monsterEscalation", toJson n))
 
 instance : FromJson WireCreature where
   fromJson? j := do
@@ -392,15 +586,26 @@ instance : FromJson WireCreature where
     let cat ← getFieldD j "modelCategory" "MONSTER"
     let sd ← getFieldD j "side" "enemy"
     let pid ← getFieldOpt j "playerId"
+    let petOwner ← getFieldOpt j "petOwnerId"
     let hp ← getFieldReq j "currentHp"
     let mhp ← getFieldReq j "maxHp"
     let blk ← getFieldD j "block" 0
     let pows ← getFieldD j "powers" []
     let mm ← getFieldOpt j "monsterMoveId"
     let mlog ← getFieldD j "monsterStateLog" []
+    let next ← getFieldOpt j "monsterNextMoveId"
+    let recover ← getFieldOpt j "monsterStunFollowUp"
+    let escalation ← getFieldOpt j "monsterEscalation"
     .ok { id := cid, modelEntry := ent, modelCategory := cat, side := sd, playerId := pid
         , currentHp := hp, maxHp := mhp, block := blk, powers := pows
-        , monsterMoveId := mm, monsterStateLog := mlog }
+        , petOwnerId := petOwner
+        , monsterMoveId := mm, monsterStateLog := mlog
+        , monsterNextMoveId := next, monsterStunFollowUp := recover, monsterEscalation := escalation }
+
+structure WireArrowSlot where
+  status : String
+  destroyAfterImpaled : Bool
+  deriving Repr, DecidableEq, Inhabited, ToJson, FromJson
 
 structure WirePlayer where
   playerId       : Nat
@@ -414,12 +619,14 @@ structure WirePlayer where
   draw           : List WireCard := []
   discard        : List WireCard := []
   exhaust        : List WireCard := []
+  deck           : List WireCard := []
   relics         : List WireRelic := []
   potions        : List WirePotion := []
+  arrows         : List WireArrowSlot := []
   deriving Repr, DecidableEq, Inhabited
 
 instance : ToJson WirePlayer where
-  toJson p := Json.mkObj
+  toJson p := Json.mkObj (
     [ ("playerId", toJson p.playerId)
     , ("creatureId", toJson p.creatureId)
     , ("characterEntry", toJson p.characterEntry)
@@ -432,7 +639,9 @@ instance : ToJson WirePlayer where
     , ("discard", toJson p.discard)
     , ("exhaust", toJson p.exhaust)
     , ("relics", toJson p.relics)
-    , ("potions", toJson p.potions) ]
+    , ("potions", toJson p.potions) ] ++
+    (if p.deck.isEmpty then [] else [("deck", toJson p.deck)]) ++
+    (if p.arrows.isEmpty then [] else [("arrows", toJson p.arrows)]))
 
 instance : FromJson WirePlayer where
   fromJson? j := do
@@ -447,11 +656,13 @@ instance : FromJson WirePlayer where
     let dr ← getFieldD j "draw" []
     let ds ← getFieldD j "discard" []
     let ex ← getFieldD j "exhaust" []
+    let deck ← getFieldD j "deck" []
     let rel ← getFieldD j "relics" []
     let pot ← getFieldD j "potions" []
+    let arrows ← getFieldD j "arrows" []
     .ok { playerId := pid, creatureId := cid, characterEntry := ch
         , energy := eng, baseMaxEnergy := bme, stars := strs, turnNumber := tn
-        , hand := hd, draw := dr, discard := ds, exhaust := ex, relics := rel, potions := pot }
+        , hand := hd, draw := dr, discard := ds, exhaust := ex, deck, relics := rel, potions := pot, arrows }
 
 structure WireRng where
   counter : Nat := 0
@@ -490,13 +701,18 @@ structure WireCombatSnapshot where
   nextInstanceId : Nat := 1000
   ascensionLevel : Option Nat := none
   rng            : WireRng := {}
+  combatEnergyCostsRng : Option WireRng := none
+  combatCardSelectionRng : Option WireRng := none
   allies         : List WireCreature := []
   enemies        : List WireCreature := []
+  escapedCreatures : List WireCreature := []
   players        : List WirePlayer := []
+  /-- Opt-in assertion that the trace omits no combat history before its initial snapshot. -/
+  historyStartsAtCombatStart : Bool := false
   deriving Repr, DecidableEq, Inhabited
 
 instance : ToJson WireCombatSnapshot where
-  toJson c := Json.mkObj
+  toJson c := Json.mkObj (
     [ ("combatId", toJson c.combatId)
     , ("roundNumber", toJson c.roundNumber)
     , ("currentSide", toJson c.currentSide)
@@ -507,7 +723,11 @@ instance : ToJson WireCombatSnapshot where
     , ("rng", toJson c.rng)
     , ("allies", toJson c.allies)
     , ("enemies", toJson c.enemies)
-    , ("players", toJson c.players) ]
+    , ("players", toJson c.players) ] ++
+    (c.combatEnergyCostsRng.elim [] fun rng => [("combatEnergyCostsRng", toJson rng)]) ++
+    (c.combatCardSelectionRng.elim [] fun rng => [("combatCardSelectionRng", toJson rng)]) ++
+    (if c.escapedCreatures.isEmpty then [] else [("escapedCreatures", toJson c.escapedCreatures)]) ++
+    (if c.historyStartsAtCombatStart then [("historyStartsAtCombatStart", toJson true)] else []))
 
 instance : FromJson WireCombatSnapshot where
   fromJson? j := do
@@ -519,12 +739,18 @@ instance : FromJson WireCombatSnapshot where
     let nid ← getFieldD j "nextInstanceId" 1000
     let asc ← getFieldOpt j "ascensionLevel"
     let rng ← getFieldD j "rng" {}
+    let combatEnergyCostsRng ← getFieldOpt j "combatEnergyCostsRng"
+    let combatCardSelectionRng ← getFieldOpt j "combatCardSelectionRng"
     let al ← getFieldD j "allies" []
     let en ← getFieldD j "enemies" []
+    let escaped ← getFieldD j "escapedCreatures" []
     let pl ← getFieldD j "players" []
+    let historyStartsAtCombatStart ← getFieldD j "historyStartsAtCombatStart" false
     .ok { combatId := cid, roundNumber := rn, currentSide := cs, isInProgress := ip
         , isEnding := ie, nextInstanceId := nid, ascensionLevel := asc
-        , rng := rng, allies := al, enemies := en, players := pl }
+        , rng := rng, combatEnergyCostsRng, allies := al, enemies := en, escapedCreatures := escaped, players := pl
+        , combatCardSelectionRng
+        , historyStartsAtCombatStart }
 
 structure WireRunSnapshot where
   runSeed         : String := "0"
@@ -1110,60 +1336,156 @@ def decodeTimelineEvent (w : WireTimelineEvent) : Except String TimelineEvent :=
 def encodePower (p : PowerInstance) : WirePower :=
   { instanceId := p.instanceId
   , modelEntry := p.modelId.entry
+  , applierId := p.applierId
+  , targetId := p.targetId
   , powerType := encodePowerType p.powerType
   , stackType := encodePowerStackType p.stackType
   , allowNegative := p.allowNegative
-  , amount := p.amount }
+  , amount := p.amount
+  , impaled := p.impaled
+  , yahTriggered := p.yahTriggered
+  , skittishTriggered := p.skittishTriggered
+  , lullabyTriggered := p.lullabyTriggered
+  , darkEmbraceEtherealCount := p.darkEmbraceEtherealCount
+  , drawsUntilTrigger := p.drawsUntilTrigger
+  , playsUntilTrigger := p.playsUntilTrigger }
+
+private def nonSingletonPowers : List Sts2Model.Catalog.PowerCatalogEntry :=
+  Sts2Model.Catalog.allPowers.filter (·.instanceType != .none)
 
 def decodePower (ownerId : CreatureId) (w : WirePower) : Except String PowerInstance := do
   let pt ← decodePowerType w.powerType
   let st ← decodePowerStackType w.stackType
+  let impaled := w.modelEntry == "IMPALED_POWER"
+  let sicEm := w.modelEntry == "SIC_EM_POWER"
+  if sicEm && w.applierId.isNone then throw s!"missing applierId for Sic 'Em power {w.instanceId}"
+  if w.modelEntry == "SHRINK_POWER" && (w.applierId.isNone || w.amount == 0 ||
+      !w.allowNegative || pt != .debuff || st != (if w.amount < 0 then .single else .counter)) then
+    throw s!"invalid Shrink state for power {w.instanceId}"
+  if impaled && (w.applierId.isNone || w.amount != 1 ||
+      !w.impaled.any (fun a => !a.slots.isEmpty && a.hitCounter ≥ 1 && a.hitCounter ≤ 3)) then
+    throw s!"invalid Impaled state for power {w.instanceId}"
+  if w.modelEntry == "SANDPIT_POWER" && w.targetId.isNone then
+    throw s!"missing targetId for Sandpit power {w.instanceId}"
+  if w.modelEntry == "WITHERING_PRESENCE_POWER" &&
+      (w.targetId.isNone || !w.playsUntilTrigger.any (fun n => n > 0 && n ≤ 6)) then
+    throw s!"missing target or invalid play counter for Withering Presence power {w.instanceId}"
   .ok { instanceId := w.instanceId
       , modelId := ModelId.mkPower w.modelEntry
       , ownerId := ownerId
+      , applierId := w.applierId
+      , targetId := w.targetId
+      , instanceType := (nonSingletonPowers.find? (·.id == w.modelEntry)).elim .none (·.instanceType)
       , powerType := pt
       , stackType := st
       , allowNegative := w.allowNegative
-      , amount := w.amount }
+      , amount := w.amount
+      , ownerIsSecondaryEnemy := w.modelEntry == "MINION_POWER"
+      , impaled := if impaled then w.impaled else none
+      , yahTriggered := w.yahTriggered
+      , skittishTriggered := w.skittishTriggered
+      , lullabyTriggered := w.lullabyTriggered
+      , darkEmbraceEtherealCount := if w.modelEntry == "DARK_EMBRACE_POWER" then w.darkEmbraceEtherealCount else 0
+      , drawsUntilTrigger := if w.modelEntry == "AUTOMATION_POWER" || w.modelEntry == "CACOPHONY_POWER" then
+          w.drawsUntilTrigger else none
+      , playsUntilTrigger := if w.modelEntry == "PANACHE_POWER" || w.modelEntry == "WITHERING_PRESENCE_POWER"
+          then w.playsUntilTrigger else none }
+
+private def encodeLocalCost (m : LocalCostModifier) : WireLocalCost :=
+  let kind := match m.costType with | .none => "none" | .absolute => "absolute" | .relative => "relative"
+  ⟨m.amount, kind, m.expiration.endOfTurn, m.expiration.whenPlayed, m.isReduceOnly⟩
+
+private def decodeLocalCost (w : WireLocalCost) : Except String LocalCostModifier := do
+  let kind ← match w.type with
+    | "none" => pure LocalCostType.none
+    | "absolute" => pure .absolute
+    | "relative" => pure .relative
+    | tag => throw s!"Unknown local cost type: {tag}"
+  pure ⟨w.amount, kind, ⟨w.endOfTurn, w.whenPlayed⟩, w.reduceOnly⟩
 
 def encodeCard (c : CardInstance) : WireCard :=
   { instanceId := c.instanceId
   , modelEntry := c.modelId.entry
   , ownerId := c.ownerId
+  , deckVersionId := c.deckVersionId
+  , deckVersionKnown := c.enchantment.any (·.modelId == ModelId.mkEnchantment "GOOPY")
   , cardType := encodeCardType c.cardType
   , rarity := encodeCardRarity c.rarity
   , targetType := encodeTargetType c.targetType
   , baseCost := c.energyCost.baseCost
   , costsX := c.energyCost.costsX
+  , canonicalCost := if c.energyCost.canonical == c.energyCost.baseCost then none else some c.energyCost.canonical
+  , energyCostModifiers := c.energyCost.localModifiers.map encodeLocalCost
+  , temporaryStarCosts := c.temporaryStarCosts.map (fun m => ⟨m.cost, m.clearsWhenTurnEnds, m.clearsWhenCardIsPlayed⟩)
   , starCost := c.baseStarCost
+  , starCostX := c.hasStarCostX
   , upgradeLevel := c.upgradeLevel
+  , baseReplayCount := c.baseReplayCount
+  , extraReplayThisTurn := c.extraReplayThisTurn
+  , enchantment := c.enchantment.bind fun e =>
+      if e.modelId.category == ModelCategory.enchantment.slug && isModeledWireEnchantment e.modelId.entry then
+        some { modelEntry := e.modelId.entry, amount := e.amount, momentumDamage := e.momentumDamage
+               disabled := e.disabled }
+      else none
   , baseDamage := c.baseDamage.truncate
   , baseBlock := c.baseBlock.truncate
-  , gainsBlock := c.gainsBlock }
+  , florescenceExhausted := c.florescenceExhausted
+  , gainsBlock := c.gainsBlock
+  , singleTurnSly := c.singleTurnSly
+  , keywords := c.keywords.filterMap fun kw => (cardKeywordNames.find? (·.2 == kw)).map (·.1)
+  , tags := c.tags.filterMap fun tag => (cardTagNames.find? (·.2 == tag)).map (·.1) }
 
 def decodeCard (w : WireCard) : Except String CardInstance := do
   let ct ← decodeCardType w.cardType
   let rar ← decodeCardRarity w.rarity
   let tt ← decodeTargetType w.targetType
+  let kws ← decodeCardNames cardKeywordNames "keyword" w.keywords
+  let tags ← decodeCardNames cardTagNames "tag" w.tags
+  let modifiers ← w.energyCostModifiers.mapM decodeLocalCost
+  if let some e := w.enchantment then
+    unless isModeledWireEnchantment e.modelEntry do throw s!"unsupported enchantment: {e.modelEntry}"
+    if e.modelEntry == "GOOPY" && !w.deckVersionKnown && w.deckVersionId.isNone then
+      throw s!"missing deckVersionId for Goopy card {w.instanceId}"
   .ok { instanceId := w.instanceId
       , modelId := ModelId.mkCard w.modelEntry
       , ownerId := w.ownerId
+      , deckVersionId := w.deckVersionId
       , cardType := ct
       , rarity := rar
       , targetType := tt
-      , energyCost := CardEnergyCost.mkCanonical w.baseCost w.costsX
+      , keywords := kws
+      , singleTurnSly := w.singleTurnSly
+      , tags := tags
+      , energyCost := { CardEnergyCost.mkCanonical w.baseCost w.costsX with
+          canonical := w.canonicalCost.getD (if w.costsX then 0 else w.baseCost)
+          localModifiers := modifiers }
       , baseStarCost := w.starCost
+      , temporaryStarCosts := w.temporaryStarCosts.map (fun m => ⟨m.cost, m.endOfTurn, m.whenPlayed⟩)
+      , hasStarCostX := w.starCostX
       , upgradeLevel := w.upgradeLevel
+      , baseReplayCount := w.baseReplayCount
+      , extraReplayThisTurn := w.extraReplayThisTurn
+      , enchantment := w.enchantment.map fun e =>
+          { modelId := ModelId.mkEnchantment e.modelEntry, amount := e.amount, momentumDamage := e.momentumDamage
+            disabled := e.disabled }
       , baseDamage := Dec.ofInt w.baseDamage
       , baseBlock := Dec.ofInt w.baseBlock
+      , florescenceExhausted := w.florescenceExhausted
       , gainsBlock := w.gainsBlock }
 
 def encodeRelic (r : RelicInstance) : WireRelic :=
-  { modelEntry := r.modelId.entry, rarity := encodeRelicRarity r.rarity }
+  { modelEntry := r.modelId.entry, rarity := encodeRelicRarity r.rarity, isMelted := r.isMelted, counter := r.counter
+    attackToDoubleCardId := r.attackToDoubleCardId
+    treasureRoomsEntered := r.treasureRoomsEntered
+    jossPaperEtherealCount := r.jossPaperEtherealCount, pocketwatchPlayedLastTurn := r.pocketwatchPlayedLastTurn }
 
 def decodeRelic (w : WireRelic) : Except String RelicInstance := do
   let rar ← decodeRelicRarity w.rarity
-  .ok { modelId := ModelId.mkRelic w.modelEntry, rarity := rar }
+  .ok { modelId := ModelId.mkRelic w.modelEntry, rarity := rar, isMelted := w.isMelted, counter := w.counter
+        jossPaperEtherealCount := if w.modelEntry == "JOSS_PAPER" then w.jossPaperEtherealCount else 0
+      , pocketwatchPlayedLastTurn := if w.modelEntry == "POCKETWATCH" then w.pocketwatchPlayedLastTurn else 0
+      , treasureRoomsEntered := if w.modelEntry == "SILVER_CRUCIBLE" then w.treasureRoomsEntered else 0
+      , attackToDoubleCardId := if w.modelEntry == "PEN_NIB" then w.attackToDoubleCardId else none }
 
 def encodePotion : Option PotionInstance → WirePotion
   | none   => { modelEntry := none }
@@ -1178,29 +1500,59 @@ def encodeCreature (c : Creature) : WireCreature :=
   , modelCategory := c.modelId.category
   , side := encodeCombatSide c.side
   , playerId := c.playerId
+  , petOwnerId := c.petOwnerId
   , currentHp := c.currentHp
   , maxHp := c.maxHp
   , block := c.block
   , powers := c.powers.map encodePower
   , monsterMoveId := c.monster.map (·.currentMoveId)
-  , monsterStateLog := (c.monster.map (·.stateLog)).getD [] }
+  , monsterStateLog := (c.monster.map (·.stateLog)).getD []
+  , monsterNextMoveId := (c.monster.map (·.nextMoveId)).filter (· != "")
+  , monsterStunFollowUp := c.monster.bind (·.stunFollowUp)
+  , monsterEscalation := c.monster.bind fun m =>
+      if c.modelId == ModelId.mkMonster "AEONGLASS" || m.escalation != 0 then some m.escalation else none }
 
 def decodeCreature (w : WireCreature) : Except String Creature := do
   let sd ← decodeCombatSide w.side
   let pows ← w.powers.mapM (decodePower w.id)
   let mid : ModelId := { category := w.modelCategory, entry := w.modelEntry }
+  if (w.monsterNextMoveId == some "STUNNED") != w.monsterStunFollowUp.isSome ||
+      (w.monsterMoveId == some "STUNNED" && w.monsterNextMoveId.isNone) ||
+      (w.monsterMoveId.isNone && w.monsterNextMoveId.isSome) then
+    throw "incomplete monster forced-move state"
+  if mid == ModelId.mkMonster "AEONGLASS" && (w.monsterMoveId.isNone || w.monsterEscalation.isNone) then
+    throw "missing Aeonglass move or escalation state"
   let monsterOpt : Option MonsterInfo :=
     w.monsterMoveId.map fun mv =>
-      { modelId := mid, currentMoveId := mv, stateLog := w.monsterStateLog }
+      { modelId := mid, currentMoveId := mv, stateLog := w.monsterStateLog
+        nextMoveId := w.monsterNextMoveId.getD "", stunFollowUp := w.monsterStunFollowUp
+        escalation := w.monsterEscalation.getD 0 }
   .ok { id := w.id
       , modelId := mid
       , side := sd
       , playerId := w.playerId
+      , petOwnerId := w.petOwnerId
       , currentHp := w.currentHp
       , maxHp := w.maxHp
       , block := w.block
       , powers := pows
+      , isHittableFlag := w.petOwnerId.isNone || w.currentHp > 0
       , monster := monsterOpt }
+
+private def encodeArrowSlot (slot : ArrowSlot) : WireArrowSlot :=
+  let status := match slot.status with
+    | .retrieved => "retrieved"
+    | .away => "away"
+    | .destroyed => "destroyed"
+  { status, destroyAfterImpaled := slot.destroyAfterImpaled }
+
+private def decodeArrowSlot (w : WireArrowSlot) : Except String ArrowSlot := do
+  let status ← match w.status with
+    | "retrieved" => .ok ArrowStatus.retrieved
+    | "away" => .ok .away
+    | "destroyed" => .ok .destroyed
+    | _ => .error s!"unknown arrow status: {w.status}"
+  return { status, destroyAfterImpaled := w.destroyAfterImpaled }
 
 def encodePlayer (p : Player) : WirePlayer :=
   let (eng, bme, strs, tn, hd, dr, ds, ex) :=
@@ -1223,26 +1575,36 @@ def encodePlayer (p : Player) : WirePlayer :=
   , draw := dr
   , discard := ds
   , exhaust := ex
+  , deck := p.deck.map encodeCard
   , relics := p.relics.map encodeRelic
-  , potions := p.potions.map encodePotion }
+  , potions := p.potions.map encodePotion
+  , arrows := p.combatState.elim [] (fun pcs => pcs.arrows.map encodeArrowSlot) }
 
 def decodePlayer (w : WirePlayer) : Except String Player := do
   let hd ← w.hand.mapM decodeCard
   let dr ← w.draw.mapM decodeCard
   let ds ← w.discard.mapM decodeCard
   let ex ← w.exhaust.mapM decodeCard
+  let deck ← w.deck.mapM decodeCard
+  let arrows ← w.arrows.mapM decodeArrowSlot
   let rels ← w.relics.mapM decodeRelic
   let pots := w.potions.map decodePotion
+  -- Legacy v1 starts with an empty queue; the native character still supplies its base capacity.
+  let baseOrbSlots := if w.characterEntry == "DEFECT" then 3 else 0
   .ok { playerId := w.playerId
       , creatureId := w.creatureId
       , characterId := ModelId.mkCharacter w.characterEntry
+      , deck
       , relics := rels
       , potions := pots
+      , baseOrbSlots
       , combatState := some
           { turnNumber := w.turnNumber
           , energy := w.energy
           , baseMaxEnergy := w.baseMaxEnergy
           , stars := w.stars
+          , arrows := arrows
+          , orbQueue := { capacity := baseOrbSlots }
           , piles := { hand := hd, draw := dr, discard := ds, exhaust := ex } } }
 
 def encodeRng (r : Rng) : WireRng :=
@@ -1275,16 +1637,98 @@ def encodeCombatSnapshot (cs : CombatState) : WireCombatSnapshot :=
   , nextInstanceId := cs.nextInstanceId
   , ascensionLevel := some cs.ascensionLevel
   , rng := encodeRng cs.rng
+  , combatEnergyCostsRng := cs.combatEnergyCostsRng.map encodeRng
+  , combatCardSelectionRng := cs.combatCardSelectionRng.map encodeRng
   , allies := cs.allies.map encodeCreature
   , enemies := cs.enemies.map encodeCreature
+  , escapedCreatures := cs.escapedCreatures.map encodeCreature
   , players := cs.players.map encodePlayer }
+
+/-- A combat card can link to a teammate's original deck card after being transferred. -/
+def validateCombatDeckVersions (players : List Player) : Except String Unit := do
+  let mut deck : Std.HashMap Nat CardInstance := {}
+  for p in players do
+    for c in p.deck do
+      if c.ownerId != p.playerId || c.deckVersionId.isSome || deck.contains c.instanceId then
+        throw s!"invalid deck card {c.instanceId}"
+      deck := deck.insert c.instanceId c
+  for p in players do
+    if let some pcs := p.combatState then
+      for c in pcs.piles.allCards do
+        if let some id := c.deckVersionId then
+          let invalid := s!"invalid deckVersionId for card {c.instanceId}"
+          let some original := deck[id]? | throw invalid
+          unless original.modelId == c.modelId do throw invalid
+          let goopy := ModelId.mkEnchantment "GOOPY"
+          if c.enchantment.any (·.modelId == goopy) && !original.enchantment.any (·.modelId == goopy) then
+            throw invalid
 
 def decodeCombatSnapshot (w : WireCombatSnapshot) (fallbackAsc : Nat := 0) : Except String CombatState := do
   let sd ← decodeCombatSide w.currentSide
+  if w.historyStartsAtCombatStart && (w.roundNumber != 1 || sd != .player) then
+    throw "combat history baseline is not at the start of combat"
   let rng ← decodeRng w.rng
   let al ← w.allies.mapM decodeCreature
   let en ← w.enemies.mapM decodeCreature
-  let pl ← w.players.mapM decodePlayer
+  for c in en do
+    for p in c.powers do
+      if p.modelId == ModelId.mkPower "SANDPIT_POWER" &&
+          !p.targetId.any (fun id => al.any (fun target => target.id == id && target.isPlayer)) then
+        throw s!"unknown Sandpit player target for power {p.instanceId}"
+      if p.modelId == ModelId.mkPower "WITHERING_PRESENCE_POWER" &&
+          !p.targetId.any (fun id => al.any (·.id == id)) then
+        throw s!"unknown Withering Presence target for power {p.instanceId}"
+  let pl ← w.players.mapM fun wire => do
+    let p ← decodePlayer wire
+    let needsCounter := fun (r : RelicInstance) =>
+      !r.isMelted && r.counter < 0 &&
+        (r.modelId == ModelId.mkRelic "DEMON_TONGUE" || r.modelId == ModelId.mkRelic "BEATING_REMNANT")
+    if !p.relics.any needsCounter then return p
+    let relics ← p.relics.mapM fun r =>
+      if !needsCounter r then pure r
+      else if w.historyStartsAtCombatStart then pure { r with counter := 0 }
+      else throw s!"missing {r.modelId.entry} counter for player {p.playerId}"
+    return { p with relics }
+  validateCombatDeckVersions pl
+  let combatEnergyCostsRng ← w.combatEnergyCostsRng.mapM decodeRng
+  let combatCardSelectionRng ← w.combatCardSelectionRng.mapM decodeRng
+  if combatEnergyCostsRng.isNone &&
+      ((al ++ en).any (·.hasPower (ModelId.mkPower "CONFUSED_POWER")) ||
+       pl.any (fun p => p.potions.any (·.any (fun pot => pot.modelId == ModelId.mkPotion "SNECKO_OIL")))) then
+    throw "missing combat energy cost RNG"
+  for c in al do
+    match c.petOwnerId with
+    | none =>
+        if c.modelId == ModelId.mkMonster "OSTY" then throw s!"missing petOwnerId for Osty {c.id}"
+    | some owner =>
+        unless c.side == .player && c.playerId.isNone && pl.any (·.playerId == owner) do
+          throw s!"invalid petOwnerId for creature {c.id}"
+  for c in en do
+    if c.petOwnerId.isSome then throw s!"invalid petOwnerId for creature {c.id}"
+  let mut seen := (al ++ en).map Creature.id
+  for c in w.escapedCreatures do
+    if c.currentHp == 0 || !c.powers.isEmpty || seen.contains c.id then
+      throw s!"invalid escaped creature {c.id}"
+    seen := c.id :: seen
+  let escaped ← w.escapedCreatures.mapM decodeCreature
+  let mut bound : List (CreatureId × Nat) := []
+  for target in al ++ en do
+    let mut attachedBy : List CreatureId := []
+    for p in target.powers do
+      if let some impaled := p.impaled then
+        let invalid := s!"invalid Impaled state for power {p.instanceId}"
+        let some applier := p.applierId | throw invalid
+        if attachedBy.contains applier then throw invalid
+        attachedBy := applier :: attachedBy
+        unless al.any (fun c => c.id == applier && c.playerId.isSome &&
+            pl.any (fun p => c.playerId == some p.playerId && p.creatureId == applier)) do throw invalid
+        let some pcs := (pl.find? (·.creatureId == applier)).bind (·.combatState) | throw invalid
+        for slot in impaled.slots do
+          if bound.contains (applier, slot) || !pcs.arrows[slot]?.any (·.status == .away) then throw invalid
+          bound := (applier, slot) :: bound
+  let pl := pl.map fun p =>
+    let petIds := al.filterMap fun c => if c.petOwnerId == some p.playerId then some c.id else none
+    { p with combatState := p.combatState.map fun pcs => { pcs with petIds } }
   .ok { combatId := w.combatId
       , roundNumber := w.roundNumber
       , currentSide := sd
@@ -1292,9 +1736,15 @@ def decodeCombatSnapshot (w : WireCombatSnapshot) (fallbackAsc : Nat := 0) : Exc
       , isEnding := w.isEnding
       , nextInstanceId := w.nextInstanceId
       , ascensionLevel := w.ascensionLevel.getD fallbackAsc
+      , historyComplete := w.historyStartsAtCombatStart
+      , historyLoadedDuringTurns := if w.historyStartsAtCombatStart then [] else
+          pl.filterMap (fun p => p.combatState.map fun pcs => (p.playerId, pcs.turnNumber))
       , rng := rng
+      , combatEnergyCostsRng
+      , combatCardSelectionRng
       , allies := al
       , enemies := en
+      , escapedCreatures := escaped.map fun c => { c with isHittableFlag := false }
       , players := pl }
 
 def encodeRunSnapshot (rs : RunState) : WireRunSnapshot :=

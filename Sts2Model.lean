@@ -21,8 +21,10 @@ import Sts2Model.Hook.Pipeline
 import Sts2Model.Command.CreatureCmd
 import Sts2Model.Command.CardCmd
 import Sts2Model.Command.PowerCmd
+import Sts2Model.Command.PlayerCmd
 import Sts2Model.Command.OrbCmd
 import Sts2Model.Command.AttackCommand
+import Sts2Model.Command.HookEffects
 
 import Sts2Model.Combat.MonsterAI
 import Sts2Model.Combat.GameAction
@@ -32,6 +34,7 @@ import Sts2Model.Multiplayer.ActionQueueSet
 import Sts2Model.Replay.History
 import Sts2Model.Sim.EffectIR
 import Sts2Model.Sim.Generated.Types
+import Sts2Model.Sim.Generated.CardDefaults
 import Sts2Model.Sim.Generated.Cards
 import Sts2Model.Sim.Generated.Potions
 import Sts2Model.Sim.Generated.Monsters
@@ -44,6 +47,7 @@ import Sts2Model.Mechanics.Orbs
 import Sts2Model.Mechanics.Necrobinder
 import Sts2Model.Mechanics.Regent
 import Sts2Model.Mechanics.Fool
+import Sts2Model.Mechanics.Melody
 import Sts2Model.Mechanics.Dread
 
 import Sts2Model.Run.Map
@@ -60,7 +64,10 @@ import Sts2Model.Run.MerchantCards
 import Sts2Model.Run.MerchantStockRoll
 import Sts2Model.Run.SilentNativePools
 import Sts2Model.Run.RunLoop
+import Sts2Model.Run.CardAcquisition
+import Sts2Model.Run.RoomActions
 import Sts2Model.Run.Expedition
+import Sts2Model.Run.EncounterSetup
 
 import Sts2Model.Proofs.DamagePipeline
 import Sts2Model.Proofs.HookSafety
@@ -80,6 +87,7 @@ import Sts2Model.Catalog.SilentRelicPoolData
 import Sts2Model.Catalog.Cards
 import Sts2Model.Catalog.Relics
 import Sts2Model.Catalog.Powers
+import Sts2Model.Catalog.TemporaryPowers
 import Sts2Model.Catalog.Verify
 
 -- Downstream Reference Examples (non-core; never imported by core modules)
@@ -88,6 +96,7 @@ import Sts2Model.Examples.ModTemplates
 import Sts2Model.Examples.TimelineShowcase
 import Sts2Model.Examples.ReplayAnalyzerExample
 import Sts2Model.Examples.ExpeditionShowcase
+import Sts2Model.Examples.SilentTraining
 
 namespace Sts2Model
 

@@ -7,6 +7,7 @@
   - `reference/sts2/MegaCrit.Sts2.Core.Entities.Creatures/Creature.cs`
 -/
 import Sts2Model.Hook.Pipeline
+import Sts2Model.Command.AttackCommand
 
 namespace Sts2Model.Proofs
 
@@ -116,12 +117,21 @@ theorem damage_cap_dominates (listeners : List ListenerCtx) (reg : BehaviorRegis
   change (listeners.foldl (capFoldStep reg target props dealer cardSource) (startDmg, Dec.maxDecimal, [])).1 ≤ _
   exact Dec.le_trans hFold.1 (hFold.2.2 ctx hMem)
 
+/-- Receipt-based damage with the Cap mask is not re-scaled, even with a card source. -/
+theorem capOnly_damage_eq (listeners : List ListenerCtx) (reg : BehaviorRegistry)
+    (target dealer : Option Creature) (damage : Dec) (props : ValueProp)
+    (source : Option CardInstance) :
+    (modifyDamageWithListeners listeners reg target dealer damage props source .capOnly).1 =
+      Dec.maxZero (runDamageCap listeners reg target damage props dealer source).1 := by
+  cases h : source.bind (·.enchantment) <;>
+    simp [modifyDamageWithListeners, ModifyDamageHookType.capOnly, h]
+
 /-- Enchantment additive & multiplicative modifiers are always applied before any listener hook. -/
 theorem enchantment_applied_before_listeners (listeners : List ListenerCtx) (reg : BehaviorRegistry)
     (target dealer : Option Creature) (damage : Dec) (props : ValueProp)
     (card : CardInstance) (ench : EnchantmentInstance)
     (hEnch : card.enchantment = some ench) :
-    let preDamage := Dec.mul (Dec.add damage ench.damageAdd) ench.damageMul
+    let preDamage := Dec.mul (Dec.add damage (ench.damageBonus props)) (ench.damageFactor props)
     (modifyDamageWithListeners listeners reg target dealer damage props (some card) ModifyDamageHookType.all).1 =
       (let (a1, _) := runDamageAdditive listeners reg target preDamage props dealer (some card)
        let (a2, _) := runDamageMultiplicative listeners reg target a1 props dealer (some card)
@@ -130,19 +140,35 @@ theorem enchantment_applied_before_listeners (listeners : List ListenerCtx) (reg
        Dec.maxZero a4) := by
   simp [modifyDamageWithListeners, ModifyDamageHookType.all, hEnch]
 
-/-- Unpowered damage (`props.unpowered = true`) is immune to Strength, Vulnerable, Weak, and Vajra. -/
+/-- Source enchantments do not modify unpowered or cap-only damage. -/
+theorem native_damage_enchantments_respect_phases :
+    let card : CardInstance :=
+      { instanceId := 1, ownerId := 1, modelId := ModelId.mkCard "STRIKE_FOOL"
+      , cardType := .attack, rarity := .basic, targetType := .anyEnemy, energyCost := CardEnergyCost.mkCanonical 1 }
+    let run entry props phase :=
+      let enchantment : EnchantmentInstance :=
+        { modelId := ModelId.mkEnchantment entry, amount := 3, momentumDamage := 4 }
+      (modifyDamageWithListeners [] (builtinBehaviorRegistry {}) none none (Dec.ofNat 6) props
+        (some { card with enchantment := some enchantment }) phase).1.toNat
+    run "SHARP" DamageProps.card .all = 9 ∧ run "INSTINCT" DamageProps.card .all = 12 ∧
+    run "SHARP" DamageProps.nonCardUnpowered .all = 6 ∧
+    run "INSTINCT" DamageProps.nonCardUnpowered .all = 6 ∧
+    run "SHARP" DamageProps.card .capOnly = 6 ∧ run "INSTINCT" DamageProps.card .capOnly = 6 ∧
+    run "CORRUPTED" DamageProps.card .all = 9 ∧ run "CORRUPTED" DamageProps.cardHpLoss .all = 6 ∧
+    run "MOMENTUM" DamageProps.card .all = 10 ∧ run "VIGOROUS" DamageProps.card .all = 9 := by
+  decide
+
+/-- Unpowered damage (`props.unpowered = true`) is immune to Strength, Vulnerable and Weak. -/
 theorem unpowered_ignores_powered_damage_modifiers (cs : CombatState) (ctx : ListenerCtx)
     (target dealer : Option Creature) (dmg : Dec) (props : ValueProp) (card : Option CardInstance)
     (hUnpowered : props.unpowered = true) :
     strengthBehavior.modifyDamageAdditive ctx target dmg props dealer card = Dec.zero ∧
-    vajraBehavior.modifyDamageAdditive ctx target dmg props dealer card = Dec.zero ∧
     (vulnerableBehavior cs).modifyDamageMultiplicative ctx target dmg props dealer card = Dec.one ∧
     weakBehavior.modifyDamageMultiplicative ctx target dmg props dealer card = Dec.one := by
   have hp : props.isPoweredAttack = false := by
     simp [ValueProp.isPoweredAttack, hUnpowered]
-  refine ⟨?_, ?_, ?_, ?_⟩
+  refine ⟨?_, ?_, ?_⟩
   · simp only [strengthBehavior, hp]; split <;> simp
-  · simp only [vajraBehavior, hp]; split <;> simp
   · simp only [vulnerableBehavior, hp]; split <;> simp
   · simp only [weakBehavior, hp]; split <;> simp
 
@@ -150,13 +176,65 @@ theorem unpowered_ignores_powered_damage_modifiers (cs : CombatState) (ctx : Lis
 theorem unpowered_ignores_powered_block_modifiers (cs : CombatState) (ctx : ListenerCtx)
     (target : Creature) (blk : Dec) (props : ValueProp) (card : Option CardInstance)
     (hUnpowered : props.unpowered = true) :
-    (dexterityBehavior cs).modifyBlockAdditive ctx target blk props card = Dec.zero ∧
+    (dexterityBehavior cs).modifyBlockAdditive ctx target blk props card none = Dec.zero ∧
     frailBehavior.modifyBlockMultiplicative ctx target blk props card = Dec.one := by
   have hp : props.isPoweredCardOrMonsterMoveBlock = false := by
     simp [ValueProp.isPoweredCardOrMonsterMoveBlock, hUnpowered]
   constructor
   · simp [dexterityBehavior, hp]
   · simp only [frailBehavior, hp]; split <;> simp
+
+theorem stretch_ignores_unpowered_block (cs : CombatState) (ctx : ListenerCtx)
+    (target : Creature) (block : Dec) (props : ValueProp) (source : Option CardInstance)
+    (play : Option CardPlay) (h : props.unpowered = true) :
+    (builtinBehaviorRegistry cs stretchPowerId).modifyBlockAdditive ctx target block props source play = Dec.zero := by
+  have noPower : props.isPoweredCardOrMonsterMoveBlock = false := by
+    simp [ValueProp.isPoweredCardOrMonsterMoveBlock, h]
+  change (if !props.isPoweredCardOrMonsterMoveBlock then Dec.zero else _) = Dec.zero
+  simp [noPower]
+
+theorem unpoweredAttack_does_not_claim_attack_powers (cs : CombatState) (attacker : CreatureId)
+    (props : ValueProp) (source : Option CardInstance) (h : props.unpowered = true) :
+    Sts2Model.Command.AttackCommand.begin cs attacker props source = (cs, []) := by
+  simp [Sts2Model.Command.AttackCommand.begin, ValueProp.isPoweredAttack, h]
+
+theorem firstUnblocked_ignores_later_hits (attack : AttackResolution)
+    (first : DamageResult) (later : List (List DamageResult)) (h : first.unblockedDamage = 0) :
+    ({ attack with receiptGroups := [first] :: later } : AttackResolution).firstUnblocked first.receiverId = false := by
+  simp [AttackResolution.firstUnblocked, h]
+
+/-- Later attack listeners read Suck's filtered group; earlier listeners keep
+    the actual player overflow. The pet still counts for Suck once. -/
+theorem suck_edits_receipts_at_its_listener_position :
+    let hero := ModelId.mkCharacter "NECROBINDER"
+    let osty := ModelId.mkMonster "OSTY"
+    let body : Creature :=
+      { id := 1, modelId := hero, side := .player, playerId := some 1, currentHp := 15, maxHp := 20 }
+    let pet : Creature :=
+      { id := 2, modelId := osty, side := .player, petOwnerId := some 1, currentHp := 0, maxHp := 1 }
+    let suck := ModelId.mkPower "SUCK_POWER"
+    let stabs := ModelId.mkPower "PAINFUL_STABS_POWER"
+    let strength := ModelId.mkPower "STRENGTH_POWER"
+    let power (modelId : ModelId) (instanceId : Nat) (amount : Int) : PowerInstance :=
+      { modelId, instanceId, amount, ownerId := 3, powerType := .buff }
+    let state (powers : List PowerInstance) : CombatState :=
+      { allies := [body, pet]
+      , enemies := [{ id := 3, modelId := ModelId.mkMonster "DUMMY", side := .enemy, currentHp := 20, maxHp := 20, powers }]
+      , players := [{ playerId := 1, creatureId := 1, characterId := hero, combatState := some {} }]
+      , nextInstanceId := 10 }
+    let receipt (receiverId amount : Nat) : DamageResult :=
+      { receiverId, originalTargetId := 1, props := DamageProps.monsterMove, unblockedDamage := amount }
+    let attack : AttackResolution :=
+      ⟨3, DamageProps.monsterMove, none, some .player, [[receipt 2 1, receipt 1 5]]⟩
+    let run (powers : List PowerInstance) :=
+      let cs := state powers
+      let done := Sts2Model.Command.AttackCommand.finish cs (builtinBehaviorRegistry cs) attack
+      let cards := ((done.combat.findPlayer 1).bind (·.combatState)).elim [] fun pcs =>
+        pcs.piles.discard.map (·.modelId)
+      ((done.combat.findCreature 3).map (·.getPowerAmount strength), done.attack.results.map (·.receiverId), cards)
+    run [power suck 4 2, power stabs 5 1] = (some 2, [2], []) ∧
+    run [power stabs 5 1, power suck 4 2] = (some 2, [2], [ModelId.mkCard "WOUND"]) := by
+  decide
 
 /-- Unblockable damage (`props.unblockable = true`) completely bypasses creature Block. -/
 theorem unblockable_bypasses_block (c : Creature) (amt : Dec) (props : ValueProp)
@@ -313,5 +391,66 @@ theorem vulnerable_damage_strictly_gt_for_ge_two (n : Nat) (hn : 2 ≤ n) :
   simp only [Nat.zero_add, hpow0, hpow1]
   rw [Int.tdiv_eq_ediv_of_nonneg (by omega), Int.tdiv_eq_ediv_of_nonneg (by omega)]
   omega
+
+theorem accuracy_ignores_unpowered (cs : CombatState) (ctx : ListenerCtx)
+    (target dealer : Option Creature) (amount : Dec) (card : Option CardInstance) :
+    (builtinBehaviorRegistry cs (ModelId.mkPower "ACCURACY_POWER")).modifyDamageAdditive
+      ctx target amount DamageProps.cardUnpowered dealer card = Dec.zero := rfl
+
+theorem thumbscrew_preserves_single_hit (cs : CombatState) (ctx : ListenerCtx) (card : Option CardInstance) :
+    (builtinBehaviorRegistry cs (ModelId.mkRelic "THUMBSCREW")).modifyAttackHitCount ctx card 1 = 1 := rfl
+
+/-- Ready Pen Nib previews damage outside Play. Once bound, only the specific
+    attack gets the multiplier, and cap-only derived damage does not reapply it. -/
+theorem pen_nib_distinguishes_preview_binding_and_cap_only :
+    let hero := ModelId.mkCharacter "IRONCLAD"
+    let source : CardInstance :=
+      { instanceId := 5, modelId := ModelId.mkCard "STRIKE_IRONCLAD", ownerId := 1
+      , cardType := .attack, rarity := .basic, targetType := .anyEnemy, energyCost := CardEnergyCost.mkCanonical 1 }
+    let other := { source with instanceId := 6 }
+    let body : Creature :=
+      { id := 1, side := .player, modelId := hero, currentHp := 20, maxHp := 20, playerId := some 1 }
+    let target : Creature :=
+      { id := 2, side := .enemy, modelId := ModelId.mkMonster "DUMMY", currentHp := 20, maxHp := 20 }
+    let state (pile : PlayerPiles) (count : Int) (bound : Option CardInstanceId) : CombatState :=
+      { allies := [body], enemies := [target]
+      , players := [{ playerId := 1, creatureId := 1, characterId := hero
+                    , combatState := some { piles := pile }
+                    , relics := [{ modelId := ModelId.mkRelic "PEN_NIB", counter := count
+                                 , attackToDoubleCardId := bound }] }] }
+    let preview := state { hand := [source] } 9 none
+    let justBefore := state { play := [source] } 9 none
+    let playing := state { play := [source] } 0 (some 5)
+    let measure := fun cs card phase =>
+      (modifyDamage cs (builtinBehaviorRegistry cs) (some target) (some body)
+        (Dec.ofNat 6) DamageProps.card (some card) phase).1.toNat
+    measure preview source .all = 12 ∧ measure justBefore source .all = 6 ∧
+    measure playing source .all = 12 ∧ measure playing other .all = 6 ∧
+    measure playing source .capOnly = 6 := by
+  decide
+
+/-- A whole fully blocked Osty attack grants the owner one Block award,
+    not one per hit, even without a source card. -/
+theorem boneFlute_once_per_osty_attack :
+    let hero := ModelId.mkCharacter "NECROBINDER"
+    let body : Creature :=
+      { id := 1, side := .player, modelId := hero, playerId := some 1, currentHp := 20, maxHp := 20 }
+    let pet : Creature :=
+      { id := 2, side := .player, modelId := ModelId.mkMonster "OSTY", petOwnerId := some 1
+      , currentHp := 7, maxHp := 7 }
+    let enemy : Creature :=
+      { id := 3, side := .enemy, modelId := ModelId.mkMonster "DUMMY", currentHp := 20, maxHp := 20, block := 10 }
+    let cs : CombatState :=
+      { allies := [body, pet], enemies := [enemy]
+      , players := [{ playerId := 1, creatureId := 1, characterId := hero, combatState := some {}
+                     , relics := [{ modelId := ModelId.mkRelic "BONE_FLUTE" }] }] }
+    let cmd : Command.AttackCommand :=
+      { damagePerHit := Dec.ofNat 3, hitCount := 2, props := DamageProps.monsterMove
+      , dealerId := some 2, targetIds := [3] }
+    let (next, results) := cmd.execute cs (builtinBehaviorRegistry cs)
+    results.map (·.unblockedDamage) = [0, 0] ∧
+    (next.findCreature 1).map (·.block) = some 2 ∧
+    (next.findCreature 2).map (·.block) = some 0 := by
+  decide
 
 end Sts2Model.Proofs

@@ -44,6 +44,8 @@ structure MonsterInfo where
   modelId          : ModelId
   currentMoveId    : String := ""
   nextMoveId       : String := ""
+  stunFollowUp     : Option String := none
+  escalation       : Nat := 0
   stateLog         : List String := []
   spawnedThisTurn  : Bool := false
   shouldDisappearFromDoom : Bool := true

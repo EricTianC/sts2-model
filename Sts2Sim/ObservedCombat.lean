@@ -28,6 +28,7 @@ private def prepare (input : Input) : Except String (TimelineState × List Timel
   let events ← input.trace.events.mapM decodeTimelineEvent
   let cs' := cs.updatePlayer input.playerId fun p =>
     { p with combatState := p.combatState.map fun pcs => { pcs with piles.play := play } }
+  unless play.isEmpty do validateCombatDeckVersions cs'.players
   let sync := { base.choiceSync with
     nextChoiceIds := (input.playerId, input.nextChoiceId) :: base.choiceSync.nextChoiceIds.filter (·.1 != input.playerId) }
   pure ({ base with
@@ -42,10 +43,10 @@ private def combatJson (cs : CombatState) : Json :=
   (toJson { snapshot with players := [] }).setObjValAs! "players" players
 
 private def pendingJson (st : TimelineState) (p : PendingCardChoice) : Json :=
-  let pid := p.play.playerId
-  let action := (st.queueSet.queues.find? (·.ownerId == pid)).bind (·.actions.head?)
-  Json.mkObj [("playerId", toJson pid), ("choiceId", toJson p.choiceId),
+  let action := (st.queueSet.queues.find? (·.ownerId == p.actionOwner)).bind (·.actions.head?)
+  Json.mkObj [("playerId", toJson p.chooser), ("choiceId", toJson p.choiceId),
     ("actionId", toJson (action.map (·.actionId))), ("candidates", toJson p.candidates),
+    ("minSelect", toJson p.minimum), ("maxSelect", toJson p.maximum),
     ("automatic", toJson p.automatic)]
 
 private def frame (step : Nat) (st : TimelineState) : Json :=
@@ -68,7 +69,8 @@ private def replay (base : TimelineState) (events : List TimelineEvent) : Except
         let res := ce.choiceResult.getD .skipped
         unless accepts st pid id res && !st.choiceStream.any (fun (p, i, _) => p == pid && i == id) do
           throw s!"step {ev.seqIdx}: invalid or unreserved card choice for player {pid}, choice {id}"
-    st := replayStep fullVanillaEffectEnv st ev
+    st := replayStep vanillaEffectEnv st ev
+    if let some err := st.actionError then throw err
     if let some err := st.cardChoiceError then throw s!"step {ev.seqIdx}: {err}"
     frames := frames.push (frame ev.seqIdx st)
   unless st.pendingCards.isEmpty do throw "unfinished card choice"

@@ -208,21 +208,24 @@ theorem thornsBehavior_ignores_unpowered_attacks (ctx : ListenerCtx) (cs : Comba
   dsimp only
   cases ctx.ownerId <;> cases dealer <;> simp [hUnpow]
 
-/-- `PoisonPower` emits unblockable unpowered HP loss followed by power decrement at side turn start. -/
-theorem poisonBehavior_emits_unblockable_unpowered_damage_and_decrement
+/-- The participant's Poison schedules one trigger of its live instance, not one precomputed hit. -/
+theorem poisonBehavior_schedules_live_instance
     (ctx : ListenerCtx) (cs : CombatState) (side : CombatSide) (participants : List CreatureId)
     (oid : CreatureId) (instId : PowerInstanceId) (mid : ModelId)
     (hRef : ctx.ref = .power oid instId mid)
     (hPart : participants.contains oid = true)
     (hPos : ctx.amount > 0) :
     poisonBehavior.afterSideTurnStart ctx cs side participants =
-      [ HookEffect.dealDamage none oid (Dec.ofInt ctx.amount) DamageProps.nonCardHpLoss
-      , HookEffect.decrementPower oid instId ] := by
+      [.triggerPoison oid instId] := by
   unfold poisonBehavior
   dsimp only
   rw [hRef]
   have hMem : oid ∈ participants := List.contains_iff_mem.mp hPart
   simp [hMem, hPos]
+
+/-- Sandpit never decrements on a player turn, regardless of who participated. -/
+theorem sandpitDoesNotTickOnPlayerTurn (ctx : ListenerCtx) (cs : CombatState) (participants : List CreatureId) :
+    sandpitBehavior.afterSideTurnStartLate ctx cs .player participants = [] := rfl
 
 /-- `DoomPower` executes doom kills exclusively at the end of `.enemy` turn (`DoomPower.BeforeSideTurnEnd`). -/
 theorem doomBehavior_triggers_only_on_enemy_side

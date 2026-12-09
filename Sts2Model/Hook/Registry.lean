@@ -248,6 +248,16 @@ def snapshotCombatListeners (cs : CombatState)
   let modRefs := modSubscribers.map fun (mid, modelId) => ListenerRef.modSubscriber mid modelId
   creatureRefs ++ tailRefs ++ modRefs
 
+/-- Recheck a permanent deck card or enchantment in an in-combat run hook. -/
+def containsRunDeckListener (cs : CombatState) : ListenerRef → Bool
+  | .card pid cid mid =>
+      (cs.findPlayer pid).any fun p => p.isActiveForHooks &&
+        p.deck.any fun c => c.instanceId == cid && c.modelId == mid
+  | .enchantment pid cid mid =>
+      (cs.findPlayer pid).any fun p => p.isActiveForHooks &&
+        p.deck.any fun c => c.instanceId == cid && c.enchantment.any (·.modelId == mid)
+  | _ => false
+
 /-- Exact snapshot order of `RunState.IterateHookListeners(childCombatState)`.
     Ref: `Core.Runs/RunState.cs :: IterateHookListeners`. -/
 def snapshotRunListeners (rs : RunState)

@@ -96,6 +96,7 @@ structure TimelineState where
   attributions     : List DamageAttribution := []
   pendingCards     : List PendingCardChoice := []
   cardChoiceError  : Option String := none
+  actionError      : Option String := none
   deriving Repr, DecidableEq, Inhabited
 
 -- ============================================================================
@@ -238,23 +239,27 @@ def payloadMeta : ReplayActionPayload → GameActionType × Bool × Bool
 
 private def applyCardResult (st : TimelineState) (stepIdx : Nat) (act : QueuedAction)
     (r : HeadlessCardResult) : TimelineState :=
-  let others := st.pendingCards.filter (·.play.playerId != act.ownerId)
-  let (queue, pending) := match r.pending with
-    | none => (st.queueSet, others)
-    | some choice =>
-        ((st.queueSet.pauseActionForPlayerChoice act.actionId { cancelPlayCardActions := true }).1, choice :: others)
-  { st with
-    combat := some r.combat
-    pendingCards := pending
-    queueSet := queue
-    choiceStream := r.stream
-    choiceSync := r.sync
-    combatHistory := st.combatHistory ++ r.history.map (fun e => { stepIdx := stepIdx, entry := e })
-    attributions := st.attributions ++ r.attributions }
+  if let some err := r.error then
+    { st with actionError := some s!"step {stepIdx}: {err}" }
+  else
+    let others := st.pendingCards.filter (·.actionOwner != act.ownerId)
+    let (queue, pending) := match r.pending with
+      | none => (st.queueSet, others)
+      | some choice =>
+          let opts : PlayerChoiceOptions := { cancelPlayCardActions := choice.action.cancelsOtherPlays }
+          ((st.queueSet.pauseActionForPlayerChoice act.actionId opts).1, choice :: others)
+    { st with
+      combat := some r.combat
+      pendingCards := pending
+      queueSet := queue
+      choiceStream := r.stream
+      choiceSync := r.sync
+      combatHistory := st.combatHistory ++ r.history.map (fun e => { stepIdx := stepIdx, entry := e })
+      attributions := st.attributions ++ r.attributions }
 
 private def pendingForAction (st : TimelineState) (id : Nat) : Option PendingCardChoice := do
   let q ← st.queueSet.queues.find? fun q => q.actions.head?.any (·.actionId == id)
-  st.pendingCards.find? (·.play.playerId == q.ownerId)
+  st.pendingCards.find? (·.actionOwner == q.ownerId)
 
 def execQueuedActionHeadless (env : EffectEnv) (st : TimelineState) (stepIdx : Nat)
     (act : QueuedAction) : TimelineState :=
@@ -263,7 +268,7 @@ def execQueuedActionHeadless (env : EffectEnv) (st : TimelineState) (stepIdx : N
   | some cs =>
       match act.payload with
       | .playCard cid tid =>
-          match st.pendingCards.find? (·.play.playerId == act.ownerId) with
+          match st.pendingCards.find? (·.actionOwner == act.ownerId) with
           | none => applyCardResult st stepIdx act
               (execPlayCardHeadless env cs act.ownerId cid tid stepIdx st.choiceStream st.choiceSync true)
           | some choice =>
@@ -274,13 +279,17 @@ def execQueuedActionHeadless (env : EffectEnv) (st : TimelineState) (stepIdx : N
                     cardChoiceError := some e
                     queueSet := (st.queueSet.pauseActionForPlayerChoice act.actionId).1 }
       | .usePotion slotIdx tid =>
-          let (cs', _, hist, attrs, stream', _) :=
-            execUsePotionHeadless env cs act.ownerId slotIdx tid stepIdx st.choiceStream
-          { st with
-            combat := some cs'
-            choiceStream := stream'
-            combatHistory := st.combatHistory ++ hist.map (fun e => { stepIdx := stepIdx, entry := e })
-            attributions := st.attributions ++ attrs }
+          let pot := (cs.findPlayer act.ownerId).bind fun p => p.potions[slotIdx]?.join
+          if let some potion := pot.filter (fun p => cs.isInProgress && (env.potionEffect p.modelId).isNone) then
+            { st with actionError := some s!"step {stepIdx}: unmodeled potion: {potion.modelId.entry}" }
+          else
+            let (cs', _, hist, attrs, stream', _) :=
+              execUsePotionHeadless env cs act.ownerId slotIdx tid stepIdx st.choiceStream
+            { st with
+              combat := some cs'
+              choiceStream := stream'
+              combatHistory := st.combatHistory ++ hist.map (fun e => { stepIdx := stepIdx, entry := e })
+              attributions := st.attributions ++ attrs }
       | .discardPotion slotIdx =>
           let cs' := cs.updatePlayer act.ownerId fun p =>
             { p with potions := p.potions.zipIdx.map fun (opt, idx) => if idx == slotIdx then none else opt }
@@ -310,10 +319,12 @@ def drainReadyQueueFuel (fuel : Nat) (env : EffectEnv) (stepIdx : Nat)
       | some act =>
           let qsExec := qs1.beginExecuting act.actionId
           let stExec := execQueuedActionHeadless env { st with queueSet := qsExec } stepIdx act
-          let qsPopped :=
-            if stExec.pendingCards.any (·.play.playerId == act.ownerId) then stExec.queueSet
-            else stExec.queueSet.popAction act.actionId
-          drainReadyQueueFuel k env stepIdx { stExec with queueSet := qsPopped }
+          if stExec.actionError.isSome then stExec
+          else
+            let qsPopped :=
+              if stExec.pendingCards.any (·.actionOwner == act.ownerId) then stExec.queueSet
+              else stExec.queueSet.popAction act.actionId
+            drainReadyQueueFuel k env stepIdx { stExec with queueSet := qsPopped }
 
 def applyOutOfCombatSync (st : TimelineState) (ev : TimelineEvent)
     (sync : OutOfCombatSyncEvent) : TimelineState :=
@@ -389,6 +400,7 @@ def bumpCounters (st : TimelineState) : TimelineState :=
 
 /-- Advance `TimelineState` deterministically by one `TimelineEvent`. -/
 def replayStep (env : EffectEnv) (st : TimelineState) (ev : TimelineEvent) : TimelineState :=
+  if st.actionError.isSome then st else
   let stNext :=
     match ev.kind with
     | .combat ce =>
@@ -438,18 +450,26 @@ def replayStep (env : EffectEnv) (st : TimelineState) (ev : TimelineEvent) : Tim
         match st.combat with
         | none => st
         | some cs =>
-            let (cs', mHist, mAttrs, stream', _) :=
-              execEnemyTurnHeadless env cs ev.seqIdx st.choiceStream
-            { st with
-              combat := some cs'
-              choiceStream := stream'
-              combatHistory := st.combatHistory ++ mHist.map (fun e => { stepIdx := ev.seqIdx, entry := e })
-              attributions := st.attributions ++ mAttrs }
+            if Sts2Model.Mechanics.tuneTurnNeedsHistory cs then
+              { st with actionError := some s!"step {ev.seqIdx}: missing combat history for turn-end Tune" }
+            else if rippleBasinTurnNeedsHistory cs then
+              { st with actionError := some s!"step {ev.seqIdx}: missing combat history for turn-end Ripple Basin" }
+            else
+              match execEnemyTurnHeadless env cs ev.seqIdx st.choiceStream with
+              | .error err => { st with actionError := some s!"step {ev.seqIdx}: {err}" }
+              | .ok (cs', mHist, mAttrs, stream', _) =>
+                  { st with
+                    combat := some cs'
+                    choiceStream := stream'
+                    combatHistory := st.combatHistory ++ mHist.map (fun e => { stepIdx := ev.seqIdx, entry := e })
+                    attributions := st.attributions ++ mAttrs }
     | .runSync rEv => applyOutOfCombatSync st ev rEv
     | .opaqueStep delta =>
-        match st.combat with
-        | none => st
-        | some cs => { st with combat := some (applyOpaqueDelta cs delta) }
+        if delta.powerDeltas.any (fun p => p.2.1 == ModelId.mkPower "IMPALED_POWER") then
+          { st with actionError := some "opaque delta cannot change IMPALED_POWER" }
+        else match st.combat with
+          | none => st
+          | some cs => { st with combat := some (applyOpaqueDelta cs delta) }
   bumpCounters stNext
 
 def replayEvents (env : EffectEnv) (st : TimelineState) (evs : List TimelineEvent) : TimelineState :=

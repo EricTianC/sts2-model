@@ -1,12 +1,10 @@
 /-
-  Fool mechanics: Arrow slots & shooting / impaling / dislodging / destroying (`ArrowCmd`),
-  plus Melody tags (`Wah`, `Cho`, `Ki`) and identity-based first-play check (`MelodyCmd`).
+  Fool arrow slots & shooting / impaling / dislodging / destroying (`ArrowCmd`).
   Reference:
   - `reference/sts2/MegaCrit.Sts2.Core.Entities.FoolArrows/ArrowSlot.cs`
   - `reference/sts2/MegaCrit.Sts2.Core.Entities.FoolArrows/ArrowStatus.cs`
   - `reference/sts2/MegaCrit.Sts2.Core.Commands/ArrowCmd.cs`
   - `reference/sts2/MegaCrit.Sts2.Core.Models.Powers/ImpaledPower.cs`
-  - `reference/sts2/MegaCrit.Sts2.Core.Commands/MelodyCmd.cs`
 -/
 import Sts2Model.Command.PowerCmd
 
@@ -23,6 +21,29 @@ def isMelodyTag : CardTag → Bool
   | .wah | .cho | .ki => true
   | _ => false
 
+def lostLutePowerModelId : ModelId := ModelId.mkPower "LOST_LUTE_POWER"
+
+def lostLuteNeedsHistory (cs : CombatState) (card : CardInstance) : Bool :=
+  card.tags.any isMelodyTag &&
+    ((cs.findPlayer card.ownerId).bind (fun p => cs.findCreature p.creatureId)).any
+      (·.hasPower lostLutePowerModelId)
+
+/-- `LostLutePower.AfterCardPlayed`: exactly one STARTED play of the tag so far.
+    Other Melody queries count FINISHED plays; neither may substitute for this count. -/
+def firstStartedMelodyCount (cs : CombatState) (pid : PlayerId) (tags : List CardTag) : Nat :=
+  let (wah, cho, ki) := cs.history.foldl (fun (wah, cho, ki) entry =>
+    match entry with
+    | .cardPlayStarted turn play played =>
+        if play.playerId == pid && cs.matchesTurnStamp turn then
+          (wah + (if played.contains .wah then 1 else 0),
+           cho + (if played.contains .cho then 1 else 0),
+           ki + (if played.contains .ki then 1 else 0))
+        else (wah, cho, ki)
+    | _ => (wah, cho, ki)) ((0, 0, 0) : Nat × Nat × Nat)
+  (if wah == 1 && tags.contains .wah then 1 else 0) +
+    (if cho == 1 && tags.contains .cho then 1 else 0) +
+    (if ki == 1 && tags.contains .ki then 1 else 0)
+
 /-- `ArrowCmd.GainArrowSlot`. -/
 def gainArrowSlot (cs : CombatState) (pid : PlayerId) (destroyAfterImpaled : Bool := false) : CombatState :=
   cs.updatePlayer pid fun p =>
@@ -37,49 +58,50 @@ def availableArrowCount (cs : CombatState) (pid : PlayerId) : Nat :=
   | none => 0
   | some pcs => pcs.availableArrowCount
 
-/-- Find the last available (`retrieved`) arrow index matching `TryGetNextArrowToShoot` (`LastOrDefault`). -/
-private def findLastAvailableArrowIdx (arrows : List ArrowSlot) : Option Nat :=
-  (arrows.zip (List.range arrows.length)).foldl (fun best (a, idx) =>
-    if a.isAvailable then some idx else best) none
+/-- `ArrowCmd.TryShootArrow` takes the last available slot before notifying listeners. -/
+def reserveArrow (cs : CombatState) (pid : PlayerId) : CombatState × Option Nat := Id.run do
+  let some pcs := (cs.findPlayer pid).bind (·.combatState) | return (cs, none)
+  let rec findLast (arrows : List ArrowSlot) (i : Nat) (best : Option Nat) : Option Nat :=
+    match arrows with
+    | [] => best
+    | a :: rest => findLast rest (i + 1) (if a.isAvailable then some i else best)
+  let some idx := findLast pcs.arrows 0 none | return (cs, none)
+  let next := cs.updatePlayer pid fun p =>
+    { p with combatState := some { pcs with arrows := pcs.arrows.modify idx fun a => { a with status := .away } } }
+  return (next.recordHistory (.arrowShot next.turnStamp pid idx), some idx)
 
-/-- Shoot the last available arrow, setting its status to `ArrowStatus.away`, and apply/stack
-    `ImpaledPower` on `targetId` (`hitCounter = 3`, `InstancedPerApplier`).
-    Returns `(updatedState, arrowShotIdx?)`. -/
-def shootArrowAtTarget (cs : CombatState) (reg : BehaviorRegistry) (pid : PlayerId) (targetId : CreatureId)
-    (modSubscribers : List (ModId × ModelId) := []) : CombatState × Option Nat :=
-  match cs.findPlayer pid, cs.findCreature targetId with
-  | some player, some target =>
-      if target.isDead then (cs, none)
-      else match player.combatState with
-        | none => (cs, none)
-        | some pcs =>
-            match findLastAvailableArrowIdx pcs.arrows with
-            | none => (cs, none)
-            | some idx =>
-                let shotSlot := pcs.arrows[idx]!
-                let arrows' := pcs.arrows.mapIdx fun i a => if i == idx then { a with status := .away } else a
-                let cs1 := cs.updatePlayer pid fun p =>
-                  match p.combatState with
-                  | none => p
-                  | some st => { p with combatState := some { st with arrows := arrows' } }
-                let impaledTmpl : PowerInstance :=
-                  { instanceId := 0
-                  , modelId := impaledPowerModelId
-                  , ownerId := targetId
-                  , powerType := .none
-                  , stackType := .counter
-                  , instanceType := .instancedPerApplier }
-                let (cs2, _) := applyPower cs1 reg impaledTmpl targetId (Dec.ofInt 1) (some player.creatureId) modSubscribers
-                if shotSlot.destroyAfterImpaled then
-                  let arrowsDestroyed := arrows'.mapIdx fun i a => if i == idx then { a with status := .destroyed } else a
-                  let cs3 := cs2.updatePlayer pid fun p =>
-                    match p.combatState with
-                    | none => p
-                    | some st => { p with combatState := some { st with arrows := arrowsDestroyed } }
-                  (cs3, some idx)
-                else
-                  (cs2, some idx)
-  | _, _ => (cs, none)
+def updateArrowSlot (cs : CombatState) (pid : PlayerId) (idx : Nat) (f : ArrowSlot → ArrowSlot) : CombatState :=
+  cs.updatePlayer pid fun p =>
+    { p with combatState := p.combatState.map fun pcs => { pcs with arrows := pcs.arrows.modify idx f } }
+
+/-- `PowerModel`'s amount is not the arrow count; one instance belongs to each shooter. -/
+def impaledBy (cs : CombatState) (target applier : CreatureId) : Option PowerInstance :=
+  (cs.findCreature target).bind fun c =>
+    c.powers.find? fun p => p.modelId == impaledPowerModelId && p.applierId == some applier
+
+def updateImpaledArrows (cs : CombatState) (target : CreatureId) (id : PowerInstanceId)
+    (f : ImpaledArrows → ImpaledArrows) : CombatState :=
+  cs.updateCreature target fun c =>
+    { c with powers := c.powers.map fun p =>
+        if p.instanceId == id then { p with impaled := p.impaled.map f } else p }
+
+/-- Append the shot to its shooter's existing queue, or install a new one at amount 1. -/
+def attachArrow (cs : CombatState) (reg : BehaviorRegistry) (target applier : CreatureId) (slot : Nat)
+    (subs : List (ModId × ModelId) := []) : CombatState × Option PowerInstanceId :=
+  match impaledBy cs target applier with
+  | some power =>
+      (updateImpaledArrows cs target power.instanceId fun arrows => { arrows with slots := arrows.slots ++ [slot] },
+        some power.instanceId)
+  | none =>
+      let template : PowerInstance :=
+        { instanceId := 0
+          modelId := impaledPowerModelId
+          ownerId := target
+          powerType := .none
+          instanceType := .instancedPerApplier
+          impaled := some { slots := [slot] } }
+      let (next, applied) := applyPower cs reg template target Dec.one (some applier) subs
+      (next, applied.map (·.instanceId))
 
 /-- Retrieve an arrow slot unless already `destroyed` or `retrieved` (`ArrowCmd.RetrieveArrow`). -/
 def retrieveArrowSlot (slot : ArrowSlot) : Option ArrowSlot :=
@@ -90,58 +112,15 @@ def retrieveArrowSlot (slot : ArrowSlot) : Option ArrowSlot :=
       if slot.destroyAfterImpaled then some { status := .destroyed, destroyAfterImpaled := true }
       else some { status := .retrieved, destroyAfterImpaled := false }
 
-/-- Dislodge one arrow owned by `pid` from `targetId` and return it (`ArrowCmd.DislodgeArrow`). -/
-def dislodgeArrow (cs : CombatState) (pid : PlayerId) (targetId : CreatureId) (slotIdx : Nat) : CombatState :=
-  match cs.findPlayer pid |>.bind (·.combatState) with
-  | none => cs
-  | some pcs =>
-      if h : slotIdx < pcs.arrows.length then
-        let slot := pcs.arrows[slotIdx]
-        let arrows' := match retrieveArrowSlot slot with
-          | some slot' => pcs.arrows.mapIdx fun i a => if i == slotIdx then slot' else a
-          | none       => pcs.arrows
-        let cs1 := cs.updatePlayer pid fun p =>
-          match p.combatState with
-          | none => p
-          | some st => { p with combatState := some { st with arrows := arrows' } }
-        -- Decrement player's ImpaledPower on target by 1 (removes at 0)
-        match cs1.findPlayer pid, cs1.findCreature targetId with
-        | some player, some target =>
-            match target.powers.find? (fun p => p.modelId == impaledPowerModelId && p.applierId == some player.creatureId) with
-            | some imp => decrementPowerById cs1 targetId imp.instanceId
-            | none     => cs1
-        | _, _ => cs1
-      else cs
+def settleArrowSlot (cs : CombatState) (pid : PlayerId) (slot : Nat) : CombatState :=
+  updateArrowSlot cs pid slot fun arrow => (retrieveArrowSlot arrow).getD arrow
 
-/-- Whether `player` finished playing a card with `tag` in `cs.roundNumber` (`MelodyCmd.PlayedThisTurn`). -/
-def playedTagThisTurn (cs : CombatState) (pid : PlayerId) (tag : CardTag) : Bool :=
-  cs.history.any fun e =>
-    match e with
-    | .cardPlayFinished r _ play tags => r == cs.roundNumber && play.playerId == pid && tags.contains tag
-    | _ => false
+def removeEmptyImpaled (cs : CombatState) (target : CreatureId) (id : PowerInstanceId) : CombatState :=
+  if ((cs.findCreature target).bind fun c => c.powers.find? (·.instanceId == id)).any
+      (fun p => p.impaled.any (·.slots.isEmpty)) then removePower cs target id else cs
 
-/-- Distinct melody count played this turn among `{Wah, Cho, Ki}` (`MelodyCmd.MelodiesThisTurn` ∈ [0, 3]). -/
-def melodiesThisTurn (cs : CombatState) (pid : PlayerId) : Nat :=
-  (if playedTagThisTurn cs pid .wah then 1 else 0) +
-  (if playedTagThisTurn cs pid .cho then 1 else 0) +
-  (if playedTagThisTurn cs pid .ki  then 1 else 0)
-
-/-- Number of melody cards played this turn (counts each card once even if multiple tags; `MelodyCmd.MelodyCardsPlayedThisTurn`). -/
-def melodyCardsPlayedThisTurn (cs : CombatState) (pid : PlayerId) : Nat :=
-  (cs.history.filter fun e =>
-    match e with
-    | .cardPlayFinished r _ play tags =>
-        r == cs.roundNumber && play.playerId == pid && (tags.contains .wah || tags.contains .cho || tags.contains .ki)
-    | _ => false).length
-
-/-- Identity check for first play of `tag` this turn (`MelodyCmd.IsFirstPlayThisTurn`):
-    compares `CardPlaysStarted` first entry with `cardPlay` rather than counting! -/
-def isFirstMelodyPlayThisTurn (cs : CombatState) (play : CardPlay) (tag : CardTag) : Bool :=
-  match cs.history.find? (fun e =>
-    match e with
-    | .cardPlayStarted r _ p tags => r == cs.roundNumber && p.playerId == play.playerId && tags.contains tag
-    | _ => false) with
-  | some (.cardPlayStarted _ _ p _) => p == play
-  | _ => false
+def forgetArrowAttachment (cs : CombatState) (target : CreatureId) (id : PowerInstanceId) (slot : Nat) : CombatState :=
+  let updated := updateImpaledArrows cs target id fun arrows => { arrows with slots := arrows.slots.erase slot }
+  removeEmptyImpaled updated target id
 
 end Sts2Model.Mechanics

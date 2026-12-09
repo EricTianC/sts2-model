@@ -19,12 +19,40 @@ open Sts2Model.Command
 def ostyMonsterModelId : ModelId := ModelId.mkMonster "OSTY"
 def dieForYouPowerModelId : ModelId := ModelId.mkPower "DIE_FOR_YOU_POWER"
 def doomPowerModelId : ModelId := ModelId.mkPower "DOOM_POWER"
+def sicEmPowerModelId : ModelId := ModelId.mkPower "SIC_EM_POWER"
+def necroMasteryPowerModelId : ModelId := ModelId.mkPower "NECRO_MASTERY_POWER"
+
+/-- `NecroMasteryPower.AfterCurrentHpChanged`: only its owner's Osty, including lethal damage. -/
+def necroMasteryBehavior : HookBehavior :=
+  { afterHpLostDamageEnemies := fun ctx cs pet lost => do
+      if lost == 0 || pet.modelId != ostyMonsterModelId || ctx.amount <= 0 then none else do
+        let owner ← ctx.ownerId
+        let player ← pet.petOwnerId.bind cs.findPlayer
+        if player.creatureId == owner then some (owner, (Dec.ofNat lost).mul (Dec.ofInt ctx.amount))
+        else none }
+
+def sicEmBehavior : HookBehavior :=
+  { afterDamageGiven := fun ctx cs result dealer _ => do
+      let .power owner iid _ := ctx.ref | none
+      if result.receiverId != owner then none else do
+        let osty ← dealer.bind cs.findCreature
+        if osty.modelId != ostyMonsterModelId then none else do
+          let player ← osty.petOwnerId.bind cs.findPlayer
+          let target ← cs.findCreature owner
+          let power ← target.powers.find? (·.instanceId == iid)
+          if power.applierId == some player.creatureId then
+            some (.summonExistingPet osty.id (Dec.ofInt power.amount))
+          else none
+    afterSideTurnEnd := fun ctx _ _ participants =>
+      match ctx.ref with
+      | .power owner iid _ => if participants.contains owner then [.removePower owner iid] else []
+      | _ => [] }
 
 def findOsty (cs : CombatState) (summonerId : PlayerId) : Option Creature :=
   cs.allies.find? fun c => c.modelId == ostyMonsterModelId && c.petOwnerId == some summonerId
 
-/-- `DieForYouPower`: redirects unblocked powered attack damage from `PetOwner` to living Osty,
-    and returns `ShouldAllowHitting = false` if target is dead Osty (`DieForYouPower.cs`). -/
+/-- `DieForYouPower`: redirects powered hits to living Osty. Its registered
+    `ShouldAllowHitting` also rejects a dead target, even one other than Osty. -/
 def dieForYouBehavior (cs : CombatState) : HookBehavior :=
   { modifyUnblockedDamageTarget := fun ctx curTarget _amt props _dealer =>
       match ctx.ownerId |>.bind cs.findCreature with
@@ -37,21 +65,8 @@ def dieForYouBehavior (cs : CombatState) : HookBehavior :=
               else if osty.isDead then curTarget
               else if !props.isPoweredAttack then curTarget
               else osty.id
-  , shouldAllowHitting := fun ctx target =>
-      match ctx.ownerId |>.bind cs.findCreature with
-      | none => true
-      | some osty => if osty.id == target.id then osty.isAlive else true }
-
-/-- `CreatureCmd.GainMaxHp`: adds `amount` to maxHp and heals by the delta gained (`CreatureCmd.cs` line 937). -/
-def gainMaxHp (cs : CombatState) (targetId : CreatureId) (amount : Dec) : CombatState :=
-  if amount < Dec.zero then cs
-  else match cs.findCreature targetId with
-    | none => cs
-    | some c =>
-        let newMax := min (c.maxHp + amount.toNat) Creature.statCap
-        let gained := newMax - c.maxHp
-        let cs1 := setMaxHp cs targetId (Dec.ofNat newMax)
-        heal cs1 targetId (Dec.ofNat gained)
+  , shouldAllowHitting := fun _ target => target.isAlive
+  , shouldPowerBeRemovedOnDeath := fun _ _ => false }
 
 /-- Summon or empower/revive Osty matching `OstyCmd.Summon`:
     1. Alive Osty exists -> `GainMaxHp(osty, amount)`
@@ -64,15 +79,11 @@ def summonOsty (cs : CombatState) (reg : BehaviorRegistry) (summonerId : PlayerI
   else
     match findOsty cs summonerId with
     | some osty =>
+        let grown := growOrRevivePet cs osty amount
         if osty.isAlive then
-          let cs' := gainMaxHp cs osty.id amount
-          (cs', { creatureId := some osty.id, amount := amount })
+          (grown, { creatureId := some osty.id, amount })
         else
-          -- Reviving dead Osty: SetMaxHp + Heal
-          let hpNat := min amount.toNat Creature.statCap
-          let cs1 := cs.updateCreature osty.id fun c =>
-            { c with maxHp := hpNat, currentHp := hpNat, isHittableFlag := true }
-          let cs2 := cs1.updatePlayer summonerId fun p =>
+          let cs2 := grown.updatePlayer summonerId fun p =>
             match p.combatState with
             | none => p
             | some pcs =>

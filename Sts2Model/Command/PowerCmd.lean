@@ -10,12 +10,15 @@ import Sts2Model.Core.Dec
 import Sts2Model.Core.Enums
 import Sts2Model.Model.State
 import Sts2Model.Hook.Pipeline
+import Sts2Model.Catalog.TemporaryPowers
+import Sts2Model.Mechanics.Melody
 
 namespace Sts2Model.Command
 
 open Sts2Model.Core
 open Sts2Model.Model
 open Sts2Model.Hook
+open CombatState (playerOrbCapacities)
 
 /-- Locate an existing power instance to stack onto, matching `PowerCmd.FindExistingInstanceForStacking`.
     Ref: `Core.Commands/PowerCmd.cs` lines 169-178. -/
@@ -28,15 +31,98 @@ def findExistingInstanceForStacking (basePower : PowerInstance) (target : Creatu
   | .none =>
       target.powers.find? fun p => p.modelId == basePower.modelId
 
+private def swordSagePowerId : ModelId := ModelId.mkPower "SWORD_SAGE_POWER"
+
+private def adjustBladeReplay (cs : CombatState) (pid : PlayerId) (delta : Int)
+    (eligible : CardInstance → Bool) : CombatState :=
+  if delta == 0 then cs else
+  cs.updatePlayer pid fun p =>
+    { p with combatState := p.combatState.map fun pcs =>
+        { pcs with piles := pcs.piles.mapCards fun c =>
+            if c.modelId == ModelId.mkCard "SOVEREIGN_BLADE" && eligible c then
+              { c with baseReplayCount := c.baseReplayCount + delta }
+            else c } }
+
+private def afterPowerAmountChanged (cs : CombatState) (owner : Creature)
+    (power : PowerInstance) (delta : Int) : CombatState :=
+  if power.modelId == swordSagePowerId then
+    owner.playerId.elim cs fun pid => adjustBladeReplay cs pid delta (·.ownerId == pid)
+  else cs
+
+private def afterPowerRemoved (cs : CombatState) (owner : Creature)
+    (power : PowerInstance) : CombatState :=
+  if power.modelId == swordSagePowerId then
+    owner.playerId.elim cs fun pid => adjustBladeReplay cs pid (-power.amount) (fun _ => true)
+  else if power.modelId == ModelId.mkPower "BURROWED_POWER" && cs.isInProgress && !cs.isEnding &&
+      cs.pendingLoss.isNone && owner.isAlive && owner.block > 0 then
+    -- The native removal passes a null breaker. After detachment neither the Burrowed
+    -- listener nor any currently modeled null-breaker listener can act on this creature.
+    cs.updateCreature owner.id (fun current => current.loseBlockInternal (Dec.ofNat Creature.statCap))
+  else cs
+
+/-- First combat-pile insertion, before generated-card reactions. A clone already copies Replay. -/
+def swordSageCardEntered (cs : CombatState) (ref : ListenerRef) (card : CardInstance) : CombatState :=
+  match ref with
+  | .power owner iid mid =>
+    if mid == swordSagePowerId && card.modelId == ModelId.mkCard "SOVEREIGN_BLADE" then
+      match cs.findCreature owner with
+      | some creature =>
+        if creature.playerId == some card.ownerId then
+          (creature.powers.find? (·.instanceId == iid)).elim cs fun power =>
+            adjustBladeReplay cs card.ownerId power.amount (·.instanceId == card.instanceId)
+        else cs
+      | none => cs
+    else cs
+  | _ => cs
+
+/-- Detach matching instances before dispatching their removal callbacks. -/
+def removePowers (cs : CombatState) (owner : Creature) (shouldRemove : PowerInstance → Bool) : CombatState :=
+  let parts := owner.powers.partition shouldRemove
+  let detached := cs.updateCreature owner.id fun c => { c with powers := parts.2 }
+  parts.1.foldl (fun s p => afterPowerRemoved s owner p) detached
+
+private def setLivePowerAmount (cs : CombatState) (owner : Creature) (power : PowerInstance) : CombatState :=
+  cs.updateCreature owner.id fun c =>
+    { c with powers := c.powers.map fun p => if p.instanceId == power.instanceId then power else p }
+
+private def finishPowerAmountChange (cs : CombatState) (owner : Creature) (power : PowerInstance)
+    (delta : Int) : CombatState :=
+  let changed := afterPowerAmountChanged cs owner power delta
+  if power.shouldRemoveDueToAmount then
+    let detached := changed.updateCreature owner.id fun c =>
+      { c with powers := c.powers.filter (·.instanceId != power.instanceId) }
+    afterPowerRemoved detached owner power
+  else changed
+
+-- ShrinkPower.StackType is derived from Amount, not a cap on PowerCmd.ModifyAmount.
+private def withPowerAmount (p : PowerInstance) (amount : Int) : PowerInstance :=
+  { p with amount, stackType :=
+      if p.modelId == ModelId.mkPower "SHRINK_POWER" then
+        if amount < 0 then .single else .counter
+      else p.stackType }
+
+private def isFixedSingle (p : PowerInstance) : Bool :=
+  p.stackType == .single && p.modelId != ModelId.mkPower "SHRINK_POWER"
+
+private def decrementPowerWithoutHooks (cs : CombatState) (targetId : CreatureId) (instId : PowerInstanceId) : CombatState :=
+  cs.updateCreature targetId fun c =>
+    { c with powers := c.powers.filterMap fun p =>
+        if p.instanceId == instId then
+          let next := withPowerAmount p (PowerInstance.clampAmount (p.amount - 1))
+          if next.shouldRemoveDueToAmount then none else some next
+        else some p }
+
 /-- Decrement a power by 1 and remove it if `shouldRemoveDueToAmount`.
     Ref: `PowerCmd.Decrement` & `PowerCmd.ModifyAmount`. -/
 def decrementPowerById (cs : CombatState) (targetId : CreatureId) (instId : PowerInstanceId) : CombatState :=
-  cs.updateCreature targetId fun c =>
-    let updated := c.powers.map fun p =>
-      if p.instanceId == instId then
-        { p with amount := PowerInstance.clampAmount (p.amount - 1) }
-      else p
-    { c with powers := updated.filter (!·.shouldRemoveDueToAmount) }
+  match cs.findCreature targetId with
+  | none => cs
+  | some owner =>
+    match owner.powers.find? (·.instanceId == instId) with
+    | none => cs
+    | some power =>
+      let updated := withPowerAmount power (PowerInstance.clampAmount (power.amount - 1))
+      finishPowerAmountChange (setLivePowerAmount cs owner updated) owner updated (-1)
 
 /-- Decrement all Artifact stacks triggered during `ModifyPowerAmountReceived` (`ArtifactPower.cs` line 40). -/
 private def consumeTriggeredModifiers (cs : CombatState) (mods : List ListenerRef) : CombatState :=
@@ -44,17 +130,25 @@ private def consumeTriggeredModifiers (cs : CombatState) (mods : List ListenerRe
     match ref with
     | .power ownerId instId mid =>
         if mid == ModelId.mkPower "ARTIFACT_POWER" then
-          decrementPowerById acc ownerId instId
+          decrementPowerWithoutHooks acc ownerId instId
         else acc
     | _ => acc) cs
 
-/-- Modify an existing power's amount, clamping and auto-removing when `shouldRemoveDueToAmount` holds.
-    Ref: `PowerCmd.ModifyAmount`. -/
-def modifyPowerAmount (cs : CombatState) (reg : BehaviorRegistry)
+private abbrev LinkedStat := PowerInstance → Option (CombatState → Dec → CombatState)
+
+private def runLinkedStat (next : Option (CombatState → Dec → CombatState)) (cs : CombatState)
+    (delta : Dec) : CombatState :=
+  next.elim cs (fun apply => apply cs delta)
+
+private def stackLinkedStat (next : Option (CombatState → Dec → CombatState))
+    (deltaInt : Int) (amount : Dec) (newAmount : Int) : Option (CombatState → Dec → CombatState) :=
+  if deltaInt == 0 || Dec.eqVal amount (Dec.ofInt newAmount) then none else next
+
+private def modifyPowerAmountCore (cs : CombatState) (reg : BehaviorRegistry)
     (targetId : CreatureId) (instId : PowerInstanceId) (offset : Dec)
-    (applierId : Option CreatureId := none)
-    (modSubscribers : List (ModId × ModelId) := []) : CombatState × Int :=
-  if cs.isEnding then (cs, 0)
+    (applierId : Option CreatureId) (modSubscribers : List (ModId × ModelId))
+    (linked : LinkedStat) : CombatState × Int :=
+  if cs.isEnding || isCombatEnding cs reg modSubscribers then (cs, 0)
   else
     match cs.findCreature targetId with
     | none => (cs, 0)
@@ -63,46 +157,52 @@ def modifyPowerAmount (cs : CombatState) (reg : BehaviorRegistry)
         | none => (cs, 0)
         | some pow =>
             let applier := applierId.bind cs.findCreature
-            let (offset1, _) :=
+            let offset1 :=
               match applier with
               | some a =>
                   if cs.containsCreature a.id then
-                    modifyPowerAmountGiven cs reg pow (some a) offset target modSubscribers
-                  else (offset, [])
-              | none => (offset, [])
-            let (offset2, recvMods) :=
-              modifyPowerAmountReceived cs reg pow target offset1 applier modSubscribers
-            let cs1 := consumeTriggeredModifiers cs recvMods
+                    (modifyPowerAmountGiven cs reg pow (some a) offset target modSubscribers).1
+                  else offset
+              | none => offset
+            let received := modifyPowerAmountReceived cs reg pow target offset1 applier modSubscribers
+            let offset2 := received.1
+            let cs1 := consumeTriggeredModifiers cs received.2
             let deltaInt :=
-              if pow.stackType == .single then 0 else offset2.truncate
+              if isFixedSingle pow then 0 else offset2.truncate
             let newAmount := PowerInstance.clampAmount (pow.amount + deltaInt)
-            let updatedPow := { pow with amount := newAmount }
-            let cs2 := cs1.updateCreature targetId fun c =>
-              let mapped := c.powers.map fun p => if p.instanceId == instId then updatedPow else p
-              { c with powers := mapped.filter (!·.shouldRemoveDueToAmount) }
-            let cs3 := cs2.recordHistory (.powerReceived cs2.roundNumber pow.modelId targetId deltaInt)
-            (cs3, newAmount)
+            let updatedPow := withPowerAmount pow newAmount
+            let linked := stackLinkedStat (linked pow) deltaInt offset2 newAmount
+            let cs2 := setLivePowerAmount cs1 target updatedPow
+            let recorded := cs2.recordHistory (.powerReceived cs2.turnStamp pow.modelId targetId applierId offset2)
+            let linkedState := runLinkedStat linked recorded offset2
+            (finishPowerAmountChange linkedState target updatedPow deltaInt, newAmount)
 
-/-- Apply a power template `template` to `targetId` with raw `amount`.
-    Handles stacking, `Single` stack type (`amount := 1`), `ModifyPowerAmountGiven`/`Received`,
-    Artifact consumption, `AllowNegative`, and removal if final amount fails invariant.
-    Ref: `PowerCmd.Apply`. -/
-def applyPower (cs : CombatState) (reg : BehaviorRegistry)
+private def installPower (cs : CombatState) (owner : Creature) (power : PowerInstance) (modified : Dec) :
+    CombatState × Option PowerInstance :=
+  let recorded := if Dec.eqVal modified Dec.zero then cs
+    else cs.recordHistory (.powerReceived cs.turnStamp power.modelId power.ownerId power.applierId modified)
+  if power.shouldRemoveDueToAmount then (recorded, none)
+  else
+    let next := recorded.updateCreature power.ownerId fun c => { c with powers := c.powers ++ [power] }
+    (afterPowerAmountChanged next owner power modified.truncate, some power)
+
+private def applyPowerCore (cs : CombatState) (reg : BehaviorRegistry)
     (template : PowerInstance) (targetId : CreatureId) (amount : Dec)
-    (applierId : Option CreatureId := none)
-    (modSubscribers : List (ModId × ModelId) := []) : CombatState × Option PowerInstance :=
-  if cs.isEnding || Dec.eqVal amount Dec.zero then (cs, none)
+    (applierId : Option CreatureId) (modSubscribers : List (ModId × ModelId))
+    (linked : LinkedStat) : CombatState × Option PowerInstance :=
+  if cs.isEnding || Dec.eqVal amount Dec.zero || isCombatEnding cs reg modSubscribers then (cs, none)
   else
     match cs.findCreature targetId with
     | none => (cs, none)
     | some target =>
-        if !target.isHittableFlag then (cs, none)
+        if !target.isHittableFlag || (snapshotCombatListeners cs modSubscribers).any (fun ref =>
+            !(reg ref.modelId).shouldAllowHitting (resolveListenerCtx cs ref) target) then (cs, none)
         else
           match findExistingInstanceForStacking template target applierId with
           | some existing =>
-              let (cs', newAmt) := modifyPowerAmount cs reg targetId existing.instanceId amount applierId modSubscribers
-              if newAmt == 0 then (cs', none)
-              else (cs', cs'.findCreature targetId |>.bind (·.powers.find? (·.instanceId == existing.instanceId)))
+              let modified := modifyPowerAmountCore cs reg targetId existing.instanceId amount applierId modSubscribers linked
+              (modified.1, if modified.2 == 0 then none else
+                (modified.1.findCreature targetId).bind (·.powers.find? (·.instanceId == existing.instanceId)))
           | none =>
               let (newInstId, csAlloc) := cs.allocInstanceId
               let applier := applierId.bind csAlloc.findCreature
@@ -115,36 +215,67 @@ def applyPower (cs : CombatState) (reg : BehaviorRegistry)
                 | none => (amount, [])
               let (amt2, recvMods) :=
                 modifyPowerAmountReceived csAlloc reg template target amt1 applier modSubscribers
-              let cs1 := consumeTriggeredModifiers csAlloc recvMods
-              let rawInt := if template.stackType == .single then
-                  if amt2.truncate == 0 then 0 else 1
-                else amt2.truncate
+              let scaled :=
+                if template.modelId == ModelId.mkPower "SLIPPERY_POWER" && target.side == .enemy then
+                  match cs.players with
+                  | _ :: _ :: tail => Dec.mul amt2 (Dec.ofNat (tail.length + 2))
+                  | _ => amt2
+                else if template.modelId == ModelId.mkPower "SKITTISH_POWER" && target.side == .enemy &&
+                    cs.players.length > 1 then
+                  Dec.mul amt2 (Dec.ofScaled (100 + 50 * Int.ofNat (cs.players.length - 1)) 2)
+                else amt2
+              -- `Temporary*Power.BeforeApplied` sees the already-modified amount,
+              -- and its linked stat is applied before the temporary power is installed.
+              let followed := runLinkedStat (linked template) csAlloc scaled
+              let cs1 := consumeTriggeredModifiers followed recvMods
+              let rawInt := if isFixedSingle template then
+                  if scaled.truncate == 0 then 0 else 1
+                else scaled.truncate
               let clamped := PowerInstance.clampAmount rawInt
               let newPow : PowerInstance :=
-                { template with
+                { withPowerAmount template clamped with
                   instanceId := newInstId
                 , ownerId := targetId
                 , applierId := applierId
-                , amount := clamped
+                , lullabyTriggered := template.modelId == Sts2Model.Mechanics.lullabyPowerId &&
+                    target.playerId.any (Sts2Model.Mechanics.completedMelody cs1)
                 , skipNextDurationTick :=
                     (target.side == .player && cs1.currentSide == .enemy && template.powerType == .debuff) ||
                     (target.side == .enemy && cs1.currentSide == .enemy && template.modelId == ModelId.mkPower "RITUAL_POWER") }
-              if newPow.shouldRemoveDueToAmount then
-                (cs1, none)
-              else
-                let cs2 := cs1.updateCreature targetId fun c => { c with powers := c.powers ++ [newPow] }
-                let cs3 := cs2.recordHistory (.powerReceived cs2.roundNumber newPow.modelId targetId clamped)
-                (cs3, some newPow)
+              installPower cs1 target newPow scaled
+
+private def vanillaLinkedStat (reg : BehaviorRegistry) (targetId : CreatureId)
+    (applierId : Option CreatureId) (modSubscribers : List (ModId × ModelId)) : LinkedStat := fun power =>
+  if power.modelId.category != ModelCategory.power.slug then none
+  else (Sts2Model.Catalog.temporaryPowerLink power.modelId.entry).map fun (stat, sign) cs delta =>
+    let template : PowerInstance :=
+      { instanceId := 0, modelId := ModelId.mkPower stat, ownerId := targetId, allowNegative := stat != "THORNS_POWER" }
+    let delta := if sign == -1 then delta.neg else delta
+    (applyPowerCore cs reg template targetId delta applierId modSubscribers (fun _ => none)).1
+
+/-- Modify the live instance, run linked stat adjustments, and remove an expired amount. -/
+def modifyPowerAmount (cs : CombatState) (reg : BehaviorRegistry)
+    (targetId : CreatureId) (instId : PowerInstanceId) (offset : Dec)
+    (applierId : Option CreatureId := none)
+    (modSubscribers : List (ModId × ModelId) := []) : CombatState × Int :=
+  modifyPowerAmountCore cs reg targetId instId offset applierId modSubscribers
+    (vanillaLinkedStat reg targetId applierId modSubscribers)
+
+/-- Apply or stack a power with source modifiers, Artifact and linked-stat semantics. -/
+def applyPower (cs : CombatState) (reg : BehaviorRegistry)
+    (template : PowerInstance) (targetId : CreatureId) (amount : Dec)
+    (applierId : Option CreatureId := none)
+    (modSubscribers : List (ModId × ModelId) := []) : CombatState × Option PowerInstance :=
+  applyPowerCore cs reg template targetId amount applierId modSubscribers
+    (vanillaLinkedStat reg targetId applierId modSubscribers)
 
 /-- Remove a specific power instance from a creature. Ref: `PowerCmd.Remove`. -/
 def removePower (cs : CombatState) (targetId : CreatureId) (instId : PowerInstanceId) : CombatState :=
-  cs.updateCreature targetId fun c =>
-    { c with powers := c.powers.filter (·.instanceId != instId) }
+  (cs.findCreature targetId).elim cs fun owner => removePowers cs owner (·.instanceId == instId)
 
 /-- Remove all instances matching `powerModelId` from `targetId`. Ref: `PowerCmd.Remove<T>`. -/
 def removePowerByModel (cs : CombatState) (targetId : CreatureId) (powerModelId : ModelId) : CombatState :=
-  cs.updateCreature targetId fun c =>
-    { c with powers := c.powers.filter (·.modelId != powerModelId) }
+  (cs.findCreature targetId).elim cs fun owner => removePowers cs owner (·.modelId == powerModelId)
 
 /-- Clear `skipNextDurationTick` without decrementing (`RitualPower` / `TickDownDuration`). -/
 def clearSkipDurationTick (cs : CombatState) (targetId : CreatureId) (instId : PowerInstanceId) : CombatState :=
@@ -162,5 +293,176 @@ def tickDownDuration (cs : CombatState) (targetId : CreatureId) (instId : PowerI
         clearSkipDurationTick cs targetId instId
       else
         decrementPowerById cs targetId instId
+
+private theorem consumeTriggeredModifiers_preserves_players (cs : CombatState) (refs : List ListenerRef) :
+    (consumeTriggeredModifiers cs refs).players = cs.players := by
+  induction refs generalizing cs with
+  | nil => rfl
+  | cons ref _ ih =>
+    unfold consumeTriggeredModifiers at *
+    rw [List.foldl_cons, ih]
+    cases ref <;> dsimp only <;> try rfl
+    simp only [apply_ite, decrementPowerWithoutHooks, CombatState.updateCreature, ite_self]
+
+private theorem adjustBladeReplay_preserves_orbCapacities (cs : CombatState) (pid : PlayerId)
+    (delta : Int) (eligible : CardInstance → Bool) :
+    playerOrbCapacities (adjustBladeReplay cs pid delta eligible) = playerOrbCapacities cs := by
+  unfold adjustBladeReplay
+  split
+  · rfl
+  · unfold playerOrbCapacities CombatState.updatePlayer
+    dsimp only
+    rw [List.map_map]
+    congr 1
+    funext p
+    dsimp only [Function.comp_def]
+    split
+    · cases p.combatState <;> rfl
+    · rfl
+
+private theorem afterPowerAmountChanged_preserves_orbCapacities (cs : CombatState)
+    (owner : Creature) (power : PowerInstance) (delta : Int) :
+    playerOrbCapacities (afterPowerAmountChanged cs owner power delta) = playerOrbCapacities cs := by
+  unfold afterPowerAmountChanged
+  split
+  · cases owner.playerId
+    · rfl
+    · exact adjustBladeReplay_preserves_orbCapacities _ _ _ _
+  · rfl
+
+private theorem afterPowerRemoved_preserves_orbCapacities (cs : CombatState)
+    (owner : Creature) (power : PowerInstance) :
+    playerOrbCapacities (afterPowerRemoved cs owner power) = playerOrbCapacities cs := by
+  unfold afterPowerRemoved
+  split
+  · cases owner.playerId
+    · rfl
+    · exact adjustBladeReplay_preserves_orbCapacities _ _ _ _
+  · split <;> rfl
+
+private theorem finishPowerAmountChange_preserves_orbCapacities (cs : CombatState)
+    (owner : Creature) (power : PowerInstance) (delta : Int) :
+    playerOrbCapacities (finishPowerAmountChange cs owner power delta) = playerOrbCapacities cs := by
+  unfold finishPowerAmountChange
+  split
+  · rw [afterPowerRemoved_preserves_orbCapacities]
+    exact afterPowerAmountChanged_preserves_orbCapacities _ _ _ _
+  · exact afterPowerAmountChanged_preserves_orbCapacities _ _ _ _
+
+theorem removePowers_preserves_orbCapacities (cs : CombatState) (owner : Creature)
+    (shouldRemove : PowerInstance → Bool) :
+    playerOrbCapacities (removePowers cs owner shouldRemove) = playerOrbCapacities cs := by
+  have fold : ∀ (ps : List PowerInstance) (s : CombatState),
+      playerOrbCapacities (ps.foldl (fun st p => afterPowerRemoved st owner p) s) =
+        playerOrbCapacities s := by
+    intro ps
+    induction ps with
+    | nil => intro s; rfl
+    | cons p rest ih =>
+      intro s
+      rw [List.foldl_cons, ih, afterPowerRemoved_preserves_orbCapacities]
+  unfold removePowers
+  rw [fold]
+  rfl
+
+theorem removePower_preserves_orbCapacities (cs : CombatState) (target : CreatureId) (instId : PowerInstanceId) :
+    playerOrbCapacities (removePower cs target instId) = playerOrbCapacities cs := by
+  unfold removePower
+  cases cs.findCreature target
+  · rfl
+  · exact removePowers_preserves_orbCapacities _ _ _
+
+private theorem installPower_preserves_orbCapacities (cs : CombatState) (owner : Creature)
+    (power : PowerInstance) (amount : Dec) :
+    playerOrbCapacities (installPower cs owner power amount).1 = playerOrbCapacities cs := by
+  unfold installPower
+  split <;> dsimp only <;> split <;> dsimp only <;>
+    (try rw [afterPowerAmountChanged_preserves_orbCapacities]) <;> rfl
+
+private theorem consumeTriggeredModifiers_preserves_orbCapacities (cs : CombatState) (refs : List ListenerRef) :
+    playerOrbCapacities (consumeTriggeredModifiers cs refs) = playerOrbCapacities cs := by
+  unfold playerOrbCapacities
+  rw [consumeTriggeredModifiers_preserves_players]
+
+private theorem runLinkedStat_preserves_orbCapacities (next : Option (CombatState → Dec → CombatState))
+    (h : ∀ f, next = some f → ∀ s d, playerOrbCapacities (f s d) = playerOrbCapacities s)
+    (cs : CombatState) (delta : Dec) :
+    playerOrbCapacities (runLinkedStat next cs delta) = playerOrbCapacities cs := by
+  cases next with
+  | none => rfl
+  | some f => exact h f rfl cs delta
+
+private theorem stackLinkedStat_eq_some {next : Option (CombatState → Dec → CombatState)}
+    {delta actual : Int} {amount : Dec} {f : CombatState → Dec → CombatState}
+    (h : stackLinkedStat next delta amount actual = some f) : next = some f := by
+  unfold stackLinkedStat at h
+  split at h
+  · contradiction
+  · exact h
+
+private theorem modifyPowerAmountCore_preserves_orbCapacities (cs : CombatState) (reg : BehaviorRegistry)
+    (target : CreatureId) (instId : PowerInstanceId) (amount : Dec) (applier : Option CreatureId)
+    (subs : List (ModId × ModelId)) (linked : LinkedStat)
+    (h : ∀ p f, linked p = some f → ∀ s d, playerOrbCapacities (f s d) = playerOrbCapacities s) :
+    playerOrbCapacities (modifyPowerAmountCore cs reg target instId amount applier subs linked).1 =
+      playerOrbCapacities cs := by
+  unfold modifyPowerAmountCore
+  split
+  · rfl
+  · split
+    · rfl
+    · split
+      · rfl
+      · dsimp only
+        rw [finishPowerAmountChange_preserves_orbCapacities, runLinkedStat_preserves_orbCapacities]
+        · exact consumeTriggeredModifiers_preserves_orbCapacities _ _
+        · intro f hf s d
+          exact h _ f (stackLinkedStat_eq_some hf) s d
+
+private theorem applyPowerCore_preserves_orbCapacities (cs : CombatState) (reg : BehaviorRegistry)
+    (template : PowerInstance) (target : CreatureId) (amount : Dec) (applier : Option CreatureId)
+    (subs : List (ModId × ModelId)) (linked : LinkedStat)
+    (h : ∀ p f, linked p = some f → ∀ s d, playerOrbCapacities (f s d) = playerOrbCapacities s) :
+    playerOrbCapacities (applyPowerCore cs reg template target amount applier subs linked).1 =
+      playerOrbCapacities cs := by
+  unfold applyPowerCore
+  split
+  · rfl
+  · split
+    · rfl
+    · split
+      · rfl
+      · split
+        · exact modifyPowerAmountCore_preserves_orbCapacities _ _ _ _ _ _ _ _ h
+        · rw [installPower_preserves_orbCapacities, consumeTriggeredModifiers_preserves_orbCapacities,
+              runLinkedStat_preserves_orbCapacities _ (h template)]
+          rfl
+
+private theorem vanillaLinkedStat_preserves_orbCapacities (reg : BehaviorRegistry) (target : CreatureId)
+    (applier : Option CreatureId) (subs : List (ModId × ModelId)) :
+    ∀ p f, vanillaLinkedStat reg target applier subs p = some f →
+      ∀ s d, playerOrbCapacities (f s d) = playerOrbCapacities s := by
+  intro p f h s d
+  unfold vanillaLinkedStat at h
+  split at h
+  · contradiction
+  · cases hk : Sts2Model.Catalog.temporaryPowerLink p.modelId.entry with
+    | none => simp [hk] at h
+    | some pair =>
+        simp only [hk, Option.map_some, Option.some.injEq] at h
+        subst f
+        exact applyPowerCore_preserves_orbCapacities _ _ _ _ _ _ _ _ (by intros; contradiction)
+
+theorem modifyPowerAmount_preserves_orbCapacities (cs : CombatState) (reg : BehaviorRegistry)
+    (target : CreatureId) (instId : PowerInstanceId) (amount : Dec) (applier : Option CreatureId)
+    (subs : List (ModId × ModelId)) :
+    playerOrbCapacities (modifyPowerAmount cs reg target instId amount applier subs).1 = playerOrbCapacities cs :=
+  modifyPowerAmountCore_preserves_orbCapacities _ _ _ _ _ _ _ _ (vanillaLinkedStat_preserves_orbCapacities _ _ _ _)
+
+theorem applyPower_preserves_orbCapacities (cs : CombatState) (reg : BehaviorRegistry)
+    (template : PowerInstance) (target : CreatureId) (amount : Dec) (applier : Option CreatureId)
+    (subs : List (ModId × ModelId)) :
+    playerOrbCapacities (applyPower cs reg template target amount applier subs).1 = playerOrbCapacities cs :=
+  applyPowerCore_preserves_orbCapacities _ _ _ _ _ _ _ _ (vanillaLinkedStat_preserves_orbCapacities _ _ _ _)
 
 end Sts2Model.Command

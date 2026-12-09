@@ -403,4 +403,29 @@ theorem mod_mixed_add_mul_noncommutative :
                 (Dec.add (Dec.mul base mulMod) addMod) := by
   decide
 
+/-- Chemical X can modify zero, runs before trailing mod subscribers, and does not
+    affect another player's card or fire when melted. -/
+theorem chemicalX_owner_order_and_melted :
+    let relic : RelicInstance := { modelId := ModelId.mkRelic "CHEMICAL_X", rarity := .shop }
+    let character := ModelId.mkCharacter "IRONCLAD"
+    let owner : Player := { playerId := 1, creatureId := 10, characterId := character, relics := [relic] }
+    let ally : Player := { playerId := 2, creatureId := 20, characterId := character }
+    let creature (player : Player) : Creature :=
+      { id := player.creatureId, modelId := player.characterId, side := .player
+      , playerId := some player.playerId, currentHp := 1, maxHp := 1 }
+    let cs : CombatState := { allies := [creature owner, creature ally], players := [owner, ally] }
+    let card : CardInstance :=
+      { instanceId := 1, modelId := ModelId.mkCard "WHIRLWIND", ownerId := owner.playerId
+      , cardType := .attack, rarity := .uncommon, targetType := .allEnemies
+      , energyCost := CardEnergyCost.mkCanonical (-1) true }
+    let melted := cs.updatePlayer owner.playerId fun p => { p with relics := [{ relic with isMelted := true }] }
+    let mid := ModelId.mkModifier "DOUBLE_X"
+    let reg : BehaviorRegistry := fun id =>
+      if id == mid then { modifyXValue := fun _ _ x => x * 2 } else builtinBehaviorRegistry cs id
+    modifyXValue cs reg card 0 = 2 ∧
+    modifyXValue cs reg card 3 [("test", mid)] = 10 ∧
+    modifyXValue cs reg { card with ownerId := ally.playerId } 3 = 3 ∧
+    modifyXValue melted (builtinBehaviorRegistry melted) card 3 = 3 := by
+  decide
+
 end Sts2Model.Proofs

@@ -7,10 +7,11 @@
   - Dread: Dominion is always cleared upon entering the act's boss room
   All theorems proved in Lean 4 kernel with zero `sorry`.
 -/
-import Sts2Model.Mechanics.Orbs
+import Sts2Model.Command.OrbCmd
 import Sts2Model.Mechanics.Necrobinder
 import Sts2Model.Mechanics.Regent
 import Sts2Model.Mechanics.Fool
+import Sts2Model.Mechanics.Melody
 import Sts2Model.Mechanics.Dread
 import Sts2Model.Core.Dec
 
@@ -41,7 +42,7 @@ theorem plasma_immune_to_focus (focus : Int) (baseVal : Dec) :
 theorem effectivePassiveVal_nonneg (focus : Int) (orb : OrbInstance)
     (hPlasma : orb.kind = .plasma → Dec.nonneg orb.basePassive) :
     Dec.nonneg (effectivePassiveVal focus orb) := by
-  unfold effectivePassiveVal modifyOrbValue
+  unfold effectivePassiveVal modifyOrbValue focusOrbValue
   cases hK : orb.kind with
   | plasma => exact hPlasma hK
   | _ =>
@@ -121,39 +122,11 @@ theorem updatePlayer_findPlayer (cs : CombatState) (pid : PlayerId) (f : Player 
     (cs.updatePlayer pid f).findPlayer pid = some (f p) :=
   findPlayer_list_update cs.players pid f hf p hFind
 
-theorem forge_sets_forged_flag (cs : CombatState) (pid : PlayerId) (amount : Dec)
-    (player : Player) (pcs : PlayerCombatState)
-    (hNotEnd : cs.isEnding = false)
-    (hFind : cs.findPlayer pid = some player)
-    (hPcs : player.combatState = some pcs)
-    (hNoneActive : (getSovereignBlades pcs false).isEmpty = true) :
-    ∃ p' pcs', (forgeSovereignBlade cs pid amount).findPlayer pid = some p' ∧
-      p'.combatState = some pcs' ∧
-      pcs'.sovereignBladeForged = true := by
-  unfold forgeSovereignBlade
-  simp only [hNotEnd, Bool.false_eq_true, ↓reduceIte, hFind, hPcs, hNoneActive, Bool.not_true,
-    CombatState.allocInstanceId]
-  have hStep : ∀ (cs' : CombatState) (f : Player → Player) (st' : PlayerCombatState),
-      (∀ x, (f x).playerId = x.playerId) →
-      (∃ p, cs'.findPlayer pid = some p) →
-      (∀ p, (f p).combatState = some st') →
-      st'.sovereignBladeForged = true →
-      ∃ p' pcs', (cs'.updatePlayer pid f).findPlayer pid = some p' ∧
-        p'.combatState = some pcs' ∧ pcs'.sovereignBladeForged = true := by
-    intro cs' f st' hf ⟨p0, hp0⟩ hst hforged
-    exact ⟨f p0, st', updatePlayer_findPlayer cs' pid f hf p0 hp0, hst p0, hforged⟩
-  apply hStep
-  · intro _; rfl
-  · have hMid : ∀ (cs0 : CombatState) (g : Player → Player),
-        (∀ x, (g x).playerId = x.playerId) → cs0.findPlayer pid = some player →
-        ∃ p, (cs0.updatePlayer pid g).findPlayer pid = some p := by
-      intro cs0 g hg h0
-      exact ⟨g player, updatePlayer_findPlayer cs0 pid g hg player h0⟩
-    apply hMid
-    · intro _; rfl
-    · exact hFind
-  · intro _; rfl
-  · rfl
+/-- Forge has no pile, ID, or history effects once the fight stops. -/
+theorem forgeSovereignBlade_stopped_noop (reg : CombatState → BehaviorRegistry) (cs : CombatState)
+    (pid : PlayerId) (amount : Dec) (stopped : cs.isInProgress = false) :
+    forgeSovereignBlade reg cs pid amount = (cs, []) := by
+  simp [forgeSovereignBlade, forgeStopped, stopped]
 
 theorem loseStars_le_available (cs : CombatState) (pid : PlayerId) (amt : Nat)
     (player : Player) (pcs : PlayerCombatState)
@@ -165,6 +138,13 @@ theorem loseStars_le_available (cs : CombatState) (pid : PlayerId) (amt : Nat)
   simp only [Option.bind_some, hPcs]
   exact Nat.min_le_left _ _
 
+/-- A star gain cannot mutate resources or fire observers once combat is ending. -/
+theorem gainPlayerStars_ending_noop (cs : CombatState) (reg : BehaviorRegistry)
+    (pid : PlayerId) (amount : Nat) (subs : List (ModId × ModelId))
+    (ending : isCombatEnding cs reg subs = true) :
+    gainPlayerStars cs reg pid amount subs = (cs, false) := by
+  simp [gainPlayerStars, ending]
+
 -- ============================================================================
 -- Fool & Dread Invariants
 -- ============================================================================
@@ -174,15 +154,71 @@ theorem retrieveArrowSlot_destroyed_none (slot : ArrowSlot)
     retrieveArrowSlot slot = none := by
   simp [retrieveArrowSlot, hDest]
 
+/-- Gaining an arrow appends a ready slot without disturbing any previous slot. -/
+theorem gainArrowSlot_appends (cs : CombatState) (pid : PlayerId) (p : Player)
+    (pcs : PlayerCombatState) (found : cs.findPlayer pid = some p)
+    (active : p.combatState = some pcs) :
+    ((gainArrowSlot cs pid).findPlayer pid).bind (·.combatState.map (·.arrows)) =
+      some (pcs.arrows ++ [ArrowSlot.mk .retrieved false]) := by
+  let update : Player → Player := fun p =>
+    match p.combatState with
+    | none => p
+    | some state => { p with combatState := some { state with arrows := state.arrows ++ [ArrowSlot.mk .retrieved false] } }
+  change ((cs.updatePlayer pid update).findPlayer pid).bind (·.combatState.map (·.arrows)) = _
+  rw [updatePlayer_findPlayer cs pid update (fun p => by cases h : p.combatState <;> simp [update, h]) p found]
+  simp [update, active]
+
+theorem impaledCounterAfterHit_bounded (arrows : ImpaledArrows) (bound : arrows.hitCounter ≤ 3) :
+    1 ≤ arrows.counterAfterHit ∧ arrows.counterAfterHit ≤ 3 := by
+  unfold ImpaledArrows.counterAfterHit
+  split <;> omega
+
 theorem melodiesThisTurn_le_three (cs : CombatState) (pid : PlayerId) :
     melodiesThisTurn cs pid ≤ 3 := by
   unfold melodiesThisTurn
   split <;> split <;> split <;> omega
+
+theorem playedAnyTagThisTurn_ignores_started (cs : CombatState) (pid : PlayerId)
+    (wanted tags : List CardTag) (play : CardPlay) :
+    playedAnyTagThisTurn (cs.recordHistory (.cardPlayStarted cs.turnStamp play tags)) pid wanted =
+      playedAnyTagThisTurn cs pid wanted := by
+  simp [playedAnyTagThisTurn, CombatState.recordHistory, CombatState.matchesTurnStamp, CombatState.findPlayer]
+
+theorem firstStartedMelodyCount_ignores_finished (cs : CombatState) (pid : PlayerId)
+    (wanted tags : List CardTag) (play : CardPlay) (kind : CardType) (ethereal : Bool) :
+    firstStartedMelodyCount (cs.recordHistory (.cardPlayFinished cs.turnStamp play tags kind ethereal)) pid wanted =
+      firstStartedMelodyCount cs pid wanted := by
+  simp [firstStartedMelodyCount, CombatState.recordHistory, CombatState.matchesTurnStamp,
+    CombatState.findPlayer] <;> rfl
+
+/-- Pile routing is mutable play metadata, not the identity used by first-play listeners. -/
+theorem isFirstMelodyPlayThisTurn_ignores_result_pile (cs : CombatState) (play : CardPlay)
+    (tag : CardTag) (pile : PileType) :
+    isFirstMelodyPlayThisTurn cs { play with resultPile := pile } tag =
+      isFirstMelodyPlayThisTurn cs play tag := rfl
+
+theorem freeCard_lateCost_ignores_discarded_card (cs : CombatState) (ctx : ListenerCtx)
+    (card : CardInstance) (amount : Dec) (p : Player) (pcs : PlayerCombatState)
+    (found : cs.findPlayer card.ownerId = some p) (active : p.combatState = some pcs)
+    (noHand : pcs.piles.hand.any (·.instanceId == card.instanceId) = false)
+    (noPlay : pcs.piles.play.any (·.instanceId == card.instanceId) = false) :
+    (builtinBehaviorRegistry cs freeCardPowerId).modifyEnergyCostInCombatLate ctx card amount = amount := by
+  change (if (cs.findPlayer card.ownerId).any (fun gamer =>
+      ctx.ownerId == some gamer.creatureId && gamer.combatState.any (fun state =>
+        state.piles.hand.any (·.instanceId == card.instanceId) ||
+        state.piles.play.any (·.instanceId == card.instanceId))) then Dec.zero else amount) = amount
+  simp [found, active, noHand, noPlay]
 
 theorem dreadBeforeRoomEntered_boss_clears_dominion
     (rs : RunState) (cs : CombatState) (cfg : DreadActConfig) :
     let (rs', cs') := dreadBeforeRoomEntered rs cs .boss cfg.bossEncounterId cfg
     rs'.dominion = none ∧ cs'.dominion = none := by
   simp [dreadBeforeRoomEntered]
+
+theorem metronome_ignores_team_channels (cs : CombatState) (ctx : ListenerCtx) (pid : PlayerId)
+    (orb : OrbInstance) (h : ctx.playerId ≠ some pid) :
+    (builtinBehaviorRegistry cs (ModelId.mkRelic "METRONOME")).afterOrbChanneledRelic ctx cs pid orb = none := by
+  change (if ctx.playerId != some pid then none else _) = none
+  simp [h]
 
 end Sts2Model.Proofs

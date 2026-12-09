@@ -21,6 +21,92 @@ open Sts2Model.Hook
 open Sts2Model.Command
 open Sts2Model.Combat
 open Sts2Model.Mechanics
+open CombatState (playerOrbCapacities)
+
+theorem snapshotTurnStartPowers_player_records_allies (cs : CombatState) :
+    (snapshotTurnStartPowers cs .player).allies =
+      cs.allies.map (fun c => { c with powers := c.powers.map fun p => { p with amountOnTurnStart := p.amount } }) ∧
+    (snapshotTurnStartPowers cs .player).enemies = cs.enemies := by
+  exact ⟨rfl, rfl⟩
+
+theorem prepareSideTurn_noop_when_stopped (cs : CombatState) (reg : BehaviorRegistry)
+    (side : CombatSide) (mods : List (ModId × ModelId)) (only : Option (List CreatureId))
+    (stopped : cs.isInProgress = false) :
+    prepareSideTurn cs reg side mods only = cs := by
+  simp [prepareSideTurn, stopped]
+
+theorem endPlayerTurnPhaseTwo_noop_when_stopped (cs : CombatState) (reg : BehaviorRegistry)
+    (mods : List (ModId × ModelId)) (stopped : cs.isInProgress = false) :
+    endPlayerTurnPhaseTwo cs reg mods = .ok (cs, .ongoing) := by
+  simp [endPlayerTurnPhaseTwo, stopped] <;> rfl
+
+/-- Opening hand preparation reorders, but neither duplicates nor removes a card. -/
+theorem prepareOpeningDraw_perm (draw : List CardInstance) (count : Dec) :
+    (prepareOpeningDraw draw count).1.Perm draw := by
+  unfold prepareOpeningDraw
+  dsimp only
+  split
+  · let goesLast := fun (c : CardInstance) =>
+      c.enchantment.any (·.modelId == ModelId.mkEnchantment "IMBUED")
+    let isInnate := fun (c : CardInstance) => c.hasKeyword .innate
+    let bottom := draw.filter goesLast
+    let ordinary := draw.filter (fun c => !goesLast c)
+    let innate := ordinary.filter isInnate
+    let middle := ordinary.filter (fun c => !isInnate c)
+    simp only [List.partition_eq_filter_filter]
+    change (innate.reverse ++ (middle ++ bottom)).Perm draw
+    calc
+      List.Perm _ (innate ++ (middle ++ bottom)) := (List.reverse_perm innate).append_right _
+      List.Perm _ (ordinary ++ bottom) := by
+        rw [← List.append_assoc]
+        exact (List.filter_append_perm isInnate ordinary).append_right bottom
+      List.Perm _ (bottom ++ ordinary) := List.perm_append_comm
+      List.Perm _ draw := List.filter_append_perm goesLast draw
+  · exact List.Perm.refl _
+
+/-- Initial draw requests are capped after counting eligible Innate cards. -/
+theorem prepareOpeningDraw_count_capped (draw : List CardInstance) (count : Dec) :
+    (prepareOpeningDraw draw count).2 ≤ Dec.ofNat PlayerPiles.maxCardsInHand := by
+  unfold prepareOpeningDraw
+  dsimp only
+  split <;> exact Dec.min_le_left _ _
+
+/-- Neither opening draw relic changes a different player's draw, even on their first turn. -/
+theorem openingHandRelic_other_player (ctx : ListenerCtx) (player : Player) (count : Dec)
+    (hOwner : ctx.playerId ≠ some player.playerId) :
+    openingHandRelicBehavior.modifyHandDraw ctx player count = count := by
+  unfold openingHandRelicBehavior
+  change (if (ctx.playerId == some player.playerId) && player.combatState.any (·.turnNumber ≤ 1)
+    then count.add (Dec.ofInt 2) else count) = count
+  simp [hOwner]
+
+theorem fiddle_allows_hand_draw (cs : CombatState) (ctx : ListenerCtx) (p : Player) :
+    (fiddleBehavior cs).shouldDraw ctx p true = true := rfl
+
+theorem noDraw_allows_hand_draw (cs : CombatState) (ctx : ListenerCtx) (p : Player) :
+    (builtinBehaviorRegistry cs (ModelId.mkPower "NO_DRAW_POWER")).shouldDraw ctx p true = true := rfl
+
+theorem iceCream_still_resets_first_turn (ctx : ListenerCtx) (p : Player) (pcs : PlayerCombatState)
+    (hState : p.combatState = some pcs) (hTurn : pcs.turnNumber = 1) :
+    iceCreamBehavior.shouldPlayerResetEnergy ctx p = true := by
+  simp [iceCreamBehavior, hState, hTurn]
+
+theorem demesne_does_not_increase_teammate_energy (ctx : ListenerCtx) (p : Player) (amount : Dec)
+    (hOwner : ctx.ownerId ≠ some p.creatureId) :
+    demesneBehavior.modifyMaxEnergy ctx p amount = amount := by
+  change (if ctx.ownerId == some p.creatureId then amount.add (Dec.ofInt ctx.amount) else amount) = amount
+  simp [hOwner]
+
+theorem spinner_channels_per_stack (ctx : ListenerCtx) (p : Player)
+    (hOwner : ctx.ownerId = some p.creatureId) (hPositive : ctx.amount > 0) :
+    spinnerBehavior.afterEnergyReset ctx p = [.channelOrb p.playerId .glass ctx.amount.toNat] := by
+  simp [spinnerBehavior, hOwner, hPositive]
+
+theorem orichalcum_does_not_mark_positive_block (amount : Nat) (ctx : ListenerCtx) (cs : CombatState)
+    (owner : Creature) (side : CombatSide) (participants : List CreatureId)
+    (hOwner : ctx.ownerId.bind cs.findCreature = some owner) (hBlock : owner.block ≠ 0) :
+    (orichalcumBehavior amount).beforeSideTurnEndVeryEarly ctx cs side participants = [] := by
+  cases hPid : ctx.playerId <;> simp [orichalcumBehavior, hPid, hOwner, hBlock]
 
 /-- Legal transitions between `PlayerTurnPhase` states in STS2 combat. -/
 inductive ValidTurnPhaseTransition : PlayerTurnPhase → PlayerTurnPhase → Prop where
@@ -45,6 +131,12 @@ theorem pendingLoss_implies_defeat (cs : CombatState) (reg : BehaviorRegistry)
     (checkWinCondition cs reg mods).2 = .defeat ∧
     (checkWinCondition cs reg mods).1.isInProgress = false := by
   simp [checkWinCondition, hInProg, hPending, setPhaseForAllPlayers]
+
+theorem pendingLoss_preserves_ally_hp (cs : CombatState) (reg : BehaviorRegistry)
+    (mods : List (ModId × ModelId)) (loss : PendingLossState)
+    (active : cs.isInProgress = true) (pending : cs.pendingLoss = some loss) :
+    (checkWinCondition cs reg mods).1.allies = cs.allies := by
+  simp [checkWinCondition, active, pending, setPhaseForAllPlayers]
 
 /-- If `ShouldStopCombatFromEnding` returns `true` and there is no `PendingLoss`,
     `checkWinCondition` keeps combat ongoing even when all enemies are dead.
@@ -189,10 +281,6 @@ theorem monster_stateMachine_terminates (sm : MonsterStateMachine) (rank : State
       | none => rw [hRes] at hLoop; cases hLoop
       | some _ => rfl
 
-/-- Observable per-player orb-queue capacity list in `CombatState`. -/
-def playerOrbCapacities (cs : CombatState) : List (PlayerId × Option Nat) :=
-  cs.players.map fun p => (p.playerId, p.combatState.map (·.orbQueue.capacity))
-
 private theorem updateCreature_preserves_players (cs : CombatState) (cid : CreatureId) (f : Creature → Creature) :
     (cs.updateCreature cid f).players = cs.players := rfl
 
@@ -213,6 +301,12 @@ private theorem updatePlayer_preserves_orbCapacities (cs : CombatState) (pid : P
   · exact Prod.ext (hPres p).1 (hPres p).2
   · rfl
 
+theorem gainBlock_rejects_ending_combat (cs : CombatState) (reg : BehaviorRegistry)
+    (tid : CreatureId) (amt : Dec) (props : ValueProp) (cardSource : Option CardInstance)
+    (subs : List (ModId × ModelId)) (ending : isCombatEnding cs reg subs = true) :
+    gainBlock cs reg tid amt props cardSource subs = (cs, Dec.zero) := by
+  simp [gainBlock, ending]
+
 private theorem gainBlock_preserves_players (cs : CombatState) (reg : BehaviorRegistry)
     (tid : CreatureId) (amt : Dec) (props : ValueProp) (cardSource : Option CardInstance)
     (modSubscribers : List (ModId × ModelId)) :
@@ -224,8 +318,9 @@ private theorem gainBlock_preserves_players (cs : CombatState) (reg : BehaviorRe
     · rfl
     · split <;> rfl
 
-private theorem foldl_recordHistory_players (xs : List DamageResult) (dealerId : Option CreatureId) (st : CombatState) :
-    (xs.foldl (fun (acc : CombatState) r => acc.recordHistory (.damageDealt acc.roundNumber dealerId r)) st).players = st.players := by
+private theorem foldl_recordHistory_players (xs : List DamageResult) (dealerId : Option CreatureId)
+    (turn : CombatTurnStamp) (st : CombatState) :
+    (xs.foldl (fun (acc : CombatState) r => acc.recordHistory (.damageDealt turn dealerId r)) st).players = st.players := by
   induction xs generalizing st with
   | nil => rfl
   | cons _ _ ih => exact ih _
@@ -243,191 +338,614 @@ private theorem damageBlockStage_players (cs1 : CombatState) (bhId : CreatureId)
   unfold damageBlockStage
   cases cs1.findCreature bhId <;> rfl
 
-private theorem damageUnblockedStage_players (cs2 : CombatState) (reg : BehaviorRegistry)
+theorem dispatchAfterModifyingHpLost_preserves_orbCapacities (cs : CombatState) (reg : BehaviorRegistry)
+    (modifiers : List ListenerRef) (subs : List (ModId × ModelId)) :
+    playerOrbCapacities (dispatchAfterModifyingHpLost cs reg modifiers subs) = playerOrbCapacities cs := by
+  unfold dispatchAfterModifyingHpLost
+  split
+  · rfl
+  · generalize snapshotRunListeners { players := cs.players } (some cs) [] subs = refs
+    induction refs generalizing cs with
+    | nil => rfl
+    | cons ref _ ih =>
+      rw [List.foldl_cons, ih]
+      split
+      · split
+        · rfl
+        · exact modifyPowerAmount_preserves_orbCapacities _ _ _ _ _ _ _
+      · rfl
+
+theorem gainMaxHp_preserves_players (cs : CombatState) (id : CreatureId) (amount : Dec) :
+    (gainMaxHp cs id amount).players = cs.players := by
+  unfold gainMaxHp
+  split <;> rfl
+
+private theorem damageUnblockedStage_orbCapacities (cs2 : CombatState) (reg : BehaviorRegistry)
     (ubId origId : CreatureId) (u0 dmgRem bDec : Dec) (blkB fullB : Bool)
     (props : ValueProp) (d : Option Creature) (card : Option CardInstance) (subs : List (ModId × ModelId)) :
-    (damageUnblockedStage cs2 reg ubId origId u0 dmgRem bDec blkB fullB props d card subs).1.players = cs2.players := by
+    playerOrbCapacities (damageUnblockedStage cs2 reg ubId origId u0 dmgRem bDec blkB fullB props d card subs).1 =
+      playerOrbCapacities cs2 := by
   unfold damageUnblockedStage
-  cases cs2.findCreature ubId <;> rfl
+  cases cs2.findCreature ubId with
+  | none => rfl
+  | some _ => exact dispatchAfterModifyingHpLost_preserves_orbCapacities _ _ _ _
 
-private theorem damageOverkillStage_players (cs3 : CombatState) (reg : BehaviorRegistry)
+private theorem damageOverkillStage_orbCapacities (cs3 : CombatState) (reg : BehaviorRegistry)
     (ubId origId : CreatureId) (overkill : Nat) (bDec : Dec) (blkB fullB : Bool)
     (props : ValueProp) (d : Option Creature) (card : Option CardInstance) (subs : List (ModId × ModelId)) :
-    (damageOverkillStage cs3 reg ubId origId overkill bDec blkB fullB props d card subs).1.players = cs3.players := by
+    playerOrbCapacities (damageOverkillStage cs3 reg ubId origId overkill bDec blkB fullB props d card subs).1 =
+      playerOrbCapacities cs3 := by
   unfold damageOverkillStage
   split
   · rfl
   · cases cs3.findCreature origId with
     | none => rfl
-    | some _ => dsimp only; split <;> rfl
+    | some _ =>
+      dsimp only
+      split <;> exact dispatchAfterModifyingHpLost_preserves_orbCapacities _ _ _ _
 
-private theorem damageSingleTargetCore_preserves_players (cs : CombatState) (reg : BehaviorRegistry)
+private theorem resolveDamageHit_preserves_orbCapacities (cs : CombatState) (reg : BehaviorRegistry)
     (tid : CreatureId) (amt : Dec) (props : ValueProp) (dealerId : Option CreatureId)
     (cardSource : Option CardInstance) (hookType : ModifyDamageHookType)
-    (modSubscribers : List (ModId × ModelId)) :
-    (damageSingleTargetCore cs reg tid amt props dealerId cardSource hookType modSubscribers).1.players = cs.players := by
-  have hLive : ∀ s d, (damageSingleTargetCore.damageLiveDealer dealerId s reg tid amt props d cardSource hookType modSubscribers).1.players = s.players := by
-    intro s d
-    unfold damageSingleTargetCore.damageLiveDealer
-    cases s.findCreature tid with
+    (modSubscribers : List (ModId × ModelId))
+    (before : Creature → Dec → Option Creature → Option CombatState)
+    (hBefore : ∀ t a d, playerOrbCapacities ((before t a d).getD cs) = playerOrbCapacities cs)
+    (checked : Bool := false) :
+    playerOrbCapacities (resolveDamageHit cs reg tid amt props dealerId cardSource hookType modSubscribers before checked).1 =
+      playerOrbCapacities cs := by
+  unfold resolveDamageHit
+  dsimp only
+  split
+  · rfl
+  · cases cs.findCreature tid with
     | none => rfl
     | some originalTarget =>
-        dsimp only
-        cases originalTarget.isDead with
-        | true => rfl
-        | false =>
-            simp only [Bool.false_eq_true, ↓reduceIte]
-            rw [foldl_recordHistory_players, damageOverkillStage_players, damageUnblockedStage_players,
-              damageBlockStage_players, damagePreBlockStage_players]
-  unfold damageSingleTargetCore
-  cases dealerId.bind cs.findCreature with
-  | none => exact hLive cs none
-  | some d =>
       dsimp only
       split
       · rfl
-      · exact hLive cs (some d)
+      · have history (xs : List DamageResult) (dealer : Option CreatureId) (turn : CombatTurnStamp)
+            (s : CombatState) :
+            playerOrbCapacities (if s.isInProgress && !s.isEnding then
+              xs.foldl (fun acc r => acc.recordHistory (.damageDealt turn dealer r)) s else s) =
+              playerOrbCapacities s := by
+          split
+          · unfold playerOrbCapacities
+            rw [foldl_recordHistory_players]
+          · rfl
+        rw [history, damageOverkillStage_orbCapacities, damageUnblockedStage_orbCapacities]
+        unfold playerOrbCapacities at hBefore ⊢
+        rw [damageBlockStage_players, damagePreBlockStage_players]
+        exact hBefore _ _ _
 
-private theorem damageSingleTarget_preserves_players (cs : CombatState) (reg : BehaviorRegistry)
+theorem lastPlayerTurn_ignores_round_and_side (a b : CombatTurnStamp)
+    (pid : PlayerId) (currentTurn : Nat) (same : a.playerTurns = b.playerTurns) :
+    a.happenedLastPlayerTurn pid currentTurn = b.happenedLastPlayerTurn pid currentTurn := by
+  simp only [CombatTurnStamp.happenedLastPlayerTurn, same]
+
+private theorem foldl_preserves_orbCapacities {α : Type} (f : CombatState → α → CombatState)
+    (step : ∀ s a, playerOrbCapacities (f s a) = playerOrbCapacities s) (items : List α) (cs : CombatState) :
+    playerOrbCapacities (items.foldl f cs) = playerOrbCapacities cs := by
+  induction items generalizing cs with
+  | nil => rfl
+  | cons _ _ ih => rw [List.foldl_cons, ih, step]
+
+private theorem orbCapacities_of_players {s t : CombatState} (h : s.players = t.players) :
+    playerOrbCapacities s = playerOrbCapacities t := by
+  simp only [playerOrbCapacities, h]
+
+private theorem gainPlayerEnergy_preserves_orbCapacities (cs : CombatState) (reg : BehaviorRegistry)
+    (pid : PlayerId) (amt : Dec) (subs : List (ModId × ModelId)) :
+    playerOrbCapacities (gainPlayerEnergy cs reg pid amt subs) = playerOrbCapacities cs := by
+  unfold gainPlayerEnergy
+  split
+  · rfl
+  · split
+    · rfl
+    · dsimp only
+      split
+      · rfl
+      · apply updatePlayer_preserves_orbCapacities
+        intro p
+        cases p.combatState <;> exact ⟨rfl, rfl⟩
+
+private theorem settleArrowSlot_preserves_orbCapacities (cs : CombatState) (pid : PlayerId) (slot : Nat) :
+    playerOrbCapacities (settleArrowSlot cs pid slot) = playerOrbCapacities cs := by
+  unfold settleArrowSlot updateArrowSlot
+  apply updatePlayer_preserves_orbCapacities
+  intro p
+  cases p.combatState <;> exact ⟨rfl, rfl⟩
+
+private theorem releaseArrow_preserves_orbCapacities (cs : CombatState) (reg : BehaviorRegistry)
+    (owner : Player) (applier : Option CreatureId) (slot : Nat) (source : Option CardInstance)
+    (subs : List (ModId × ModelId)) :
+    playerOrbCapacities (releaseArrow cs reg owner applier slot source subs) = playerOrbCapacities cs := by
+  unfold releaseArrow
+  split
+  · split
+    · rfl
+    · change playerOrbCapacities (settleArrowSlot _ _ _) = _
+      rw [settleArrowSlot_preserves_orbCapacities]
+      split
+      · rfl
+      · unfold runSnapshotHooks
+        apply foldl_preserves_orbCapacities
+        intro state ref
+        split
+        · dsimp only
+          split
+          · rfl
+          · apply orbCapacities_of_players
+            exact gainBlock_preserves_players _ _ _ _ _ _ _
+          · apply gainPlayerEnergy_preserves_orbCapacities
+          · split
+            · rw [gainPlayerEnergy_preserves_orbCapacities]; rfl
+            · rfl
+        · rfl
+  · rfl
+
+private theorem removeEmptyImpaled_preserves_orbCapacities (cs : CombatState) (target : CreatureId)
+    (id : PowerInstanceId) :
+    playerOrbCapacities (removeEmptyImpaled cs target id) = playerOrbCapacities cs := by
+  unfold removeEmptyImpaled
+  split
+  · exact removePower_preserves_orbCapacities _ _ _
+  · rfl
+
+private theorem dislodgeImpaledArrow_preserves_orbCapacities (cs : CombatState) (reg : BehaviorRegistry)
+    (target : CreatureId) (p : PowerInstance) (source : Option CardInstance) (subs : List (ModId × ModelId)) :
+    playerOrbCapacities (dislodgeImpaledArrow cs reg target p source subs) = playerOrbCapacities cs := by
+  unfold dislodgeImpaledArrow
+  split
+  · split
+    · change playerOrbCapacities (removeEmptyImpaled _ _ _) = _
+      rw [removeEmptyImpaled_preserves_orbCapacities, releaseArrow_preserves_orbCapacities]
+      rfl
+    · rfl
+  · rfl
+
+theorem dislodgePlayerArrows_preserves_orbCapacities (cs : CombatState) (reg : BehaviorRegistry)
+    (target applier : CreatureId) (source : Option CardInstance) (subs : List (ModId × ModelId)) :
+    playerOrbCapacities ((dislodgePlayerArrows cs reg target applier source subs).getD cs) =
+      playerOrbCapacities cs := by
+  unfold dislodgePlayerArrows
+  split
+  · rfl
+  · split
+    · rfl
+    · exact foldl_preserves_orbCapacities _ (fun s _ => by
+        split
+        · rfl
+        · apply dislodgeImpaledArrow_preserves_orbCapacities) _ _
+
+private theorem stepImpaledHit_preserves_orbCapacities (cs : CombatState) (reg : BehaviorRegistry)
+    (target : CreatureId) (id : PowerInstanceId) (source : Option CardInstance) (subs : List (ModId × ModelId)) :
+    playerOrbCapacities (stepImpaledHit cs reg target id source subs) = playerOrbCapacities cs := by
+  unfold stepImpaledHit
+  split
+  · split
+    · split
+      · change playerOrbCapacities (dislodgeImpaledArrow _ _ _ _ _ _) = _
+        rw [dislodgeImpaledArrow_preserves_orbCapacities]
+        rfl
+      · rfl
+    · rfl
+  · rfl
+
+private theorem releaseImpaledArrows_preserves_orbCapacities (cs : CombatState) (reg : BehaviorRegistry)
+    (target : CreatureId) (power : PowerInstance) (source : Option CardInstance)
+    (subs : List (ModId × ModelId)) :
+    playerOrbCapacities (releaseImpaledArrows cs reg target power source subs) = playerOrbCapacities cs := by
+  unfold releaseImpaledArrows
+  split
+  · rfl
+  · apply foldl_preserves_orbCapacities
+    intro state slot
+    rw [releaseArrow_preserves_orbCapacities]
+    rfl
+
+/-- Escape changes neither orb slots nor capacities, even when arrow recovery triggers hooks. -/
+theorem escapeCreature_preserves_orbCapacities (cs : CombatState) (reg : BehaviorRegistry)
+    (target : CreatureId) (subs : List (ModId × ModelId)) :
+    playerOrbCapacities (escapeCreature cs reg target subs) = playerOrbCapacities cs := by
+  unfold escapeCreature
+  split
+  · split
+    · rfl
+    · change playerOrbCapacities (List.foldl _ cs _) = _
+      apply foldl_preserves_orbCapacities
+      intro state power
+      split
+      · exact releaseImpaledArrows_preserves_orbCapacities _ _ _ _ _ _
+      · rfl
+  · rfl
+
+/-- A living creature that escaped cannot be found by active combat commands. -/
+theorem escapeCreature_not_targetable (cs : CombatState) (reg : BehaviorRegistry)
+    (target : CreatureId) (subs : List (ModId × ModelId)) (c : Creature)
+    (present : cs.findCreature target = some c) (alive : c.isDead = false) :
+    (escapeCreature cs reg target subs).findCreature target = none := by
+  unfold escapeCreature
+  rw [present]
+  simp only [alive, Bool.false_eq_true, ↓reduceIte]
+  apply List.find?_eq_none.mpr
+  intro other member
+  rcases List.mem_append.mp member with h | h
+  · exact fun eq => bne_iff_ne.mp (List.mem_filter.mp h).2 (beq_iff_eq.mp eq)
+  · exact fun eq => bne_iff_ne.mp (List.mem_filter.mp h).2 (beq_iff_eq.mp eq)
+
+private theorem releaseArrowsOnDeath_preserves_orbCapacities (cs : CombatState) (reg : BehaviorRegistry)
+    (target : CreatureId) (source : Option CardInstance) (subs : List (ModId × ModelId)) :
+    playerOrbCapacities (releaseArrowsOnDeath cs reg target source subs) = playerOrbCapacities cs := by
+  unfold releaseArrowsOnDeath
+  split
+  · split
+    · rfl
+    · apply foldl_preserves_orbCapacities
+      intro state power
+      split
+      · rfl
+      · rw [removePower_preserves_orbCapacities]
+        split
+        · exact releaseImpaledArrows_preserves_orbCapacities _ _ _ _ _ _
+        · rfl
+  · rfl
+
+private theorem dispatchDamageReceived_preserves_orbCapacities (cs : CombatState) (reg : BehaviorRegistry)
+    (result : DamageResult) (dealerId : Option CreatureId) (cardSource : Option CardInstance)
+    (subs : List (ModId × ModelId)) :
+    playerOrbCapacities (dispatchDamageReceived cs reg result dealerId cardSource subs) = playerOrbCapacities cs := by
+  unfold dispatchDamageReceived
+  split
+  · rfl
+  · unfold runSnapshotHooks
+    apply foldl_preserves_orbCapacities
+    intro state ref
+    split
+    · dsimp only
+      apply foldl_preserves_orbCapacities
+      intro next effect
+      cases effect with
+      | applyBuff => exact applyPower_preserves_orbCapacities _ _ _ _ _ _ _
+      | decrementPower id =>
+        exact modifyPowerAmount_preserves_orbCapacities next reg result.receiverId id (Dec.ofInt (-1)) none subs
+      | impaledHit => exact stepImpaledHit_preserves_orbCapacities _ _ _ _ _ _
+      | setRelicCounter =>
+        apply updatePlayer_preserves_orbCapacities
+        intro p
+        exact ⟨rfl, rfl⟩
+      | healReceiver => rfl
+    · rfl
+
+/-- The remaining allowance bounds each after-Osty computation, before any batch receipts are settled. -/
+theorem beatingRemnant_caps_each_hp_loss (cs : CombatState) (ctx : ListenerCtx) (target : Creature)
+    (amount : Dec) (props : ValueProp) (dealer : Option Creature) (source : Option CardInstance)
+    (active : cs.isInProgress = true) (owner : ctx.ownerId = some target.id) :
+    (builtinBehaviorRegistry cs (ModelId.mkRelic "BEATING_REMNANT")).modifyHpLostAfterOsty
+      ctx cs target amount props dealer source ≤ Dec.sub (Dec.ofNat 20) (Dec.ofNat ctx.amount.toNat) := by
+  change (if cs.isInProgress && ctx.ownerId == some target.id then
+    Dec.min amount (Dec.sub (Dec.ofNat 20) (Dec.ofNat ctx.amount.toNat)) else amount) ≤ _
+  simp [active, owner, Dec.min_le_right]
+
+theorem dispatchDamageGiven_preserves_orbCapacities (cs : CombatState) (reg : BehaviorRegistry)
+    (result : DamageResult) (dealer : Option CreatureId) (source : Option CardInstance)
+    (subs : List (ModId × ModelId)) :
+    playerOrbCapacities (dispatchDamageGiven cs reg result dealer source subs) = playerOrbCapacities cs := by
+  unfold dispatchDamageGiven runSnapshotHooks
+  generalize snapshotCombatListeners cs subs = refs
+  induction refs generalizing cs with
+  | nil => rfl
+  | cons ref _ ih =>
+      rw [List.foldl_cons, ih]
+      split
+      · dsimp only
+        cases (reg ref.modelId).afterDamageGiven (resolveListenerCtx cs ref) cs result dealer source with
+        | none => rfl
+        | some effect =>
+          cases effect with
+          | summonExistingPet pet amount =>
+            cases found : cs.findCreature pet with
+            | none => simp [found]
+            | some creature =>
+                simp only [found, Option.elim]
+                unfold growOrRevivePet
+                split
+                · rfl
+                · split
+                  · exact orbCapacities_of_players (gainMaxHp_preserves_players _ _ _)
+                  · rfl
+          | applyDebuff => exact applyPower_preserves_orbCapacities _ _ _ _ _ _ _
+      · rfl
+
+private theorem finalizeDamageDeath_preserves_orbCapacities (cs : CombatState) (reg : BehaviorRegistry)
+    (r : DamageResult) :
+    playerOrbCapacities (finalizeDamageDeath cs reg r) = playerOrbCapacities cs := by
+  unfold finalizeDamageDeath
+  split
+  · rfl
+  · split
+    · split
+      · rfl
+      · split <;> exact removePowers_preserves_orbCapacities _ _ _
+    · rfl
+
+theorem dispatchBlockBroken_preserves_orbCapacities (cs : CombatState) (reg : BehaviorRegistry)
+    (targetId : CreatureId) (breaker : Option CreatureId) (subs : List (ModId × ModelId)) :
+    playerOrbCapacities (dispatchBlockBroken cs reg targetId breaker subs) = playerOrbCapacities cs := by
+  unfold dispatchBlockBroken
+  split
+  · rfl
+  · unfold runSnapshotHooks
+    apply foldl_preserves_orbCapacities
+    intro s ref
+    split
+    · dsimp only
+      split
+      · rfl
+      · exact applyPower_preserves_orbCapacities _ _ _ _ _ _ _
+      · rw [removePower_preserves_orbCapacities]
+        exact orbCapacities_of_players (updateCreature_preserves_players _ _ _)
+    · rfl
+
+private theorem dispatchConfirmedDeath_preserves_orbCapacities (cs : CombatState) (reg : BehaviorRegistry)
+    (target : CreatureId) (source : Option CardInstance) (subs : List (ModId × ModelId)) :
+    playerOrbCapacities (dispatchConfirmedDeath cs reg target source subs) = playerOrbCapacities cs := by
+  unfold dispatchConfirmedDeath
+  split
+  · exact releaseArrowsOnDeath_preserves_orbCapacities _ _ _ _ _
+  · calc
+      _ = playerOrbCapacities (releaseArrowsOnDeath cs reg target source subs) := by
+        unfold runSnapshotHooks
+        apply foldl_preserves_orbCapacities
+        intro s ref
+        split
+        · cases ref <;> dsimp only <;> try rfl
+          split
+          · exact removePower_preserves_orbCapacities _ _ _
+          · rfl
+        · rfl
+      _ = playerOrbCapacities cs := releaseArrowsOnDeath_preserves_orbCapacities _ _ _ _ _
+
+private theorem killRemainingSecondaries_preserves_orbCapacities (cs : CombatState) (reg : BehaviorRegistry)
+    (source : Option CardInstance) (subs : List (ModId × ModelId))
+    (afterHpLost : CombatState → CreatureId → Nat → CombatState)
+    (h : ∀ s receiver lost, playerOrbCapacities (afterHpLost s receiver lost) = playerOrbCapacities s) :
+    playerOrbCapacities (killRemainingSecondaries cs reg source subs afterHpLost) = playerOrbCapacities cs := by
+  unfold killRemainingSecondaries
+  split
+  · rfl
+  · apply foldl_preserves_orbCapacities
+    intro s candidate
+    split
+    · split
+      · rfl
+      · dsimp only [Option.elim]
+        split
+        · dsimp only
+          rw [removePowers_preserves_orbCapacities, dispatchConfirmedDeath_preserves_orbCapacities, h]
+          rfl
+        · rw [dispatchConfirmedDeath_preserves_orbCapacities, h]
+          rfl
+    · rfl
+
+private theorem settleDamageResults_preserves_orbCapacities (hit : CombatState × List DamageResult)
+    (reg : BehaviorRegistry) (dealerId : Option CreatureId) (cardSource : Option CardInstance)
+    (subs : List (ModId × ModelId)) (afterHpLost : CombatState → CreatureId → Nat → CombatState)
+    (h : ∀ s receiver lost, playerOrbCapacities (afterHpLost s receiver lost) = playerOrbCapacities s) :
+    playerOrbCapacities (settleDamageResults hit reg dealerId cardSource subs afterHpLost).1 =
+      playerOrbCapacities hit.1 := by
+  rcases hit with ⟨cs, results⟩
+  unfold settleDamageResults
+  dsimp only
+  rw [foldl_preserves_orbCapacities _ (fun s r => by
+    split
+    · split
+      · rw [killRemainingSecondaries_preserves_orbCapacities _ _ _ _ _ h,
+          finalizeDamageDeath_preserves_orbCapacities,
+          dispatchConfirmedDeath_preserves_orbCapacities]
+      · rw [finalizeDamageDeath_preserves_orbCapacities,
+          dispatchConfirmedDeath_preserves_orbCapacities]
+    · rfl)]
+  apply foldl_preserves_orbCapacities
+  intro s r
+  rw [dispatchDamageReceived_preserves_orbCapacities,
+    dispatchDamageGiven_preserves_orbCapacities, h]
+  split
+  · exact dispatchBlockBroken_preserves_orbCapacities _ _ _ _ _
+  · rfl
+
+private theorem dealHpLossReactionDamage_preserves_orbCapacities (cs : CombatState) (reg : BehaviorRegistry)
+    (dealer : CreatureId) (amount : Dec) (subs : List (ModId × ModelId)) :
+    playerOrbCapacities (dealHpLossReactionDamage cs reg dealer amount subs) = playerOrbCapacities cs := by
+  have preserve : ∀ (targets : List Creature) (acc : CombatState × List DamageResult),
+      playerOrbCapacities (targets.foldl (fun (s, rs) target =>
+        let (hit, results) := resolveDamageHit s reg target.id amount DamageProps.nonCardHpLoss
+          (some dealer) none .all subs (fun _ _ _ => none) true
+        (hit, results.reverseAux rs)) acc).1 = playerOrbCapacities acc.1 := by
+    intro targets
+    induction targets with
+    | nil => intro acc; rfl
+    | cons target _ ih =>
+        intro acc
+        rw [List.foldl_cons, ih]
+        exact resolveDamageHit_preserves_orbCapacities acc.1 reg target.id amount DamageProps.nonCardHpLoss
+          (some dealer) none .all subs (fun _ _ _ => none) (fun _ _ _ => rfl) true
+  unfold dealHpLossReactionDamage
+  split
+  · rfl
+  · rw [settleDamageResults_preserves_orbCapacities _ _ _ _ _ _ (fun _ _ _ => rfl)]
+    exact preserve _ (cs, [])
+
+theorem dispatchHpLost_preserves_orbCapacities (cs : CombatState) (reg : BehaviorRegistry)
+    (target : CreatureId) (lost : Nat) (subs : List (ModId × ModelId)) :
+    playerOrbCapacities (dispatchHpLost cs reg target lost subs) = playerOrbCapacities cs := by
+  unfold dispatchHpLost
+  split
+  · rfl
+  · split
+    · rfl
+    · refine foldl_preserves_orbCapacities _ ?_ _ _
+      intro state ref
+      split
+      · split
+        · rfl
+        · apply dealHpLossReactionDamage_preserves_orbCapacities
+      · rfl
+
+private theorem finishDamage_preserves_orbCapacities (hit : CombatState × List DamageResult)
+    (reg : BehaviorRegistry) (dealerId : Option CreatureId) (cardSource : Option CardInstance)
+    (subs : List (ModId × ModelId)) :
+    playerOrbCapacities (finishDamage hit reg dealerId cardSource subs).1 = playerOrbCapacities hit.1 :=
+  settleDamageResults_preserves_orbCapacities hit reg dealerId cardSource subs _
+    (fun s receiver lost => dispatchHpLost_preserves_orbCapacities s reg receiver lost subs)
+
+private theorem damageSingleTargetCore_preserves_orbCapacities (cs : CombatState) (reg : BehaviorRegistry)
     (tid : CreatureId) (amt : Dec) (props : ValueProp) (dealerId : Option CreatureId)
     (cardSource : Option CardInstance) (hookType : ModifyDamageHookType)
     (modSubscribers : List (ModId × ModelId)) :
-    (damageSingleTarget cs reg tid amt props dealerId cardSource hookType modSubscribers).1.players = cs.players := by
-  unfold damageSingleTarget
-  have hLoop : ∀ (effs : List HookEffect) (acc : CombatState),
-      (effs.foldl (fun s eff =>
-        match eff with
-        | .dealDamage rD rT rA rP => (damageSingleTargetCore s reg rT rA rP rD none ModifyDamageHookType.all modSubscribers).1
-        | _ => s) acc).players = acc.players := by
-    intro effs
-    induction effs with
-    | nil => intro acc; rfl
-    | cons eff _ ih =>
-        intro acc
-        dsimp only [List.foldl]
-        cases eff with
-        | dealDamage rD rT rA rP => rw [ih, damageSingleTargetCore_preserves_players]
-        | _ => exact ih acc
-  rw [damageSingleTargetCore_preserves_players]
-  dsimp only
-  cases hD : dealerId.bind cs.findCreature with
-  | none =>
-      dsimp only
-      cases cs.findCreature tid with
-      | none => rfl
-      | some target =>
-          dsimp only
-          cases hDead : target.isDead with
-          | true => rfl
-          | false => simp only [Bool.false_eq_true, ↓reduceIte]; exact hLoop _ cs
-  | some d =>
-      dsimp only
-      by_cases hDDead : d.isDead = true
-      · simp [hDDead]
-      · have hF : (!!d.isDead) = false := by revert hDDead; cases d.isDead <;> simp
-        simp only [hF, Bool.false_eq_true, ↓reduceIte]
-        cases cs.findCreature tid with
-        | none => rfl
-        | some target =>
-            dsimp only
-            by_cases hTDead : target.isDead = true
-            · simp [hTDead]
-            · simp only [hTDead, Bool.false_eq_true, ↓reduceIte]
-              exact hLoop _ cs
+    playerOrbCapacities (damageSingleTargetCore cs reg tid amt props dealerId cardSource hookType modSubscribers).1 =
+      playerOrbCapacities cs := by
+  unfold damageSingleTargetCore
+  rw [finishDamage_preserves_orbCapacities]
+  exact resolveDamageHit_preserves_orbCapacities cs reg tid amt props dealerId cardSource hookType modSubscribers _ (fun _ _ _ => rfl)
 
-private theorem damage_preserves_players (cs : CombatState) (reg : BehaviorRegistry)
+private theorem damageHitWithBeforeReceived_preserves_orbCapacities (cs : CombatState) (reg : BehaviorRegistry)
+    (tid : CreatureId) (amt : Dec) (props : ValueProp) (dealerId : Option CreatureId)
+    (cardSource : Option CardInstance) (hookType : ModifyDamageHookType)
+    (modSubscribers : List (ModId × ModelId)) (checked : Bool := false) :
+    playerOrbCapacities (damageHitWithBeforeReceived cs reg tid amt props dealerId cardSource hookType modSubscribers checked).1 =
+      playerOrbCapacities cs := by
+  unfold damageHitWithBeforeReceived
+  apply resolveDamageHit_preserves_orbCapacities
+  intro target modifiedAmt dealer
+  dsimp only
+  split
+  · rfl
+  · apply foldl_preserves_orbCapacities
+    intro state effect
+    cases effect
+    case dealDamage => exact damageSingleTargetCore_preserves_orbCapacities _ _ _ _ _ _ _ _ _
+    all_goals rfl
+
+private theorem damageSingleTarget_preserves_orbCapacities (cs : CombatState) (reg : BehaviorRegistry)
+    (tid : CreatureId) (amt : Dec) (props : ValueProp) (dealerId : Option CreatureId)
+    (cardSource : Option CardInstance) (hookType : ModifyDamageHookType)
+    (subs : List (ModId × ModelId)) :
+    playerOrbCapacities (damageSingleTarget cs reg tid amt props dealerId cardSource hookType subs).1 =
+      playerOrbCapacities cs := by
+  unfold damageSingleTarget
+  rw [finishDamage_preserves_orbCapacities, damageHitWithBeforeReceived_preserves_orbCapacities]
+
+private theorem damage_preserves_orbCapacities (cs : CombatState) (reg : BehaviorRegistry)
     (tids : List CreatureId) (amt : Dec) (props : ValueProp) (dealerId : Option CreatureId)
     (cardSource : Option CardInstance) (hookType : ModifyDamageHookType)
     (modSubscribers : List (ModId × ModelId)) :
-    (damage cs reg tids amt props dealerId cardSource hookType modSubscribers).1.players = cs.players := by
-  unfold damage
-  have hFold : ∀ (xs : List CreatureId) (acc : CombatState × List DamageResult),
-      (xs.foldl (fun (accState, accRes) tid =>
-        let (s', rs) := damageSingleTarget accState reg tid amt props dealerId cardSource hookType modSubscribers
-        (s', accRes ++ rs)) acc).1.players = acc.1.players := by
-    intro xs
-    induction xs with
+    playerOrbCapacities (damage cs reg tids amt props dealerId cardSource hookType modSubscribers).1 =
+      playerOrbCapacities cs := by
+  have preserve : ∀ (targets : List CreatureId) (acc : CombatState × List DamageResult),
+      playerOrbCapacities (targets.foldl (fun (s, rs) target =>
+        let (hit, results) := damageHitWithBeforeReceived s reg target amt props dealerId cardSource hookType modSubscribers true
+        (hit, results.reverseAux rs)) acc).1 = playerOrbCapacities acc.1 := by
+    intro targets
+    induction targets with
     | nil => intro acc; rfl
-    | cons _ _ ih =>
+    | cons target _ ih =>
+        intro acc
+        rw [List.foldl_cons, ih]
+        exact damageHitWithBeforeReceived_preserves_orbCapacities acc.1 reg target amt props dealerId cardSource hookType modSubscribers true
+  unfold damage
+  split
+  · rfl
+  · rw [finishDamage_preserves_orbCapacities]
+    exact preserve tids (cs, [])
+
+private theorem frostBlock_preserves_players (cs : CombatState) (reg : BehaviorRegistry)
+    (player : Player) (amount : Dec) (modSubscribers : List (ModId × ModelId)) :
+    (triggerOrbPassive.frostBlock cs reg player amount modSubscribers).players = cs.players := by
+  have hFold : ∀ (ps : List Player) (acc : CombatState),
+      (ps.foldl (fun s (pl : Player) =>
+        if pl.playerId == player.playerId then s
+        else (gainBlock s reg pl.creatureId amount BlockProps.nonCardUnpowered none modSubscribers).1) acc).players =
+      acc.players := by
+    intro ps
+    induction ps with
+    | nil => intro acc; rfl
+    | cons pl _ ih =>
         intro acc
         dsimp only [List.foldl]
-        rw [ih, damageSingleTarget_preserves_players]
-  exact hFold tids (cs, [])
+        rw [ih]
+        split
+        · rfl
+        · exact gainBlock_preserves_players _ _ _ _ _ _ _
+  unfold triggerOrbPassive.frostBlock
+  dsimp only
+  split
+  · rw [hFold, gainBlock_preserves_players]
+  · exact gainBlock_preserves_players _ _ _ _ _ _ _
 
-private theorem triggerOrbPassiveWithFocus_preserves_orbCapacities (cs : CombatState)
+private theorem triggerOrbPassive_preserves_orbCapacities (cs : CombatState)
     (reg : BehaviorRegistry) (pid : PlayerId) (orb : OrbInstance)
     (modSubscribers : List (ModId × ModelId)) :
-    playerOrbCapacities (triggerOrbPassiveWithFocus cs reg pid orb modSubscribers) =
+    playerOrbCapacities (triggerOrbPassive cs reg pid orb modSubscribers) =
       playerOrbCapacities cs := by
-  unfold triggerOrbPassiveWithFocus
-  cases cs.isEnding with
-  | true => rfl
-  | false =>
-      simp only [Bool.false_eq_true, ↓reduceIte]
+  unfold triggerOrbPassive
+  split
+  · rfl
+  ·
       cases cs.findPlayer pid with
       | none => rfl
       | some player =>
           dsimp only
           cases orb.kind with
           | lightning =>
-              dsimp only
-              cases cs.hittableEnemies.head? with
-              | none => rfl
-              | some target =>
-                  dsimp only
-                  unfold playerOrbCapacities
-                  rw [damageSingleTarget_preserves_players]
+              unfold triggerOrbPassive.lightningDamage
+              cases cs.hittableEnemies with
+              | nil => rfl
+              | cons _ _ =>
+                  exact damageSingleTarget_preserves_orbCapacities _ _ _ _ _ _ _ _ _
           | frost =>
-              dsimp only
-              cases (cs.findCreature player.creatureId |>.map (·.hasPower hibernatePowerModelId) |>.getD false) with
-              | false =>
-                  simp only [Bool.not_false, ↓reduceIte]
-                  unfold playerOrbCapacities
-                  rw [gainBlock_preserves_players]
-              | true =>
-                  simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
-                  have hFold : ∀ (ps : List Player) (acc : CombatState),
-                      (ps.foldl (fun s (pl : Player) =>
-                        if pl.playerId == pid then s
-                        else (gainBlock s reg pl.creatureId (effectivePassiveVal (focusAmountOf cs pid) orb) BlockProps.nonCardUnpowered none modSubscribers).1) acc).players = acc.players := by
-                    intro ps
-                    induction ps with
-                    | nil => intro acc; rfl
-                    | cons pl _ ih =>
-                        intro acc
-                        dsimp only [List.foldl]
-                        rw [ih]
-                        split
-                        · rfl
-                        · exact gainBlock_preserves_players _ _ _ _ _ _ _
-                  unfold playerOrbCapacities
-                  rw [hFold, gainBlock_preserves_players]
+              unfold playerOrbCapacities
+              rw [frostBlock_preserves_players]
           | dark =>
               apply updatePlayer_preserves_orbCapacities
               intro p; cases hCs : p.combatState with
               | none => exact ⟨rfl, by simp [hCs]⟩
               | some _ => exact ⟨rfl, rfl⟩
-          | plasma =>
-              apply updatePlayer_preserves_orbCapacities
-              intro p; cases hCs : p.combatState with
-              | none => exact ⟨rfl, by simp [hCs]⟩
-              | some _ => exact ⟨rfl, by simp [PlayerCombatState.gainEnergy]⟩
+          | plasma => exact gainPlayerEnergy_preserves_orbCapacities _ _ _ _ _
           | glass =>
               dsimp only
               split
               · rfl
-              · have hDmg : ∀ (s : CombatState) (ts : List CreatureId),
-                    playerOrbCapacities (damage s reg ts (effectivePassiveVal (focusAmountOf cs pid) orb)
-                      DamageProps.nonCardUnpowered (some player.creatureId) none ModifyDamageHookType.all modSubscribers).1 =
-                    playerOrbCapacities s := fun s ts => by
-                  unfold playerOrbCapacities
-                  rw [damage_preserves_players]
-                rw [hDmg]
+              · rw [damage_preserves_orbCapacities]
                 apply updatePlayer_preserves_orbCapacities
                 intro p; cases hCs : p.combatState with
                 | none => exact ⟨rfl, by simp [hCs]⟩
                 | some _ => exact ⟨rfl, rfl⟩
           | custom _ => rfl
+
+private theorem repeatOrbPassive_preserves_orbCapacities (reg : BehaviorRegistry)
+    (pid : PlayerId) (iid : OrbInstanceId) (modSubscribers : List (ModId × ModelId))
+    (count : Nat) (cs : CombatState) :
+    playerOrbCapacities (repeatOrbPassive reg pid iid modSubscribers count cs) =
+      playerOrbCapacities cs := by
+  induction count generalizing cs with
+  | zero => rfl
+  | succ count ih =>
+      simp only [repeatOrbPassive]
+      split
+      · rfl
+      · rw [ih, triggerOrbPassive_preserves_orbCapacities]
+
+private theorem triggerOrbPassives_preserves_orbCapacities (cs : CombatState)
+    (reg : BehaviorRegistry) (pid : PlayerId) (orb : OrbInstance)
+    (modSubscribers : List (ModId × ModelId)) :
+    playerOrbCapacities (triggerOrbPassives cs reg pid orb modSubscribers) =
+      playerOrbCapacities cs := by
+  unfold triggerOrbPassives
+  split
+  · rfl
+  · cases cs.findPlayer pid with
+    | none => rfl
+    | some _ => exact repeatOrbPassive_preserves_orbCapacities _ _ _ _ _ _
 
 /-- Executing turn-end orb passives never modifies any player's orb slot capacity. -/
 theorem orb_turn_end_passives_preserve_capacity (cs : CombatState) (reg : BehaviorRegistry)
@@ -441,7 +959,7 @@ theorem orb_turn_end_passives_preserve_capacity (cs : CombatState) (reg : Behavi
       dsimp only
       have hFold : ∀ (os : List OrbInstance) (acc : CombatState),
           playerOrbCapacities (os.foldl (fun s o =>
-            if o.kind != .plasma then triggerOrbPassiveWithFocus s reg pid o modSubscribers else s) acc) =
+            if o.kind != .plasma then triggerOrbPassives s reg pid o modSubscribers else s) acc) =
           playerOrbCapacities acc := by
         intro os
         induction os with
@@ -451,7 +969,7 @@ theorem orb_turn_end_passives_preserve_capacity (cs : CombatState) (reg : Behavi
             dsimp only [List.foldl]
             rw [ih]
             split
-            · exact triggerOrbPassiveWithFocus_preserves_orbCapacities acc reg pid o modSubscribers
+            · exact triggerOrbPassives_preserves_orbCapacities acc reg pid o modSubscribers
             · rfl
       exact hFold pcs.orbQueue.orbs cs
 
@@ -459,8 +977,436 @@ theorem orb_turn_end_passives_preserve_capacity (cs : CombatState) (reg : Behavi
 theorem runSideTurnEndLifecycle_noop_when_not_in_progress (cs : CombatState) (reg : BehaviorRegistry)
     (side : CombatSide) (modSubscribers : List (ModId × ModelId))
     (hStopped : cs.isInProgress = false) :
-    runSideTurnEndLifecycle cs reg side modSubscribers = (cs, .ongoing) := by
-  simp [runSideTurnEndLifecycle, hStopped]
+    runSideTurnEndLifecycle cs reg side modSubscribers = .ok (cs, .ongoing) := by
+  simp [runSideTurnEndLifecycle, hStopped] <;> rfl
+
+/-- Lethal Burn ends the player side in defeat before any enemy action is selected. -/
+theorem lethal_burn_ends_player_side :
+    let burn : CardInstance :=
+      { instanceId := 10, modelId := ModelId.mkCard "BURN", ownerId := 1
+      , cardType := .status, rarity := .status, targetType := .none
+      , energyCost := CardEnergyCost.mkCanonical (-1), keywords := [.unplayable] }
+    let id := ModelId.mkCharacter "DEFECT"
+    let cs : CombatState :=
+      { allies := [{ id := 1, modelId := id, side := .player, currentHp := 1, maxHp := 8, playerId := some 1 }]
+      , enemies := [{ id := 2, modelId := ModelId.mkMonster "DUMMY", side := .enemy, currentHp := 8, maxHp := 8 }]
+      , players := [{ playerId := 1, creatureId := 1, characterId := id
+                     , combatState := some { piles := { hand := [burn] } } }] }
+    (runSideTurnEndLifecycle cs (builtinBehaviorRegistry cs) .player).toOption.map
+      (fun (next, outcome) => (outcome, next.isInProgress, next.currentSide)) =
+        some (.defeat, false, .player) := by
+  decide
+
+/-- A temporary free cost excludes the retained card at `AfterFlush`, even
+    though the first visible cost on the next turn is positive again. -/
+theorem bookmark_checks_cost_before_turn_cleanup :
+    let hero := ModelId.mkCharacter "IRONCLAD"
+    let card : CardInstance :=
+      { instanceId := 10, modelId := ModelId.mkCard "STRIKE_IRONCLAD", ownerId := 1
+      , cardType := .attack, rarity := .basic, targetType := .anyEnemy
+      , energyCost := (CardEnergyCost.mkCanonical 1).setThisTurn 0, keywords := [.retain] }
+    let cs : CombatState :=
+      { allies := [{ id := 1, modelId := hero, side := .player, currentHp := 8, maxHp := 8, playerId := some 1 }]
+      , enemies := [{ id := 2, modelId := ModelId.mkMonster "DUMMY", side := .enemy, currentHp := 8, maxHp := 8 }]
+      , players := [{ playerId := 1, creatureId := 1, characterId := hero
+                     , relics := [{ modelId := ModelId.mkRelic "BOOKMARK" }]
+                     , combatState := some { piles := { hand := [card] } } }] }
+    let result := (endPlayerTurnPhaseTwo cs (builtinBehaviorRegistry cs)).toOption
+    result.map (fun (state, _) => state.combatCardSelectionRng.isNone) = some true ∧
+    (result.bind fun (state, _) => do
+      let player ← state.findPlayer 1
+      let combat ← player.combatState
+      let kept ← combat.piles.hand.head?
+      some (kept.energyCost.getWithModifiers false CostModifiers.localOnly)) = some 1 := by
+  decide
+
+/-- Slumbering Essence turns a retained one-cost card into a non-candidate
+    for Bookmark before the flush. It works without a selection RNG. -/
+theorem slumberingEssence_applies_before_bookmark :
+    let hero := ModelId.mkCharacter "IRONCLAD"
+    let card : CardInstance :=
+      { instanceId := 10, modelId := ModelId.mkCard "STRIKE_IRONCLAD", ownerId := 1
+      , cardType := .attack, rarity := .basic, targetType := .anyEnemy, keywords := [.retain]
+      , energyCost := CardEnergyCost.mkCanonical 1
+      , enchantment := some { modelId := ModelId.mkEnchantment "SLUMBERING_ESSENCE" } }
+    let cs : CombatState :=
+      { allies := [{ id := 1, modelId := hero, side := .player, currentHp := 8, maxHp := 8, playerId := some 1 }]
+      , enemies := [{ id := 2, modelId := ModelId.mkMonster "DUMMY", side := .enemy, currentHp := 8, maxHp := 8 }]
+      , players := [{ playerId := 1, creatureId := 1, characterId := hero
+                     , relics := [{ modelId := ModelId.mkRelic "BOOKMARK" }]
+                     , combatState := some { piles := { hand := [card] } } }] }
+    let state := (runSideTurnEndLifecycle cs (builtinBehaviorRegistry cs) .player).toOption.map Prod.fst
+    let held := state.bind fun s => do
+      let p ← s.findPlayer 1
+      let combat ← p.combatState
+      combat.piles.hand.head?
+    held.map (fun c => c.energyCost.getWithModifiers false CostModifiers.localOnly) = some 0 ∧
+    held.map (fun c => c.afterCardPlayedCleanup.energyCost.getWithModifiers false CostModifiers.localOnly) =
+      some 1 := by
+  decide
+
+/-- Ethereal increments the counter without drawing. The ordinary hand flush
+    then precedes the Dark Embrace draw, which consumes the counter exactly once. -/
+theorem darkEmbrace_ethereal_draw_after_flush :
+    let hero := ModelId.mkCharacter "IRONCLAD"
+    let embrace := ModelId.mkPower "DARK_EMBRACE_POWER"
+    let card : CardInstance :=
+      { instanceId := 10, modelId := ModelId.mkCard "DAZED", ownerId := 1
+      , cardType := .status, rarity := .status, targetType := .none
+      , energyCost := CardEnergyCost.mkCanonical (-1), keywords := [.unplayable, .ethereal] }
+    let held := { card with instanceId := 11, keywords := [] }
+    let draw := [{ held with instanceId := 12 }, { held with instanceId := 13 }]
+    let cs : CombatState :=
+      { allies := [{ id := 1, modelId := hero, side := .player, currentHp := 8, maxHp := 8, playerId := some 1
+                   , powers := [{ instanceId := 24, modelId := embrace, ownerId := 1, amount := 2 }] }]
+      , enemies := [{ id := 2, modelId := ModelId.mkMonster "DUMMY", side := .enemy, currentHp := 8, maxHp := 8 }]
+      , players := [{ playerId := 1, creatureId := 1, characterId := hero
+                     , combatState := some { piles := { hand := [card, held], draw } } }] }
+    let reg := builtinBehaviorRegistry cs
+    let midway := endPlayerTurnPhaseOne cs reg
+    let final := (endPlayerTurnPhaseTwo midway reg).toOption.map Prod.fst
+    let piles := fun s : CombatState => ((s.findPlayer 1).bind (·.combatState)).map (·.piles)
+    let count := fun s : CombatState =>
+      ((s.findCreature 1).bind (·.getPower embrace)).map (·.darkEmbraceEtherealCount)
+    (piles midway).map (·.hand) = some [held] ∧ count midway = some 1 ∧
+    (final.bind piles).map (·.hand) = some draw ∧ (final.bind piles).map (·.discard) = some [held] ∧
+    final.bind count = some 0 := by
+  decide
+
+/-- Pending Ethereal events are folded in after flushing, paying whole groups of five
+    and keeping the remainder for later exhausts. -/
+theorem jossPaper_ethereal_keeps_remainder_after_flush :
+    let hero := ModelId.mkCharacter "IRONCLAD"
+    let paper := ModelId.mkRelic "JOSS_PAPER"
+    let card : CardInstance :=
+      { instanceId := 10, modelId := ModelId.mkCard "DAZED", ownerId := 1
+      , cardType := .status, rarity := .status, targetType := .none
+      , energyCost := CardEnergyCost.mkCanonical (-1), keywords := [.unplayable, .ethereal] }
+    let held := { card with instanceId := 11, keywords := [] }
+    let draw := [{ held with instanceId := 12 }, { held with instanceId := 13 }]
+    let cs : CombatState :=
+      { allies := [{ id := 1, modelId := hero, side := .player, currentHp := 8, maxHp := 8, playerId := some 1 }]
+      , enemies := [{ id := 2, modelId := ModelId.mkMonster "DUMMY", side := .enemy, currentHp := 8, maxHp := 8 }]
+      , players := [{ playerId := 1, creatureId := 1, characterId := hero
+                     , relics := [{ modelId := paper, counter := 4, jossPaperEtherealCount := 6 }]
+                     , combatState := some { piles := { hand := [card, held], draw } } }] }
+    let reg := builtinBehaviorRegistry cs
+    let midway := endPlayerTurnPhaseOne cs reg
+    let final := (endPlayerTurnPhaseTwo midway reg).toOption.map Prod.fst
+    let piles := fun s : CombatState => ((s.findPlayer 1).bind (·.combatState)).map (·.piles)
+    let counts := fun s : CombatState =>
+      ((s.findPlayer 1).bind (fun p => p.relics.find? (·.modelId == paper))).map
+        (fun r => (r.counter, r.jossPaperEtherealCount))
+    (piles midway).map (·.hand) = some [held] ∧ counts midway = some (4, 7) ∧
+    (final.bind piles).map (·.hand) = some draw ∧ (final.bind piles).map (·.discard) = some [held] ∧
+    final.bind counts = some (1, 0) := by
+  decide
+
+/-- The recycle of a one-card discard fires its owner's relics once,
+    even though no random permutation is needed and the second requested draw finds nothing. -/
+theorem draw_recycle_triggers_owner_relics_once :
+    let hero := ModelId.mkCharacter "DEFECT"
+    let abacus := ModelId.mkRelic "THE_ABACUS"
+    let knife := ModelId.mkRelic "WHITTLING_KNIFE"
+    let aim := ModelId.mkPower "AIM_POWER"
+    let card : CardInstance :=
+      { instanceId := 10, modelId := ModelId.mkCard "DEFEND_DEFECT", ownerId := 1
+      , cardType := .skill, rarity := .basic, targetType := .self, energyCost := CardEnergyCost.mkCanonical 1 }
+    let cs : CombatState :=
+      { allies := [{ id := 1, modelId := hero, side := .player, currentHp := 8, maxHp := 8, playerId := some 1 }
+                 , { id := 2, modelId := hero, side := .player, currentHp := 8, maxHp := 8, playerId := some 2 }]
+      , enemies := [{ id := 3, modelId := ModelId.mkMonster "DUMMY", side := .enemy, currentHp := 8, maxHp := 8 }]
+      , players := [{ playerId := 1, creatureId := 1, characterId := hero
+                     , relics := [{ modelId := abacus }, { modelId := knife }]
+                     , combatState := some { piles := { discard := [card] } } }
+                   , { playerId := 2, creatureId := 2, characterId := hero
+                     , relics := [{ modelId := abacus }, { modelId := knife }], combatState := some {} }] }
+    let (next, drawn) := drawCards cs (builtinBehaviorRegistry cs) 1 2
+    let amount := fun id => ((next.findCreature id).bind (·.getPower aim)).map (·.amount)
+    drawn = [card] ∧ (next.findCreature 1).map (·.block) = some 6 ∧ amount 1 = some 5 ∧
+    (next.findCreature 2).map (·.block) = some 0 ∧ amount 2 = none := by
+  decide
+
+/-- Two living opposing Accelerants give three separate receipts. Own-side
+    and dead opposing stacks do not contribute, and Poison ignores Block. -/
+theorem poison_trigger_uses_living_opponents_and_bypasses_block :
+    let accelerant := ModelId.mkPower "ACCELERANT_POWER"
+    let poison := ModelId.mkPower "POISON_POWER"
+    let creature (id : CreatureId) (side : CombatSide) (hp accelerants : Nat) : Creature :=
+      { id, modelId := ModelId.mkMonster "DUMMY", side, currentHp := hp, maxHp := 50, block := 9
+      , powers := [{ instanceId := id + 10, ownerId := id, modelId := accelerant, amount := accelerants }]
+      }
+    let enemy := creature 4 .enemy 50 8
+    let target := { enemy with powers := enemy.powers ++ [
+      { instanceId := 20, modelId := poison, ownerId := 4, amount := 5, powerType := .debuff }] }
+    let initial : CombatState :=
+      { currentSide := .enemy, allies := [creature 1 .player 30 1, creature 2 .player 30 1, creature 3 .player 0 5]
+      , enemies := [target] }
+    let after := executeHookEffects initial (builtinBehaviorRegistry initial) [.triggerPoison 4 20]
+    (after.findCreature 4).map (fun c => (c.currentHp, c.block, c.getPowerAmount poison)) = some (38, 9, 2) ∧
+    (after.history.toList.filterMap fun
+      | .damageDealt _ none r => some (r.unblockedDamage, r.props)
+      | _ => none) = [(5, DamageProps.nonCardHpLoss), (4, DamageProps.nonCardHpLoss), (3, DamageProps.nonCardHpLoss)] := by
+  decide
+
+/-- Only the drawing player's Automation reacts, and separate instances retain
+    independent progress even when only one reaches its threshold. -/
+theorem automation_own_draw_keeps_independent_counters :
+    let hero := ModelId.mkCharacter "DEFECT"
+    let model := ModelId.mkPower "AUTOMATION_POWER"
+    let first : PowerInstance :=
+      { instanceId := 20, modelId := model, ownerId := 1, amount := 2
+      , instanceType := .instanced, drawsUntilTrigger := some 1 }
+    let second := { first with instanceId := 21, amount := 9, drawsUntilTrigger := some 2 }
+    let ally := { first with instanceId := 22, ownerId := 2, amount := 4, drawsUntilTrigger := none }
+    let card : CardInstance :=
+      { instanceId := 10, modelId := ModelId.mkCard "DEFEND_DEFECT", ownerId := 1
+      , cardType := .skill, rarity := .basic, targetType := .self, energyCost := CardEnergyCost.mkCanonical 1 }
+    let cs : CombatState :=
+      { allies := [{ id := 1, modelId := hero, side := .player, currentHp := 10, maxHp := 10, playerId := some 1
+                   , powers := [first, second] }
+                 , { id := 2, modelId := hero, side := .player, currentHp := 10, maxHp := 10, playerId := some 2
+                   , powers := [ally] }]
+      , enemies := [{ id := 3, modelId := ModelId.mkMonster "DUMMY", side := .enemy, currentHp := 10, maxHp := 10 }]
+      , players := [{ playerId := 1, creatureId := 1, characterId := hero
+                     , combatState := some { energy := 2, piles := { draw := [card] } } }
+                   , { playerId := 2, creatureId := 2, characterId := hero
+                     , combatState := some { energy := 3, piles := { draw := [{ card with ownerId := 2, instanceId := 11 }] } } }] }
+    let reg := builtinBehaviorRegistry cs
+    let firstDraw := (drawCards cs reg 2 1).1
+    let finished := (drawCards firstDraw reg 1 1 true).1
+    let energy := fun id => ((finished.findPlayer id).bind (·.combatState)).map (·.energy)
+    let remaining := fun (s : CombatState) id => (s.findCreature id).map (·.powers.map (·.drawsUntilTrigger))
+    remaining firstDraw 1 = some [some 1, some 2] ∧ remaining finished 1 = some [none, some 1] ∧
+    remaining finished 2 = some [some 9] ∧ energy 1 = some 4 ∧ energy 2 = some 3 := by
+  decide
+
+/-- One completed Skill triggers only the armed Panache at its threshold.
+    The unarmed instance skips this play; Block absorbs the first part of the damage. -/
+theorem panache_two_instances_skip_and_trigger_independently :
+    let hero := ModelId.mkCharacter "DEFECT"
+    let model := ModelId.mkPower "PANACHE_POWER"
+    let first : PowerInstance :=
+      { instanceId := 20, modelId := model, ownerId := 1, amount := 10
+      , instanceType := .instanced, playsUntilTrigger := some 1 }
+    let second := { first with instanceId := 21, amount := 14, playsUntilTrigger := none }
+    let card : CardInstance :=
+      { instanceId := 10, modelId := ModelId.mkCard "DEFEND_DEFECT", ownerId := 1
+      , cardType := .skill, rarity := .basic, targetType := .self, energyCost := CardEnergyCost.mkCanonical 1 }
+    let cs : CombatState :=
+      { allies := [{ id := 1, modelId := hero, side := .player, currentHp := 20, maxHp := 20
+                   , playerId := some 1, powers := [first, second] }]
+      , enemies := [{ id := 2, modelId := ModelId.mkMonster "DUMMY", side := .enemy
+                    , currentHp := 20, maxHp := 20, block := 3 }]
+      , players := [{ playerId := 1, creatureId := 1, characterId := hero, combatState := some {} }] }
+    let after := (dispatchAfterCardPlayed cs (builtinBehaviorRegistry cs) card { cardId := 10, playerId := 1 }).toOption.getD cs
+    (after.findCreature 1).map (·.powers.map (·.playsUntilTrigger)) = some [some 5, some 5] ∧
+    (after.findCreature 2).map (fun c => (c.currentHp, c.block)) = some (13, 0) ∧
+    (after.history.toList.filterMap fun
+      | .damageDealt _ (some 1) r => some (r.unblockedDamage, r.props)
+      | _ => none) = [(7, DamageProps.nonCardUnpowered)] := by
+  decide
+
+/-- Oil does not sample for X or uncosted cards and appends an expiring
+    modifier without resetting any prior combat-wide cost. -/
+theorem snecko_oil_samples_only_eligible_hand_cards :
+    let hero := ModelId.mkCharacter "IRONCLAD"
+    let first : CardInstance :=
+      { instanceId := 10, modelId := ModelId.mkCard "STRIKE_IRONCLAD", ownerId := 1
+      , cardType := .attack, rarity := .basic, targetType := .anyEnemy
+      , energyCost := (CardEnergyCost.mkCanonical 1).setThisCombat 3 }
+    let x := { first with instanceId := 11, energyCost := CardEnergyCost.mkCanonical 0 true }
+    let negative := { first with instanceId := 12, energyCost := CardEnergyCost.mkCanonical (-1) }
+    let rng := Rng.ofSeed 43
+    let cs : CombatState :=
+      { combatEnergyCostsRng := some rng
+      , players := [{ playerId := 1, creatureId := 1, characterId := hero,
+                      combatState := some { piles := { hand := [x, first, negative] } } }] }
+    let after := randomizeHandEnergyCosts cs 1
+    let hand := ((after.findPlayer 1).bind (·.combatState)).elim [] (·.piles.hand)
+    let price := fun (c : CardInstance) => c.energyCost.getWithModifiers c.isCanonical
+    (after.combatEnergyCostsRng.map (·.counter)) = some 1 ∧ after.rng = cs.rng ∧
+    hand.map price = [0, 2, -1] ∧ hand.map (price ∘ CardInstance.endOfTurnCleanup) = [0, 3, -1] := by
+  decide
+
+/-- Letter Opener reacts to a Skill but not an Attack; its damage is direct
+    and can be wholly absorbed by Block without creating an attack record. -/
+theorem letter_opener_uses_direct_unpowered_damage :
+    let hero := ModelId.mkCharacter "IRONCLAD"
+    let source : CardInstance :=
+      { instanceId := 10, modelId := ModelId.mkCard "DEFEND_IRONCLAD", ownerId := 1, cardType := .skill
+      , rarity := .basic, targetType := .self, energyCost := CardEnergyCost.mkCanonical 1 }
+    let enemy (id block : Nat) : Creature :=
+      { id, side := .enemy, modelId := ModelId.mkMonster "DUMMY", currentHp := 10, maxHp := 10, block }
+    let cs : CombatState :=
+      { allies := [{ id := 1, side := .player, modelId := hero, playerId := some 1
+                   , currentHp := 20, maxHp := 20 }]
+      , enemies := [enemy 2 6, enemy 3 2]
+      , players := [{ playerId := 1, creatureId := 1, characterId := hero, combatState := some {}
+                    , relics := [{ modelId := ModelId.mkRelic "LETTER_OPENER", counter := 2 }] }] }
+    let dispatch := fun c =>
+      (dispatchAfterCardPlayed cs (builtinBehaviorRegistry cs) c { cardId := 10, playerId := 1 }).toOption.getD cs
+    let skill := dispatch source
+    dispatch { source with cardType := .attack } = cs ∧
+    skill.enemies.map (fun c => (c.currentHp, c.block)) = [(10, 1), (7, 0)] ∧
+    (skill.history.toList.filterMap fun
+      | .damageDealt _ (some 1) r => some r.props
+      | _ => none) = [DamageProps.nonCardUnpowered, DamageProps.nonCardUnpowered] ∧
+    (skill.history.toList.any fun
+      | .creatureAttacked .. => true
+      | _ => false) = false := by
+  decide
+
+/-- A teammate's Attack cannot stand in for the owner, and an exact completed
+    Attack in the known suffix suffices even when the earlier history is missing. -/
+theorem ripple_basin_accepts_known_own_attack :
+    let hero := ModelId.mkCharacter "IRONCLAD"
+    let fighter (id : Nat) : Creature :=
+      { id, side := .player, modelId := hero, playerId := some id, currentHp := 20, maxHp := 20 }
+    let player (id : Nat) : Player :=
+      { playerId := id, creatureId := id, characterId := hero, combatState := some {} }
+    let relic := ModelId.mkRelic "RIPPLE_BASIN"
+    let attack (pid : Nat) : CardInstance :=
+      { instanceId := 10 + pid, modelId := ModelId.mkCard "STRIKE_IRONCLAD", ownerId := pid
+      , cardType := .attack, rarity := .basic, targetType := .anyEnemy, energyCost := CardEnergyCost.mkCanonical 1 }
+    let cs : CombatState :=
+      { allies := [fighter 1, fighter 2]
+      , enemies := [{ id := 3, side := .enemy, modelId := ModelId.mkMonster "DUMMY", currentHp := 20, maxHp := 20 }]
+      , players := [{ player 1 with relics := [{ modelId := relic }] }, player 2]
+      , historyComplete := false }
+    let team := cs.recordCardPlayFinished { cardId := 12, playerId := 2 } (attack 2)
+    let known := team.recordCardPlayFinished { cardId := 11, playerId := 1, isAutoPlay := true } (attack 1)
+    rippleBasinTurnNeedsHistory team = true ∧ rippleBasinTurnNeedsHistory known = false ∧
+    rippleBasinTurnNeedsHistory { known with roundNumber := 2 } = true := by
+  simp only [rippleBasinTurnNeedsHistory, CombatState.finishedCardTypeThisTurn,
+    CombatState.recordCardPlayFinished, CombatState.recordHistory, ← Array.any_toList] <;> decide
+
+/-- Entering the next combat rearms Permafrost without erasing the carried
+    Tuning Fork remainder. -/
+theorem card_block_relics_reset_only_permafrost_on_room_entry :
+    let hero := ModelId.mkCharacter "IRONCLAD"
+    let relic (id : String) (counter : Int) : RelicInstance := { modelId := ModelId.mkRelic id, counter }
+    let card : CardInstance :=
+      { instanceId := 10, modelId := ModelId.mkCard "INFLAME", ownerId := 1, cardType := .power
+      , rarity := .uncommon, targetType := .self, energyCost := CardEnergyCost.mkCanonical 1 }
+    let cs : CombatState :=
+      { allies := [{ id := 1, side := .player, modelId := hero, playerId := some 1, currentHp := 20, maxHp := 20 }]
+      , enemies := [{ id := 2, side := .enemy, modelId := ModelId.mkMonster "DUMMY", currentHp := 20, maxHp := 20 }]
+      , players := [{ playerId := 1, creatureId := 1, characterId := hero, combatState := some {},
+                      relics := [relic "PERMAFROST" 1, relic "TUNING_FORK" 9] }] }
+    let opening := runCombatOpeningHooks cs {} builtinBehaviorRegistry
+    let doPlay (s : CombatState) (c : CardInstance) :=
+      (dispatchAfterCardPlayed s (builtinBehaviorRegistry s) c { cardId := c.instanceId, playerId := 1 }).toOption.getD s
+    let power := doPlay opening card
+    let counters (s : CombatState) := (s.findPlayer 1).elim [] fun p => p.relics.map (·.counter)
+    let block (s : CombatState) := (s.findCreature 1).map (·.block)
+    let skill := doPlay power { card with cardType := .skill }
+    counters opening = [0, 9] ∧ counters power = [1, 9] ∧
+    block power = some 7 ∧ block (doPlay power card) = some 7 ∧
+    counters skill = [1, 0] ∧ block skill = some 14 := by
+  decide
+
+/-- A captured auto-play value qualifies for the relics without a payment.
+    Helmet acts at segment start, and Tile only at completion. -/
+theorem energy_value_relics_at_play_boundaries :
+    let hero := ModelId.mkCharacter "IRONCLAD"
+    let card : CardInstance :=
+      { instanceId := 10, modelId := ModelId.mkCard "STRIKE_IRONCLAD", ownerId := 1
+      , cardType := .attack, rarity := .basic, targetType := .anyEnemy, energyCost := CardEnergyCost.mkCanonical 3 }
+    let cs : CombatState :=
+      { allies := [{ id := 1, side := .player, modelId := hero, playerId := some 1, currentHp := 20, maxHp := 20 }]
+      , enemies := [{ id := 2, side := .enemy, modelId := ModelId.mkMonster "DUMMY", currentHp := 20, maxHp := 20 }]
+      , players := [{ playerId := 1, creatureId := 1, characterId := hero
+                     , combatState := some { energy := 4, piles := { play := [card] } }
+                     , relics := [{ modelId := ModelId.mkRelic "INTIMIDATING_HELMET" }
+                                , { modelId := ModelId.mkRelic "IVORY_TILE" }] }] }
+    let play : CardPlay := { cardId := card.instanceId, playerId := 1, isAutoPlay := true, energyValue := some 3 }
+    let (began, captured) := captureCardPlayObservers cs (builtinBehaviorRegistry cs) card play
+    let finished := (dispatchAfterCardPlayed began (builtinBehaviorRegistry began) card captured).toOption
+    let energy (s : CombatState) := ((s.findPlayer 1).bind (·.combatState)).map (·.energy)
+    (began.findCreature 1).map (·.block) = some 4 ∧ energy began = some 4 ∧
+    finished.bind energy = some 5 := by
+  decide
+
+/-- Razor Tooth upgrades the finished instance before its preselected move
+    and leaves other instances in Play unchanged. -/
+theorem razor_tooth_upgrades_played_instance_before_move :
+    let hero := ModelId.mkCharacter "IRONCLAD"
+    let card : CardInstance :=
+      { instanceId := 10, modelId := ModelId.mkCard "STRIKE_IRONCLAD", ownerId := 1, cardType := .attack
+      , rarity := .basic, targetType := .anyEnemy, energyCost := CardEnergyCost.mkCanonical 1
+      , baseDamage := Dec.ofNat 6 }
+    let other := { card with instanceId := 11 }
+    let cs : CombatState :=
+      { allies := [{ id := 1, side := .player, modelId := hero, playerId := some 1, currentHp := 20, maxHp := 20 }]
+      , enemies := [{ id := 2, side := .enemy, modelId := ModelId.mkMonster "DUMMY", currentHp := 20, maxHp := 20 }]
+      , players := [{ playerId := 1, creatureId := 1, characterId := hero,
+                      combatState := some { piles := { play := [other, card] } },
+                      relics := [{ modelId := ModelId.mkRelic "RAZOR_TOOTH" }] }] }
+    let reg := builtinBehaviorRegistry cs
+    let play : CardPlay := { cardId := 10, playerId := 1, resultPile := .discard, isAutoPlay := true }
+    let played := dispatchAfterCardPlayed cs reg card play
+    let moved := played.toOption.map fun s => (movePlayedCard s reg play).1
+    let describe (xs : List CardInstance) := xs.map fun c => (c.instanceId, c.upgradeLevel, c.baseDamage.toNat)
+    let pcs := (moved.bind (·.findPlayer 1)).bind (·.combatState)
+    let unsupported := { card with modelId := ModelId.mkCard "DINGY_DAGGER" }
+    let before := cs.updatePlayer 1 fun p =>
+      { p with combatState := some { piles := { play := [unsupported] } } }
+    (pcs.map (describe ∘ (·.piles.play))) = some [(11, 0, 6)] ∧
+    (pcs.map (describe ∘ (·.piles.discard))) = some [(10, 1, 9)] ∧
+    (match dispatchAfterCardPlayed before (builtinBehaviorRegistry before) unsupported play with
+      | .error message => message == "unmodeled card upgrade: DINGY_DAGGER"
+      | .ok _ => false) = true ∧
+    (dispatchAfterCardPlayed { before with isEnding := true } (builtinBehaviorRegistry before) unsupported play).isOk =
+      true := by
+  decide
+
+/-- A lethal Corrupted hit bypasses the owner's Block and never claims a
+    completed segment, even when the original card body finished normally. -/
+theorem corrupted_lethal_self_hit_prevents_completion :
+    let hero := ModelId.mkCharacter "IRONCLAD"
+    let card : CardInstance :=
+      { instanceId := 10, modelId := ModelId.mkCard "STRIKE_IRONCLAD", ownerId := 1, cardType := .attack
+      , rarity := .basic, targetType := .anyEnemy, energyCost := CardEnergyCost.mkCanonical 1
+      , enchantment := some { modelId := ModelId.mkEnchantment "CORRUPTED" } }
+    let cs : CombatState :=
+      { allies := [{ id := 1, side := .player, modelId := hero, playerId := some 1, currentHp := 2
+                   , maxHp := 8, block := 8 }]
+      , enemies := [{ id := 2, side := .enemy, modelId := ModelId.mkMonster "DUMMY", currentHp := 20, maxHp := 20 }]
+      , players := [{ playerId := 1, creatureId := 1, characterId := hero
+                      , combatState := some { energy := 3, piles := { hand := [card] } } }] }
+    let (played, ok) := playCard cs (builtinBehaviorRegistry cs) 1 10
+    ok = true ∧ (played.findCreature 1).map (fun c => (c.currentHp, c.block)) = some (0, 8) ∧
+    (played.history.toList.any fun
+      | .cardPlayFinished .. => true
+      | _ => false) = false := by
+  decide
+
+/-- An owned Skill claims one Burst stack for the whole series, pays once,
+    and produces two distinct completed callbacks before the single discard. -/
+theorem burst_series_pays_once_and_completes_twice :
+    let hero := ModelId.mkCharacter "SILENT"
+    let card : CardInstance :=
+      { instanceId := 10, modelId := ModelId.mkCard "DEFEND_SILENT", ownerId := 1, cardType := .skill
+      , rarity := .basic, targetType := .self, energyCost := CardEnergyCost.mkCanonical 1 }
+    let burst : PowerInstance :=
+      { instanceId := 20, modelId := ModelId.mkPower "BURST_POWER", ownerId := 1, amount := 2 }
+    let cs : CombatState :=
+      { allies := [{ id := 1, side := .player, modelId := hero, playerId := some 1, currentHp := 20
+                   , maxHp := 20, powers := [burst] }]
+      , enemies := [{ id := 2, side := .enemy, modelId := ModelId.mkMonster "DUMMY", currentHp := 20, maxHp := 20 }]
+      , players := [{ playerId := 1, creatureId := 1, characterId := hero,
+                      combatState := some { energy := 3, piles := { hand := [card] } } }] }
+    let (played, ok) := playCard cs (builtinBehaviorRegistry cs) 1 10
+    let completed := played.history.toList.filterMap fun
+      | .cardPlayFinished _ play _ _ _ => some (play.playIndex, play.playCount, play.energySpent)
+      | _ => none
+    let pcs := (played.findPlayer 1).bind (·.combatState)
+    ok = true ∧ (pcs.map (·.energy)) = some 2 ∧
+    (pcs.map (fun p => p.piles.discard.map (·.instanceId))) = some [10] ∧
+    ((played.findCreature 1).map (fun c => c.powers.map (·.amount))) = some [1] ∧
+    completed = [(0, 2, 1), (1, 2, 1)] := by
+  decide
 
 /-- When Ascension value ≥ Base value, `AscensionVal.eval` is monotone in Ascension level. -/
 theorem ascensionVal_eval_monotone_when_asc_ge_base (v : AscensionVal) (a b : Nat)

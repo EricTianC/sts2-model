@@ -23,11 +23,12 @@ structure GeneratedCardEntry where
   id          : String
   baseOps     : EffectProgram
   upgradedOps : EffectProgram
+  inheritsEmptyOnPlay : Bool := false
   deriving Repr, DecidableEq
 
 structure GeneratedPotionEntry where
-  id  : String
-  ops : EffectProgram
+  id      : String
+  program : PotionProgram
   deriving Repr, DecidableEq
 
 structure GeneratedMonsterNode where
@@ -70,11 +71,11 @@ def toMonsterBlueprint (m : GeneratedMonsterEntry) : MonsterBlueprint :=
 
 /-- Decidable structural well-formedness check for generated card entries. -/
 def cardEntryWellFormed (c : GeneratedCardEntry) : Bool :=
-  !c.id.isEmpty && (!c.baseOps.isEmpty || !c.upgradedOps.isEmpty)
+  !c.id.isEmpty && (c.inheritsEmptyOnPlay == (c.baseOps.isEmpty && c.upgradedOps.isEmpty))
 
 /-- Decidable structural well-formedness check for generated potion entries. -/
 def potionEntryWellFormed (p : GeneratedPotionEntry) : Bool :=
-  !p.id.isEmpty && !p.ops.isEmpty
+  !p.id.isEmpty && !p.program.ops.isEmpty
 
 /-- Decidable structural well-formedness check for generated monster blueprints. -/
 def monsterEntryWellFormed (m : GeneratedMonsterEntry) : Bool :=

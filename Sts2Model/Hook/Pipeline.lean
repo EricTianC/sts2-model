@@ -4,6 +4,7 @@
   - `ModifyBlock` (Enchantment -> Additive -> Multiplicative -> maxZero)
   - `ModifyHpLost` (`BeforeOsty` / `BeforeOstyLate` / `AfterOsty` / `AfterOstyLate`, truncated delta tracking)
   - `ModifyEnergyCostInCombat`
+  - `ModifyXValue`
   - `ModifyPowerAmountGiven` / `ModifyPowerAmountReceived`
   - `ModifyPreBlockDamageTarget` / `ModifyUnblockedDamageTarget`
   - `Should*` conjunctions / disjunctions
@@ -19,6 +20,12 @@ namespace Sts2Model.Hook
 
 open Sts2Model.Core
 open Sts2Model.Model
+
+/-- `Hook.ModifyAttackHitCount` composes the listeners in combat order before the first hit. -/
+def modifyAttackHitCount (cs : CombatState) (reg : BehaviorRegistry) (source : Option CardInstance)
+    (hits : Nat) (modSubscribers : List (ModId × ModelId) := []) : Nat :=
+  (snapshotCombatListeners cs modSubscribers).foldl (fun count ref =>
+    (reg ref.modelId).modifyAttackHitCount (resolveListenerCtx cs ref) source count) hits
 
 /-- Apply additive phase over a list of `HookBehavior` + `ListenerCtx`. -/
 def runDamageAdditive (listeners : List ListenerCtx) (reg : BehaviorRegistry)
@@ -80,8 +87,8 @@ def modifyDamageWithListeners (listeners : List ListenerCtx) (reg : BehaviorRegi
     match cardSource.bind (·.enchantment) with
     | none => damage
     | some ench =>
-        let d1 := if hookType.additive then Dec.add damage ench.damageAdd else damage
-        if hookType.multiplicative then Dec.mul d1 ench.damageMul else d1
+        let d1 := if hookType.additive then Dec.add damage (ench.damageBonus props) else damage
+        if hookType.multiplicative then Dec.mul d1 (ench.damageFactor props) else d1
   let (afterAdd, mods1) :=
     if hookType.additive then
       runDamageAdditive listeners reg target afterEnch props dealer cardSource
@@ -111,16 +118,17 @@ def modifyDamage (cs : CombatState) (reg : BehaviorRegistry)
 /-- Pure list-based `ModifyBlock` pipeline (Enchantment -> Additive -> Multiplicative -> maxZero).
     Ref: `Hook.ModifyBlock`. -/
 def modifyBlockWithListeners (listeners : List ListenerCtx) (reg : BehaviorRegistry)
-    (target : Creature) (block : Dec) (props : ValueProp) (cardSource : Option CardInstance) :
+    (target : Creature) (block : Dec) (props : ValueProp) (cardSource : Option CardInstance)
+    (cardPlay : Option CardPlay := none) :
     Dec × List ListenerRef :=
   let afterEnch :=
     match cardSource.bind (·.enchantment) with
     | none => block
     | some ench =>
-        let b1 := Dec.add block ench.blockAdd
+        let b1 := Dec.add block ench.blockBonus
         Dec.mul b1 ench.blockMul
   let (afterAdd, mods1) := listeners.foldl (fun (acc, mods) ctx =>
-    let delta := (reg ctx.ref.modelId).modifyBlockAdditive ctx target acc props cardSource
+    let delta := (reg ctx.ref.modelId).modifyBlockAdditive ctx target acc props cardSource cardPlay
     let acc' := Dec.add acc delta
     let mods' := if !(Dec.eqVal delta Dec.zero) then mods ++ [ctx.ref] else mods
     (acc', mods')) (afterEnch, [])
@@ -133,10 +141,32 @@ def modifyBlockWithListeners (listeners : List ListenerCtx) (reg : BehaviorRegis
 
 def modifyBlock (cs : CombatState) (reg : BehaviorRegistry)
     (target : Creature) (block : Dec) (props : ValueProp) (cardSource : Option CardInstance)
-    (modSubscribers : List (ModId × ModelId) := []) :
+    (modSubscribers : List (ModId × ModelId) := []) (cardPlay : Option CardPlay := none) :
     Dec × List ListenerRef :=
   let listeners := (snapshotCombatListeners cs modSubscribers).map (resolveListenerCtx cs)
-  modifyBlockWithListeners listeners reg target block props cardSource
+  modifyBlockWithListeners listeners reg target block props cardSource cardPlay
+
+/-- A calculation with a real CardPlay counts as using Stretch, even if a later
+    multiplier clamps the final block to zero. A preview never records use. -/
+def modifyBlockForPlay (cs : CombatState) (reg : BehaviorRegistry)
+    (target : Creature) (block : Dec) (props : ValueProp) (cardSource : Option CardInstance)
+    (modSubscribers : List (ModId × ModelId) := []) (cardPlay : Option CardPlay := none) :
+    CombatState × Dec :=
+  let source := if cardPlay.isSome then cardSource else none
+  let (amount, modifiers) := modifyBlock cs reg target block props source modSubscribers cardPlay
+  let next := match cardPlay with
+    | none => cs
+    | some play => modifiers.foldl (fun state ref =>
+        match ref with
+        | .power owner id mid =>
+            if mid != stretchPowerId then state else
+            match (resolveListenerCtx state ref).stretchPlay with
+            | some bound =>
+                if stretchMatchesPlay bound play && !bound.used then setStretchPlay state owner id (some { bound with used := true })
+                else state
+            | none => state
+        | _ => state) cs
+  (next, amount)
 
 private def runHpLostPhase (listeners : List ListenerCtx)
     (fn : ListenerCtx → Dec → Dec) (startAmt : Dec) : Dec × List ListenerRef :=
@@ -146,7 +176,7 @@ private def runHpLostPhase (listeners : List ListenerCtx)
     (next, mods')) (startAmt, [])
 
 /-- Exact `Hook.ModifyHpLost` matching `Hook.cs` lines 1779-1827. -/
-def modifyHpLostWithListeners (listeners : List ListenerCtx) (reg : BehaviorRegistry)
+def modifyHpLostWithListeners (cs : CombatState) (listeners : List ListenerCtx) (reg : BehaviorRegistry)
     (target : Creature) (amount : Dec) (props : ValueProp) (dealer : Option Creature)
     (cardSource : Option CardInstance) (phases : HpLossHookPhase) :
     Dec × List ListenerRef :=
@@ -160,7 +190,7 @@ def modifyHpLostWithListeners (listeners : List ListenerCtx) (reg : BehaviorRegi
     else (afterBefore1, [])
   let (afterAfter1, mods3) :=
     if phases.afterOsty then
-      runHpLostPhase listeners (fun ctx d => (reg ctx.ref.modelId).modifyHpLostAfterOsty ctx target d props dealer cardSource) afterBefore2
+      runHpLostPhase listeners (fun ctx d => (reg ctx.ref.modelId).modifyHpLostAfterOsty ctx cs target d props dealer cardSource) afterBefore2
     else (afterBefore2, [])
   let (afterAfter2, mods4) :=
     if phases.afterOsty then
@@ -174,7 +204,7 @@ def modifyHpLost (cs : CombatState) (reg : BehaviorRegistry)
     (modSubscribers : List (ModId × ModelId) := []) :
     Dec × List ListenerRef :=
   let listeners := (snapshotCombatListeners cs modSubscribers).map (resolveListenerCtx cs)
-  modifyHpLostWithListeners listeners reg target amount props dealer cardSource phases
+  modifyHpLostWithListeners cs listeners reg target amount props dealer cardSource phases
 
 /-- Ref: `Hook.ModifyEnergyCostInCombat`. -/
 def modifyEnergyCostInCombat (cs : CombatState) (reg : BehaviorRegistry)
@@ -185,6 +215,52 @@ def modifyEnergyCostInCombat (cs : CombatState) (reg : BehaviorRegistry)
     let listeners := (snapshotCombatListeners cs modSubscribers).map (resolveListenerCtx cs)
     let c1 := listeners.foldl (fun acc ctx => (reg ctx.ref.modelId).modifyEnergyCostInCombat ctx card acc) originalCost
     listeners.foldl (fun acc ctx => (reg ctx.ref.modelId).modifyEnergyCostInCombatLate ctx card acc) c1
+
+/-- `Hook.ModifyXValue`: fold all listeners over a captured energy or star value in order.
+    The captured and resolved X values are nonnegative for vanilla card plays. -/
+def modifyXValue (cs : CombatState) (reg : BehaviorRegistry) (card : CardInstance)
+    (originalValue : Nat) (mods : List (ModId × ModelId) := []) : Nat :=
+  if !cs.isInProgress || cs.isEnding then originalValue
+  else
+    (snapshotCombatListeners cs mods).foldl (fun value ref =>
+      (reg ref.modelId).modifyXValue (resolveListenerCtx cs ref) card value) originalValue
+
+/-- `Hook.ModifyHandDraw`: all normal listeners precede all late listeners. The count
+    stays decimal throughout; only changes to its truncated value qualify as modifiers. -/
+def modifyHandDraw (cs : CombatState) (reg : BehaviorRegistry) (player : Player) (count : Dec)
+    (modSubscribers : List (ModId × ModelId) := []) : Dec × List ListenerRef :=
+  let listeners := (snapshotCombatListeners cs modSubscribers).map (resolveListenerCtx cs)
+  let runPhase (apply : HookBehavior → ListenerCtx → Player → Dec → Dec) :=
+    listeners.foldl fun (current, mods) ctx =>
+      let next := apply (reg ctx.ref.modelId) ctx player current
+      (next, if current.truncate != next.truncate then ctx.ref :: mods else mods)
+  let (finalCount, mods) := runPhase HookBehavior.modifyHandDrawLate
+    (runPhase HookBehavior.modifyHandDraw (count, []))
+  (finalCount, mods.reverse)
+
+/-- Ref: `Hook.ModifyMaxEnergy`; `PlayerCombatState.MaxEnergy` truncates the result. -/
+def modifyMaxEnergy (cs : CombatState) (reg : BehaviorRegistry) (player : Player) (amount : Dec)
+    (modSubscribers : List (ModId × ModelId) := []) : Dec :=
+  (snapshotCombatListeners cs modSubscribers).foldl (fun current ref =>
+    (reg ref.modelId).modifyMaxEnergy (resolveListenerCtx cs ref) player current) amount
+
+/-- Ref: `Hook.ModifyEnergyGain`. The vanilla after-modification callback only flashes the power. -/
+def modifyEnergyGain (cs : CombatState) (reg : BehaviorRegistry) (player : Player) (amount : Dec)
+    (modSubscribers : List (ModId × ModelId) := []) : Dec :=
+  (snapshotCombatListeners cs modSubscribers).foldl (fun current ref =>
+    (reg ref.modelId).modifyEnergyGain (resolveListenerCtx cs ref) player current) amount
+
+/-- Ref: `Hook.ModifyOrbValue`; powers and relics run in combat listener order. -/
+def modifyCombatOrbValue (cs : CombatState) (reg : BehaviorRegistry) (player : Player) (kind : OrbKind)
+    (amount : Dec) (modSubscribers : List (ModId × ModelId) := []) : Dec :=
+  (snapshotCombatListeners cs modSubscribers).foldl (fun current ref =>
+    (reg ref.modelId).modifyOrbValue (resolveListenerCtx cs ref) player kind current) amount
+
+/-- Ref: `Hook.ModifyOrbPassiveTriggerCount`. The vanilla after-callback only flashes Gold-Plated Cables. -/
+def modifyOrbPassiveTriggerCount (cs : CombatState) (reg : BehaviorRegistry)
+    (player : Player) (orb : OrbInstance) (modSubscribers : List (ModId × ModelId) := []) : Nat :=
+  ((snapshotCombatListeners cs modSubscribers).foldl (fun count ref =>
+    (reg ref.modelId).modifyOrbPassiveTriggerCount (resolveListenerCtx cs ref) player orb count) (1 : Int)).toNat
 
 /-- Ref: `Hook.ModifyPreBlockDamageTarget`. -/
 def modifyPreBlockDamageTarget (cs : CombatState) (reg : BehaviorRegistry)
@@ -280,6 +356,14 @@ def shouldStopCombatFromEnding (cs : CombatState) (reg : BehaviorRegistry)
   let listeners := (snapshotCombatListeners cs modSubscribers).map (resolveListenerCtx cs)
   (evalShouldAny listeners fun ctx => (reg ctx.ref.modelId).shouldStopCombatFromEnding ctx).1
 
+/-- Ref: `CombatManager.IsCombatEnding(CombatTurnState)`. -/
+def isCombatEnding (cs : CombatState) (reg : BehaviorRegistry)
+    (modSubscribers : List (ModId × ModelId) := []) : Bool :=
+  if !cs.isInProgress then false
+  else if cs.pendingLoss.isSome then true
+  else if cs.enemies.any (fun e => e.isAlive && e.isPrimaryEnemy) then false
+  else !shouldStopCombatFromEnding cs reg modSubscribers
+
 def shouldTakeExtraTurn (cs : CombatState) (reg : BehaviorRegistry) (player : Player)
     (modSubscribers : List (ModId × ModelId) := []) : Bool × Option ListenerRef :=
   let listeners := (snapshotCombatListeners cs modSubscribers).map (resolveListenerCtx cs)
@@ -300,24 +384,6 @@ def shouldPlayerResetEnergy (cs : CombatState) (reg : BehaviorRegistry) (player 
 -- ============================================================================
 -- Turn Lifecycle & Reactive Hook Effect Collectors
 -- ============================================================================
-
-def collectAfterSideTurnStartEffects (cs : CombatState) (reg : BehaviorRegistry) (side : CombatSide)
-    (participants : List CreatureId) (modSubscribers : List (ModId × ModelId) := []) :
-    List HookEffect :=
-  let listeners := (snapshotCombatListeners cs modSubscribers).map (resolveListenerCtx cs)
-  listeners.foldl (fun acc ctx => acc ++ (reg ctx.ref.modelId).afterSideTurnStart ctx cs side participants) []
-
-def collectBeforeSideTurnEndEffects (cs : CombatState) (reg : BehaviorRegistry) (side : CombatSide)
-    (participants : List CreatureId) (modSubscribers : List (ModId × ModelId) := []) :
-    List HookEffect :=
-  let listeners := (snapshotCombatListeners cs modSubscribers).map (resolveListenerCtx cs)
-  listeners.foldl (fun acc ctx => acc ++ (reg ctx.ref.modelId).beforeSideTurnEnd ctx cs side participants) []
-
-def collectAfterSideTurnEndEffects (cs : CombatState) (reg : BehaviorRegistry) (side : CombatSide)
-    (participants : List CreatureId) (modSubscribers : List (ModId × ModelId) := []) :
-    List HookEffect :=
-  let listeners := (snapshotCombatListeners cs modSubscribers).map (resolveListenerCtx cs)
-  listeners.foldl (fun acc ctx => acc ++ (reg ctx.ref.modelId).afterSideTurnEnd ctx cs side participants) []
 
 def collectBeforeDamageReceivedEffects (cs : CombatState) (reg : BehaviorRegistry)
     (target : Creature) (amount : Dec) (props : ValueProp) (dealer : Option Creature)

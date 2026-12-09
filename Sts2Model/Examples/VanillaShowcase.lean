@@ -1,5 +1,5 @@
 /-
-  30 Executable Vanilla Mechanics Showcase Scenarios grounded directly in `reference/sts2/`.
+  31 Executable Vanilla Mechanics Showcase Scenarios grounded directly in `reference/sts2/`.
   Covers Damage Pipeline, Block, Powers/Artifact, Cards/Piles/Costs, Turn State Machine,
   Monster AI, Defect Orbs, Necrobinder Osty/Doom, Regent Forge/Stars, Fool Arrows/Melodies,
   Dread Dominion, ActMap DAG, CardRarityOdds, and RelicGrabBag.
@@ -83,6 +83,63 @@ private def mkStrike (instId : CardInstanceId := 1) : CardInstance :=
   , tags := [.strike]
   , energyCost := CardEnergyCost.mkCanonical 1
   , baseDamage := Dec.ofInt 6 }
+
+private def checkHandDrawHookPhases : Bool := Id.run do
+  let ring := ModelId.mkRelic "RING_OF_THE_SNAKE"
+  let a : ModelId := ⟨"TEST", "HAND_DRAW_A"⟩
+  let b : ModelId := ⟨"TEST", "HAND_DRAW_B"⟩
+  let c : ModelId := ⟨"TEST", "HAND_DRAW_C"⟩
+  let cs : CombatState :=
+    { allies := [mkPlayerCreature], enemies := [mkEnemyCreature], modifiers := [a, b, c]
+    , players := [{ (mkTestPlayer 1 100 3 0 [{ modelId := ring }]) with
+        combatState := some { piles.draw := (List.range 12).map fun i => mkStrike (i + 1) } }] }
+  let block (amount : Nat) := HookEffect.gainBlock 100 (Dec.ofNat amount) BlockProps.nonCardUnpowered
+  let reg : BehaviorRegistry := fun mid =>
+    if mid == a then
+      { modifyHandDraw := fun _ _ n => n.add (Dec.ofScaled 5 1)
+      , modifyHandDrawLate := fun _ _ n => n.mul (Dec.ofScaled 5 1)
+      , afterModifyingHandDraw := fun _ _ => [block 2] }
+    else if mid == b then
+      { modifyHandDraw := fun _ _ n => n.add (Dec.ofInt 2)
+      , modifyHandDrawLate := fun _ _ n => n.add (Dec.ofScaled 3 1)
+      , afterModifyingHandDraw := fun _ s =>
+          if (s.findPlayer 1).any (fun p => p.combatState.any (·.piles.hand.isEmpty)) then
+            [block ((s.findCreature 100).map (·.block) |>.getD 0)]
+          else [] }
+    else if mid == c then
+      { modifyHandDrawLate := fun _ _ n => n.add (Dec.ofScaled 1 2)
+      , shouldDraw := fun _ player fromHandDraw => fromHandDraw && player.combatState.any (·.piles.hand.isEmpty)
+      , afterModifyingHandDraw := fun _ _ => [block 100] }
+    else builtinBehaviorRegistry cs mid
+  let .ok next := setupPlayerTurn cs reg 1 | return false
+  let hand := ((next.findPlayer 1).bind (·.combatState)).map (·.piles.hand) |>.getD []
+  -- Normal: 5 + 2 + 0.5 + 2 = 9.5; late: 9.5 * .5 + .3 + .01 = 5.06.
+  -- A and B get one callback each in snapshot order; C does not cross an integer.
+  return hand.map (·.instanceId) == [1, 2, 3, 4, 5, 6] &&
+    (next.findCreature 100).map (·.block) == some 4
+
+private def checkDelayedDrawUsesStartSnapshot : Bool := Id.run do
+  let fixture : ModelId := ⟨"TEST", "AFTER_RESET_DELAYED_DRAW"⟩
+  let delayed := ModelId.mkPower "DRAW_CARDS_NEXT_TURN_POWER"
+  let run (initial : List PowerInstance) : Except String (List Nat × Option Int) := do
+    let cs : CombatState :=
+      { allies := [mkPlayerCreature 100 1 80 0 initial], enemies := [mkEnemyCreature]
+        modifiers := [fixture], nextInstanceId := 1000
+        players := [{ (mkTestPlayer 1 100) with
+          combatState := some { turnNumber := 2, piles.draw := (List.range 12).map fun i => mkStrike (i + 1) } }] }
+    let start := snapshotTurnStartPowers cs .player
+    let reg : BehaviorRegistry := fun mid =>
+      if mid == fixture then
+        { afterEnergyReset := fun _ p => [.applyPowerById p.creatureId delayed 2] }
+      else builtinBehaviorRegistry start mid
+    let final ← setupPlayerTurn start reg 1
+    let hand := ((final.findPlayer 1).bind (·.combatState)).map (·.piles.hand) |>.getD []
+    return (hand.map (·.instanceId), (final.findCreature 100).map (·.getPowerAmount delayed))
+  -- A fresh instance waits; reinforcement of an existing instance counts the full current amount.
+  let .ok fresh := run [] | return false
+  let .ok reinforced := run [mkPow 90 100 delayed.entry 1] | return false
+  return fresh == ([1, 2, 3, 4, 5], some 2) &&
+    reinforced == ([1, 2, 3, 4, 5, 6, 7, 8], some 0)
 
 def allVanillaTests : List (String × Bool) :=
   -- 1. Strike (6) + Strength (3) + Vulnerable (1.5) = 13.5 -> truncate 13
@@ -175,9 +232,11 @@ def allVanillaTests : List (String × Bool) :=
   -- 11. Artifact blocks visible debuff & decrements by 1; ignores buffs
   let cs11 : CombatState :=
     { allies := [mkPlayerCreature 100 1 80 0 [mkPow 10 100 "ARTIFACT_POWER" 1]]
+    , enemies := [mkEnemyCreature]
     , players := [mkTestPlayer 1 100] }
   let (cs11Debuff, debRes) := applyPower cs11 (builtinBehaviorRegistry cs11)
-    { instanceId := 0, modelId := ModelId.mkPower "WEAK_POWER", ownerId := 100, powerType := .debuff, stackType := .counter } 100 (Dec.ofInt 2)
+    { instanceId := 0, modelId := ModelId.mkPower "WEAK_POWER", ownerId := 100, powerType := .debuff, stackType := .counter }
+    100 (Dec.ofInt 2) (some 200)
   let t11 := ("11_artifact_negates_debuff_and_consumes",
     debRes.isNone &&
     (cs11Debuff.findCreature 100).map (fun c => !c.hasPower (ModelId.mkPower "ARTIFACT_POWER") && !c.hasPower (ModelId.mkPower "WEAK_POWER")) == some true)
@@ -225,7 +284,11 @@ def allVanillaTests : List (String × Bool) :=
   let pcs16 : PlayerCombatState :=
     { energy := 3, baseMaxEnergy := 3
     , piles := { draw := cards16.take 2, discard := cards16.drop 2 } }
-  let cs16 : CombatState := { players := [{ p16 with combatState := some pcs16 }], rng := Rng.ofSeed 42 }
+  let cs16 : CombatState :=
+    { allies := [mkPlayerCreature 100 1 80 0]
+    , enemies := [mkEnemyCreature 200 50 0]
+    , players := [{ p16 with combatState := some pcs16 }]
+    , rng := Rng.ofSeed 42 }
   let (cs16', drawn16) := drawCards cs16 (builtinBehaviorRegistry cs16) 1 11 true
   let pcs16' := (cs16'.findPlayer 1 |>.bind (·.combatState))
   let t16 := ("16_draw_reshuffle_and_hand_limit_10",
@@ -242,9 +305,9 @@ def allVanillaTests : List (String × Bool) :=
     , enemies := [mkEnemyCreature 200 50 0]
     , players := [{ (mkTestPlayer 1 100 3) with combatState := some pcs17 }] }
   let cs17a := endPlayerTurnPhaseOne cs17 (builtinBehaviorRegistry cs17)
-  let cs17b := endPlayerTurnPhaseTwo cs17a (builtinBehaviorRegistry cs17a)
+  let cs17b := (endPlayerTurnPhaseTwo cs17a (builtinBehaviorRegistry cs17a)).toOption.map Prod.fst
   let t17 := ("17_ethereal_exhaust_and_retain_kept",
-    (cs17b.findPlayer 1 |>.bind (·.combatState)).map (fun st =>
+    (cs17b.bind (·.findPlayer 1) |>.bind (·.combatState)).map (fun st =>
       st.piles.exhaust.length == 1 && st.piles.hand.length == 1 && st.piles.discard.length == 1) == some true)
 
   -- 18. PendingLoss overrides dead enemies to yield Defeat
@@ -300,9 +363,12 @@ def allVanillaTests : List (String × Bool) :=
     (cs22'.findCreature 201).map (·.isAlive) == some true)
 
   -- 23. Regent Forge generates SovereignBlade on first forge and scales damage across piles
-  let cs23Base : CombatState := { allies := [mkPlayerCreature 100 1], players := [mkTestPlayer 1 100 1 4] }
-  let cs23a := forgeSovereignBlade cs23Base 1 (Dec.ofInt 5) -- 10 + 5 = 15
-  let cs23b := forgeSovereignBlade cs23a 1 (Dec.ofInt 7)    -- 15 + 7 = 22
+  let cs23Base : CombatState :=
+    { allies := [mkPlayerCreature 100 1]
+    , enemies := [mkEnemyCreature 200 80 0]
+    , players := [mkTestPlayer 1 100 1 4] }
+  let cs23a := (forgeSovereignBlade builtinBehaviorRegistry cs23Base 1 (Dec.ofInt 5)).1
+  let cs23b := (forgeSovereignBlade builtinBehaviorRegistry cs23a 1 (Dec.ofInt 7)).1
   let t23 := ("23_regent_forge_sovereign_blade",
     (cs23b.findPlayer 1 |>.bind (·.combatState)).map (fun st =>
       let blades := getSovereignBlades st true
@@ -314,31 +380,40 @@ def allVanillaTests : List (String × Bool) :=
   let t24 := ("24_regent_excess_energy_with_stars",
     r24.isPlayable && eReq24 == 1 && sReq24 == 2)
 
-  -- 25. Fool Arrow: shoot -> ImpaledPower -> dislodge returns arrow; destroyAfterImpaled destroys instead
+  -- 25. The last available arrow becomes an attachment; three fully blocked hits return it.
   let cs25Base : CombatState :=
     { allies := [mkPlayerCreature 100 1], enemies := [mkEnemyCreature 200 50 0], players := [mkTestPlayer 1 100] }
-  let cs25Slot := gainArrowSlot cs25Base 1 false
-  let (cs25Shot, idxOpt) := shootArrowAtTarget cs25Slot (builtinBehaviorRegistry cs25Slot) 1 200
-  let cs25Dis := match idxOpt with | some idx => dislodgeArrow cs25Shot 1 200 idx | none => cs25Shot
+  let cs25Slot := gainArrowSlot (gainArrowSlot cs25Base 1) 1
+  let (reserved, idxOpt) := reserveArrow cs25Slot 1
+  let (attached, _) := attachArrow reserved (builtinBehaviorRegistry reserved) 200 100 1
+  let closed := attached.updateCreature 200 fun c => { c with block := 99 }
+  let hit := fun state => (damageSingleTarget state (builtinBehaviorRegistry state) 200 (Dec.ofNat 2)
+    DamageProps.card (some 100) none).1
+  let twice := hit (hit closed)
+  let three := hit twice
   let t25 := ("25_fool_arrow_shoot_impale_dislodge",
-    availableArrowCount cs25Shot 1 == 0 &&
-    availableArrowCount cs25Dis 1 == 1 &&
-    (cs25Shot.findCreature 200).map (·.hasPower impaledPowerModelId) == some true)
+    idxOpt == some 1 && availableArrowCount attached 1 == 1 &&
+    (impaledBy twice 200 100).any (fun p => p.amount == 1 && p.impaled == some ⟨[1], 1⟩) &&
+    availableArrowCount three 1 == 2 && (impaledBy three 200 100).isNone &&
+    (three.findCreature 200).any (fun c => c.currentHp == 50 && c.block == 93))
 
   -- 26. Fool Melody distinct tag counter (`Wah`, `Cho`, `Ki`) <= 3
-  let pld : CardPlay := { cardId := 10, playerId := 1 }
+  let pld : CardPlay := { cardId := 10, playerId := 1, playId := some 0 }
+  let repeated := { pld with playId := some 1 }
+  let turn26 : CombatTurnStamp := { round := 1, side := .player, playerTurns := [] }
   let cs26 : CombatState :=
     { roundNumber := 1
     , players := [mkTestPlayer 1 100]
     , history :=
-        [ .cardPlayStarted 1 .player pld [.wah, .cho]
-        , .cardPlayFinished 1 .player pld [.wah, .cho]
-        , .cardPlayFinished 1 .player { pld with cardId := 11 } [.wah] ] }
+        #[ .cardPlayStarted turn26 pld [.wah, .cho]
+        , .cardPlayStarted turn26 repeated [.wah]
+        , .cardPlayFinished turn26 pld [.wah, .cho] .skill false
+        , .cardPlayFinished turn26 repeated [.wah] .skill false ] }
   let t26 := ("26_fool_melody_distinct_tags_and_identity",
     melodiesThisTurn cs26 1 == 2 &&
     melodyCardsPlayedThisTurn cs26 1 == 2 &&
     isFirstMelodyPlayThisTurn cs26 pld .wah &&
-    !(isFirstMelodyPlayThisTurn cs26 { pld with cardId := 11 } .wah))
+    !(isFirstMelodyPlayThisTurn cs26 repeated .wah))
 
   -- 27. Dread lifecycle adds Ascender's Bane in Act > 0 and clears Dominion at Boss room
   let cfg27 : DreadActConfig := { actIndex := 1, bossEncounterId := ⟨"ENCOUNTER", "VANTOM_BOSS"⟩, dominionId := ModelId.mkDominion "VANTOM_DOMINION" }
@@ -381,6 +456,8 @@ def allVanillaTests : List (String × Bool) :=
 
   [ t1, t2, t3, t4, t5, t6, t7, t8, t9, t10
   , t11, t12, t13, t14, t15, t16, t17, t18, t19, t20
-  , t21, t22, t23, t24, t25, t26, t27, t28, t29, t30 ]
+  , t21, t22, t23, t24, t25, t26, t27, t28, t29, t30
+  , ("31_hand_draw_hook_phases_and_callbacks", checkHandDrawHookPhases)
+  , ("32_delayed_draw_uses_start_snapshot", checkDelayedDrawUsesStartSnapshot) ]
 
 end Sts2Model.Examples

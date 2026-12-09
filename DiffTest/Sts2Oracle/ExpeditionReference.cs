@@ -1,4 +1,7 @@
 using System.Globalization;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace Sts2Oracle;
 
@@ -13,6 +16,7 @@ public static partial class Program
     private abstract record ExpeditionOffer;
     private sealed record ExpeditionGold(int Amount) : ExpeditionOffer;
     private sealed record ExpeditionCards(params TCard[] Cards) : ExpeditionOffer;
+    private sealed record ExpeditionPotion(string Entry) : ExpeditionOffer;
     // One alternative is an ordinary independent reward. Multiple alternatives share one slot.
     private sealed record ExpeditionReward(params ExpeditionOffer[] Alternatives);
 
@@ -41,6 +45,7 @@ public static partial class Program
         public List<ExpeditionCoord> Visited { get; } = [];
         public ExpeditionCoord Coord => Visited.Count == 0 ? _map.Start : Visited[^1];
         public IReadOnlyList<TCard> Deck => deck;
+        public List<string?> Potions { get; private set; } = [];
         public int PendingRewards => _rewards.Count(static reward => reward != null);
         public bool NavigationReset => Visited.Count == 0 && Coord == _map.Start && MonsterOdds == BaseMonsterOdds;
 
@@ -87,14 +92,14 @@ public static partial class Program
             {
                 var copy = permanent.Clone();
                 copy.InstId = _nextInstanceId++;
-                copy.IsDupe = false;
-                copy.CombatCostDelta = 0;
+                copy.EnergyCostModifiers = null;
+                copy.StarCostModifiers = null;
                 cards.Add(copy);
             }
             var player = new TPlayer
             {
                 Pid = 1, Cid = PlayerCreatureId, BaseMaxEnergy = 3, TurnNumber = 1, OrbCapacity = 3,
-                Draw = RngOracle.UnstableShuffleGeneric(cards, _shuffle)
+                Draw = RngOracle.UnstableShuffleGeneric(cards, _shuffle), Potions = new(Potions)
             };
             var fighting = new TSimState
             {
@@ -109,12 +114,7 @@ public static partial class Program
             _rewards = rewards;
             Phase = ExpeditionPhase.Combat;
             Combat = fighting;
-            RunSideTurnStartLifecycle(fighting, 1);
-            if (fighting.IsInProgress)
-            {
-                player.Energy = player.BaseMaxEnergy;
-                WireDrawCards(fighting, player, 5);
-            }
+            OpenWireCombat(fighting);
             ObserveCombatEnd(fighting);
             return true;
         }
@@ -123,7 +123,7 @@ public static partial class Program
         {
             if (Phase != ExpeditionPhase.Combat || Combat is not { } fighting ||
                 fighting.FindP(1)?.Hand.Find(card => card.Entry == entry) is not { } cardInHand ||
-                !TryPlayCombatCard(fighting, 1, cardInHand.InstId, target, includeTier2: true)) return false;
+                !TryPlayCombatCard(fighting, 1, cardInHand.InstId, target)) return false;
             ObserveCombatEnd(fighting);
             return true;
         }
@@ -145,6 +145,7 @@ public static partial class Program
             Hp = creature.Hp;
             MaxHp = creature.MaxHp;
             _nextInstanceId = fighting.NextInstanceId;
+            Potions = fighting.FindP(1)!.Potions;
             Combat = null; // Player.AfterCombatEnd: no fight-local piles, modifiers, powers or block survive.
             if (Hp > 0) Phase = ExpeditionPhase.Rewards;
             else
@@ -192,6 +193,25 @@ public static partial class Program
             selected.InstId = _nextInstanceId++;
             deck.Add(selected);
             _rewards[slot] = null;
+            return true;
+        }
+
+        // PotionReward.OnSelect leaves the reward open on TooFull. Player.AddPotionInternal
+        // fills the first null slot; it neither inserts nor overflows the fixed inventory.
+        public bool ClaimPotion(int slot, int option = 0)
+        {
+            if (Available(slot, option) is not ExpeditionPotion potion) return false;
+            int index = Potions.IndexOf(null);
+            if (index < 0) return false;
+            Potions[index] = potion.Entry;
+            _rewards[slot] = null;
+            return true;
+        }
+
+        public bool DiscardPotion(int slot)
+        {
+            if ((uint)slot >= (uint)Potions.Count || Potions[slot] == null) return false;
+            Potions[slot] = null; // Player.RemovePotionInternal: no compaction.
             return true;
         }
 
@@ -263,6 +283,441 @@ public static partial class Program
         }
     }
 
+    private sealed class WireExpeditionRelicObtain
+    {
+        [JsonPropertyName("player")] public WirePlayer? Player { get; set; }
+        [JsonPropertyName("relicEntry")] public string RelicEntry { get; set; } = "";
+        [JsonPropertyName("selectedCardIds")] public int[]? SelectedCardIds { get; set; }
+        [JsonPropertyName("gold")] public int Gold { get; set; } = 99;
+        [JsonPropertyName("nonCombatGenerationRng")] public WireRng? NonCombatGenerationRng { get; set; }
+    }
+
+    private sealed class WireExpeditionRunCards
+    {
+        [JsonPropertyName("stage")] public string Stage { get; set; } = "";
+        [JsonPropertyName("player")] public WirePlayer? Player { get; set; }
+        [JsonPropertyName("cards")] public List<WireCard>? Cards { get; set; }
+        [JsonPropertyName("noHookUpgrades")] public bool NoHookUpgrades { get; set; }
+        [JsonPropertyName("isCardReward")] public bool IsCardReward { get; set; } = true;
+        [JsonPropertyName("noModifyHooks")] public bool NoModifyHooks { get; set; }
+        [JsonPropertyName("inCombatRoom")] public bool InCombatRoom { get; set; } = true;
+        [JsonPropertyName("active")] public bool Active { get; set; } = true;
+        [JsonPropertyName("rewardsRng")] public WireRng? RewardsRng { get; set; }
+    }
+
+    private sealed class WireExpeditionEnterTreasure
+    {
+        [JsonPropertyName("player")] public WirePlayer? Player { get; set; }
+        [JsonPropertyName("active")] public bool Active { get; set; } = true;
+    }
+
+    private static int ExpeditionRelicUses(WireRelic relic) => Math.Max(0, relic.Counter ?? 0);
+
+    private static bool CanConsumeExpeditionReward(WireRelic relic) =>
+        !relic.IsMelted && (relic.ModelEntry switch
+        {
+            "SILKEN_TRESS" => ExpeditionRelicUses(relic) < 1,
+            "SILVER_CRUCIBLE" => ExpeditionRelicUses(relic) < 3,
+            _ => false
+        });
+
+    private static bool CanEnchantExpeditionCard(TCard card) =>
+        card.Enchantment == CardEnchantmentKind.None && card.CardType is not ("status" or "curse" or "quest");
+
+    private static void AppendExpeditionRng(StringBuilder result, RngOracle? rng)
+    {
+        if (rng != null)
+            result.Append(CultureInfo.InvariantCulture, $"|rng:{rng.Counter}:{rng.State.Clone().NextULongInner()}");
+    }
+
+    private static string EvalExpeditionRelicObtain(string rawJson)
+    {
+        try
+        {
+            var request = JsonSerializer.Deserialize<WireExpeditionRelicObtain>(rawJson);
+            if (request?.Player is not { } player) return "ERR:invalid relic obtain payload";
+
+            var (enchantment, entry, rarity, amount, min, max) = request.RelicEntry switch
+            {
+                "PAELS_CLAW" => (CardEnchantmentKind.Goopy, "GOOPY", "ancient", 1, 0, 0),
+                "TRI_BOOMERANG" => (CardEnchantmentKind.Instinct, "INSTINCT", "ancient", 1, 3, 3),
+                "PUNCH_DAGGER" => (CardEnchantmentKind.Momentum, "MOMENTUM", "shop", 5, 1, 1),
+                "GNARLED_HAMMER" => (CardEnchantmentKind.Sharp, "SHARP", "shop", 3, 0, 3),
+                "KIFUDA" => (CardEnchantmentKind.Adroit, "ADROIT", "shop", 3, 0, 3),
+                "BEAUTIFUL_BRACELET" => (CardEnchantmentKind.Swift, "SWIFT", "ancient", 2, 0, 4),
+                "WING_CHARM" or "LAVA_LAMP" => (CardEnchantmentKind.None, "-", "shop", 0, 0, 0),
+                "GLITTER" or "SILKEN_TRESS" or "SILVER_CRUCIBLE" or "PAELS_BLOOD" or "BLESSED_ANTLER" or "DIAMOND_DIADEM" =>
+                    (CardEnchantmentKind.None, "-", "ancient", 0, 0, 0),
+                "FRESNEL_LENS" => (CardEnchantmentKind.None, "-", "event", 0, 0, 0),
+                "MOLTEN_EGG" or "FROZEN_EGG" or "TOXIC_EGG" => (CardEnchantmentKind.None, "-", "rare", 0, 0, 0),
+                _ => throw new WireReplayRejected($"unsupported relic obtain: {request.RelicEntry}")
+            };
+
+            // RelicCmd.Obtain appends before invoking AfterObtained.
+            player.Relics.Add(new WireRelic { ModelEntry = request.RelicEntry, Rarity = rarity,
+                Counter = request.RelicEntry == "LAVA_LAMP" ? 0 : null });
+            bool losesGold = request.RelicEntry == "SILKEN_TRESS";
+            if (losesGold) request.Gold = 0;
+            bool goopy = enchantment == CardEnchantmentKind.Goopy;
+            bool randomSwift = enchantment == CardEnchantmentKind.Swift;
+            var wireDeck = player.Deck ?? [];
+            var deck = new List<TCard>(wireDeck.Count);
+            List<TCard>? candidates = null;
+            foreach (var wireCard in wireDeck)
+            {
+                var card = DecodeWireCard(wireCard);
+                deck.Add(card);
+                if (!card.Unplayable && CanEnchantExpeditionCard(card) && (enchantment switch
+                    {
+                        CardEnchantmentKind.None => false,
+                        CardEnchantmentKind.Adroit or CardEnchantmentKind.Swift => true,
+                        CardEnchantmentKind.Goopy => wireCard.Tags.Contains("defend"),
+                        _ => card.CardType == "attack"
+                    }))
+                    (candidates ??= []).Add(card);
+            }
+
+            // Pael's Claw and Beautiful Bracelet bypass manual selection;
+            // FromDeckForEnchantment takes all candidates when there are no more than MinSelect.
+            var selected = request.SelectedCardIds;
+            if (goopy || randomSwift || (candidates?.Count ?? 0) <= min)
+            {
+                if (selected != null) return "ERR:unexpected deck enchantment selection";
+            }
+            else
+            {
+                if (selected == null) return "ERR:missing deck enchantment selection";
+                if (selected.Length < min || selected.Length > max) return "ERR:invalid deck enchantment selection";
+                for (int i = 0; i < selected.Length; i++)
+                    if (selected.AsSpan(0, i).Contains(selected[i]))
+                        return "ERR:invalid deck enchantment selection";
+            }
+
+            var rng = request.NonCombatGenerationRng is { } wireRng ? DecodeWireRng(wireRng) : null;
+            if (randomSwift)
+                candidates = RngOracle.UnstableShuffleGeneric(candidates ?? [],
+                    rng ?? throw new WireReplayRejected("missing player non-combat generation RNG"));
+
+            int applied = 0;
+            if (candidates != null)
+            {
+                foreach (var card in candidates)
+                {
+                    if (randomSwift && applied == max) break;
+                    if (selected != null && !selected.AsSpan().Contains(card.InstId)) continue;
+                    card.Enchantment = enchantment;
+                    card.EnchantmentAmount = amount;
+                    card.Exhausts |= goopy;
+                    applied++;
+                }
+            }
+            if (selected != null && applied != selected.Length) return "ERR:invalid deck enchantment selection";
+
+            var result = new StringBuilder();
+            for (int i = 0; i < player.Relics.Count; i++)
+            {
+                if (i > 0) result.Append(',');
+                result.Append(player.Relics[i].ModelEntry);
+            }
+            result.Append('|');
+            if (deck.Count == 0) result.Append('-');
+            for (int i = 0; i < deck.Count; i++)
+            {
+                if (i > 0) result.Append(',');
+                var card = deck[i];
+                var previous = wireDeck[i].Enchantment ?? wireDeck[i].ReplayEnchantment;
+                string cardEntry = previous?.ModelEntry ?? (card.Enchantment == CardEnchantmentKind.None ? "-" : entry);
+                int cardAmount = previous?.Amount ?? card.EnchantmentAmount;
+                result.Append(CultureInfo.InvariantCulture, $"{card.InstId}@{cardEntry}:{cardAmount}:{(card.Exhausts ? 1 : 0)}");
+            }
+            AppendExpeditionRng(result, rng);
+            if (losesGold) result.Append(CultureInfo.InvariantCulture, $"|gold:{request.Gold}");
+            return result.ToString();
+        }
+        catch (WireReplayRejected error) { return $"ERR:{error.Message}"; }
+        catch (JsonException) { return "ERR:invalid relic obtain payload"; }
+    }
+
+    private static string EvalExpeditionRunCards(string rawJson)
+    {
+        try
+        {
+            var request = JsonSerializer.Deserialize<WireExpeditionRunCards>(rawJson);
+            if (request?.Player is not { } player || request.Cards is not { } wireCards)
+                return "ERR:invalid run card payload";
+            if (request.Stage is not ("reward" or "merchant" or "add")) return "ERR:unknown run card stage";
+
+            var cards = wireCards.ConvertAll(static card => DecodeWireCard(card));
+            var rng = request.RewardsRng is { } wireRng ? DecodeWireRng(wireRng) : null;
+            if (request.Active && (request.Stage == "reward" ? !request.NoModifyHooks : cards.Count > 0))
+                ApplyExpeditionRunCardHooks(request, player, cards, rng);
+
+            var result = new StringBuilder();
+            if (cards.Count == 0) result.Append('-');
+            for (int i = 0; i < cards.Count; i++)
+            {
+                if (i > 0) result.Append(',');
+                var wire = wireCards[i];
+                var card = cards[i];
+                var previous = wire.Enchantment ?? wire.ReplayEnchantment;
+                string entry = previous?.ModelEntry ?? (card.Enchantment switch
+                {
+                    CardEnchantmentKind.Nimble => "NIMBLE",
+                    CardEnchantmentKind.Swift => "SWIFT",
+                    CardEnchantmentKind.Glam => "GLAM",
+                    _ => "-"
+                });
+                int amount = previous?.Amount ?? card.EnchantmentAmount;
+                result.Append(CultureInfo.InvariantCulture,
+                    $"{card.InstId}@{entry}:{amount}:{card.UpgradeLevel}:{card.Cost}:{card.BaseDamage:G29}:{card.BaseBlock:G29}");
+            }
+            AppendExpeditionRng(result, rng);
+            bool hasConsumable = false;
+            foreach (var relic in player.Relics)
+            {
+                if (relic.ModelEntry is not ("SILKEN_TRESS" or "SILVER_CRUCIBLE")) continue;
+                result.Append(hasConsumable ? "," : "|consumed:");
+                result.Append(CultureInfo.InvariantCulture, $"{relic.ModelEntry}@{ExpeditionRelicUses(relic)}");
+                hasConsumable = true;
+            }
+            return result.ToString();
+        }
+        catch (WireReplayRejected error) { return $"ERR:{error.Message}"; }
+        catch (JsonException) { return "ERR:invalid run card payload"; }
+    }
+
+    private static void ApplyExpeditionRunCardHooks(WireExpeditionRunCards request, WirePlayer player,
+        List<TCard> cards, RngOracle? rewardsRng)
+    {
+        bool adding = request.Stage == "add";
+        bool reward = request.Stage == "reward";
+        bool consumeReward = reward && request.IsCardReward;
+        bool skipEggs = reward && request.NoHookUpgrades;
+        TSimState? state = null;
+
+        if (adding)
+        {
+            // Each deck addition runs the inventory hooks for one card.
+            foreach (var card in cards)
+            {
+                if (card.OwnerId != player.PlayerId) continue;
+                foreach (var relic in player.Relics)
+                    if (!relic.IsMelted) ApplyRelic(relic.ModelEntry, card);
+            }
+        }
+        else
+        {
+            foreach (var relic in player.Relics)
+            {
+                if (relic.IsMelted) continue;
+                if (reward && relic.ModelEntry == "WING_CHARM")
+                {
+                    List<TCard>? eligible = null;
+                    foreach (var card in cards)
+                        if (CanEnchantExpeditionCard(card))
+                            (eligible ??= []).Add(card);
+                    if (eligible != null)
+                    {
+                        var rng = rewardsRng ?? throw new WireReplayRejected("missing player rewards RNG");
+                        var card = eligible[rng.NextInt(eligible.Count)];
+                        card.Enchantment = CardEnchantmentKind.Swift;
+                        card.EnchantmentAmount = 1;
+                    }
+                    continue;
+                }
+                if (reward && request.InCombatRoom && relic.ModelEntry == "LAVA_LAMP")
+                {
+                    if (relic.Counter == 0)
+                        foreach (var card in cards) Upgrade(card);
+                    else if (relic.Counter != 1 && cards.Exists(static card =>
+                        !CardUpgradeData.Specs.TryGetValue(card.Entry, out var spec) || card.UpgradeLevel < spec.MaxLevel))
+                        throw new WireReplayRejected("missing Lava Lamp damage state");
+                    continue;
+                }
+                if (consumeReward && CanConsumeExpeditionReward(relic))
+                {
+                    if (relic.ModelEntry == "SILKEN_TRESS")
+                        foreach (var card in cards) ApplyGlam(card);
+                    else
+                        foreach (var card in cards) Upgrade(card);
+                    continue;
+                }
+                foreach (var card in cards) ApplyRelic(relic.ModelEntry, card);
+            }
+
+            // AfterModifyingCardRewardOptions runs only after all the modifiers, even for an empty list.
+            if (consumeReward)
+                foreach (var relic in player.Relics)
+                    if (CanConsumeExpeditionReward(relic))
+                        relic.Counter = ExpeditionRelicUses(relic) + 1;
+        }
+
+        void ApplyRelic(string entry, TCard card)
+        {
+            if (entry == "FRESNEL_LENS")
+            {
+                if (card.GainsBlock && CanEnchantExpeditionCard(card))
+                {
+                    card.Enchantment = CardEnchantmentKind.Nimble;
+                    card.EnchantmentAmount = 2;
+                }
+                return;
+            }
+            if (reward && entry == "GLITTER")
+            {
+                ApplyGlam(card);
+                return;
+            }
+
+            if (skipEggs ||
+                (entry, card.CardType) is not (("MOLTEN_EGG", "attack") or ("FROZEN_EGG", "power") or ("TOXIC_EGG", "skill")) ||
+                (adding && entry != "FROZEN_EGG" && card.UpgradeLevel >= 1))
+                return;
+            Upgrade(card);
+        }
+
+        static void ApplyGlam(TCard card)
+        {
+            if (!CanEnchantExpeditionCard(card)) return;
+            card.Enchantment = CardEnchantmentKind.Glam;
+            card.EnchantmentAmount = 1;
+        }
+
+        void Upgrade(TCard card) =>
+            UpgradeWireCard(state ??= new TSimState { IsInProgress = false, IsInCombat = false, HasCombat = false }, card);
+    }
+
+    private static string EvalExpeditionEnterTreasure(string rawJson)
+    {
+        try
+        {
+            var request = JsonSerializer.Deserialize<WireExpeditionEnterTreasure>(rawJson);
+            if (request?.Player is not { } player) return "ERR:invalid treasure payload";
+
+            // AfterRoomEntered advances Crucibles before gating both relic and gold generation.
+            bool allow = true;
+            if (request.Active)
+            {
+                foreach (var relic in player.Relics)
+                {
+                    if (!relic.IsMelted && relic.ModelEntry == "LAVA_LAMP") relic.Counter = 0;
+                    if (relic.IsMelted || relic.ModelEntry != "SILVER_CRUCIBLE") continue;
+                    relic.TreasureRoomsEntered++;
+                    allow &= relic.TreasureRoomsEntered > 1;
+                }
+            }
+
+            var result = new StringBuilder(allow ? "allow:1|treasure:" : "allow:0|treasure:");
+            bool hasCrucible = false;
+            foreach (var relic in player.Relics)
+            {
+                if (relic.ModelEntry != "SILVER_CRUCIBLE") continue;
+                if (hasCrucible) result.Append(',');
+                result.Append(CultureInfo.InvariantCulture, $"{relic.TreasureRoomsEntered}");
+                hasCrucible = true;
+            }
+            if (!hasCrucible) result.Append('-');
+            if (player.Relics.Find(static relic => relic.ModelEntry == "LAVA_LAMP") is { } lamp)
+                result.Append(CultureInfo.InvariantCulture, $"|lava:{lamp.Counter ?? -1}");
+            return result.ToString();
+        }
+        catch (JsonException) { return "ERR:invalid treasure payload"; }
+    }
+
+    private static string EvalExpeditionPotionReward(bool startsFull)
+    {
+        var start = new ExpeditionCoord(3, 0);
+        var room = new ExpeditionCoord(3, 1);
+        var boss = new ExpeditionCoord(3, 2);
+        var map = new ExpeditionMap(start, boss, null, new()
+        {
+            [start] = new(ExpeditionRoom.Event, room), [room] = new(ExpeditionRoom.Monster, boss),
+            [boss] = new(ExpeditionRoom.Boss)
+        });
+        ExpeditionReferenceRun Run()
+        {
+            var branch = new ExpeditionReferenceRun(map,
+                [new TCard { InstId = 1, Entry = "STRIKE_DEFECT", CardType = "attack", Cost = 1 }], 3);
+            branch.Potions.AddRange(startsFull ? ["ENERGY_POTION", "STRENGTH_POTION", "BLOCK_POTION"] :
+                [null, "STRENGTH_POTION", null]);
+            if (!branch.EnterPoint(start) || !branch.LeaveEvent() || !branch.EnterPoint(room) ||
+                !branch.StartFight(6, "CULTIST", new ExpeditionReward(new ExpeditionGold(14)),
+                    new ExpeditionReward(new ExpeditionPotion("FIRE_POTION"))) ||
+                !branch.Play("STRIKE_DEFECT", EnemyCreatureId) || branch.Phase != ExpeditionPhase.Rewards)
+                throw new InvalidOperationException("EXPEDITION: potion fixture did not reach rewards");
+            return branch;
+        }
+        static string Slots(ExpeditionReferenceRun run) => string.Join(',', run.Potions.Select(p => p ?? "-"));
+        var run = Run();
+        string original = Slots(run);
+        var probe = startsFull ? run : Run();
+        bool initial = probe.ClaimPotion(1);
+        bool fullKeepsPending = !startsFull || (!initial && run.PendingRewards == 2 && Slots(run) == original);
+        bool noGold = !run.ClaimGold(1), noCard = !run.ChooseCard(1, 0), noAlternative = !run.ClaimPotion(1, 1);
+        bool noLeaving = !run.LeaveRewards();
+        var skip = Run();
+        if (!skip.SkipReward(1) || Slots(skip) != original)
+            throw new InvalidOperationException("EXPEDITION: skip changed potion slots");
+        if (startsFull && !run.DiscardPotion(1))
+            throw new InvalidOperationException("EXPEDITION: could not free full slot");
+        string freed = Slots(run);
+        bool noEmptyDiscard = !run.DiscardPotion(startsFull ? 1 : 0);
+        if (!run.ClaimPotion(1))
+            throw new InvalidOperationException("EXPEDITION: pending potion did not fit");
+        bool[] flags = [initial == !startsFull, fullKeepsPending, noGold, noCard, noAlternative,
+            !run.ClaimPotion(1), !skip.ClaimPotion(1), noEmptyDiscard, noLeaving];
+        return $"{original}|{freed}|{Slots(run)}|{string.Concat(flags.Select(b => b ? '1' : '0'))}";
+    }
+
+    // RewardsSet.cs:85–100,239–243 and NRewardsScreen.cs:575–589: defaults depend
+    // on the act, the exit depends on the boss point, and explicit extras still apply.
+    private static string EvalBossRewardBoundary(bool lastAct)
+    {
+        var start = new ExpeditionCoord(3, 0);
+        var first = new ExpeditionCoord(3, 1);
+        var second = new ExpeditionCoord(3, 2);
+        var map = new ExpeditionMap(start, first, second, new()
+        {
+            [start] = new(ExpeditionRoom.Event, first),
+            [first] = new(ExpeditionRoom.Boss, second),
+            [second] = new(ExpeditionRoom.Boss)
+        });
+        int actCount = lastAct ? 1 : 2;
+        var run = new ExpeditionReferenceRun(map,
+            [new TCard { InstId = 1, Entry = "STRIKE_DEFECT", CardType = "attack", Cost = 1 }], actCount);
+        static void Require(bool accepted)
+        {
+            if (!accepted) throw new InvalidOperationException("EXPEDITION: boss reward boundary");
+        }
+        int Settle(ExpeditionCoord location, int extraGold)
+        {
+            var offers = new List<ExpeditionReward>();
+            if (run.Act < actCount - 1)
+                offers.Add(new ExpeditionReward(new ExpeditionGold(100)));
+            if (extraGold > 0)
+                offers.Add(new ExpeditionReward(new ExpeditionGold(extraGold)));
+            Require(run.EnterPoint(location) && run.StartFight(6, "CULTIST", offers.ToArray()));
+            Require(run.Play("STRIKE_DEFECT", EnemyCreatureId) && run.Phase == ExpeditionPhase.Rewards);
+            Require(!run.EnterFinalEvent());
+            int count = run.PendingRewards;
+            for (int i = 0; i < count; i++) Require(run.ClaimGold(i));
+            Require(run.LeaveRewards());
+            return count;
+        }
+        Require(run.EnterPoint(start) && run.LeaveEvent());
+        int firstCount = Settle(first, 0);
+        int firstGold = run.Gold;
+        Require(run.Phase == ExpeditionPhase.Map && !run.EnterNextAct(map) && !run.EnterFinalEvent());
+        int secondCount = Settle(second, 30);
+        Require(run.Phase == ExpeditionPhase.ActComplete && !run.ConfirmVictory());
+        if (lastAct)
+            Require(!run.EnterNextAct(map) && run.EnterFinalEvent() && run.ConfirmVictory() &&
+                run.Phase == ExpeditionPhase.Won && run.TotalFloors == 3);
+        else
+            Require(!run.EnterFinalEvent() && run.EnterNextAct(map) && run.Phase == ExpeditionPhase.Map);
+        return $"{firstCount}:{firstGold}|{secondCount}:{run.Gold}|{(lastAct ? "victory" : "nextAct")}";
+    }
+
     private static string EvalExpeditionReference()
     {
         var start = new ExpeditionCoord(3, 0);
@@ -283,8 +738,8 @@ public static partial class Program
         {
             [start] = new(ExpeditionRoom.Event, boss), [boss] = new(ExpeditionRoom.Boss)
         });
-        var strike = new TCard { InstId = 1, Entry = "STRIKE_DEFECT", CardType = "attack", Cost = 1, BaseDamage = 6 };
-        var defend = new TCard { InstId = 2, Entry = "DEFEND_DEFECT", CardType = "skill", Cost = 1, BaseBlock = 5, GainsBlock = true };
+        var strike = new TCard { InstId = 1, Entry = "STRIKE_DEFECT", CardType = "attack", Cost = 1 };
+        var defend = new TCard { InstId = 2, Entry = "DEFEND_DEFECT", CardType = "skill", Cost = 1 };
         var capacitor = new TCard { Entry = "CAPACITOR", CardType = "power", Cost = 1 };
 
         ExpeditionReferenceRun NewRun(int hp = 53) => new(map1, [strike, defend], actCount: 2, hp: hp);
@@ -334,7 +789,8 @@ public static partial class Program
         int deckSize = run.Deck.Count;
         int capCopies = run.Deck.Count(card => card.Entry == capacitor.Entry);
         bool fresh = playerB.Draw.Count == 0 && playerB.Discard.Count == 0 && playerB.Play.Count == 0 &&
-            playerB.Exhaust.Count == 0 && playerB.Hand.All(card => card.CombatCostDelta == 0 &&
+            playerB.Exhaust.Count == 0 && playerB.Hand.All(card =>
+                card.EnergyCostModifiers is not { Count: > 0 } && card.StarCostModifiers is not { Count: > 0 } &&
                 run.Deck.All(permanent => permanent.InstId != card.InstId)) && fighterB.Powers.Count == 0;
         Require(Tier2OracleData.Cards.ContainsKey(capacitor.Entry), "generated CAPACITOR");
         Require(run.Play(capacitor.Entry, PlayerCreatureId), "play CAPACITOR in B");

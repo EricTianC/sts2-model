@@ -20,6 +20,59 @@ open Sts2Model.Command
 def CombatPileInvariant (p : PlayerPiles) : Prop :=
   (p.allCards.map (·.instanceId)).Nodup
 
+/-- A live damage adjustment leaves both the combat identity and permanent link intact. -/
+theorem addCombatBaseDamage_preserves_identity (card : CardInstance) (delta : Dec) :
+    let next := card.addCombatBaseDamage delta
+    (next.instanceId, next.modelId, next.ownerId, next.deckVersionId, next.upgradeLevel) =
+      (card.instanceId, card.modelId, card.ownerId, card.deckVersionId, card.upgradeLevel) := rfl
+
+/-- An upgrade cannot change the instance used by a reserved auto-play or card choice. -/
+theorem upgradeProgram_preserves_card_identity (card : CardInstance) (ops : List Catalog.UpgradeInstruction) :
+    let next := card.applyUpgradeProgram ops
+    (next.instanceId, next.modelId, next.ownerId) = (card.instanceId, card.modelId, card.ownerId) := by
+  have h (c : CardInstance) : ∀ work : List Catalog.UpgradeInstruction,
+      let next := work.foldl CardInstance.applyUpgradeOp c
+      (next.instanceId, next.modelId, next.ownerId) = (c.instanceId, c.modelId, c.ownerId) := by
+    intro work
+    induction work generalizing c with
+    | nil => rfl
+    | cons op rest ih =>
+        simp only [List.foldl_cons]
+        rw [ih]
+        cases op <;> simp [CardInstance.applyUpgradeOp, CardInstance.addKeyword, CardInstance.removeKeyword]
+        all_goals split <;> simp
+  exact h { card with upgradeLevel := card.upgradeLevel + 1 } ops
+
+/-- The terminal check wins even when a selected card's upgrade rule is missing. -/
+theorem upgradeCombatPileCards_ending (cs : CombatState) (reg : BehaviorRegistry) (pid : PlayerId)
+    (piles : List PileType) (select : CardInstance → Bool) (ending : isCombatEnding cs reg = true) :
+    upgradeCombatPileCards cs reg pid piles select = .ok cs := by
+  simp [upgradeCombatPileCards, ending]
+  rfl
+
+/-- `TransformTo` allocates before `CardCmd.Transform` rejects the ending battle. -/
+theorem transformCombatCard_ending_allocates_without_inserting
+    (reg : CombatState → BehaviorRegistry) (cs : CombatState) (pid : PlayerId) (cid : CardInstanceId)
+    (entry : String) (upgrade : ReplacementUpgrade) (replacement : CardInstance)
+    (known : Sts2Model.Sim.Generated.makeGeneratedCard entry pid cs.nextInstanceId = some replacement)
+    (ending : cs.isEnding = true) :
+    transformCombatCard reg cs pid cid entry upgrade = .ok (cs.allocInstanceId.2, none) := by
+  simp [transformCombatCard, CombatState.allocInstanceId, known, ending]
+  rfl
+
+/-- A disabled Swift or Sown cannot run a draw or energy command. -/
+theorem disabled_resourceEnchantments_skip_command (cs : CombatState) (reg : BehaviorRegistry)
+    (card : CardInstance) (play : CardPlay) (subs : List (ModId × ModelId))
+    (entry : String) (hEntry : entry = "SWIFT" ∨ entry = "SOWN") (amount : Int) :
+    (runCardEnchantmentOnPlay cs reg
+      { card with enchantment := some { modelId := ModelId.mkEnchantment entry, amount, disabled := true } }
+      play subs).1 = cs := by
+  rcases hEntry with rfl | rfl <;> rfl
+
+theorem countMatching_eq_allCards (p : PlayerPiles) (pred : CardInstance → Bool) :
+    p.countMatching pred = p.allCards.countP pred := by
+  simp [PlayerPiles.countMatching, PlayerPiles.allCards, List.countP_append, Nat.add_assoc]
+
 theorem removeCardById_none {cid : CardInstanceId} {xs : List CardInstance}
     (h : (removeCardById cid xs).1 = none) :
     (removeCardById cid xs).2 = xs := by
@@ -181,6 +234,15 @@ theorem moveCard_totalCount (piles : PlayerPiles) (cid : CardInstanceId) (destPi
           simp only [List.length_append] at hpSrc hp1 hpDst hp2
           omega
 
+theorem moveExistingCardToHand_totalCount (piles : PlayerPiles) (cid : CardInstanceId)
+    (found : (moveExistingCardToHand piles cid).2.isSome = true) :
+    (moveExistingCardToHand piles cid).1.totalCount = piles.totalCount := by
+  by_cases room : piles.hand.length < PlayerPiles.maxCardsInHand
+  · simp [moveExistingCardToHand, room] at found ⊢
+    exact moveCard_totalCount piles cid .hand .bottom id rfl found
+  · simp [moveExistingCardToHand, room] at found ⊢
+    exact moveCard_totalCount piles cid .discard .bottom id rfl found
+
 /-- Moving a card between combat piles with an ID-preserving transform preserves `CombatPileInvariant`. -/
 theorem moveCard_preserves_invariant (piles : PlayerPiles) (cid : CardInstanceId) (destPile : PileType)
     (pos : CardPilePosition) (tr : CardInstance → CardInstance)
@@ -267,28 +329,27 @@ theorem shuffleDiscardIntoDraw_preserves_invariant (piles : PlayerPiles) (rng : 
     simpa only [List.append_nil, List.append_assoc] using hLeft
   exact (hAllPerm.map (·.instanceId)).nodup_iff.mpr hInv
 
-/-- `cloneDeckForCombat` produces combat piles from `player.deck` without mutating `player.deck`
-    (out-of-combat deck isolation). Ref: `PileType.Deck`. -/
+/-- Population creates one combat instance per deck card, linking in original deck order. -/
 theorem cloneDeckForCombat_preserves_deck (player : Player) (baseId : Nat) :
     (cloneDeckForCombat player baseId).1.draw.length = player.deck.length ∧
     (cloneDeckForCombat player baseId).1.hand = [] ∧
     (cloneDeckForCombat player baseId).1.discard = [] ∧
     (cloneDeckForCombat player baseId).1.exhaust = [] ∧
     (cloneDeckForCombat player baseId).1.play = [] := by
-  unfold cloneDeckForCombat
-  suffices h : ∀ (xs : List CardInstance) (acc : List CardInstance) (idC : Nat),
-      (xs.foldl (fun (a, i) dc => (a ++ [{ dc with instanceId := i, isCanonical := false }], i + 1)) (acc, idC)).1.length =
-      acc.length + xs.length by
-    simpa using h player.deck [] baseId
-  intro xs
-  induction xs with
-  | nil => intro acc idC; simp
-  | cons hd tl ih =>
-      intro acc idC
-      simp only [List.foldl_cons]
-      rw [ih]
-      simp [List.length_append]
-      omega
+  simp [cloneDeckForCombat]
+
+/-- An ordinary clone preserves the attached enchantment, not its link to a permanent card. -/
+theorem combatClone_keeps_enchantment_without_deckVersion (cs : CombatState)
+    (card : CardInstance) (cost : Option Int) :
+    let clone := (allocCombatCardClone cs card cost).1
+    clone.enchantment = card.enchantment ∧ clone.deckVersionId = none :=
+  ⟨rfl, rfl⟩
+
+/-- A free play does not discard older star modifiers that survive the corresponding expiry event. -/
+theorem freeCardCleanup_preserves_older_star_costs (card : CardInstance) :
+    card.setToFreeThisTurn.endOfTurnCleanup.temporaryStarCosts = card.endOfTurnCleanup.temporaryStarCosts ∧
+    card.setToFreeThisTurn.afterCardPlayedCleanup.temporaryStarCosts = card.afterCardPlayedCleanup.temporaryStarCosts :=
+  ⟨rfl, rfl⟩
 
 /-- If `canPlay` succeeds, `checkResourcesFor` guarantees `energy` and `stars` never underflow.
     Ref: `CardModel.CanPlay` & `CardModel.SpendResources`. -/
@@ -329,5 +390,84 @@ theorem canonicalModel_toMutable_preserves_id {α : Type} (c : CanonicalModel α
     c.toMutable.isCanonical = false ∧
     c.toMutable.modelId = c.modelId := by
   exact ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Closing combat prevents both the pile move and all after-exhaust effects. -/
+theorem exhaustCard_stopped_noop (cs : CombatState) (reg : BehaviorRegistry)
+    (pid : PlayerId) (cid : CardInstanceId) (ethereal : Bool)
+    (mods : List (ModId × ModelId))
+    (h : cs.isInProgress = false ∨ isCombatEnding cs reg mods = true) :
+    exhaustCard cs reg pid cid ethereal mods = (cs, none) := by
+  rcases h with stopped | ending
+  · simp [exhaustCard, stopped]
+  · simp [exhaustCard, ending]
+
+/-- With no combat piles to receive the card, finalization cannot move it or advance RNG. -/
+theorem movePlayedCard_missing_combat_noop (cs : CombatState) (reg : BehaviorRegistry) (play : CardPlay)
+    (subs : List (ModId × ModelId))
+    (h : (cs.findPlayer play.playerId).bind (·.combatState) = none) :
+    movePlayedCard cs reg play subs = (cs, none) := by
+  simp [movePlayedCard, h]
+
+/-- A completed play cannot fire observers after the combat stopped. -/
+theorem dispatchAfterCardPlayed_stopped_noop (cs : CombatState) (reg : BehaviorRegistry)
+    (card : CardInstance) (play : CardPlay) (mods : List (ModId × ModelId))
+    (h : cs.isInProgress = false) :
+    dispatchAfterCardPlayed cs reg card play mods = .ok cs := by
+  simp [dispatchAfterCardPlayed, h] <;> rfl
+
+/-- A generation event contributes only to its creator and for its own card model. -/
+theorem countGeneratedCards_record (cs : CombatState) (model newModel : ModelId)
+    (player : PlayerId) (creator : Option PlayerId) :
+    (cs.recordHistory (.cardGenerated cs.roundNumber cs.currentSide newModel creator)).countGeneratedCards player (some model) =
+      cs.countGeneratedCards player (some model) + if creator == some player && model == newModel then 1 else 0 := by
+  simp [CombatState.recordHistory, CombatState.countGeneratedCards, Array.countP_push]
+
+/-- A turn stamp cannot match after a tracked player advances an extra turn,
+    even when the global round and side have not changed. -/
+theorem matchesTurnStamp_player_turn_changed (cs : CombatState) (stamp : CombatTurnStamp)
+    (pid : PlayerId) (old : Nat) (pcs : PlayerCombatState)
+    (hRound : cs.roundNumber = stamp.round) (hSide : cs.currentSide = stamp.side)
+    (hMember : (pid, old) ∈ stamp.playerTurns)
+    (hState : (cs.findPlayer pid).bind (·.combatState) = some pcs) (hChanged : pcs.turnNumber ≠ old) :
+    cs.matchesTurnStamp stamp = false := by
+  cases h : cs.matchesTurnStamp stamp with
+  | false => rfl
+  | true =>
+      have hTurns : stamp.playerTurns.all (fun (p, t) =>
+          ((cs.findPlayer p).bind (·.combatState)).any (·.turnNumber == t)) = true := by
+        simpa [CombatState.matchesTurnStamp, hRound, hSide] using h
+      have hMatch := List.all_eq_true.mp hTurns (pid, old) hMember
+      simp [hState, hChanged] at hMatch
+
+/-- Cards always carry the actual star payment into their effect, including a new zero payment. -/
+theorem capturePayments_lastStarsSpent (card : CardInstance) (energy stars : Nat) :
+    (card.capturePayments energy stars).lastStarsSpent = stars := by
+  by_cases h : card.lastStarsSpent = stars <;>
+    simp [CardInstance.capturePayments, h] <;> split <;> simp [h]
+
+/-- A combat clone gets the next ID and copies upgrade and local costs.
+    Its permanent deck reference and one-shot exhaust flag are cleared. -/
+theorem allocCombatCardClone_preserves_card (cs : CombatState) (card : CardInstance) :
+    allocCombatCardClone cs card =
+      ({ card with instanceId := cs.nextInstanceId, deckVersionId := none, exhaustOnNextPlay := false },
+       { cs with nextInstanceId := cs.nextInstanceId + 1 }) := rfl
+
+theorem unexhaustedCardIds_exhaust_irrelevant (p : PlayerPiles) (pred : CardInstance → Bool)
+    (cards : List CardInstance) :
+    ({ p with exhaust := cards } : PlayerPiles).unexhaustedCardIds pred =
+      p.unexhaustedCardIds pred := rfl
+
+/-- Turn cleanup drops only temporary Sly; the canonical keyword remains. -/
+theorem isSlyAfterTurnCleanup (card : CardInstance) :
+    card.endOfTurnCleanup.isSlyThisTurn = card.hasKeyword .sly := rfl
+
+/-- A ready arrow can change only the default discard result, not an exhaust or removal. -/
+theorem trickShot_preserves_nonDiscard (cs : CombatState) (play : CardPlay)
+    (h : play.resultPile ≠ .discard) :
+    (builtinBehaviorRegistry cs (ModelId.mkCard "TRICK_SHOT")).getCardPlayResultLocation cs play = play := by
+  change (if play.resultPile == .discard &&
+    ((cs.findPlayer play.playerId).bind (·.combatState)).any (·.arrows.any ArrowSlot.isAvailable)
+    then { play with resultPile := .hand } else play) = play
+  simp [h]
 
 end Sts2Model.Proofs

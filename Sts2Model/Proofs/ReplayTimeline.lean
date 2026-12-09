@@ -531,4 +531,76 @@ theorem verifyTraceChecksums_of_validKeyframes (env : EffectEnv) (archive : Time
   rw [filterMap_checksum_eq_nil env archive _ hMatch]
   rfl
 
+theorem pendingCardChoice_automatic_never_accepts_answer (p : PendingCardChoice)
+    (cs : CombatState) (pid : PlayerId) (id : Nat) (answer : ChoiceResult) (h : p.automatic = true) :
+    p.accepts cs pid id answer = false := by
+  simp [PendingCardChoice.accepts, h]
+
+theorem pendingCardChoice_rejects_above_maximum (p : PendingCardChoice)
+    (cs : CombatState) (pid : PlayerId) (id : Nat) (cards : List CardInstanceId) (h : p.maximum < cards.length) :
+    p.accepts cs pid id (.cards cards) = false := by
+  simp [PendingCardChoice.accepts, Nat.not_le.mpr h]
+
+theorem pendingCardChoice_rejects_wrong_chooser (p : PendingCardChoice)
+    (cs : CombatState) (pid : PlayerId) (id : Nat) (answer : ChoiceResult) (h : pid ≠ p.chooser) :
+    p.accepts cs pid id answer = false := by
+  simp [PendingCardChoice.accepts, h]
+
+theorem resolvePotionTarget_rejects_dead_player (cs : CombatState) (owner id : CreatureId)
+    (target : Creature) (hTarget : cs.findCreature id = some target) (hDead : target.isAlive = false) :
+    resolvePotionTarget cs owner .anyPlayer (some id) = none := by
+  simp [resolvePotionTarget, hTarget, hDead]
+
+theorem execUsePotionHeadless_unmodeled_preserves_state (env : EffectEnv) (cs : CombatState)
+    (pid : PlayerId) (p : Player) (slot : Nat) (pot : PotionInstance) (target : Option CreatureId)
+    (hp : cs.findPlayer pid = some p) (hs : p.potions[slot]? = some (some pot))
+    (hu : env.potionEffect pot.modelId = none) :
+    (execUsePotionHeadless env cs pid slot target).1 = cs := by
+  simp [execUsePotionHeadless, hp, hs, hu] <;> split <;> rfl
+
+theorem teamPlayerRecipient_excludes_caster (caster : PlayerId) (c : Creature)
+    (h : c.playerId = some caster) : teamPlayerRecipient false caster c = none := by
+  simp [teamPlayerRecipient, h] <;> split <;> rfl
+
+/-- The power batch freezes only living player creatures, not all living allies. -/
+theorem livingTeammatePlayers_snapshot (cs : CombatState) (actor : CreatureId) (caster : Creature)
+    (found : cs.findCreature actor = some caster) (id : CreatureId) :
+    id ∈ (resolveEffectTargets cs actor none .livingTeammatePlayers).1 ↔
+      ∃ c ∈ cs.getTeammatesOf caster.side, c.isAlive = true ∧ c.isPlayer = true ∧ c.id = id := by
+  simp only [resolveEffectTargets, found, Option.elim_some, List.mem_filterMap]
+  constructor
+  · rintro ⟨c, member, selected⟩
+    split at selected
+    · next eligible =>
+        have both : c.isAlive = true ∧ c.isPlayer = true := by simpa using eligible
+        exact ⟨c, member, both.1, both.2, Option.some.inj selected⟩
+    · contradiction
+  · rintro ⟨c, member, alive, player, rfl⟩
+    exact ⟨c, member, by simp [alive, player]⟩
+
+/-- The wire card preserves the two Replay fields independently of the
+    once-per-combat enchantment latch. Turn cleanup drops only the temporary count. -/
+theorem replay_card_wire_preserves_glam_latch :
+    let card : CardInstance :=
+      { instanceId := 17, modelId := ModelId.mkCard "STRIKE_IRONCLAD", ownerId := 1, cardType := .attack
+      , rarity := .basic, targetType := .anyEnemy, energyCost := CardEnergyCost.mkCanonical 1
+      , baseReplayCount := 2, extraReplayThisTurn := 1
+      , enchantment := some { modelId := ModelId.mkEnchantment "GLAM", disabled := true } }
+    let decoded := (decodeCard (encodeCard card)).toOption
+    decoded.map (·.enchantedReplayCount) = some 3 ∧
+    decoded.map (CardInstance.enchantedReplayCount ∘ CardInstance.endOfTurnCleanup) = some 2 ∧
+    decoded.map (fun c =>
+      CardInstance.enchantedReplayCount { c with enchantment := c.enchantment.map (fun e => { e with disabled := false }) }) =
+      some 4 := by
+  decide
+
+/-- Selection samples do not advance targeting or the independent cost RNG. -/
+theorem sample_combat_card_isolates_rngs (state : CombatState) (card : CardInstance) (rng : Rng) :
+    let state := { state with combatCardSelectionRng := some rng }
+    let result := (Sts2Model.Command.sampleCombatCard state [card]).toOption.map Prod.fst
+    result.map (·.rng) = some state.rng ∧
+    result.map (·.combatEnergyCostsRng) = some state.combatEnergyCostsRng ∧
+    result.bind (fun s => s.combatCardSelectionRng.map (·.counter)) = some (rng.counter + 1) := by
+  exact ⟨rfl, rfl, rfl⟩
+
 end Sts2Model.Proofs

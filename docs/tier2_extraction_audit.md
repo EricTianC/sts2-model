@@ -12,8 +12,8 @@ For a version comparison, keep the previous JSON and pass it with `--compare PRE
 
 | Category | Total Evaluated | Extracted | Explicitly Skipped | Coverage |
 |---|---:|---:|---:|---:|
-| Cards | 717 | 373 | 344 | 52.0% |
-| Potions | 68 | 36 | 32 | 52.9% |
+| Cards | 717 | 410 | 307 | 57.2% |
+| Potions | 68 | 38 | 30 | 55.9% |
 | Monsters | 122 | 19 | 103 | 15.6% |
 
 ## Skip Reason Breakdown
@@ -22,24 +22,22 @@ For a version comparison, keep the previous JSON and pass it with `--compare PRE
 
 | Skip Reason | Count |
 |---|---:|
-| `unsupported_command` | 98 |
-| `custom_card_hook_override` | 60 |
-| `unsupported_dynamic_var` | 53 |
-| `conditional_branch_in_body` | 34 |
-| `unsupported_local_declaration` | 32 |
-| `no_onplay_override` | 18 |
+| `unsupported_command` | 97 |
+| `custom_card_hook_override` | 57 |
+| `unsupported_dynamic_var` | 49 |
+| `conditional_branch_in_body` | 31 |
+| `unsupported_local_declaration` | 28 |
 | `x_cost_card` | 12 |
 | `unsupported_foreach` | 10 |
-| `unsupported_for_loop` | 6 |
-| `unsupported_expression_statement` | 5 |
-| `unsupported_damage_cmd` | 4 |
+| `unsupported_expression_statement` | 6 |
+| `no_onplay_override` | 5 |
 | `unsupported_power_apply` | 3 |
 | `unsupported_discard` | 2 |
 | `unsupported_orb_channel` | 2 |
 | `empty_effect_program` | 1 |
 | `unsupported_creature_damage` | 1 |
+| `unsupported_damage_cmd` | 1 |
 | `unsupported_gain_block` | 1 |
-| `unsupported_heal` | 1 |
 | `unsupported_upgrade_statement` | 1 |
 
 ### Potions
@@ -47,14 +45,14 @@ For a version comparison, keep the previous JSON and pass it with `--compare PRE
 | Skip Reason | Count |
 |---|---:|
 | `unsupported_local_declaration` | 15 |
-| `unsupported_command` | 8 |
+| `unsupported_command` | 7 |
 | `unsupported_foreach` | 2 |
-| `unsupported_heal` | 2 |
 | `conditional_branch_in_body` | 1 |
 | `no_onuse_override` | 1 |
 | `non_manual_potion_usage` | 1 |
 | `unsupported_creature_damage` | 1 |
 | `unsupported_gain_block` | 1 |
+| `unsupported_potion_target` | 1 |
 
 ### Monsters
 
@@ -109,10 +107,8 @@ For a version comparison, keep the previous JSON and pass it with `--compare PRE
 | Card | `Anguish.cs` | `ANGUISH` | `unsupported_dynamic_var` | `Unsupported calculated variable or multiplier: new CalculatedDamageVar(ValueProp.Move).WithMultiplier((CardModel card...` |
 | Card | `Anointed.cs` | `ANOINTED` | `unsupported_local_declaration` | `Unsupported local variable initializer `count = CardPile.MaxCardsInHand - PileType.Hand.GetPile(Owner).Cards.Count`` |
 | Card | `Apotheosis.cs` | `APOTHEOSIS` | `unsupported_foreach` | `Unsupported foreach over Owner.PlayerCombatState.AllCards` |
-| Card | `Armaments.cs` | `ARMAMENTS` | `conditional_branch_in_body` | `Conditional branch in body: if (IsUpgraded)` |
+| Card | `Armaments.cs` | `ARMAMENTS` | `unsupported_command` | `Unsupported local variable initializer `cardModel = CardSelectCmd.FromHandForUpgrade(choiceContext, Owner, this)`` |
 | Card | `ArrowStab.cs` | `ARROW_STAB` | `conditional_branch_in_body` | `Conditional branch in body: if (ArrowCmd.PlayerHasAnyArrows(Owner) && PileType.Hand.GetPile(Owner).Cards.Count < Card...` |
-| Card | `AscendersBane.cs` | `ASCENDERS_BANE` | `no_onplay_override` | `No OnPlay body` |
-| Card | `AshenStrike.cs` | `ASHEN_STRIKE` | `unsupported_dynamic_var` | `Unsupported calculated variable or multiplier: new CalculatedDamageVar(ValueProp.Move).WithMultiplier((CardModel card...` |
 | Card | `BadLuck.cs` | `BAD_LUCK` | `custom_card_hook_override` | `overrides OnTurnEndInHand` |
 | Card | `BansheesCry.cs` | `BANSHEES_CRY` | `custom_card_hook_override` | `overrides AfterCardEnteredCombat` |
 | Card | `Barrage.cs` | `BARRAGE` | `unsupported_dynamic_var` | `Unsupported DynamicVar subclass: CalculatedHitCountVar` |
@@ -128,15 +124,12 @@ For a version comparison, keep the previous JSON and pass it with `--compare PRE
 | Card | `BlotOutTheSky.cs` | `BLOT_OUT_THE_SKY` | `unsupported_command` | `Unsupported local variable initializer `cardModel = CardFactory.GetDistinctForCombat(Owner, from c in Owner.Character...` |
 | Card | `Bolas.cs` | `BOLAS` | `custom_card_hook_override` | `overrides BeforeHandDraw` |
 | Card | `Bombardment.cs` | `BOMBARDMENT` | `custom_card_hook_override` | `overrides AfterAutoPrePlayPhaseEnteredEarly` |
-| Card | `BoneShards.cs` | `BONE_SHARDS` | `unsupported_dynamic_var` | `OstyDamageVar requires Osty HP scaling` |
+| Card | `BoneShards.cs` | `BONE_SHARDS` | `unsupported_dynamic_var` | `OstyDamageVar requires a pet attacker and the original card source` |
 | Card | `Bounce.cs` | `BOUNCE` | `custom_card_hook_override` | `overrides BeforeHandDraw` |
 | Card | `BouncingFlask.cs` | `BOUNCING_FLASK` | `unsupported_local_declaration` | `Unsupported local variable initializer `lastPos = Vector2.Zero`` |
 | Card | `BowSmack.cs` | `BOW_SMACK` | `unsupported_command` | `Unsupported local variable initializer `wasImpaled = ArrowCmd.CreatureIsImpaledByArrow(cardPlay.Target)`` |
 | Card | `Brace.cs` | `BRACE` | `x_cost_card` | `HasEnergyCostX => true` |
-| Card | `BrightenUp.cs` | `BRIGHTEN_UP` | `unsupported_for_loop` | `Unsupported for-loop condition: (decimal)i < DynamicVars["Sadness"].BaseValue` |
-| Card | `BrightestFlame.cs` | `BRIGHTEST_FLAME` | `unsupported_command` | `Unsupported command call: CreatureCmd.LoseMaxHp(choiceContext, Owner.Creature, DynamicVars.MaxHp.BaseValue, this)` |
 | Card | `BulletTime.cs` | `BULLET_TIME` | `unsupported_foreach` | `Unsupported foreach over PileType.Hand.GetPile(Owner).Cards` |
-| Card | `Bully.cs` | `BULLY` | `unsupported_dynamic_var` | `Unsupported calculated variable or multiplier: new CalculatedDamageVar(ValueProp.Move).WithMultiplier((CardModel _, C...` |
 | Card | `BundleOfJoy.cs` | `BUNDLE_OF_JOY` | `unsupported_command` | `Unsupported local variable initializer `distinctForCombat = CardFactory.GetDistinctForCombat(Owner, ModelDb.CardPool<...` |
 | Card | `Burn.cs` | `BURN` | `custom_card_hook_override` | `overrides OnTurnEndInHand` |
 | Card | `ByrdonisEgg.cs` | `BYRDONIS_EGG` | `custom_card_hook_override` | `overrides TryModifyRestSiteOptions` |
@@ -155,7 +148,6 @@ For a version comparison, keep the previous JSON and pass it with `--compare PRE
 | Card | `Claw.cs` | `CLAW` | `custom_card_hook_override` | `overrides AfterDowngraded` |
 | Card | `Cleanse.cs` | `CLEANSE` | `unsupported_command` | `Unsupported local variable initializer `cardModel = (await CardSelectCmd.FromCombatPile(choiceContext, PileType.Draw....` |
 | Card | `CloakAndDagger.cs` | `CLOAK_AND_DAGGER` | `unsupported_command` | `Unsupported command call: Shiv.CreateInHand(Owner, CombatState)` |
-| Card | `Clumsy.cs` | `CLUMSY` | `no_onplay_override` | `No OnPlay body` |
 | Card | `Coda.cs` | `CODA` | `custom_card_hook_override` | `overrides TryModifyEnergyCostInCombat` |
 | Card | `Compact.cs` | `COMPACT` | `unsupported_command` | `Unsupported local variable initializer `list = PileType.Hand.GetPile(Owner).Cards.Where((CardModel c) => c != null &&...` |
 | Card | `CompileDriver.cs` | `COMPILE_DRIVER` | `unsupported_dynamic_var` | `Unsupported DynamicVar subclass: CalculatedVar` |
@@ -164,10 +156,7 @@ For a version comparison, keep the previous JSON and pass it with `--compare PRE
 | Card | `CrashLanding.cs` | `CRASH_LANDING` | `unsupported_local_declaration` | `Unsupported local variable initializer `num = CardPile.MaxCardsInHand - CardPile.GetCards(Owner, PileType.Hand).Count()`` |
 | Card | `CrescentSpear.cs` | `CRESCENT_SPEAR` | `unsupported_dynamic_var` | `Unsupported calculated variable or multiplier: new CalculatedDamageVar(ValueProp.Move).WithMultiplier((CardModel card...` |
 | Card | `CrimsonMantle.cs` | `CRIMSON_MANTLE` | `unsupported_expression_statement` | `Unsupported expression statement: (await PowerCmd.Apply<CrimsonMantlePower>(choiceContext, Owner.Creature, DynamicVar...` |
-| Card | `CurseOfTheBell.cs` | `CURSE_OF_THE_BELL` | `no_onplay_override` | `No OnPlay body` |
-| Card | `DaggerSpray.cs` | `DAGGER_SPRAY` | `unsupported_damage_cmd` | `Unsupported DamageCmd.BeforeDamage callback: (() =>  			{  				IReadOnlyList<Creature> hittableEnemies = CombatState....` |
 | Card | `Darkness.cs` | `DARKNESS` | `unsupported_command` | `Unsupported local variable initializer `enumerable = Owner.PlayerCombatState.OrbQueue.Orbs.Where((OrbModel orb) => or...` |
-| Card | `Dazed.cs` | `DAZED` | `no_onplay_override` | `No OnPlay body` |
 | Card | `DeathsDoor.cs` | `DEATHS_DOOR` | `conditional_branch_in_body` | `Conditional branch in body: if (WasDoomAppliedThisTurn)` |
 | Card | `DeathMarch.cs` | `DEATH_MARCH` | `unsupported_dynamic_var` | `Unsupported calculated variable or multiplier: new CalculatedDamageVar(ValueProp.Move).WithMultiplier((CardModel card...` |
 | Card | `Debris.cs` | `DEBRIS` | `empty_effect_program` | `No EffectOps emitted` |
@@ -205,16 +194,14 @@ For a version comparison, keep the previous JSON and pass it with `--compare PRE
 | Card | `Expose.cs` | `EXPOSE` | `unsupported_command` | `Unsupported command call: CreatureCmd.LoseBlock(choiceContext, cardPlay.Target, cardPlay.Target.Block, Owner.Creature)` |
 | Card | `FanOfKnives.cs` | `FAN_OF_KNIVES` | `custom_card_hook_override` | `overrides OnEnqueuePlayVfx` |
 | Card | `Feed.cs` | `FEED` | `unsupported_command` | `Unsupported local variable initializer `shouldTriggerFatal = cardPlay.Target.Powers.All((PowerModel p) => p.ShouldOwn...` |
-| Card | `Fetch.cs` | `FETCH` | `unsupported_dynamic_var` | `OstyDamageVar requires Osty HP scaling` |
+| Card | `Fetch.cs` | `FETCH` | `unsupported_dynamic_var` | `OstyDamageVar requires a pet attacker and the original card source` |
 | Card | `FiendFire.cs` | `FIEND_FIRE` | `unsupported_dynamic_var` | `Unsupported DynamicVar subclass: CalculatedHitCountVar` |
 | Card | `Finisher.cs` | `FINISHER` | `unsupported_dynamic_var` | `Unsupported DynamicVar subclass: CalculatedHitCountVar` |
 | Card | `Fisticuffs.cs` | `FISTICUFFS` | `unsupported_gain_block` | `Cannot resolve GainBlock arguments: CreatureCmd.GainBlock(Owner.Creature, attackCommand.Results.SelectMany((List<Dama...` |
 | Card | `FlakCannon.cs` | `FLAK_CANNON` | `unsupported_dynamic_var` | `Unsupported DynamicVar subclass: CalculatedHitCountVar` |
-| Card | `FlashOfSteel.cs` | `FLASH_OF_STEEL` | `unsupported_local_declaration` | `Unsupported local variable initializer `num = Owner.Character.AttackAnimDelay`` |
 | Card | `Flatten.cs` | `FLATTEN` | `custom_card_hook_override` | `overrides AfterCardEnteredCombat` |
 | Card | `Flechettes.cs` | `FLECHETTES` | `unsupported_dynamic_var` | `Unsupported DynamicVar subclass: CalculatedHitCountVar` |
 | Card | `Florescence.cs` | `FLORESCENCE` | `unsupported_command` | `Unsupported local variable initializer `list = Owner.PlayerCombatState.AllCards.Where((CardModel c) => c.Tags.Contain...` |
-| Card | `Folly.cs` | `FOLLY` | `no_onplay_override` | `No OnPlay body` |
 | Card | `FoolishShot.cs` | `FOOLISH_SHOT` | `unsupported_command` | `Unsupported local variable initializer `attackCommand = DamageCmd.Attack(DynamicVars.Damage.BaseValue).FromArrow().Fr...` |
 | Card | `ForgottenRitual.cs` | `FORGOTTEN_RITUAL` | `conditional_branch_in_body` | `Conditional branch in body: if (WasCardExhaustedThisTurn)` |
 | Card | `FranticEscape.cs` | `FRANTIC_ESCAPE` | `unsupported_command` | `Unsupported local variable initializer `sandpitEnemy = GetSandpitEnemy()`` |
@@ -227,7 +214,6 @@ For a version comparison, keep the previous JSON and pass it with `--compare PRE
 | Card | `GoldAxe.cs` | `GOLD_AXE` | `unsupported_dynamic_var` | `Unsupported calculated variable or multiplier: new CalculatedDamageVar(ValueProp.Move).WithMultiplier((CardModel _, C...` |
 | Card | `GoForTheEyes.cs` | `GO_FOR_THE_EYES` | `conditional_branch_in_body` | `Conditional branch in body: if (cardPlay.Target.Monster.IntendsToAttack)` |
 | Card | `Graveblast.cs` | `GRAVEBLAST` | `unsupported_command` | `Unsupported local variable initializer `cardModel = (await CardSelectCmd.FromCombatPile(prefs: new CardSelectorPrefs(...` |
-| Card | `Greed.cs` | `GREED` | `no_onplay_override` | `No OnPlay body` |
 | Card | `Growth.cs` | `GROWTH` | `unsupported_dynamic_var` | `Unsupported DynamicVar subclass: CalculatedVar` |
 | Card | `Guards.cs` | `GUARDS` | `unsupported_command` | `Unsupported local variable initializer `list = (await CardSelectCmd.FromHand(prefs: new CardSelectorPrefs(SelectionSc...` |
 | Card | `Guilty.cs` | `GUILTY` | `custom_card_hook_override` | `overrides AfterCombatEnd` |
@@ -236,31 +222,25 @@ For a version comparison, keep the previous JSON and pass it with `--compare PRE
 | Card | `Hang.cs` | `HANG` | `unsupported_command` | `Unsupported local variable initializer `powerAmount = cardPlay.Target.GetPowerAmount<HangPower>()`` |
 | Card | `HarmonicShield.cs` | `HARMONIC_SHIELD` | `unsupported_dynamic_var` | `Unsupported calculated variable or multiplier: new CalculatedBlockVar(ValueProp.Move).WithMultiplier((CardModel card,...` |
 | Card | `Havoc.cs` | `HAVOC` | `unsupported_command` | `Unsupported command call: CardPileCmd.AutoPlayFromDrawPile(choiceContext, Owner, 1, CardPilePosition.Top, forceExhaus...` |
-| Card | `Haze.cs` | `HAZE` | `unsupported_command` | `Unsupported command call: SpawnVfx()` |
 | Card | `Headbutt.cs` | `HEADBUTT` | `unsupported_command` | `Unsupported local variable initializer `cardModel = (await CardSelectCmd.FromCombatPile(prefs: new CardSelectorPrefs(...` |
 | Card | `HeavenlyDrill.cs` | `HEAVENLY_DRILL` | `x_cost_card` | `HasEnergyCostX => true` |
 | Card | `HeavyShot.cs` | `HEAVY_SHOT` | `unsupported_command` | `Unsupported local variable initializer `attackCommand = DamageCmd.Attack(DynamicVars.Damage.BaseValue).FromArrow().Fr...` |
 | Card | `HeirloomHammer.cs` | `HEIRLOOM_HAMMER` | `unsupported_command` | `Unsupported local variable initializer `selection = (await CardSelectCmd.FromHand(prefs: new CardSelectorPrefs(Select...` |
 | Card | `HelixDrill.cs` | `HELIX_DRILL` | `unsupported_dynamic_var` | `Unsupported DynamicVar subclass: CalculatedHitCountVar` |
-| Card | `Hellraiser.cs` | `HELLRAISER` | `custom_card_hook_override` | `overrides OnEnqueuePlayVfx` |
 | Card | `HiddenDaggers.cs` | `HIDDEN_DAGGERS` | `unsupported_discard` | `Unsupported CardCmd.Discard target: await CardSelectCmd.FromHandForDiscard(prefs: new CardSelectorPrefs(CardSelectorP...` |
 | Card | `HiddenGem.cs` | `HIDDEN_GEM` | `unsupported_command` | `Unsupported local variable initializer `list = PileType.Draw.GetPile(Owner).Cards.ToList()`` |
-| Card | `HighFive.cs` | `HIGH_FIVE` | `unsupported_dynamic_var` | `OstyDamageVar requires Osty HP scaling` |
+| Card | `HighFive.cs` | `HIGH_FIVE` | `unsupported_dynamic_var` | `OstyDamageVar requires a pet attacker and the original card source` |
 | Card | `HobblingShot.cs` | `HOBBLING_SHOT` | `unsupported_command` | `Unsupported local variable initializer `attackCommand = DamageCmd.Attack(DynamicVars.Damage.BaseValue).FromArrow().Fr...` |
 | Card | `Hologram.cs` | `HOLOGRAM` | `unsupported_command` | `Unsupported local variable initializer `cardModel = (await CardSelectCmd.FromCombatPile(prefs: new CardSelectorPrefs(...` |
 | Card | `HowlFromBeyond.cs` | `HOWL_FROM_BEYOND` | `custom_card_hook_override` | `overrides AfterAutoPostPlayPhaseEntered` |
 | Card | `HuddleUp.cs` | `HUDDLE_UP` | `unsupported_local_declaration` | `Unsupported local variable initializer `enumerable = from c in CombatState.GetTeammatesOf(Owner.Creature)  			where c...` |
-| Card | `Hyperbeam.cs` | `HYPERBEAM` | `unsupported_damage_cmd` | `Unsupported DamageCmd.BeforeDamage callback: (async () =>  			{  				List<Creature> enemies = CombatState.Enemies.Whe...` |
 | Card | `ImitationLearning.cs` | `IMITATION_LEARNING` | `unsupported_command` | `Unsupported local variable initializer `imitationLearningPower = Owner.Creature.Powers.OfType<ImitationLearningPower>...` |
 | Card | `Infection.cs` | `INFECTION` | `custom_card_hook_override` | `overrides OnTurnEndInHand` |
 | Card | `InfernalBlade.cs` | `INFERNAL_BLADE` | `unsupported_command` | `Unsupported local variable initializer `cardModel = CardFactory.GetDistinctForCombat(Owner, from c in Owner.Character...` |
 | Card | `Inferno.cs` | `INFERNO` | `unsupported_expression_statement` | `Unsupported expression statement: (await PowerCmd.Apply<InfernoPower>(choiceContext, Owner.Creature, DynamicVars["Inf...` |
-| Card | `Inflame.cs` | `INFLAME` | `custom_card_hook_override` | `overrides OnEnqueuePlayVfx` |
-| Card | `Injury.cs` | `INJURY` | `no_onplay_override` | `No OnPlay body` |
 | Card | `IAmInvincible.cs` | `I_AM_INVINCIBLE` | `custom_card_hook_override` | `overrides AfterAutoPostPlayPhaseEntered` |
 | Card | `Jackpot.cs` | `JACKPOT` | `unsupported_command` | `Unsupported local variable initializer `forCombat = CardFactory.GetForCombat(Owner, Owner.Character.CardPool.GetUnloc...` |
 | Card | `JackOfAllTrades.cs` | `JACK_OF_ALL_TRADES` | `unsupported_command` | `Unsupported local variable initializer `distinctForCombat = CardFactory.GetDistinctForCombat(Owner, from c in ModelDb...` |
-| Card | `Jest.cs` | `JEST` | `unsupported_for_loop` | `Unsupported for-loop condition: (decimal)i < DynamicVars.Cards.BaseValue` |
 | Card | `Judgement.cs` | `JUDGEMENT` | `conditional_branch_in_body` | `Conditional branch in body: if (cardPlay.Target.IsAlive && cardPlay.Target.CurrentHp <= DynamicVars["Threshold"].IntV...` |
 | Card | `KinglyKick.cs` | `KINGLY_KICK` | `custom_card_hook_override` | `overrides AfterCardDrawn` |
 | Card | `KinglyPunch.cs` | `KINGLY_PUNCH` | `custom_card_hook_override` | `overrides AfterCardDrawn` |
@@ -285,21 +265,18 @@ For a version comparison, keep the previous JSON and pass it with `--compare PRE
 | Card | `MementoMori.cs` | `MEMENTO_MORI` | `conditional_branch_in_body` | `Conditional branch in body: if (hittableEnemies.Count != 0)` |
 | Card | `Metamorphosis.cs` | `METAMORPHOSIS` | `unsupported_command` | `Unsupported local variable initializer `forCombat = CardFactory.GetForCombat(Owner, from c in Owner.Character.CardPoo...` |
 | Card | `Midnight.cs` | `MIDNIGHT` | `custom_card_hook_override` | `overrides AfterCardEnteredCombat` |
-| Card | `MindBlast.cs` | `MIND_BLAST` | `unsupported_dynamic_var` | `Unsupported calculated variable or multiplier: new CalculatedDamageVar(ValueProp.Move).WithMultiplier((CardModel card...` |
 | Card | `MindRot.cs` | `MIND_ROT` | `no_onplay_override` | `No OnPlay body` |
 | Card | `Mirage.cs` | `MIRAGE` | `unsupported_dynamic_var` | `Unsupported calculated variable or multiplier: new CalculatedBlockVar(ValueProp.Move).WithMultiplier((CardModel card,...` |
 | Card | `Misery.cs` | `MISERY` | `unsupported_command` | `Unsupported local variable initializer `debuffAmounts = (from p in cardPlay.Target.Powers  			where p.TypeForCurrentA...` |
 | Card | `MoltenFist.cs` | `MOLTEN_FIST` | `unsupported_local_declaration` | `Unsupported local variable initializer `num = cardPlay.Target.IsAlive ? cardPlay.Target.GetPowerAmount<VulnerablePowe...` |
-| Card | `MomentumStrike.cs` | `MOMENTUM_STRIKE` | `unsupported_command` | `Unsupported command call: EnergyCost.SetThisCombat(0)` |
 | Card | `Monologue.cs` | `MONOLOGUE` | `conditional_branch_in_body` | `Conditional branch in body: if (monologuePower != null)` |
 | Card | `MourningBlow.cs` | `MOURNING_BLOW` | `custom_card_hook_override` | `overrides GetResultLocationForCardPlay` |
 | Card | `MultiCast.cs` | `MULTI_CAST` | `x_cost_card` | `HasEnergyCostX => true` |
 | Card | `Murder.cs` | `MURDER` | `unsupported_dynamic_var` | `Unsupported calculated variable or multiplier: new CalculatedDamageVar(ValueProp.Move).WithMultiplier((CardModel card...` |
-| Card | `MythicForm.cs` | `MYTHIC_FORM` | `conditional_branch_in_body` | `Conditional branch in body: if (IsUpgraded)` |
+| Card | `MythicForm.cs` | `MYTHIC_FORM` | `unsupported_expression_statement` | `Unsupported expression statement: mythicFormPower?.IncrementUpgraded();` |
 | Card | `MyShinies.cs` | `MY_SHINIES` | `unsupported_dynamic_var` | `Unsupported DynamicVar subclass: CalculatedHitCountVar` |
 | Card | `Nail.cs` | `NAIL` | `conditional_branch_in_body` | `Conditional branch in body: if (ArrowCmd.CreatureIsImpaledByArrow(cardPlay.Target))` |
 | Card | `NeowsFury.cs` | `NEOWS_FURY` | `unsupported_command` | `Unsupported local variable initializer `num = Math.Min(DynamicVars.Cards.IntValue, CardPile.MaxCardsInHand - PileType...` |
-| Card | `Neutralize.cs` | `NEUTRALIZE` | `unsupported_local_declaration` | `Unsupported local variable initializer `num = Owner.Character.AttackAnimDelay`` |
 | Card | `Nightmare.cs` | `NIGHTMARE` | `conditional_branch_in_body` | `Conditional branch in body: if (TestMode.IsOff && LocalContext.IsMe(Owner))` |
 | Card | `Normality.cs` | `NORMALITY` | `custom_card_hook_override` | `overrides ShouldPlay` |
 | Card | `NoEscape.cs` | `NO_ESCAPE` | `unsupported_dynamic_var` | `Unsupported DynamicVar subclass: CalculatedVar` |
@@ -314,8 +291,7 @@ For a version comparison, keep the previous JSON and pass it with `--compare PRE
 | Card | `Pillage.cs` | `PILLAGE` | `unsupported_local_declaration` | `Uninitialized local cardModel` |
 | Card | `Pinpoint.cs` | `PINPOINT` | `custom_card_hook_override` | `overrides AfterCardEnteredCombat` |
 | Card | `Plot.cs` | `PLOT` | `unsupported_local_declaration` | `Unsupported local variable initializer `enumerable = from c in CombatState.GetTeammatesOf(Owner.Creature)  			where c...` |
-| Card | `Poke.cs` | `POKE` | `unsupported_dynamic_var` | `OstyDamageVar requires Osty HP scaling` |
-| Card | `PoorSleep.cs` | `POOR_SLEEP` | `no_onplay_override` | `No OnPlay body` |
+| Card | `Poke.cs` | `POKE` | `unsupported_dynamic_var` | `OstyDamageVar requires a pet attacker and the original card source` |
 | Card | `PreciseCut.cs` | `PRECISE_CUT` | `unsupported_dynamic_var` | `Unsupported calculated variable or multiplier: new CalculatedDamageVar(ValueProp.Move).WithMultiplier((CardModel card...` |
 | Card | `Prepared.cs` | `PREPARED` | `unsupported_discard` | `Unsupported CardCmd.Discard target: await CardSelectCmd.FromHandForDiscard(choiceContext, Owner, new CardSelectorPref...` |
 | Card | `PrimalForce.cs` | `PRIMAL_FORCE` | `unsupported_command` | `Unsupported local variable initializer `list = PileType.Hand.GetPile(Owner).Cards.Where((CardModel c) => c != null &&...` |
@@ -324,17 +300,15 @@ For a version comparison, keep the previous JSON and pass it with `--compare PRE
 | Card | `PullFromBelow.cs` | `PULL_FROM_BELOW` | `unsupported_dynamic_var` | `Unsupported DynamicVar subclass: CalculatedHitCountVar` |
 | Card | `PunchOfJoy.cs` | `PUNCH_OF_JOY` | `unsupported_command` | `Unsupported local variable initializer `list = PileType.Hand.GetPile(Owner).Cards.OfType<Sadness>().ToList()`` |
 | Card | `Purity.cs` | `PURITY` | `unsupported_foreach` | `Unsupported foreach over await CardSelectCmd.FromHand(prefs: new CardSelectorPrefs(SelectionScreenPrompt, 0, DynamicV...` |
-| Card | `Pyre.cs` | `PYRE` | `custom_card_hook_override` | `overrides OnEnqueuePlayVfx` |
 | Card | `Quadcast.cs` | `QUADCAST` | `conditional_branch_in_body` | `Conditional branch in body: if (Owner.PlayerCombatState.OrbQueue.Orbs.Count <= 0)` |
 | Card | `Quasar.cs` | `QUASAR` | `unsupported_command` | `Unsupported local variable initializer `cards = CardFactory.GetDistinctForCombat(Owner, ModelDb.CardPool<ColorlessCar...` |
 | Card | `QuickShot.cs` | `QUICK_SHOT` | `unsupported_command` | `Unsupported local variable initializer `attackCommand = DamageCmd.Attack(DynamicVars.Damage.BaseValue).FromArrow().Fr...` |
-| Card | `Quiver.cs` | `QUIVER` | `unsupported_for_loop` | `Unsupported for-loop condition: (decimal)i < DynamicVars.Repeat.BaseValue` |
 | Card | `Radiate.cs` | `RADIATE` | `unsupported_dynamic_var` | `Unsupported DynamicVar subclass: CalculatedHitCountVar` |
 | Card | `RainShot.cs` | `RAIN_SHOT` | `conditional_branch_in_body` | `Conditional branch in body: if (cardPlay.Target.IsDead)` |
 | Card | `Rally.cs` | `RALLY` | `unsupported_local_declaration` | `Unsupported local variable initializer `enumerable = from c in CombatState.GetTeammatesOf(Owner.Creature)  			where c...` |
 | Card | `Rampage.cs` | `RAMPAGE` | `custom_card_hook_override` | `overrides AfterDowngraded` |
 | Card | `RapidShot.cs` | `RAPID_SHOT` | `unsupported_command` | `Unsupported local variable initializer `attackCommand = DamageCmd.Attack(DynamicVars.Damage.BaseValue).WithHitCount(D...` |
-| Card | `Rattle.cs` | `RATTLE` | `unsupported_dynamic_var` | `OstyDamageVar requires Osty HP scaling` |
+| Card | `Rattle.cs` | `RATTLE` | `unsupported_dynamic_var` | `OstyDamageVar requires a pet attacker and the original card source` |
 | Card | `Reave.cs` | `REAVE` | `unsupported_command` | `Unsupported local variable initializer `enumerable = Soul.Create(Owner, DynamicVars.Cards.IntValue, CombatState)`` |
 | Card | `Reboot.cs` | `REBOOT` | `unsupported_foreach` | `Unsupported foreach over PileType.Hand.GetPile(Owner).Cards.ToList()` |
 | Card | `Recall.cs` | `RECALL` | `conditional_branch_in_body` | `Conditional branch in body: if (ArrowCmd.CreatureIsImpaledByPlayersArrow(cardPlay.Target, Owner))` |
@@ -346,7 +320,6 @@ For a version comparison, keep the previous JSON and pass it with `--compare PRE
 | Card | `RightHandHand.cs` | `RIGHT_HAND_HAND` | `custom_card_hook_override` | `overrides AfterCardPlayedLate` |
 | Card | `RocketPunch.cs` | `ROCKET_PUNCH` | `custom_card_hook_override` | `overrides AfterCardGeneratedForCombat` |
 | Card | `Sacrifice.cs` | `SACRIFICE` | `unsupported_dynamic_var` | `Unsupported calculated variable or multiplier: new CalculatedBlockVar(ValueProp.Move).WithMultiplier((CardModel card,...` |
-| Card | `Sadness.cs` | `SADNESS` | `no_onplay_override` | `No OnPlay body` |
 | Card | `Scrape.cs` | `SCRAPE` | `unsupported_command` | `Unsupported local variable initializer `cards = (await CardPileCmd.Draw(choiceContext, DynamicVars.Cards.IntValue, Ow...` |
 | Card | `Scrawl.cs` | `SCRAWL` | `unsupported_local_declaration` | `Unsupported local variable initializer `num = CardPile.MaxCardsInHand - Owner.PlayerCombatState.Hand.Cards.Count`` |
 | Card | `SculptingStrike.cs` | `SCULPTING_STRIKE` | `unsupported_command` | `Unsupported local variable initializer `cardModel = (await CardSelectCmd.FromHand(choiceContext, Owner, new CardSelec...` |
@@ -355,29 +328,23 @@ For a version comparison, keep the previous JSON and pass it with `--compare PRE
 | Card | `SecretTechnique.cs` | `SECRET_TECHNIQUE` | `unsupported_command` | `Unsupported local variable initializer `cardModel = (await CardSelectCmd.FromCombatPile(prefs: new CardSelectorPrefs(...` |
 | Card | `SecretWeapon.cs` | `SECRET_WEAPON` | `unsupported_command` | `Unsupported local variable initializer `cardModel = (await CardSelectCmd.FromCombatPile(prefs: new CardSelectorPrefs(...` |
 | Card | `SeekerStrike.cs` | `SEEKER_STRIKE` | `unsupported_command` | `Unsupported local variable initializer `cardOptions = PileType.Draw.GetPile(Owner).Cards.ToList().StableShuffle(Owner...` |
-| Card | `SelfDeprecate.cs` | `SELF_DEPRECATE` | `unsupported_for_loop` | `Unsupported for-loop condition: (decimal)i < DynamicVars["Sadness"].BaseValue` |
+| Card | `SelfDeprecate.cs` | `SELF_DEPRECATE` | `conditional_branch_in_body` | `Conditional branch in body: if (CombatState == null)` |
 | Card | `Severance.cs` | `SEVERANCE` | `unsupported_command` | `Unsupported local variable initializer `souls = Soul.Create(Owner, 3, CombatState).ToList()`` |
 | Card | `Shame.cs` | `SHAME` | `custom_card_hook_override` | `overrides OnTurnEndInHand` |
 | Card | `Shatter.cs` | `SHATTER` | `unsupported_local_declaration` | `Unsupported local variable initializer `orbCount = Owner.PlayerCombatState.OrbQueue.Orbs.Count`` |
 | Card | `ShiningStrike.cs` | `SHINING_STRIKE` | `custom_card_hook_override` | `overrides GetResultLocationForCardPlay` |
 | Card | `Shiv.cs` | `SHIV` | `unsupported_command` | `Unsupported local variable initializer `attackCommand = DamageCmd.Attack(DynamicVars.Damage.BaseValue).FromCard(this,...` |
 | Card | `ShowOff.cs` | `SHOW_OFF` | `custom_card_hook_override` | `overrides AfterDowngraded` |
-| Card | `SicEm.cs` | `SIC_EM` | `unsupported_dynamic_var` | `OstyDamageVar requires Osty HP scaling` |
+| Card | `SicEm.cs` | `SIC_EM` | `unsupported_dynamic_var` | `OstyDamageVar requires a pet attacker and the original card source` |
 | Card | `Skewer.cs` | `SKEWER` | `x_cost_card` | `HasEnergyCostX => true` |
 | Card | `SkyShot.cs` | `SKY_SHOT` | `unsupported_command` | `Unsupported local variable initializer `attackCommand = DamageCmd.Attack(DynamicVars.Damage.BaseValue).FromArrow().Fr...` |
-| Card | `Slice.cs` | `SLICE` | `unsupported_local_declaration` | `Unsupported local variable initializer `num = Owner.Character.AttackAnimDelay`` |
 | Card | `Sloth.cs` | `SLOTH` | `no_onplay_override` | `No OnPlay body` |
-| Card | `Snap.cs` | `SNAP` | `unsupported_dynamic_var` | `OstyDamageVar requires Osty HP scaling` |
-| Card | `Soot.cs` | `SOOT` | `no_onplay_override` | `No OnPlay body` |
-| Card | `SorrowfulStrike.cs` | `SORROWFUL_STRIKE` | `unsupported_for_loop` | `Unsupported for-loop condition: (decimal)i < DynamicVars.Cards.BaseValue` |
+| Card | `Snap.cs` | `SNAP` | `unsupported_dynamic_var` | `OstyDamageVar requires a pet attacker and the original card source` |
 | Card | `SoulStorm.cs` | `SOUL_STORM` | `unsupported_dynamic_var` | `Unsupported calculated variable or multiplier: new CalculatedDamageVar(ValueProp.Move).WithMultiplier((CardModel card...` |
 | Card | `SovereignBlade.cs` | `SOVEREIGN_BLADE` | `custom_card_hook_override` | `overrides AfterCloned` |
-| Card | `Spinner.cs` | `SPINNER` | `conditional_branch_in_body` | `Conditional branch in body: if (IsUpgraded)` |
 | Card | `Spite.cs` | `SPITE` | `unsupported_local_declaration` | `Unsupported local variable initializer `hitCount = (!LostHpThisTurn(Owner.Creature)) ? 1 : DynamicVars.HitCount.IntVa...` |
 | Card | `Splash.cs` | `SPLASH` | `unsupported_local_declaration` | `Uninitialized local cardModel` |
 | Card | `SpoilsMap.cs` | `SPOILS_MAP` | `custom_card_hook_override` | `overrides AfterCreated` |
-| Card | `SporeMind.cs` | `SPORE_MIND` | `no_onplay_override` | `No OnPlay body` |
-| Card | `Spur.cs` | `SPUR` | `unsupported_heal` | `Cannot resolve Heal target: Owner.Osty` |
 | Card | `Squeeze.cs` | `SQUEEZE` | `unsupported_dynamic_var` | `Unsupported calculated component: new ExtraDamageVar(5m)` |
 | Card | `Stardust.cs` | `STARDUST` | `unsupported_damage_cmd` | `Non-constant WithHitCount: ResolveStarXValue()` |
 | Card | `SteadyCadence.cs` | `STEADY_CADENCE` | `unsupported_dynamic_var` | `Unsupported DynamicVar subclass: CalculatedVar` |
@@ -387,9 +354,7 @@ For a version comparison, keep the previous JSON and pass it with `--compare PRE
 | Card | `SummonForth.cs` | `SUMMON_FORTH` | `unsupported_command` | `Unsupported local variable initializer `cards = Owner.PlayerCombatState.AllCards.OfType<SovereignBlade>().Where((Sove...` |
 | Card | `Sunder.cs` | `SUNDER` | `conditional_branch_in_body` | `Conditional branch in body: if ((await DamageCmd.Attack(DynamicVars.Damage.BaseValue).FromCard(this, cardPlay).Target...` |
 | Card | `Supermassive.cs` | `SUPERMASSIVE` | `unsupported_dynamic_var` | `Unsupported calculated variable or multiplier: new CalculatedDamageVar(ValueProp.Move).WithMultiplier((CardModel card...` |
-| Card | `Suppress.cs` | `SUPPRESS` | `unsupported_local_declaration` | `Unsupported local variable initializer `num = Owner.Character.AttackAnimDelay`` |
-| Card | `SweepingBeam.cs` | `SWEEPING_BEAM` | `unsupported_damage_cmd` | `Unsupported DamageCmd.BeforeDamage callback: (async () =>  			{  				List<Creature> targets = CombatState.HittableEne...` |
-| Card | `SweepingGaze.cs` | `SWEEPING_GAZE` | `unsupported_dynamic_var` | `OstyDamageVar requires Osty HP scaling` |
+| Card | `SweepingGaze.cs` | `SWEEPING_GAZE` | `unsupported_dynamic_var` | `OstyDamageVar requires a pet attacker and the original card source` |
 | Card | `Synchronize.cs` | `SYNCHRONIZE` | `unsupported_dynamic_var` | `Unsupported DynamicVar subclass: CalculatedVar` |
 | Card | `TearAsunder.cs` | `TEAR_ASUNDER` | `unsupported_dynamic_var` | `Unsupported DynamicVar subclass: CalculatedHitCountVar` |
 | Card | `Tempest.cs` | `TEMPEST` | `x_cost_card` | `HasEnergyCostX => true` |
@@ -397,7 +362,7 @@ For a version comparison, keep the previous JSON and pass it with `--compare PRE
 | Card | `TheBall.cs` | `THE_BALL` | `custom_card_hook_override` | `overrides GetResultLocationForCardPlay` |
 | Card | `TheBomb.cs` | `THE_BOMB` | `unsupported_command` | `Unsupported command call: (await PowerCmd.Apply<TheBombPower>(choiceContext, Owner.Creature, DynamicVars["Turns"].Bas...` |
 | Card | `TheDevil.cs` | `THE_DEVIL` | `unsupported_command` | `Unsupported local variable initializer `cards = PileType.Hand.GetPile(Owner).Cards.ToList()`` |
-| Card | `TheFool.cs` | `THE_FOOL` | `unsupported_for_loop` | `Unsupported for-loop condition: (decimal)i < DynamicVars.Cards.BaseValue` |
+| Card | `TheFool.cs` | `THE_FOOL` | `unsupported_command` | `Unsupported local variable initializer `cardModel = PileType.Hand.GetPile(Owner).Cards.Where((CardModel c) => !c.Keyw...` |
 | Card | `TheHermit.cs` | `THE_HERMIT` | `unsupported_foreach` | `Unsupported foreach over await CardSelectCmd.FromHandForDiscard(choiceContext, Owner, new CardSelectorPrefs(CardSelec...` |
 | Card | `TheHierophant.cs` | `THE_HIEROPHANT` | `unsupported_command` | `Unsupported local variable initializer `list = CardFactory.GetDistinctForCombat(Owner, ModelDb.CardPool<ColorlessCard...` |
 | Card | `TheHunt.cs` | `THE_HUNT` | `unsupported_local_declaration` | `Unsupported local variable initializer `currentRoom = CombatState.RunState.CurrentRoom`` |
@@ -406,19 +371,17 @@ For a version comparison, keep the previous JSON and pass it with `--compare PRE
 | Card | `TheMoon.cs` | `THE_MOON` | `unsupported_local_declaration` | `Unsupported local variable initializer `count = CardPile.MaxCardsInHand - CardPile.GetCards(Owner, PileType.Hand).Cou...` |
 | Card | `TheScythe.cs` | `THE_SCYTHE` | `custom_card_hook_override` | `overrides AfterDowngraded` |
 | Card | `TheShot.cs` | `THE_SHOT` | `unsupported_dynamic_var` | `Unsupported calculated variable or multiplier: new CalculatedDamageVar(ValueProp.Move \| ValueProp.FromArrow).WithMul...` |
-| Card | `TheSun.cs` | `THE_SUN` | `unsupported_command` | `Unsupported command call: CardPileCmd.AddToCombatAndPreview<Soot>(Owner.Creature, PileType.Discard, 1, Owner)` |
 | Card | `TheTower.cs` | `THE_TOWER` | `unsupported_dynamic_var` | `Unsupported calculated variable or multiplier: new CalculatedDamageVar(ValueProp.Move).WithMultiplier((CardModel card...` |
 | Card | `TheWorld.cs` | `THE_WORLD` | `unsupported_local_declaration` | `Unsupported local variable initializer `val = CardPile.MaxCardsInHand - PileType.Hand.GetPile(Owner).Cards.Count`` |
 | Card | `ThinkingAhead.cs` | `THINKING_AHEAD` | `conditional_branch_in_body` | `Conditional branch in body: if (cardModel != null)` |
 | Card | `Thrash.cs` | `THRASH` | `custom_card_hook_override` | `overrides AfterDowngraded` |
 | Card | `ThrummingHatchet.cs` | `THRUMMING_HATCHET` | `custom_card_hook_override` | `overrides BeforeHandDraw` |
 | Card | `Timber.cs` | `TIMBER` | `conditional_branch_in_body` | `Conditional branch in body: if ((await DamageCmd.Attack(DynamicVars.Damage.BaseValue).FromCard(this, cardPlay).Target...` |
-| Card | `TimesUp.cs` | `TIMES_UP` | `unsupported_dynamic_var` | `Unsupported calculated variable or multiplier: new CalculatedDamageVar(ValueProp.Move).WithMultiplier((CardModel _, C...` |
 | Card | `ToricToughness.cs` | `TORIC_TOUGHNESS` | `unsupported_expression_statement` | `Unsupported expression statement: (await PowerCmd.Apply<ToricToughnessPower>(choiceContext, Owner.Creature, DynamicVa...` |
 | Card | `Toxic.cs` | `TOXIC` | `custom_card_hook_override` | `overrides OnTurnEndInHand` |
 | Card | `Transfigure.cs` | `TRANSFIGURE` | `unsupported_foreach` | `Unsupported foreach over cardToTransfigure` |
 | Card | `TrickShot.cs` | `TRICK_SHOT` | `custom_card_hook_override` | `overrides GetResultLocationForCardPlay` |
-| Card | `TrueGrit.cs` | `TRUE_GRIT` | `conditional_branch_in_body` | `Conditional branch in body: if (IsUpgraded)` |
+| Card | `TrueGrit.cs` | `TRUE_GRIT` | `unsupported_command` | `Unsupported local variable initializer `pile = PileType.Hand.GetPile(Owner)`` |
 | Card | `Tutor.cs` | `TUTOR` | `unsupported_local_declaration` | `Unsupported local variable initializer `player = cardPlay.Target.Player`` |
 | Card | `Undeath.cs` | `UNDEATH` | `unsupported_command` | `Unsupported local variable initializer `card = CreateClone()`` |
 | Card | `Unleash.cs` | `UNLEASH` | `unsupported_dynamic_var` | `Unsupported calculated component: new ExtraDamageVar(1m)` |
@@ -440,9 +403,7 @@ For a version comparison, keep the previous JSON and pass it with `--compare PRE
 | Card | `WhiteNoise.cs` | `WHITE_NOISE` | `unsupported_command` | `Unsupported local variable initializer `cardModel = CardFactory.GetDistinctForCombat(Owner, from c in Owner.Character...` |
 | Card | `Wish.cs` | `WISH` | `unsupported_command` | `Unsupported local variable initializer `cardModel = (await CardSelectCmd.FromCombatPile(prefs: new CardSelectorPrefs(...` |
 | Card | `Wither.cs` | `WITHER` | `custom_card_hook_override` | `overrides OnTurnEndInHand` |
-| Card | `Wound.cs` | `WOUND` | `no_onplay_override` | `No OnPlay body` |
 | Card | `Wrest.cs` | `WREST` | `conditional_branch_in_body` | `Conditional branch in body: if (ArrowCmd.CreatureIsImpaledByPlayersArrow(cardPlay.Target, Owner))` |
-| Card | `Writhe.cs` | `WRITHE` | `no_onplay_override` | `No OnPlay body` |
 | Card | `Yoga.cs` | `YOGA` | `unsupported_command` | `Unsupported local variable initializer `teammates = (from c in CombatState.GetTeammatesOf(Owner.Creature)  			where c...` |
 | Monster | `Aeonglass.cs` | `AEONGLASS` | `monster_after_added_hook` | `Non-trivial AfterAddedToRoom` |
 | Monster | `Architect.cs` | `ARCHITECT` | `unsupported_state_machine` | `Non-method-group MoveState callback: (IReadOnlyList<Creature> _) => Task.CompletedTask` |
@@ -547,11 +508,10 @@ For a version comparison, keep the previous JSON and pass it with `--compare PRE
 | Monster | `Wriggler.cs` | `WRIGGLER` | `conditional_branch_state` | `Uses ConditionalBranchState` |
 | Monster | `Wuppy.cs` | `WUPPY` | `unsupported_state_machine` | `Non-method-group MoveState callback: (IReadOnlyList<Creature> _) => Task.CompletedTask` |
 | Monster | `Zapbot.cs` | `ZAPBOT` | `monster_after_added_hook` | `Non-trivial AfterAddedToRoom` |
-| Potion | `Ambergris.cs` | `AMBERGRIS` | `unsupported_heal` | `Cannot resolve Heal amount: (decimal)target.MaxHp * DynamicVars["HealPercent"].BaseValue / 100m` |
+| Potion | `Ambergris.cs` | `AMBERGRIS` | `conditional_branch_in_body` | `Conditional branch in body: if (CombatManager.Instance.IsInProgress)` |
 | Potion | `Ashwater.cs` | `ASHWATER` | `unsupported_foreach` | `Unsupported foreach over await CardSelectCmd.FromHand(prefs: new CardSelectorPrefs(SelectionScreenPrompt, 0, 99999999...` |
 | Potion | `AttackPotion.cs` | `ATTACK_POTION` | `unsupported_local_declaration` | `Unsupported local variable initializer `player = target.Player`` |
 | Potion | `BlessingOfTheForge.cs` | `BLESSING_OF_THE_FORGE` | `unsupported_foreach` | `Unsupported foreach over PileType.Hand.GetPile(target.Player).Cards` |
-| Potion | `BloodPotion.cs` | `BLOOD_POTION` | `unsupported_heal` | `Cannot resolve Heal amount: (decimal)target.MaxHp * DynamicVars["HealPercent"].BaseValue / 100m` |
 | Potion | `BottledPotential.cs` | `BOTTLED_POTENTIAL` | `unsupported_command` | `Unsupported command call: CardPileCmd.Add(PileType.Hand.GetPile(target.Player).Cards, PileType.Draw)` |
 | Potion | `BottledSong.cs` | `BOTTLED_SONG` | `unsupported_local_declaration` | `Unsupported local variable initializer `targetPlayer = target.Player`` |
 | Potion | `ColorlessPotion.cs` | `COLORLESS_POTION` | `unsupported_local_declaration` | `Unsupported local variable initializer `player = target.Player`` |
@@ -565,8 +525,7 @@ For a version comparison, keep the previous JSON and pass it with `--compare PRE
 | Potion | `EssenceOfDarkness.cs` | `ESSENCE_OF_DARKNESS` | `unsupported_local_declaration` | `Unsupported local variable initializer `targetPlayer = target.Player`` |
 | Potion | `FairyInABottle.cs` | `FAIRY_IN_A_BOTTLE` | `non_manual_potion_usage` | `public override PotionUsage Usage => PotionUsage.Automatic;` |
 | Potion | `Fortifier.cs` | `FORTIFIER` | `unsupported_gain_block` | `Cannot resolve GainBlock arguments: CreatureCmd.GainBlock(target, target.Block * 2, ValueProp.Unpowered, null)` |
-| Potion | `FoulPotion.cs` | `FOUL_POTION` | `conditional_branch_in_body` | `Conditional branch in body: if (CombatManager.Instance.IsInProgress)` |
-| Potion | `FruitJuice.cs` | `FRUIT_JUICE` | `unsupported_command` | `Unsupported command call: CreatureCmd.GainMaxHp(target, DynamicVars.MaxHp.BaseValue)` |
+| Potion | `FoulPotion.cs` | `FOUL_POTION` | `unsupported_potion_target` | `public override TargetType TargetType  	{  		get  		{  			if (!CombatManager.Instance.IsInProgress)  			{  				return...` |
 | Potion | `GamblersBrew.cs` | `GAMBLERS_BREW` | `unsupported_command` | `Unsupported local variable initializer `list = (await CardSelectCmd.FromHandForDiscard(choiceContext, target.Player, ...` |
 | Potion | `GlowwaterPotion.cs` | `GLOWWATER_POTION` | `unsupported_local_declaration` | `Unsupported local variable initializer `targetPlayer = target.Player`` |
 | Potion | `LiquidMemories.cs` | `LIQUID_MEMORIES` | `unsupported_local_declaration` | `Unsupported local variable initializer `player = target.Player`` |

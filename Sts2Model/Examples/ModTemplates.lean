@@ -69,7 +69,7 @@ def modAegisWardRelicId : ModelId := ⟨"MOD_EXAMPLE", "AEGIS_WARD_RELIC"⟩
 /-- Caps incoming after-Osty HP loss on the relic owner at `5m`. -/
 def modAegisWardBehavior : HookBehavior :=
   { HookBehavior.neutral with
-    modifyHpLostAfterOsty := fun ctx target amt _ _ _ =>
+    modifyHpLostAfterOsty := fun ctx _ target amt _ _ _ =>
       match ctx.ownerId with
       | some oid => if target.id == oid then Dec.min amt (Dec.ofNat 5) else amt
       | none => amt }
@@ -78,14 +78,14 @@ def modAegisWardBehavior : HookBehavior :=
 theorem modAegisWard_caps_at_five (ctx : ListenerCtx) (target : Creature)
     (amt : Dec) (props : ValueProp) (dealer : Option Creature) (card : Option CardInstance)
     (hOwn : ctx.ownerId = some target.id) :
-    modAegisWardBehavior.modifyHpLostAfterOsty ctx target amt props dealer card ≤ Dec.ofNat 5 := by
+    modAegisWardBehavior.modifyHpLostAfterOsty ctx {} target amt props dealer card ≤ Dec.ofNat 5 := by
   unfold modAegisWardBehavior
   simp [hOwn, Dec.min_le_right]
 
 /-- Contract Proof 2b: Aegis Ward never increases HP loss above the incoming amount. -/
 theorem modAegisWard_monotone_le (ctx : ListenerCtx) (target : Creature)
     (amt : Dec) (props : ValueProp) (dealer : Option Creature) (card : Option CardInstance) :
-    modAegisWardBehavior.modifyHpLostAfterOsty ctx target amt props dealer card ≤ amt := by
+    modAegisWardBehavior.modifyHpLostAfterOsty ctx {} target amt props dealer card ≤ amt := by
   unfold modAegisWardBehavior
   dsimp only
   cases ctx.ownerId with

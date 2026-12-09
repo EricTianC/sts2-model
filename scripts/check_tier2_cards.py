@@ -12,7 +12,12 @@ from extract_catalog import ROOT, parse_cards, to_lean_ctor
 MANIFEST = ROOT / "docs/tier2_cards.json"
 TABLE = ROOT / "Sts2Model/Sim/Generated/Cards.lean"
 SOURCE_DIR = "reference/sts2/MegaCrit.Sts2.Core.Models.Cards/"
-TABLE_ENTRY = re.compile(r'^  \{ id := "([A-Z0-9_]+)", baseOps := (.*), upgradedOps := (.*) \},?$', re.M)
+TABLE_ENTRY = re.compile(
+    r'^  \{ id := "([A-Z0-9_]+)"(, inheritsEmptyOnPlay := true)?, baseOps := (.*), upgradedOps := (.*) \},?$', re.M
+)
+DEFAULT_ON_PLAY = re.compile(
+    r"protected\s+virtual\s+Task\s+OnPlay\([^)]*\)\s*\{\s*return\s+Task\.CompletedTask;\s*\}"
+)
 
 # Canonical costs and Exhaust state from the original constructors and OnUpgrade methods.
 CONTINUATION = {
@@ -54,7 +59,8 @@ def load_table(path: Path) -> dict:
     matches = TABLE_ENTRY.findall(path.read_text(encoding="utf-8"))
     if not matches:
         raise ValueError(f"No generated card entries in {path}")
-    return index_ordered(((card_id, (base, upgraded)) for card_id, base, upgraded in matches), str(path))
+    entries = ((card_id, (base, upgraded, bool(inherited))) for card_id, inherited, base, upgraded in matches)
+    return index_ordered(entries, str(path))
 
 
 def check_ids(expected: set[str], actual: set[str], label: str) -> None:
@@ -69,6 +75,8 @@ def lean_list(ops: list[str]) -> str:
 def check_manifest(rows: dict, table: dict) -> None:
     catalog = {row["id"]: row for row in parse_cards()}
     check_ids(set(catalog), set(rows), "Independent catalog vs. manifest")
+    base_model = ROOT / "reference/sts2/MegaCrit.Sts2.Core.Models/CardModel.cs"
+    default_on_play_is_empty = DEFAULT_ON_PLAY.search(base_model.read_text(encoding="utf-8")) is not None
     generated = set()
     for card_id, row in rows.items():
         item = catalog[card_id]
@@ -89,10 +97,17 @@ def check_manifest(rows: dict, table: dict) -> None:
             if value != item[key]:
                 raise ValueError(f"{card_id}: metadata {key}: catalog {item[key]!r}, manifest {value!r}")
         if row["status"] == "generated":
-            if "reason" in row or not (row["baseOps"] or row["upgradedOps"]) or not row["upgradedMetadata"]:
+            empty = not (row["baseOps"] or row["upgradedOps"])
+            inherited = row.get("inheritsEmptyOnPlay") is True
+            if "reason" in row or empty != inherited or not row["upgradedMetadata"]:
                 raise ValueError(f"{card_id}: incomplete or ambiguous generated entry")
+            if inherited:
+                source = (ROOT / row["source"]).read_text(encoding="utf-8")
+                direct = rf"\bclass\s+{re.escape(item['className'])}\s*:\s*CardModel\s*\{{"
+                if not default_on_play_is_empty or not re.search(direct, source) or re.search(r"\bOnPlay\s*\(", source):
+                    raise ValueError(f"{card_id}: inherited empty OnPlay is not supported by the original source")
             generated.add(card_id)
-            program = lean_list(row["baseOps"]), lean_list(row["upgradedOps"])
+            program = lean_list(row["baseOps"]), lean_list(row["upgradedOps"]), inherited
             if card_id in table and program != table[card_id]:
                 raise ValueError(f"{card_id}: manifest programs differ from the generated Lean table")
         elif row["status"] == "skipped":
@@ -121,6 +136,7 @@ def check_continuation(rows: dict) -> None:
         "DUALCAST": "conditional_branch_in_body",
         "PERFECTED_STRIKE": "unsupported_dynamic_var",
         "THE_MAGICIAN": "unsupported_orb_channel",
+        "AMNESIA": "no_onplay_override",
     }
     for card_id, code in rejected.items():
         row = rows.get(card_id)

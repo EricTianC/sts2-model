@@ -11,6 +11,24 @@ namespace Sts2Model.Model
 
 open Sts2Model.Core
 
+/-- `ImpaledPower` keeps the shooter's ordered slot indices and a separate hit counter. -/
+structure ImpaledArrows where
+  slots : List Nat := []
+  hitCounter : Nat := 3
+  deriving Repr, DecidableEq, Inhabited
+
+/-- Every qualifying hit consumes one count; the third resets the counter for the next arrow. -/
+def ImpaledArrows.counterAfterHit (arrows : ImpaledArrows) : Nat :=
+  if arrows.hitCounter ≤ 1 then 3 else arrows.hitCounter - 1
+
+/-- Stretch holds the play that claimed it until that play's ordinary AfterCardPlayed. -/
+structure StretchPlay where
+  cardId : CardInstanceId
+  playIndex : Nat
+  startedAmount : Int
+  used : Bool := false
+  deriving Repr, DecidableEq, Inhabited
+
 /-- Mutable power instance attached to a creature.
     Ref: `Core.Models/PowerModel.cs`. -/
 structure PowerInstance where
@@ -29,6 +47,18 @@ structure PowerInstance where
   amountOnTurnStart     : Int := 0
   skipNextDurationTick  : Bool := false
   ownerIsSecondaryEnemy : Bool := false
+  impaled               : Option ImpaledArrows := none
+  yahTriggered          : Bool := false
+  skittishTriggered      : Bool := false
+  lullabyTriggered       : Bool := false
+  darkEmbraceEtherealCount : Nat := 0
+  /-- Remaining draws until a reaction; `none` is the model's initial count. -/
+  drawsUntilTrigger      : Option Nat := none
+  /-- Panache's remaining completed plays; `none` means its application play has not finished. -/
+  playsUntilTrigger      : Option Nat := none
+  stretchPlay           : Option StretchPlay := none
+  /-- Source instance of the attack that claimed this power. `some none` denotes a source-less attack. -/
+  boundAttackSource     : Option (Option CardInstanceId) := none
   deriving Repr, DecidableEq, Inhabited
 
 namespace PowerInstance

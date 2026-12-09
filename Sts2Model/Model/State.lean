@@ -16,15 +16,37 @@ namespace Sts2Model.Model
 
 open Sts2Model.Core
 
+/-- `CombatHistoryEntry.HappenedThisTurn` also checks each player's turn number.
+    Round and side alone do not distinguish extra turns. -/
+structure CombatTurnStamp where
+  round : Nat
+  side : CombatSide
+  playerTurns : List (PlayerId × Nat)
+  deriving Repr, DecidableEq
+
+/-- `HappenedLastPlayerTurn` compares only the specified owner's turn number. -/
+def CombatTurnStamp.happenedLastPlayerTurn (stamp : CombatTurnStamp) (pid : PlayerId)
+    (currentTurn : Nat) : Bool :=
+  stamp.playerTurns.any fun (owner, turn) => owner == pid && turn + 1 == currentTurn
+
 /-- Entries recorded in combat history (used by MelodyCmd, card counters, etc.).
     Ref: `Core.Combat.History/CombatHistory.cs` & `Entries/*.cs`. -/
 inductive CombatHistoryEntry where
-  | cardPlayStarted (round : Nat) (side : CombatSide) (play : CardPlay) (tags : List CardTag)
-  | cardPlayFinished (round : Nat) (side : CombatSide) (play : CardPlay) (tags : List CardTag)
-  | energySpent (round : Nat) (playerId : PlayerId) (amount : Nat)
-  | starsModified (round : Nat) (playerId : PlayerId) (delta : Int)
-  | powerReceived (round : Nat) (powerId : ModelId) (targetId : CreatureId) (amount : Int)
-  | damageDealt (round : Nat) (dealerId : Option CreatureId) (result : DamageResult)
+  | cardPlayStarted (turn : CombatTurnStamp) (play : CardPlay) (tags : List CardTag)
+  | cardPlayFinished (turn : CombatTurnStamp) (play : CardPlay) (tags : List CardTag)
+      (kind : CardType) (wasEthereal : Bool)
+  | energySpent (turn : CombatTurnStamp) (playerId : PlayerId) (amount : Nat)
+  | starsModified (turn : CombatTurnStamp) (playerId : PlayerId) (delta : Int)
+  | powerReceived (turn : CombatTurnStamp) (powerId : ModelId) (targetId : CreatureId)
+      (applierId : Option CreatureId) (amount : Dec)
+  | creatureAttacked (turn : CombatTurnStamp) (attackerId : CreatureId)
+  | damageDealt (turn : CombatTurnStamp) (dealerId : Option CreatureId) (result : DamageResult)
+  | arrowShot (turn : CombatTurnStamp) (playerId : PlayerId) (slot : Nat)
+  | orbChanneled (round : Nat) (side : CombatSide) (playerId : PlayerId) (kind : OrbKind)
+  | cardGenerated (round : Nat) (side : CombatSide) (model : ModelId) (creator : Option PlayerId)
+  | cardDrawn (turn : CombatTurnStamp) (playerId : PlayerId) (cardId : CardInstanceId) (fromHandDraw : Bool)
+  | cardDiscarded (turn : CombatTurnStamp) (playerId : PlayerId) (cardId : CardInstanceId)
+  | cardExhausted (turn : CombatTurnStamp) (owner : CreatureId) (cardId : CardInstanceId)
   deriving Repr, DecidableEq
 
 /-- Pending loss waiting to be processed at the next safe point.
@@ -51,20 +73,28 @@ structure CombatState where
   isEnding         : Bool := false
   allies           : List Creature := []
   enemies          : List Creature := []
+  /-- Detached living creatures, in escape order; not combat targets or hook listeners. -/
+  escapedCreatures : List Creature := []
   players          : List Player := []
   modifiers        : List ModelId := []
   badges           : List ModelId := []
   runModels        : List ModelId := []
   dominion         : Option ModelId := none
   pendingLoss      : Option PendingLossState := none
-  history          : List CombatHistoryEntry := []
+  history          : Array CombatHistoryEntry := #[]
+  /-- False when the state restored without the combat's previous action history. -/
+  historyComplete   : Bool := true
+  /-- The observed suffix starts partway through these owner turns in a restored combat. -/
+  historyLoadedDuringTurns : List (PlayerId × Nat) := []
   rng              : Rng := Rng.ofSeed 0
   nextInstanceId   : Nat := 1000
   turnReady        : List PlayerTurnReadyState := []
   ascensionLevel   : Nat := 0
-  /-- Optional specialized streams for runs; v1 trace combat keeps its single legacy stream. -/
+  /-- Independent run streams; legacy v1 traces may omit them. -/
   shuffleRng        : Option Rng := none
   monsterAiRng      : Option Rng := none
+  combatEnergyCostsRng : Option Rng := none
+  combatCardSelectionRng : Option Rng := none
   deriving Repr, DecidableEq, Inhabited
 
 namespace CombatState
@@ -89,6 +119,15 @@ def findPlayer (cs : CombatState) (pid : PlayerId) : Option Player :=
 def updatePlayer (cs : CombatState) (pid : PlayerId) (f : Player → Player) : CombatState :=
   { cs with players := cs.players.map fun p => if p.playerId == pid then f p else p }
 
+/-- Observable orb queue capacities, in combat player order. -/
+def playerOrbCapacities (cs : CombatState) : List (PlayerId × Option Nat) :=
+  cs.players.map fun p => (p.playerId, p.combatState.map (·.orbQueue.capacity))
+
+def setRelicCounter (cs : CombatState) (pid : PlayerId) (mid : ModelId) (value : Int) : CombatState :=
+  cs.updatePlayer pid fun p =>
+    { p with relics := p.relics.map fun r =>
+        if !r.isMelted && r.modelId == mid && r.counter != value then { r with counter := value } else r }
+
 def getOpponentsOf (cs : CombatState) (side : CombatSide) : List Creature :=
   match side with
   | .player => cs.enemies
@@ -108,7 +147,58 @@ def allocInstanceId (cs : CombatState) : Nat × CombatState :=
   (cs.nextInstanceId, { cs with nextInstanceId := cs.nextInstanceId + 1 })
 
 def recordHistory (cs : CombatState) (entry : CombatHistoryEntry) : CombatState :=
-  { cs with history := cs.history ++ [entry] }
+  { cs with history := cs.history.push entry }
+
+/-- `CardGeneratedEntry.Creator` is independent of the card that received the new instance. -/
+def countGeneratedCards (cs : CombatState) (creator : PlayerId) (model : Option ModelId := none) : Nat :=
+  cs.history.countP fun
+    | .cardGenerated _ _ mid pid => pid == some creator && (model.isNone || model == some mid)
+    | _ => false
+
+def turnStamp (cs : CombatState) : CombatTurnStamp :=
+  { round := cs.roundNumber
+    side := cs.currentSide
+    playerTurns := cs.players.filterMap fun p => p.combatState.map (fun pcs => (p.playerId, pcs.turnNumber)) }
+
+def matchesTurnStamp (cs : CombatState) (stamp : CombatTurnStamp) : Bool :=
+  cs.roundNumber == stamp.round && cs.currentSide == stamp.side &&
+    stamp.playerTurns.all (fun (pid, turn) =>
+      ((cs.findPlayer pid).bind (·.combatState)).any (·.turnNumber == turn))
+
+/-- A receipt need not have positive HP loss: the source checks `!WasFullyBlocked`.
+    `none` means an omitted part of the relevant owner turn could still contain a qualifying receipt. -/
+def receivedNonFullyBlockedDamageLastTurn (cs : CombatState) (owner : Player) : Option Bool := do
+  let turn := (← owner.combatState).turnNumber
+  if turn ≤ 1 then return false
+  if cs.history.any (fun
+      | .damageDealt stamp _ receipt =>
+          receipt.receiverId == owner.creatureId && !receipt.wasFullyBlocked &&
+            stamp.happenedLastPlayerTurn owner.playerId turn
+      | _ => false) then return true
+  if cs.historyComplete || cs.historyLoadedDuringTurns.any (fun (pid, loaded) =>
+      pid == owner.playerId && loaded + 1 < turn) then return false
+  none
+
+def cardFinishedThisTurn (cs : CombatState) (player : PlayerId) (card : CardInstanceId) : Bool :=
+  cs.history.any fun
+    | .cardPlayFinished turn played _ _ _ =>
+        played.playerId == player && played.cardId == card && cs.matchesTurnStamp turn
+    | _ => false
+
+/-- A completed play of the given type, including actual auto-plays. -/
+def finishedCardTypeThisTurn (cs : CombatState) (player : PlayerId) (kind : CardType) : Bool :=
+  cs.history.any fun
+    | .cardPlayFinished turn played _ recorded _ =>
+        played.playerId == player && recorded == kind && cs.matchesTurnStamp turn
+    | _ => false
+
+/-- Prefer the playing instance: native records Ethereal when the play finishes, not on selection. -/
+def cardAtPlayFinish (cs : CombatState) (play : CardPlay) (source : CardInstance) : CardInstance :=
+  (((cs.findPlayer play.playerId).bind (·.combatState)).bind fun pcs =>
+    pcs.piles.play.find? (·.instanceId == play.cardId)).getD source
+
+def recordCardPlayFinished (cs : CombatState) (play : CardPlay) (card : CardInstance) : CombatState :=
+  cs.recordHistory (.cardPlayFinished cs.turnStamp play card.tags card.cardType (card.hasKeyword .ethereal))
 
 end CombatState
 

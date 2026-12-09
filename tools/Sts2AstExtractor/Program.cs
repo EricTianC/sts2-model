@@ -20,7 +20,8 @@ internal enum IrTarget
     AllEnemies,
     RandomEnemy,
     AllAllies,
-    FirstLivingPlayer
+    FirstLivingPlayer,
+    OwnOsty
 }
 
 internal enum IrOrbKind
@@ -38,7 +39,9 @@ internal sealed record PowerMeta(
     string PowerType,
     string StackType,
     string InstanceType,
-    bool AllowNegative);
+    bool AllowNegative,
+    string? LinkedStat,
+    int LinkSign);
 
 internal sealed record CardMeta(
     string ClassName,
@@ -52,6 +55,11 @@ internal sealed record CardMeta(
     string[] Keywords,
     string[] Tags);
 
+internal sealed record GeneratedCardDefaults(
+    string EntryId, string Source, string CardType, int Cost, string Rarity, string TargetType,
+    bool CostsX, int BaseStarCost, bool HasStarCostX, decimal BaseDamage, decimal BaseBlock, bool GainsBlock,
+    string[] Keywords, string[] Tags);
+
 internal sealed record CardUpgradeMeta(int Cost, string[] Keywords);
 
 internal sealed record AscVal(int Threshold, int AscValue, int BaseValue)
@@ -63,42 +71,46 @@ internal sealed record AscVal(int Threshold, int AscValue, int BaseValue)
 internal sealed record IrProps(bool Unpowered, bool Unblockable, bool IsCard, bool IsMonster, bool Move = true);
 
 internal abstract record IrOp;
-internal sealed record OpDealDamage(IrTarget Target, decimal Amount, int Hits, IrProps Props) : IrOp;
+internal sealed record OpDealDamage(IrTarget Target, decimal Amount, int Hits, IrProps Props, bool IsAttackCommand = false) : IrOp;
 internal sealed record OpGainBlock(IrTarget Target, decimal Amount, IrProps Props) : IrOp;
 internal sealed record OpApplyPower(IrTarget Target, PowerMeta Power, decimal Amount) : IrOp;
 internal sealed record OpRemovePower(IrTarget Target, string PowerEntryId) : IrOp;
 internal sealed record OpDraw(int Count) : IrOp;
-internal sealed record OpDiscardChosen(int ChoiceId, int Count) : IrOp;
+internal sealed record OpDiscardFromHand(int Count) : IrOp;
 internal sealed record OpDiscardAllHand() : IrOp;
 internal sealed record OpExhaustSelf() : IrOp;
-internal sealed record OpExhaustChosen(int ChoiceId, int Count) : IrOp;
+internal sealed record OpExhaustFromHand(int Count) : IrOp;
 internal sealed record OpGainEnergy(int Amount) : IrOp;
 internal sealed record OpGainStars(int Amount) : IrOp;
 internal sealed record OpHeal(IrTarget Target, decimal Amount) : IrOp;
+internal sealed record OpHealMaxHpPercent(IrTarget Target, decimal Percent) : IrOp;
+internal sealed record OpChangeMaxHp(IrTarget Target, decimal Amount, bool Gain) : IrOp;
 internal sealed record OpChannelOrb(IrOrbKind Kind) : IrOp;
 internal sealed record OpEvokeOrb(int Times) : IrOp;
 internal sealed record OpForge(decimal Amount) : IrOp;
-internal sealed record OpAddGeneratedCard(string CardEntry, string CardType, int Cost, string Pile, int Count, string Pos) : IrOp;
+internal sealed record OpAddGeneratedCard(string CardEntry, string Pile, int Count, string Pos) : IrOp;
 internal sealed record OpSummonOsty(decimal Amount) : IrOp;
-internal sealed record OpDealDamageAsc(IrTarget Target, AscVal Amt, int Hits, IrProps Props) : IrOp;
+internal sealed record OpDealDamageAsc(IrTarget Target, AscVal Amt, int Hits, IrProps Props, bool IsAttackCommand = false) : IrOp;
 internal sealed record OpGainBlockAsc(IrTarget Target, AscVal Amt, IrProps Props) : IrOp;
 internal sealed record OpApplyPowerAsc(IrTarget Target, PowerMeta Power, AscVal Amt) : IrOp;
-internal enum ValueSource { ActorBlock, ChosenBlock, DiscardCount }
+internal enum ValueSource { ActorBlock, ChosenBlock, DiscardCount, DrawCount, ExhaustCount, ChosenVulnerable, ChosenDoom }
 internal enum IrKind
 {
-    AddOrbSlots, RemoveOrbSlots, AddPlayedCardCombatCost, DealDamageValue, GainBlockValue,
+    AddOrbSlots, RemoveOrbSlots, GainArrowSlot, AddPlayedCardCombatCost, SetPlayedCardCombatCost, DealDamageValue, GainBlockValue,
     GainCurrentEnergy, ApplyPowerIfPresent, DealDamageIfPower, DrawIfNoAttacks
 }
 internal readonly record struct RuntimeValue(ValueSource Source, decimal Base, decimal Multiplier);
 internal readonly record struct PowerHitCount(IrTarget Target, PowerMeta Power, int Present, int Otherwise);
 internal sealed record OpAddOrbSlots(int Count) : IrOp;
 internal sealed record OpRemoveOrbSlots(int Count) : IrOp;
+internal sealed record OpGainArrowSlot() : IrOp;
 internal sealed record OpAddPlayedCardCombatCost(int Amount) : IrOp;
-internal sealed record OpDealDamageValue(IrTarget Target, RuntimeValue Value, int Hits, IrProps Props) : IrOp;
+internal sealed record OpSetPlayedCardCombatCost(int Amount) : IrOp;
+internal sealed record OpDealDamageValue(IrTarget Target, RuntimeValue Value, int Hits, IrProps Props, bool IsAttackCommand = false) : IrOp;
 internal sealed record OpGainBlockValue(IrTarget Target, RuntimeValue Value, IrProps Props) : IrOp;
 internal sealed record OpGainCurrentEnergy() : IrOp;
 internal sealed record OpApplyPowerIfPresent(IrTarget Target, PowerMeta Power, decimal Amount) : IrOp;
-internal sealed record OpDealDamageIfPower(IrTarget Target, PowerHitCount HitCount, decimal Amount, IrProps Props) : IrOp;
+internal sealed record OpDealDamageIfPower(IrTarget Target, PowerHitCount HitCount, decimal Amount, IrProps Props, bool IsAttackCommand = false) : IrOp;
 internal sealed record OpDrawIfNoAttacks(int Count) : IrOp;
 
 internal sealed record ExtractedCard(
@@ -107,11 +119,14 @@ internal sealed record ExtractedCard(
     string FileName,
     CardUpgradeMeta Upgrade,
     List<IrOp> BaseOps,
-    List<IrOp> UpgradedOps);
+    List<IrOp> UpgradedOps,
+    bool InheritsEmptyOnPlay = false);
 
 internal sealed record ExtractedPotion(
     string EntryId,
     string ClassName,
+    string TargetType,
+    bool PowerFromTarget,
     List<IrOp> Ops);
 
 internal sealed record MonsterNodeSpec(
@@ -200,11 +215,12 @@ internal static partial class Program
 
     public static int Main(string[] args)
     {
-        string mode = args.LastOrDefault() is "--card-upgrades" or "--check-card-upgrades" ? args[^1] : "";
+        string mode = args.LastOrDefault() is "--card-upgrades" or "--check-card-upgrades" or "--behavior-inventory"
+            ? args[^1] : "";
         int positionals = args.Length - (mode.Length == 0 ? 0 : 1);
         if (positionals > 1 || (positionals == 1 && args[0].StartsWith("--", StringComparison.Ordinal)))
         {
-            Console.Error.WriteLine("Usage: Sts2AstExtractor [repoRoot] [--card-upgrades | --check-card-upgrades]");
+            Console.Error.WriteLine("Usage: Sts2AstExtractor [repoRoot] [--card-upgrades | --check-card-upgrades | --behavior-inventory]");
             return 1;
         }
         string repoRoot = positionals == 1 ? Path.GetFullPath(args[0]) : FindRepoRoot(Directory.GetCurrentDirectory());
@@ -215,6 +231,12 @@ internal static partial class Program
             return 1;
         }
 
+        if (mode == "--behavior-inventory")
+        {
+            BehaviorInventory.Write(Path.Combine(repoRoot, "docs", "model_behavior_inventory.json"), refRoot, Slugify);
+            return 0;
+        }
+
         bool upgradesOk = GenerateCardUpgradeData(repoRoot, refRoot, check: mode == "--check-card-upgrades");
         if (mode.Length != 0 || !upgradesOk)
             return upgradesOk ? 0 : 1;
@@ -223,7 +245,8 @@ internal static partial class Program
         var cardMetas = LoadCardMetadata(Path.Combine(refRoot, "MegaCrit.Sts2.Core.Models.Cards"));
 
         var skips = new List<SkipRecord>();
-        var cards = ExtractCards(Path.Combine(refRoot, "MegaCrit.Sts2.Core.Models.Cards"), powers, cardMetas, skips);
+        var cards = ExtractCards(Path.Combine(refRoot, "MegaCrit.Sts2.Core.Models.Cards"), powers, cardMetas, skips,
+            HasEmptyDefaultOnPlay(Path.Combine(refRoot, "MegaCrit.Sts2.Core.Models", "CardModel.cs")));
         var potions = ExtractPotions(Path.Combine(refRoot, "MegaCrit.Sts2.Core.Models.Potions"), powers, cardMetas, skips);
         var monsters = ExtractMonsters(Path.Combine(refRoot, "MegaCrit.Sts2.Core.Models.Monsters"), powers, skips);
 
@@ -231,17 +254,30 @@ internal static partial class Program
         potions.Sort((a, b) => StringComparer.Ordinal.Compare(a.EntryId, b.EntryId));
         monsters.Sort((a, b) => StringComparer.Ordinal.Compare(a.EntryId, b.EntryId));
 
+        var cardDefaults = LoadGeneratedCardDefaults(refRoot, cardMetas,
+            cards.SelectMany(c => c.BaseOps.Concat(c.UpgradedOps))
+                .Concat(potions.SelectMany(p => p.Ops))
+                .Concat(monsters.SelectMany(m => m.Moves).SelectMany(m => m.Ops)));
+
+        string inventoryPath = Path.Combine(repoRoot, "docs", "model_behavior_inventory.json");
+        BehaviorInventory.Write(inventoryPath, refRoot, Slugify);
+
+        string catalogDir = Path.Combine(repoRoot, "Sts2Model", "Catalog");
+        Directory.CreateDirectory(catalogDir);
+        WriteTemporaryPowersLean(Path.Combine(catalogDir, "TemporaryPowers.lean"), powers.Values);
+
         string genDir = Path.Combine(repoRoot, "Sts2Model", "Sim", "Generated");
         Directory.CreateDirectory(genDir);
 
         WriteTypesLean(Path.Combine(genDir, "Types.lean"));
+        WriteCardDefaultsLean(Path.Combine(genDir, "CardDefaults.lean"), cardDefaults);
         WriteCardsLean(Path.Combine(genDir, "Cards.lean"), cards);
         WritePotionsLean(Path.Combine(genDir, "Potions.lean"), potions);
         WriteMonstersLean(Path.Combine(genDir, "Monsters.lean"), monsters);
         WriteVerifyLean(Path.Combine(genDir, "Verify.lean"), cards, potions, monsters);
 
         string oracleDataPath = Path.Combine(repoRoot, "DiffTest", "Sts2Oracle", "Tier2OracleData.cs");
-        WriteTier2OracleDataCs(oracleDataPath, cards, potions, monsters);
+        WriteTier2OracleDataCs(oracleDataPath, cards, potions, monsters, cardDefaults, powers.Values);
 
         string auditPath = Path.Combine(repoRoot, "docs", "tier2_extraction_audit.md");
         WriteAuditMarkdown(auditPath, cards, potions, monsters, skips);
@@ -259,6 +295,7 @@ internal static partial class Program
         Console.WriteLine($"  Monsters : {monsters.Count}/{totalMonsters} extracted ({100.0 * monsters.Count / Math.Max(1, totalMonsters):F1}%)");
         Console.WriteLine($"  Audit    : {auditPath}");
         Console.WriteLine($"  Card manifest: {cardAuditPath}");
+        Console.WriteLine($"  Model behavior inventory: {inventoryPath}");
         return 0;
     }
 
@@ -289,7 +326,25 @@ internal static partial class Program
 
             string clsName = cls.Identifier.Text;
             string entryId = Slugify(clsName);
-            string pType = "buff";
+            var parent = cls.BaseList?.Types.FirstOrDefault()?.Type as IdentifierNameSyntax;
+            string? linkedStat = parent?.Identifier.ValueText switch
+            {
+                "TemporaryStrengthPower" => "STRENGTH_POWER",
+                "TemporaryDexterityPower" => "DEXTERITY_POWER",
+                "TemporaryFocusPower" => "FOCUS_POWER",
+                "TemporaryThornsPower" => "THORNS_POWER",
+                _ => null
+            };
+            var polarity = linkedStat == null ? null : cls.Members.OfType<PropertyDeclarationSyntax>()
+                .SingleOrDefault(p => p.Identifier.ValueText == "IsPositive");
+            int linkSign = polarity switch
+            {
+                null => 1,
+                { ExpressionBody.Expression.RawKind: (int)SyntaxKind.TrueLiteralExpression } => 1,
+                { ExpressionBody.Expression.RawKind: (int)SyntaxKind.FalseLiteralExpression } when linkedStat != "THORNS_POWER" => -1,
+                _ => throw new InvalidDataException($"Unsupported temporary-power polarity in {path}")
+            };
+            string pType = linkSign < 0 ? "debuff" : "buff";
             string sType = "counter";
             string iType = "none";
             bool allowNeg = false;
@@ -306,11 +361,13 @@ internal static partial class Program
                 }
                 else if (propName == "StackType")
                 {
+                    // Shrink's canonical Amount is zero; the runtime derives StackType from the live amount.
+                    if (cls.Identifier.ValueText == "ShrinkPower") continue;
                     if (body.Contains("PowerStackType.Single", StringComparison.Ordinal)) sType = "single";
                     else if (body.Contains("PowerStackType.None", StringComparison.Ordinal)) sType = "none";
                     else sType = "counter";
                 }
-                else if (propName == "Instanced")
+                else if (propName == "InstanceType")
                 {
                     if (body.Contains("PowerInstanceType.InstancedPerApplier", StringComparison.Ordinal)) iType = "instancedPerApplier";
                     else if (body.Contains("PowerInstanceType.Instanced", StringComparison.Ordinal)) iType = "instanced";
@@ -321,7 +378,7 @@ internal static partial class Program
                 }
             }
 
-            result[clsName] = new PowerMeta(clsName, entryId, pType, sType, iType, allowNeg);
+            result[clsName] = new PowerMeta(clsName, entryId, pType, sType, iType, allowNeg, linkedStat, linkSign);
         }
         return result;
     }
@@ -383,6 +440,180 @@ internal static partial class Program
         expression is MemberAccessExpressionSyntax { Expression: IdentifierNameSyntax owner, Name: IdentifierNameSyntax name } &&
         owner.Identifier.ValueText == enumType ? name.Identifier.ValueText : "";
 
+    // Keep the permissive metadata reader above for the extraction manifest. Runtime
+    // constructor data must instead fail generation if its source shape cannot be read.
+    private static GeneratedCardDefaults[] LoadGeneratedCardDefaults(
+        string refRoot, Dictionary<string, CardMeta> cardMetas, IEnumerable<IrOp> ops)
+    {
+        var entries = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "BAD_LUCK", "BECKON", "DECAY", "DEBRIS", "FRANTIC_ESCAPE", "INFECTION", "LUMINESCE", "MINION_DIVE_BOMB",
+            "MINION_SACRIFICE", "MINION_STRIKE", "SHIV", "SOUL", "SPORE_MIND", "STRIKE_IRONCLAD",
+            "SWEEPING_GAZE", "THE_SHOT", "TOXIC", "WITHER",
+            "ACROBATICS", "FLECHETTES", "SLICE"
+        };
+        entries.UnionWith(ops.OfType<OpAddGeneratedCard>().Select(op => op.CardEntry));
+        var models = cardMetas.Values.ToDictionary(m => m.EntryId, StringComparer.Ordinal);
+        var baseProperties = ReadSourceClass("MegaCrit.Sts2.Core.Models/CardModel.cs", "CardModel")
+            .Members.OfType<PropertyDeclarationSyntax>().ToDictionary(p => p.Identifier.ValueText);
+        return entries.OrderBy(entry => entry, StringComparer.Ordinal).Select(ReadDefaults).ToArray();
+
+        ClassDeclarationSyntax ReadSourceClass(string source, string name) =>
+            CSharpSyntaxTree.ParseText(File.ReadAllText(Path.Combine(refRoot, source))).GetCompilationUnitRoot()
+                .DescendantNodes().OfType<ClassDeclarationSyntax>().Single(c => c.Identifier.ValueText == name);
+
+        GeneratedCardDefaults ReadDefaults(string entry)
+        {
+            string name = models[entry].ClassName;
+            string source = $"MegaCrit.Sts2.Core.Models.Cards/{name}.cs";
+            var cls = ReadSourceClass(source, name);
+            var properties = cls.Members.OfType<PropertyDeclarationSyntax>().ToDictionary(p => p.Identifier.ValueText);
+            var constructors = cls.Members.OfType<ConstructorDeclarationSyntax>().ToArray();
+            if (cls.BaseList is not { Types: [SimpleBaseTypeSyntax { Type: IdentifierNameSyntax { Identifier.ValueText: "CardModel" } }] } ||
+                constructors is not [ConstructorDeclarationSyntax
+                {
+                    ParameterList.Parameters.Count: 0, Body.Statements.Count: 0, Initializer: { } init
+                }] ||
+                !init.IsKind(SyntaxKind.BaseConstructorInitializer) ||
+                init.ArgumentList.Arguments is not [var energy, var type, var rarity, var target] ||
+                HasNamedArguments(init.ArgumentList.Arguments) ||
+                cls.Members.OfType<MethodDeclarationSyntax>().Any(m => m.Identifier.ValueText is "AfterCreated" or "AfterCloned" or "DeepCloneFields") ||
+                properties.Keys.Any(p => p is "CanonicalEnergyCost" or "Type" or "Rarity" or "Tags"))
+                throw Unsupported("constructor, cloned defaults or creation hook");
+
+            // TargetType is the stored constructor value, not an effective targeting
+            // rule. In particular, Shiv checks its owner's FanOfKnivesPower at use time.
+            int baseCost = ReadInt(energy.Expression, "canonical energy cost");
+            var canonicalVars = ReadDefaultElements(ReadProperty("CanonicalVars"), "DynamicVar");
+            decimal baseDamage = 0, baseBlock = 0;
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var element in canonicalVars)
+            {
+                // Calculated damage/hit count has no constant constructor field.
+                // The card's combat program owns operands and the multiplier.
+                if (element is InvocationExpressionSyntax
+                    {
+                        Expression: MemberAccessExpressionSyntax
+                        {
+                            Expression: ObjectCreationExpressionSyntax
+                            {
+                                Type: IdentifierNameSyntax calculatedType,
+                                Initializer: null, ArgumentList.Arguments: [ArgumentSyntax { NameColon: null } input]
+                            },
+                            Name.Identifier.ValueText: "WithMultiplier"
+                        },
+                        ArgumentList.Arguments: [ArgumentSyntax { NameColon: null, Expression: LambdaExpressionSyntax }]
+                    } && (calculatedType.Identifier.ValueText switch
+                    {
+                        "CalculatedDamageVar" => TryParseDamageFlags(input.Expression, out _, allowFromArrow: true),
+                        "CalculatedHitCountVar" => input.Expression.IsKind(SyntaxKind.StringLiteralExpression),
+                        _ => false
+                    }) && seen.Add(calculatedType.Identifier.ValueText))
+                    continue;
+                if (element is not ObjectCreationExpressionSyntax
+                    {
+                        Type: IdentifierNameSyntax varType, ArgumentList: { } varArgs, Initializer: null
+                    } || !seen.Add(varType.Identifier.ValueText) || HasNamedArguments(varArgs.Arguments))
+                    throw Unsupported("CanonicalVars");
+                switch (varType.Identifier.ValueText)
+                {
+                    case "DamageVar" or "BlockVar" or "OstyDamageVar":
+                        if (varArgs.Arguments is not [var value, var flags] ||
+                            !TryEvalDecimalLiteral(value.Expression, out decimal amount) ||
+                            !TryParseDamageFlags(flags.Expression, out _))
+                            throw Unsupported(varType.Identifier.ValueText);
+                        if (varType.Identifier.ValueText == "DamageVar") baseDamage = amount;
+                        else if (varType.Identifier.ValueText == "BlockVar") baseBlock = amount;
+                        break;
+                    case "CardsVar" when varArgs.Arguments is [var count] && TryEvalIntLiteral(count.Expression, out _):
+                    case "EnergyVar" or "HpLossVar" or "CalculationBaseVar" or "CalculationExtraVar" or "ExtraDamageVar"
+                        when varArgs.Arguments is [var amountArg] && TryEvalDecimalLiteral(amountArg.Expression, out _):
+                        break; // Effect counts/energy amounts are not instance constructor fields.
+                    default:
+                        throw Unsupported(varType.Identifier.ValueText);
+                }
+            }
+            bool costsX = ReadBool("HasEnergyCostX");
+            int ctorLine = init.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
+            return new GeneratedCardDefaults(entry, $"reference/sts2/{source}:{ctorLine}",
+                ReadMember(type.Expression, "CardType"), costsX ? 0 : baseCost,
+                ReadMember(rarity.Expression, "CardRarity"), ReadMember(target.Expression, "TargetType"),
+                costsX, ReadInt(ReadProperty("CanonicalStarCost"), "CanonicalStarCost"), ReadBool("HasStarCostX"),
+                baseDamage, baseBlock, ReadBool("GainsBlock"),
+                ReadList("CanonicalKeywords", "CardKeyword"), ReadList("CanonicalTags", "CardTag"));
+
+            InvalidOperationException Unsupported(string field) =>
+                new($"Cannot derive generated card defaults for {entry} ({source}): unsupported {field}");
+
+            ExpressionSyntax ReadProperty(string property) =>
+                (properties.TryGetValue(property, out var declaration) ? declaration : baseProperties[property]).ExpressionBody?.Expression ??
+                    throw Unsupported(property);
+
+            bool ReadBool(string property) => ReadProperty(property).Kind() switch
+            {
+                SyntaxKind.TrueLiteralExpression => true,
+                SyntaxKind.FalseLiteralExpression => false,
+                _ => throw Unsupported(property)
+            };
+
+            int ReadInt(ExpressionSyntax expression, string field) =>
+                TryEvalIntLiteral(expression, out int value) ? value : throw Unsupported(field);
+
+            string ReadMember(ExpressionSyntax expression, string enumType) =>
+                ReadEnumMember(expression, enumType) is { Length: > 0 } member ?
+                    char.ToLowerInvariant(member[0]) + member[1..] : throw Unsupported(enumType);
+
+            string[] ReadList(string property, string enumType) =>
+                ReadDefaultElements(ReadProperty(property), enumType).Select(e => ReadMember(e, enumType))
+                    .Distinct(StringComparer.Ordinal).ToArray();
+
+            IEnumerable<ExpressionSyntax> ReadDefaultElements(ExpressionSyntax expression, string elementType)
+            {
+                if (expression is InvocationExpressionSyntax
+                    {
+                        Expression: MemberAccessExpressionSyntax { Expression: IdentifierNameSyntax { Identifier.ValueText: "Array" }, Name: GenericNameSyntax empty },
+                        ArgumentList.Arguments.Count: 0
+                    } && IsGenericOf(empty, "Empty", elementType))
+                    return [];
+                if (expression is ObjectCreationExpressionSyntax { Type: GenericNameSyntax collection } obj)
+                {
+                    if (IsGenericOf(collection, "HashSet", elementType) && obj.ArgumentList is null or { Arguments.Count: 0 })
+                        return obj.Initializer?.Expressions ?? default;
+                    if (obj.Initializer == null && obj.ArgumentList is { Arguments: [ArgumentSyntax { NameColon: null } argument] })
+                    {
+                        if (IsGenericOf(collection, "_003C_003Ez__ReadOnlySingleElementList", elementType))
+                            return [argument.Expression];
+                        if (IsGenericOf(collection, "_003C_003Ez__ReadOnlyArray", elementType) &&
+                            argument.Expression is ArrayCreationExpressionSyntax
+                            {
+                                Type.ElementType: IdentifierNameSyntax element, Initializer: { } array
+                            } && element.Identifier.ValueText == elementType)
+                            return array.Expressions;
+                    }
+                }
+                throw Unsupported($"{elementType} collection: {expression}");
+            }
+        }
+    }
+
+    private static bool HasEmptyDefaultOnPlay(string path)
+    {
+        var root = CSharpSyntaxTree.ParseText(File.ReadAllText(path)).GetCompilationUnitRoot();
+        var card = root.DescendantNodes().OfType<ClassDeclarationSyntax>()
+            .Single(node => node.Identifier.ValueText == "CardModel");
+        var onPlay = card.Members.OfType<MethodDeclarationSyntax>()
+            .Single(method => method.Identifier.ValueText == "OnPlay");
+        return onPlay.Modifiers.Any(SyntaxKind.VirtualKeyword) &&
+            onPlay.Body?.Statements is [ReturnStatementSyntax
+            {
+                Expression: MemberAccessExpressionSyntax
+                {
+                    Expression: IdentifierNameSyntax { Identifier.ValueText: "Task" },
+                    Name: IdentifierNameSyntax { Identifier.ValueText: "CompletedTask" }
+                }
+            }];
+    }
+
     // =========================================================================
     // Pass 2: Cards Extraction
     // =========================================================================
@@ -390,7 +621,7 @@ internal static partial class Program
         string cardsDir,
         Dictionary<string, PowerMeta> powers,
         Dictionary<string, CardMeta> cardMetas,
-        List<SkipRecord> skips)
+        List<SkipRecord> skips, bool hasEmptyDefaultOnPlay)
     {
         var extracted = new List<ExtractedCard>();
         foreach (string path in Directory.GetFiles(cardsDir, "*.cs").OrderBy(p => p, StringComparer.Ordinal))
@@ -417,7 +648,9 @@ internal static partial class Program
             }
 
             var hookOverride = cls.Members.OfType<MethodDeclarationSyntax>()
-                .FirstOrDefault(m => m.Modifiers.Any(SyntaxKind.OverrideKeyword) && !AllowedCardNonHookMethods.Contains(m.Identifier.Text));
+                .FirstOrDefault(m => m.Modifiers.Any(SyntaxKind.OverrideKeyword) &&
+                    !AllowedCardNonHookMethods.Contains(m.Identifier.Text) &&
+                    !(m.Identifier.Text == "OnEnqueuePlayVfx" && m.Body is { } body && IsRenderingOnlyBody(body)));
             if (hookOverride != null)
             {
                 Skip("custom_card_hook_override", $"overrides {hookOverride.Identifier.Text}", hookOverride);
@@ -425,7 +658,11 @@ internal static partial class Program
             }
 
             var onPlay = cls.Members.OfType<MethodDeclarationSyntax>().FirstOrDefault(m => m.Identifier.Text == "OnPlay");
-            if (onPlay == null || onPlay.Body == null)
+            bool inheritedEmpty = onPlay == null && hasEmptyDefaultOnPlay &&
+                cls.BaseList is { Types: [SimpleBaseTypeSyntax { Type: IdentifierNameSyntax { Identifier.ValueText: "CardModel" } }] } &&
+                cls.Members.OfType<ConstructorDeclarationSyntax>().ToArray() is
+                    [{ ParameterList.Parameters.Count: 0, Body.Statements.Count: 0 }];
+            if (!inheritedEmpty && onPlay?.Body == null)
             {
                 Skip("no_onplay_override", "No OnPlay body", (SyntaxNode?)onPlay ?? cls);
                 continue;
@@ -449,23 +686,31 @@ internal static partial class Program
                 continue;
             }
 
-            var ctxBase = new WalkerContext(powers, cardMetas, baseVars, constStrings, constNumbers, isCard: true, isPotion: false, isMonster: false);
-            if (!TryWalkBlock(onPlay.Body, ctxBase, out var baseOps, out string walkErr, out string walkCat))
+            if (inheritedEmpty)
             {
-                Skip(walkCat, walkErr, ctxBase.FailureNode ?? onPlay);
+                extracted.Add(new ExtractedCard(entryId, clsName, fileName, upgrade, [], [], InheritsEmptyOnPlay: true));
+                continue;
+            }
+            var method = onPlay!;
+            var playBody = method.Body!;
+            var ctxBase = new WalkerContext(powers, cardMetas, baseVars, constStrings, constNumbers, isCard: true, isPotion: false, isMonster: false);
+            if (!TryWalkBlock(playBody, ctxBase, out var baseOps, out string walkErr, out string walkCat))
+            {
+                Skip(walkCat, walkErr, ctxBase.FailureNode ?? method);
                 continue;
             }
 
-            var ctxUpg = new WalkerContext(powers, cardMetas, upgVars, constStrings, constNumbers, isCard: true, isPotion: false, isMonster: false);
-            if (!TryWalkBlock(onPlay.Body, ctxUpg, out var upgOps, out string upgWalkErr, out string upgWalkCat))
+            var ctxUpg = new WalkerContext(powers, cardMetas, upgVars, constStrings, constNumbers,
+                isCard: true, isPotion: false, isMonster: false, isUpgraded: true);
+            if (!TryWalkBlock(playBody, ctxUpg, out var upgOps, out string upgWalkErr, out string upgWalkCat))
             {
-                Skip(upgWalkCat, upgWalkErr, ctxUpg.FailureNode ?? onPlay);
+                Skip(upgWalkCat, upgWalkErr, ctxUpg.FailureNode ?? method);
                 continue;
             }
 
             if (baseOps.Count == 0 && upgOps.Count == 0)
             {
-                Skip("empty_effect_program", "No EffectOps emitted", onPlay);
+                Skip("empty_effect_program", "No EffectOps emitted", method);
                 continue;
             }
 
@@ -528,12 +773,17 @@ internal static partial class Program
             }
 
             var targetProp = cls.Members.OfType<PropertyDeclarationSyntax>().FirstOrDefault(p => p.Identifier.Text == "TargetType");
-            bool targetIsSelfOrAnyPlayer = targetProp != null &&
-                (targetProp.ToString().Contains("TargetType.Self", StringComparison.Ordinal) ||
-                 targetProp.ToString().Contains("TargetType.AnyPlayer", StringComparison.Ordinal));
+            string targetMember = targetProp?.ExpressionBody?.Expression is { } targetExpr
+                ? ReadEnumMember(targetExpr, "TargetType") : "";
+            string targetType = targetMember.Length == 0 ? "" : char.ToLowerInvariant(targetMember[0]) + targetMember[1..];
+            if (targetType is not ("self" or "anyPlayer" or "anyAlly" or "anyEnemy" or "allEnemies" or "allAllies" or "targetedNoCreature" or "none"))
+            {
+                skips.Add(new SkipRecord("Potion", fileName, entryId, "unsupported_potion_target", targetProp?.ToString() ?? ""));
+                continue;
+            }
 
             var ctx = new WalkerContext(powers, cardMetas, vars, constStrings, constNumbers,
-                isCard: false, isPotion: true, isMonster: false, potionTargetSelfByDefault: targetIsSelfOrAnyPlayer);
+                isCard: false, isPotion: true, isMonster: false, potionTargetType: targetType);
             if (!TryWalkBlock(onUse.Body, ctx, out var ops, out string walkErr, out string walkCat))
             {
                 skips.Add(new SkipRecord("Potion", fileName, entryId, walkCat, walkErr));
@@ -544,7 +794,7 @@ internal static partial class Program
                 skips.Add(new SkipRecord("Potion", fileName, entryId, "empty_effect_program", "No EffectOps emitted"));
                 continue;
             }
-            extracted.Add(new ExtractedPotion(entryId, clsName, ops));
+            extracted.Add(new ExtractedPotion(entryId, clsName, targetType, ctx.PotionPowerFromTarget ?? false, ops));
         }
         return extracted;
     }
@@ -1196,7 +1446,7 @@ internal static partial class Program
             }
             else if (tRaw == "DamageVar" || tRaw == "OstyDamageVar")
             {
-                if (tRaw == "OstyDamageVar") { err = "OstyDamageVar requires Osty HP scaling"; return false; }
+                if (tRaw == "OstyDamageVar") { err = "OstyDamageVar requires a pet attacker and the original card source"; return false; }
                 string key = "Damage";
                 int valIdx = 0;
                 if (args.Count >= 3 && TryEvalString(args[0].Expression, constStrings, out string customKey))
@@ -1291,7 +1541,7 @@ internal static partial class Program
             !IsCanonicalVarElement(invocation) ||
             invocation.ArgumentList.Arguments is not [var multiplier] ||
             !TryMatchCalculatedSource(multiplier.Expression, out var source) ||
-            (isDamage && source != ValueSource.ActorBlock))
+            (isDamage ? source == ValueSource.ChosenBlock : source is ValueSource.ChosenVulnerable or ValueSource.ChosenDoom))
             return false;
 
         string key = isDamage ? "CalculatedDamage" : "CalculatedBlock";
@@ -1323,14 +1573,33 @@ internal static partial class Program
         if (StripParens(body) is BinaryExpressionSyntax coalesce && coalesce.IsKind(SyntaxKind.CoalesceExpression) &&
             StripParens(coalesce.Left) is ConditionalAccessExpressionSyntax conditional &&
             IsPath(conditional.Expression, [target.Identifier.ValueText]) &&
-            conditional.WhenNotNull is MemberBindingExpressionSyntax { Name: IdentifierNameSyntax { Identifier.ValueText: "Block" } } &&
             TryEvalIntLiteral(coalesce.Right, out int zero) && zero == 0)
         {
-            source = ValueSource.ChosenBlock;
-            return true;
+            if (conditional.WhenNotNull is MemberBindingExpressionSyntax { Name: IdentifierNameSyntax { Identifier.ValueText: "Block" } })
+            {
+                source = ValueSource.ChosenBlock;
+                return true;
+            }
+            if (conditional.WhenNotNull is InvocationExpressionSyntax
+                { ArgumentList.Arguments.Count: 0, Expression: MemberBindingExpressionSyntax
+                    { Name: GenericNameSyntax { Identifier.ValueText: "GetPowerAmount", TypeArgumentList.Arguments: [IdentifierNameSyntax power] } } })
+            {
+                switch (power.Identifier.ValueText)
+                {
+                    case "VulnerablePower": source = ValueSource.ChosenVulnerable; return true;
+                    case "DoomPower": source = ValueSource.ChosenDoom; return true;
+                }
+            }
+        }
+        string[] owner = [card.Identifier.ValueText, "Owner"];
+        if (IsMember(body, "Count", out var cards))
+        {
+            if (IsPileCards(cards, "Draw", owner)) { source = ValueSource.DrawCount; return true; }
+            if (IsPileCards(cards, "Exhaust", owner)) { source = ValueSource.ExhaustCount; return true; }
+            if (IsPileCards(cards, "Discard", owner)) { source = ValueSource.DiscardCount; return true; }
         }
         if (StripParens(body) is InvocationExpressionSyntax count && IsPath(count.Expression, ["Enumerable", "Count"]) &&
-            count.ArgumentList.Arguments is [var pile] && IsPileCards(pile.Expression, "Discard", [card.Identifier.ValueText, "Owner"]))
+            count.ArgumentList.Arguments is [var pile] && IsPileCards(pile.Expression, "Discard", owner))
         {
             source = ValueSource.DiscardCount;
             return true;
@@ -1423,9 +1692,11 @@ internal static partial class Program
         public Dictionary<string, decimal> ConstNumbers { get; }
         public Dictionary<string, AscVal> MonsterAscProps { get; }
         public bool IsCard { get; }
+        public bool IsUpgraded { get; }
         public bool IsPotion { get; }
         public bool IsMonster { get; }
-        public bool PotionTargetSelfByDefault { get; }
+        public string? PotionTargetType { get; }
+        public bool? PotionPowerFromTarget { get; set; }
 
         public Dictionary<string, decimal> LocalNums { get; } = new(StringComparer.Ordinal);
         public Dictionary<string, AscVal> LocalAscs { get; } = new(StringComparer.Ordinal);
@@ -1434,7 +1705,6 @@ internal static partial class Program
         public Dictionary<string, string> LocalCreatedCardClass { get; } = new(StringComparer.Ordinal);
         public Dictionary<string, (string CardClass, int Count)> LocalCreatedCardList { get; } = new(StringComparer.Ordinal);
         public Dictionary<string, (string ChoiceKind, int Count)> LocalSelectedCards { get; } = new(StringComparer.Ordinal);
-        public int NextChoiceId { get; set; }
         public SyntaxNode? FailureNode { get; set; }
 
         public WalkerContext(
@@ -1446,8 +1716,9 @@ internal static partial class Program
             bool isCard,
             bool isPotion,
             bool isMonster,
-            bool potionTargetSelfByDefault = false,
-            Dictionary<string, AscVal>? monsterAscProps = null)
+            string? potionTargetType = null,
+            Dictionary<string, AscVal>? monsterAscProps = null,
+            bool isUpgraded = false)
         {
             Powers = powers;
             CardMetas = cardMetas;
@@ -1455,9 +1726,10 @@ internal static partial class Program
             ConstStrings = constStrings;
             ConstNumbers = constNumbers;
             IsCard = isCard;
+            IsUpgraded = isUpgraded;
             IsPotion = isPotion;
             IsMonster = isMonster;
-            PotionTargetSelfByDefault = potionTargetSelfByDefault;
+            PotionTargetType = potionTargetType;
             MonsterAscProps = monsterAscProps ?? new Dictionary<string, AscVal>(StringComparer.Ordinal);
         }
     }
@@ -1470,6 +1742,19 @@ internal static partial class Program
         for (int i = 0; i < block.Statements.Count; i++)
         {
             var stmt = block.Statements[i];
+            if (ctx.IsCard && ops is [OpGainBlock] && i + 1 < block.Statements.Count &&
+                IsMandatorySingleDiscard(stmt, block.Statements[i + 1]))
+            {
+                ops.Add(new OpDiscardFromHand(1));
+                i++;
+                continue;
+            }
+            if (ctx.IsCard && stmt is LocalDeclarationStatementSyntax delay && i + 2 < block.Statements.Count &&
+                IsAttackAnimationDelay(delay, block.Statements[i + 1], block.Statements[i + 2]))
+            {
+                i++; // The declaration and update only feed the attack's visual timing.
+                continue;
+            }
             // An intervening command could change the tested power. Fold a snapshot
             // only into the immediately following attack.
             if (ctx.IsCard && TryMatchPowerHitCount(stmt, ctx, out var name, out var counts))
@@ -1495,6 +1780,75 @@ internal static partial class Program
                 return false;
         }
         return true;
+    }
+
+    // The block-then-discard shape reserves a live choice; legacy draw/then/choose programs
+    // keep their existing IR until the oracle can execute a mid-card choice after hand changes.
+    private static readonly ExpressionSyntax SingleDiscardSelection = SyntaxFactory.ParseExpression(
+        "(await CardSelectCmd.FromHandForDiscard(choiceContext, Owner, new CardSelectorPrefs(CardSelectorPrefs.DiscardSelectionPrompt, 1), null, this)).FirstOrDefault()");
+
+    private static bool IsMandatorySingleDiscard(StatementSyntax selection, StatementSyntax discard)
+    {
+        if (selection is not LocalDeclarationStatementSyntax
+            {
+                Declaration.Variables: [{ Initializer.Value: var initializer } selected]
+            } || !SyntaxFactory.AreEquivalent(initializer, SingleDiscardSelection) ||
+            discard is not IfStatementSyntax
+            {
+                Else: null,
+                Condition: BinaryExpressionSyntax condition,
+                Statement: BlockSyntax { Statements: [ExpressionStatementSyntax action] }
+            } || !condition.IsKind(SyntaxKind.NotEqualsExpression) ||
+            !condition.Right.IsKind(SyntaxKind.NullLiteralExpression))
+            return false;
+        string name = selected.Identifier.ValueText;
+        return IsPath(condition.Left, [name]) &&
+            UnwrapAwait(action.Expression) is InvocationExpressionSyntax invocation &&
+            IsPath(invocation.Expression, ["CardCmd", "Discard"]) &&
+            !HasNamedArguments(invocation.ArgumentList.Arguments) &&
+            invocation.ArgumentList.Arguments is [{ Expression: var context }, { Expression: var card }] &&
+            IsPath(context, ["choiceContext"]) && IsPath(card, [name]);
+    }
+
+    private static bool IsAttackAnimationDelay(LocalDeclarationStatementSyntax declaration, StatementSyntax update, StatementSyntax attack)
+    {
+        if (declaration.Declaration.Type is not PredefinedTypeSyntax type || !type.Keyword.IsKind(SyntaxKind.FloatKeyword) ||
+            declaration.Declaration.Variables is not [var delay] || delay.Initializer is not { } init ||
+            !IsPath(init.Value, ["Owner", "Character", "AttackAnimDelay"]) ||
+            update is not IfStatementSyntax { Else: null, Condition: BinaryExpressionSyntax condition } guard ||
+            !condition.IsKind(SyntaxKind.EqualsExpression) ||
+            !IsPath(condition.Left, ["SaveManager", "Instance", "PrefsSave", "FastMode"]) ||
+            !IsPath(condition.Right, ["FastModeType", "Normal"]) ||
+            (guard.Statement is BlockSyntax { Statements: [ExpressionStatementSyntax adjustment] } ? adjustment :
+                guard.Statement as ExpressionStatementSyntax)?.Expression is not AssignmentExpressionSyntax change ||
+            !change.IsKind(SyntaxKind.AddAssignmentExpression) ||
+            !IsPath(change.Left, [delay.Identifier.ValueText]) ||
+            change.Right is not LiteralExpressionSyntax { Token.Value: float } ||
+            attack is not ExpressionStatementSyntax attackStatement ||
+            UnwrapAwait(attackStatement.Expression) is not InvocationExpressionSyntax execute ||
+            !IsMember(execute.Expression, "Execute", out var current))
+            return false;
+
+        IdentifierNameSyntax? use = null;
+        while (current is InvocationExpressionSyntax call && call.Expression is MemberAccessExpressionSyntax member)
+        {
+            if (member.Name.Identifier.ValueText == "WithAttackerAnim")
+            {
+                if (use != null || HasNamedArguments(call.ArgumentList.Arguments) ||
+                    call.ArgumentList.Arguments is not
+                        [{ Expression: LiteralExpressionSyntax { Token.Value: string } }, { Expression: IdentifierNameSyntax id }] ||
+                    id.Identifier.ValueText != delay.Identifier.ValueText)
+                    return false;
+                use = id;
+            }
+            current = member.Expression;
+        }
+        if (use == null || !IsPath(current, ["DamageCmd"]) ||
+            declaration.FirstAncestorOrSelf<MethodDeclarationSyntax>() is not { } method)
+            return false;
+        var readSpan = use.Span;
+        return !method.DescendantNodes().OfType<IdentifierNameSyntax>().Any(id =>
+            id.Identifier.ValueText == delay.Identifier.ValueText && id.Span != change.Left.Span && id.Span != readSpan);
     }
 
     private static bool TryWalkStatement(StatementSyntax stmt, WalkerContext ctx, List<IrOp> ops, out string err, out string cat)
@@ -1604,7 +1958,10 @@ internal static partial class Program
                 continue;
             }
 
-            if (rawText.StartsWith("new List<CardModel>", StringComparison.Ordinal))
+            if (rawVal is ObjectCreationExpressionSyntax { Initializer: null, ArgumentList.Arguments.Count: 0 } list &&
+                list.Type is GenericNameSyntax listType && listType.Identifier.ValueText == "List" &&
+                listType.TypeArgumentList.Arguments is [IdentifierNameSyntax cardType] &&
+                cardType.Identifier.ValueText == "CardModel")
             {
                 ctx.LocalCreatedCardList[vn] = ("", 0);
                 continue;
@@ -1628,14 +1985,22 @@ internal static partial class Program
         var iv = forStmt.Declaration.Variables[0];
         if (iv.Initializer == null || !TryEvalIntLiteral(iv.Initializer.Value, out int start) || start != 0)
         { err = "For-loop does not start at 0"; return false; }
-        if (forStmt.Condition is not BinaryExpressionSyntax bin || !bin.IsKind(SyntaxKind.LessThanExpression) ||
-            bin.Left.ToString() != iv.Identifier.Text)
+        if (forStmt.Condition is not BinaryExpressionSyntax bin || !bin.IsKind(SyntaxKind.LessThanExpression))
+        { err = $"Unsupported for-loop condition: {forStmt.Condition}"; return false; }
+        var index = StripParens(bin.Left);
+        // Decompiled `(decimal)i < BaseValue` still increments the same integer induction variable.
+        bool decimalIndex = forStmt.Declaration.Type is PredefinedTypeSyntax intType &&
+            intType.Keyword.IsKind(SyntaxKind.IntKeyword) && index is CastExpressionSyntax decimalCast &&
+            decimalCast.Type is PredefinedTypeSyntax decimalType && decimalType.Keyword.IsKind(SyntaxKind.DecimalKeyword);
+        if (decimalIndex) index = ((CastExpressionSyntax)index).Expression;
+        if (!IsPath(index, [iv.Identifier.ValueText]))
         { err = $"Unsupported for-loop condition: {forStmt.Condition}"; return false; }
         if (forStmt.Incrementors.Count != 1 ||
-            !(forStmt.Incrementors[0] is PostfixUnaryExpressionSyntax pu && pu.IsKind(SyntaxKind.PostIncrementExpression)))
+            !(forStmt.Incrementors[0] is PostfixUnaryExpressionSyntax pu && pu.IsKind(SyntaxKind.PostIncrementExpression) &&
+              IsPath(pu.Operand, [iv.Identifier.ValueText])))
         { err = "Unsupported for-loop incrementor"; return false; }
 
-        int bound;
+        decimal bound;
         if (ctx.IsMonster)
         {
             if (!TryResolveMonsterAscVal(bin.Right, ctx, out var av) || !av.IsConst)
@@ -1644,14 +2009,16 @@ internal static partial class Program
         }
         else
         {
-            if (!TryResolveNumeric(bin.Right, ctx, out decimal dBound) || dBound != decimal.Truncate(dBound))
+            if (!TryResolveNumeric(bin.Right, ctx, out decimal dBound) ||
+                (!decimalIndex && dBound != decimal.Truncate(dBound)))
             { err = $"Non-constant for-loop bound: {bin.Right}"; return false; }
-            bound = (int)dBound;
+            bound = decimalIndex ? decimal.Ceiling(dBound) : dBound;
         }
         if (bound < 0 || bound > 12)
         { err = $"For-loop bound out of unroll range [0..12]: {bound}"; return false; }
 
-        for (int i = 0; i < bound; i++)
+        int iterations = (int)bound;
+        for (int i = 0; i < iterations; i++)
         {
             if (!TryWalkStatement(forStmt.Statement, ctx, ops, out err, out cat))
                 return false;
@@ -1690,12 +2057,12 @@ internal static partial class Program
                 string full = ma.ToString();
                 if (full == "CardCmd.Discard" && inv.ArgumentList.Arguments.Any(a => a.Expression.ToString() == iterVar))
                 {
-                    ops.Add(new OpDiscardChosen(ctx.NextChoiceId++, selInfo.Count));
+                    ops.Add(new OpDiscardFromHand(selInfo.Count));
                     return true;
                 }
                 if (full == "CardCmd.Exhaust" && inv.ArgumentList.Arguments.Any(a => a.Expression.ToString() == iterVar))
                 {
-                    ops.Add(new OpExhaustChosen(ctx.NextChoiceId++, selInfo.Count));
+                    ops.Add(new OpExhaustFromHand(selInfo.Count));
                     return true;
                 }
             }
@@ -1709,6 +2076,18 @@ internal static partial class Program
     {
         err = "";
         cat = "conditional_branch_in_body";
+        if (ctx.IsCard && TryMatchUpgradeCondition(ifStmt.Condition, out bool negated))
+        {
+            var selected = ctx.IsUpgraded != negated ? ifStmt.Statement : ifStmt.Else?.Statement;
+            if (selected == null) return true;
+            // Branch-local values and early returns are not modeled by the linear walker.
+            if (selected.DescendantNodesAndSelf().Any(n => n is LocalDeclarationStatementSyntax or ReturnStatementSyntax))
+            {
+                err = $"Unsupported declaration or return in upgrade branch: {selected}";
+                return false;
+            }
+            return TryWalkStatement(selected, ctx, ops, out err, out cat);
+        }
         if (ifStmt.Else == null &&
             ifStmt.Condition is BinaryExpressionSyntax bin &&
             bin.IsKind(SyntaxKind.NotEqualsExpression) &&
@@ -1725,12 +2104,12 @@ internal static partial class Program
                 string full = ma.ToString();
                 if (full == "CardCmd.Discard")
                 {
-                    ops.Add(new OpDiscardChosen(ctx.NextChoiceId++, selInfo.Count));
+                    ops.Add(new OpDiscardFromHand(selInfo.Count));
                     return true;
                 }
                 if (full == "CardCmd.Exhaust")
                 {
-                    ops.Add(new OpExhaustChosen(ctx.NextChoiceId++, selInfo.Count));
+                    ops.Add(new OpExhaustFromHand(selInfo.Count));
                     return true;
                 }
             }
@@ -1749,6 +2128,14 @@ internal static partial class Program
 
         err = $"Conditional branch in body: if ({ifStmt.Condition})";
         return false;
+    }
+
+    private static bool TryMatchUpgradeCondition(ExpressionSyntax condition, out bool negated)
+    {
+        condition = StripParens(condition);
+        negated = condition is PrefixUnaryExpressionSyntax not && not.IsKind(SyntaxKind.LogicalNotExpression);
+        if (negated) condition = ((PrefixUnaryExpressionSyntax)condition).Operand;
+        return IsPath(condition, ["IsUpgraded"]) || IsPath(condition, ["this", "IsUpgraded"]);
     }
 
     private static bool TryMatchConditionalOp(ExpressionSyntax condition, InvocationExpressionSyntax action, WalkerContext ctx, out IrOp op)
@@ -1853,6 +2240,7 @@ internal static partial class Program
         cat = "unsupported_command";
 
         if (IsVisualExpression(inv)) return true;
+        if (ctx.IsCard && IsLocalCombatVfxHelper(inv)) return true;
 
         if (inv.Expression is MemberAccessExpressionSyntax execMa && execMa.Name.Identifier.Text == "Execute")
         {
@@ -1875,6 +2263,9 @@ internal static partial class Program
 
             if (recv == "CreatureCmd" && mName == "Heal")
                 return TryWalkHeal(inv, ctx, ops, out err, out cat);
+
+            if (recv == "CreatureCmd" && mName is "GainMaxHp" or "LoseMaxHp")
+                return TryWalkChangeMaxHp(inv, ctx, ops, mName == "GainMaxHp", out err, out cat);
 
             if (recv == "PowerCmd" && ma.Name is GenericNameSyntax gApply && gApply.Identifier.Text == "Apply")
                 return TryWalkPowerApply(inv, gApply.TypeArgumentList.Arguments[0].ToString(), ctx, ops, out err, out cat);
@@ -1903,12 +2294,24 @@ internal static partial class Program
                 return false;
             }
 
-            if (ctx.IsCard && IsPath(ma, ["EnergyCost", "AddThisCombat"]))
+            if (ctx.IsCard && IsPath(ma, ["ArrowCmd", "GainArrowSlot"]))
+            {
+                if (inv.ArgumentList.Arguments is [ArgumentSyntax { NameColon: null } owner] &&
+                    IsPath(owner.Expression, ["Owner"]))
+                {
+                    ops.Add(new OpGainArrowSlot());
+                    return true;
+                }
+                err = $"Cannot resolve ArrowCmd.GainArrowSlot owner: {inv}";
+                return false;
+            }
+
+            if (ctx.IsCard && (IsPath(ma, ["EnergyCost", "AddThisCombat"]) || IsPath(ma, ["EnergyCost", "SetThisCombat"])))
             {
                 if (inv.ArgumentList.Arguments is [ArgumentSyntax { NameColon: null } amount] &&
                     TryResolveInt(amount.Expression, ctx, int.MinValue, out int value))
                 {
-                    ops.Add(new OpAddPlayedCardCombatCost(value));
+                    ops.Add(mName == "SetThisCombat" ? new OpSetPlayedCardCombatCost(value) : new OpAddPlayedCardCombatCost(value));
                     return true;
                 }
                 err = $"Cannot resolve this card's combat cost modifier: {inv}";
@@ -1927,7 +2330,7 @@ internal static partial class Program
             if (recv == "ForgeCmd" && mName == "Forge")
             {
                 var args = inv.ArgumentList.Arguments;
-                if (args.Count >= 1 && TryResolveNumeric(args[0].Expression, ctx, out decimal amt))
+                if (args.Count >= 1 && MatchesPotionPlayer(ctx, args, 1) && TryResolveNumeric(args[0].Expression, ctx, out decimal amt))
                 {
                     ops.Add(new OpForge(amt));
                     return true;
@@ -1939,7 +2342,7 @@ internal static partial class Program
             if (recv == "OstyCmd" && mName == "Summon")
             {
                 var args = inv.ArgumentList.Arguments;
-                if (args.Count >= 3 && TryResolveNumeric(args[2].Expression, ctx, out decimal amt))
+                if (args.Count >= 3 && MatchesPotionPlayer(ctx, args, 1) && TryResolveNumeric(args[2].Expression, ctx, out decimal amt))
                 {
                     ops.Add(new OpSummonOsty(amt));
                     return true;
@@ -1948,8 +2351,25 @@ internal static partial class Program
                 return false;
             }
 
-            if (recv == "CardPileCmd" && mName == "AddGeneratedCardToCombat")
+            if (recv == "CardPileCmd" && mName is ("AddGeneratedCardToCombat" or "AddGeneratedCardsToCombat"))
                 return TryWalkAddGeneratedCard(inv, ctx, ops, out err, out cat);
+            if (ctx.IsCard && recv == "CardPileCmd" && ma.Name is GenericNameSyntax generated &&
+                mName == "AddToCombatAndPreview" &&
+                generated.TypeArgumentList.Arguments is [IdentifierNameSyntax generatedClass] &&
+                inv.ArgumentList.Arguments is { Count: 4 } statusArgs && !HasNamedArguments(statusArgs) &&
+                IsPath(statusArgs[0].Expression, ["Owner", "Creature"]) &&
+                IsPath(statusArgs[3].Expression, ["Owner"]) &&
+                TryResolveNumeric(statusArgs[2].Expression, ctx, out decimal copies) && copies == 1m &&
+                TryParsePileType(statusArgs[1].Expression.ToString(), out string statusPile) &&
+                ctx.CardMetas.TryGetValue(generatedClass.Identifier.ValueText, out var statusCard))
+            {
+                // One CreateCard + AddGeneratedCardToCombat, with the implicit Bottom insertion.
+                ops.Add(new OpAddGeneratedCard(statusCard.EntryId, statusPile, 1, "bottom"));
+                return true;
+            }
+
+            if (recv == "CardCmd" && mName == "PreviewCardPileAdd")
+                return TryWalkPilePreview(inv, ctx, ops, out err, out cat);
 
             if (recv == "CardCmd" && mName == "Discard")
                 return TryWalkDiscard(inv, ctx, ops, out err, out cat);
@@ -1962,14 +2382,10 @@ internal static partial class Program
                 if (inv.ArgumentList.Arguments.Count == 1)
                 {
                     var arg0 = inv.ArgumentList.Arguments[0].Expression;
-                    string? addCls = null;
-                    if (arg0 is IdentifierNameSyntax cid && ctx.LocalCreatedCardClass.TryGetValue(cid.Identifier.Text, out string? c1))
-                        addCls = c1;
-                    else if (TryMatchCreateCard(arg0, out string c2))
-                        addCls = c2;
-                    if (addCls != null && (string.IsNullOrEmpty(lcInfo.CardClass) || lcInfo.CardClass == addCls))
+                    if (TryMatchCreateCard(arg0, out string cls) &&
+                        (lcInfo.Count == 0 || lcInfo.CardClass == cls))
                     {
-                        ctx.LocalCreatedCardList[listId.Identifier.Text] = (addCls, lcInfo.Count + 1);
+                        ctx.LocalCreatedCardList[listId.Identifier.Text] = (cls, lcInfo.Count + 1);
                         return true;
                     }
                 }
@@ -2082,7 +2498,7 @@ internal static partial class Program
         {
             if (!TryResolveMonsterAscVal(atkArgs[0].Expression, ctx, out var dmgAsc))
             { err = $"Cannot resolve monster DamageCmd amount: {atkArgs[0]}"; return false; }
-            ops.Add(new OpDealDamageAsc(target.Value, dmgAsc, hitCount, new IrProps(unpowered, unblockable, false, true)));
+            ops.Add(new OpDealDamageAsc(target.Value, dmgAsc, hitCount, new IrProps(unpowered, unblockable, false, true), IsAttackCommand: true));
             return true;
         }
         else
@@ -2098,7 +2514,7 @@ internal static partial class Program
                     !IsPath(calculatedProps, ["ValueProp", "Move"]) ||
                     !TryResolveCalculatedAmount(calculated, ctx, out var damage))
                 { err = $"Unsupported calculated attack: {execInv}"; return false; }
-                ops.Add(new OpDealDamageValue(target.Value, damage, hitCount, new IrProps(unpowered, unblockable, true, false)));
+                ops.Add(new OpDealDamageValue(target.Value, damage, hitCount, new IrProps(unpowered, unblockable, true, false), IsAttackCommand: true));
                 return true;
             }
             if (TryResolveDamageOrBlockVar(atkExpr, ctx, out var dv))
@@ -2110,8 +2526,8 @@ internal static partial class Program
             { err = $"Cannot resolve DamageCmd amount: {atkExpr}"; return false; }
             var props = new IrProps(unpowered, unblockable, ctx.IsCard, false);
             ops.Add(usesConditionalCount
-                ? new OpDealDamageIfPower(target.Value, conditionalCount, dmgVal, props)
-                : new OpDealDamage(target.Value, dmgVal, hitCount, props));
+                ? new OpDealDamageIfPower(target.Value, conditionalCount, dmgVal, props, IsAttackCommand: true)
+                : new OpDealDamage(target.Value, dmgVal, hitCount, props, IsAttackCommand: true));
             return true;
         }
     }
@@ -2239,11 +2655,52 @@ internal static partial class Program
         cat = "unsupported_heal";
         var args = inv.ArgumentList.Arguments;
         if (args.Count < 2) { err = "Heal arity"; return false; }
-        if (!TryResolveTarget(args[0].Expression, ctx, out IrTarget target))
+        IrTarget target;
+        if (ctx.IsCard && IsPath(args[0].Expression, ["Owner", "Osty"]))
+            target = IrTarget.OwnOsty;
+        else if (!TryResolveTarget(args[0].Expression, ctx, out target))
         { err = $"Cannot resolve Heal target: {args[0]}"; return false; }
-        if (!TryResolveNumeric(args[1].Expression, ctx, out decimal amt))
-        { err = $"Cannot resolve Heal amount: {args[1]}"; return false; }
-        ops.Add(new OpHeal(target, amt));
+        var expression = args[1].Expression;
+        if (TryResolveNumeric(expression, ctx, out decimal amt))
+        {
+            ops.Add(new OpHeal(target, amt));
+            return true;
+        }
+        if (args.Count == 2 && !HasNamedArguments(args) &&
+            StripParens(expression) is BinaryExpressionSyntax divisor && divisor.IsKind(SyntaxKind.DivideExpression) &&
+            TryEvalDecimalLiteral(divisor.Right, out var denominator) && denominator == 100m &&
+            StripParens(divisor.Left) is BinaryExpressionSyntax product && product.IsKind(SyntaxKind.MultiplyExpression) &&
+            StripParens(product.Left) is CastExpressionSyntax cast && cast.Type is PredefinedTypeSyntax type &&
+            type.Keyword.IsKind(SyntaxKind.DecimalKeyword) &&
+            StripParens(cast.Expression) is MemberAccessExpressionSyntax maxHp && maxHp.Name.Identifier.ValueText == "MaxHp" &&
+            maxHp.Expression.IsEquivalentTo(args[0].Expression) &&
+            TryResolveNumeric(product.Right, ctx, out decimal percent) && percent >= 0)
+        {
+            ops.Add(new OpHealMaxHpPercent(target, percent));
+            return true;
+        }
+        err = $"Cannot resolve Heal amount: {args[1]}";
+        return false;
+    }
+
+    private static bool TryWalkChangeMaxHp(InvocationExpressionSyntax inv, WalkerContext ctx, List<IrOp> ops,
+        bool gain, out string err, out string cat)
+    {
+        cat = "unsupported_max_hp";
+        var args = inv.ArgumentList.Arguments;
+        int index = gain ? 0 : 1;
+        if (HasNamedArguments(args) || args.Count != (gain ? 2 : 4) ||
+            (!gain && (!ctx.IsCard || !IsPath(args[0].Expression, ["choiceContext"]) ||
+                !args[3].Expression.IsKind(SyntaxKind.ThisExpression))) ||
+            !TryResolveTarget(args[index].Expression, ctx, out IrTarget target) ||
+            target is not (IrTarget.Self or IrTarget.ChosenTarget) ||
+            !TryResolveNumeric(args[index + 1].Expression, ctx, out decimal amount) || amount < 0)
+        {
+            err = $"Cannot resolve max HP command: {inv}";
+            return false;
+        }
+        err = "";
+        ops.Add(new OpChangeMaxHp(target, amount, gain));
         return true;
     }
 
@@ -2262,6 +2719,18 @@ internal static partial class Program
         ExpressionSyntax amtExpr = args[2].Expression;
         if (!TryResolveTarget(targetExpr, ctx, out IrTarget target))
         { err = $"Cannot resolve PowerCmd.Apply target: {targetExpr}"; return false; }
+
+        if (ctx.IsPotion)
+        {
+            if (args.Count != 5 ||
+                !(IsPath(args[3].Expression, ["Owner", "Creature"]) ||
+                  (target == IrTarget.ChosenTarget && IsPath(args[3].Expression, ["target"]))))
+            { err = $"Cannot resolve potion PowerCmd.Apply applier: {inv}"; return false; }
+            bool fromTarget = IsPath(args[3].Expression, ["target"]);
+            if (ctx.PotionPowerFromTarget is bool prior && prior != fromTarget)
+            { err = $"Mixed potion PowerCmd.Apply appliers: {inv}"; return false; }
+            ctx.PotionPowerFromTarget = fromTarget;
+        }
 
         if (ctx.IsMonster)
         {
@@ -2289,17 +2758,24 @@ internal static partial class Program
         return true;
     }
 
+    private static bool MatchesPotionPlayer(WalkerContext ctx, SeparatedSyntaxList<ArgumentSyntax> args, int index) =>
+        !ctx.IsPotion || (index < args.Count &&
+            (ctx.PotionTargetType is "self" or "anyAlly" or "anyPlayer"
+                ? IsPath(args[index].Expression, ["target", "Player"])
+                : IsPath(args[index].Expression, ["Owner"])));
+
     private static bool TryWalkDraw(InvocationExpressionSyntax inv, WalkerContext ctx, List<IrOp> ops, out string err, out string cat)
     {
         err = "";
         cat = "unsupported_draw";
         var args = inv.ArgumentList.Arguments;
-        if (args.Count == 2)
+        if (args.Count == 2 && MatchesPotionPlayer(ctx, args, 1))
         {
             ops.Add(new OpDraw(1));
             return true;
         }
-        if (args.Count >= 3 && TryResolveNumeric(args[1].Expression, ctx, out decimal count) && count == decimal.Truncate(count) && count >= 0)
+        if (args.Count >= 3 && MatchesPotionPlayer(ctx, args, 2) &&
+            TryResolveNumeric(args[1].Expression, ctx, out decimal count) && count == decimal.Truncate(count) && count >= 0)
         {
             ops.Add(new OpDraw((int)count));
             return true;
@@ -2319,7 +2795,8 @@ internal static partial class Program
             ops.Add(new OpGainCurrentEnergy());
             return true;
         }
-        if (args.Count >= 1 && TryResolveNumeric(args[0].Expression, ctx, out decimal amt) && amt == decimal.Truncate(amt) && amt >= 0)
+        if (args.Count >= 1 && MatchesPotionPlayer(ctx, args, 1) &&
+            TryResolveNumeric(args[0].Expression, ctx, out decimal amt) && amt == decimal.Truncate(amt) && amt >= 0)
         {
             ops.Add(isStars ? new OpGainStars((int)amt) : new OpGainEnergy((int)amt));
             return true;
@@ -2355,23 +2832,55 @@ internal static partial class Program
         return false;
     }
 
+    private static readonly ExpressionSyntax GeneratedSouls = SyntaxFactory.ParseExpression(
+        "CardPileCmd.AddGeneratedCardsToCombat(Soul.Create(Owner, DynamicVars.Cards.IntValue, CombatState), PileType.Draw, Owner, CardPilePosition.Random)");
+
+    private static bool TryWalkPilePreview(InvocationExpressionSyntax inv, WalkerContext ctx, List<IrOp> ops,
+        out string err, out string cat)
+    {
+        err = $"Unsupported PreviewCardPileAdd argument evaluation: {inv}";
+        cat = "unsupported_pile_preview";
+        // The outer call is visual but arguments are evaluated first.
+        var args = inv.ArgumentList.Arguments;
+        if (HasNamedArguments(args) || args.Count is < 1 or > 2 ||
+            (args.Count == 2 && !TryEvalDecimalLiteral(args[1].Expression, out _)) ||
+            UnwrapExpr(args[0].Expression) is not AwaitExpressionSyntax awaited ||
+            UnwrapExpr(awaited.Expression) is not InvocationExpressionSyntax command)
+            return false;
+        if (IsPath(command.Expression, ["CardPileCmd", "AddGeneratedCardToCombat"]))
+            return TryWalkAddGeneratedCard(command, ctx, ops, out err, out cat);
+        if (SyntaxFactory.AreEquivalent(command, GeneratedSouls) &&
+            ctx.Vars.TryGetValue("Cards", out var cards) && cards.Kind == "CardsVar" &&
+            cards.BaseValue is >= 0 and <= int.MaxValue && cards.BaseValue == decimal.Truncate(cards.BaseValue) &&
+            ctx.CardMetas.TryGetValue("Soul", out var soul))
+        {
+            ops.Add(new OpAddGeneratedCard(soul.EntryId, "draw", (int)cards.BaseValue, "random"));
+            return true;
+        }
+        return false;
+    }
+
     private static bool TryWalkAddGeneratedCard(InvocationExpressionSyntax inv, WalkerContext ctx, List<IrOp> ops, out string err, out string cat)
     {
         err = "";
         cat = "unsupported_add_generated_card";
         var args = inv.ArgumentList.Arguments;
-        if (args.Count < 2) { err = "AddGeneratedCardToCombat arity"; return false; }
+        if (HasNamedArguments(args) || args.Count is < 3 or > 4 || !IsPath(args[2].Expression, ["Owner"]))
+        { err = $"Unsupported generated-card creator or arity: {inv}"; return false; }
 
         string? cardCls = null;
         int count = 1;
-        var a0 = args[0].Expression;
-        if (a0 is IdentifierNameSyntax id0 && ctx.LocalCreatedCardClass.TryGetValue(id0.Identifier.Text, out string? c1))
-            cardCls = c1;
-        else if (a0 is IdentifierNameSyntax idList && ctx.LocalCreatedCardList.TryGetValue(idList.Identifier.Text, out var listInfo) && !string.IsNullOrEmpty(listInfo.CardClass))
+        var a0 = StripParens(args[0].Expression);
+        if (IsPath(inv.Expression, ["CardPileCmd", "AddGeneratedCardsToCombat"]))
         {
-            cardCls = listInfo.CardClass;
-            count = listInfo.Count;
+            if (a0 is not IdentifierNameSyntax batch ||
+                !ctx.LocalCreatedCardList.Remove(batch.Identifier.ValueText, out var list))
+            { err = $"Cannot resolve generated card batch: {a0}"; return false; }
+            if (list.Count == 0) return true;
+            (cardCls, count) = list;
         }
+        else if (a0 is IdentifierNameSyntax id0 && ctx.LocalCreatedCardClass.TryGetValue(id0.Identifier.ValueText, out string? c1))
+            cardCls = c1;
         else if (TryMatchCreateCard(a0, out string c2))
             cardCls = c2;
 
@@ -2384,11 +2893,12 @@ internal static partial class Program
         string pos = "bottom";
         if (args.Count >= 4)
         {
-            string ps = args[3].Expression.ToString();
-            if (ps.Contains("Top", StringComparison.Ordinal)) pos = "top";
-            else if (ps.Contains("Random", StringComparison.Ordinal)) pos = "random";
+            if (IsPath(args[3].Expression, ["CardPilePosition", "Top"])) pos = "top";
+            else if (IsPath(args[3].Expression, ["CardPilePosition", "Random"])) pos = "random";
+            else if (!IsPath(args[3].Expression, ["CardPilePosition", "Bottom"]))
+            { err = $"Unsupported generated-card position: {args[3]}"; return false; }
         }
-        ops.Add(new OpAddGeneratedCard(cMeta.EntryId, cMeta.CardType, cMeta.BaseCost, pile, count, pos));
+        ops.Add(new OpAddGeneratedCard(cMeta.EntryId, pile, count, pos));
         return true;
     }
 
@@ -2406,7 +2916,7 @@ internal static partial class Program
         }
         if (args[1].Expression is IdentifierNameSyntax id && ctx.LocalSelectedCards.TryGetValue(id.Identifier.Text, out var sel))
         {
-            ops.Add(new OpDiscardChosen(ctx.NextChoiceId++, sel.Count));
+            ops.Add(new OpDiscardFromHand(sel.Count));
             return true;
         }
         err = $"Unsupported CardCmd.Discard target: {a1}";
@@ -2427,7 +2937,7 @@ internal static partial class Program
         }
         if (args[1].Expression is IdentifierNameSyntax id && ctx.LocalSelectedCards.TryGetValue(id.Identifier.Text, out var sel))
         {
-            ops.Add(new OpExhaustChosen(ctx.NextChoiceId++, sel.Count));
+            ops.Add(new OpExhaustFromHand(sel.Count));
             return true;
         }
         err = $"Unsupported CardCmd.Exhaust target: {a1}";
@@ -2458,7 +2968,7 @@ internal static partial class Program
         }
         if (s == "target" && ctx.IsPotion)
         {
-            target = ctx.PotionTargetSelfByDefault ? IrTarget.Self : IrTarget.ChosenTarget;
+            target = IrTarget.ChosenTarget;
             return true;
         }
         if (s == "targets" && ctx.IsMonster)
@@ -2627,8 +3137,11 @@ internal static partial class Program
         if (expr is InvocationExpressionSyntax inv &&
             inv.Expression is MemberAccessExpressionSyntax ma &&
             ma.Name is GenericNameSyntax g &&
-            g.Identifier.Text == "CreateCard" &&
-            g.TypeArgumentList.Arguments.Count == 1)
+            g.Identifier.ValueText == "CreateCard" &&
+            g.TypeArgumentList.Arguments.Count == 1 &&
+            IsPath(ma.Expression, ["CombatState"]) &&
+            inv.ArgumentList.Arguments is [ArgumentSyntax { NameColon: null } owner] &&
+            IsPath(owner.Expression, ["Owner"]))
         {
             cardClass = g.TypeArgumentList.Arguments[0].ToString();
             return true;
@@ -2712,7 +3225,7 @@ internal static partial class Program
     }
 
     private static bool TryParseDamageFlags(ExpressionSyntax expr,
-        out (bool Unpowered, bool Unblockable, bool Move) flags)
+        out (bool Unpowered, bool Unblockable, bool Move) flags, bool allowFromArrow = false)
     {
         expr = UnwrapExpr(expr);
         flags = default;
@@ -2721,10 +3234,12 @@ internal static partial class Program
         {
             string member = access.Name.Identifier.Text;
             flags = (member == "Unpowered", member == "Unblockable", member == "Move");
-            return member is "Unpowered" or "Unblockable" or "Move" or "SkipHurtAnim";
+            return member is "Unpowered" or "Unblockable" or "Move" or "SkipHurtAnim" ||
+                (allowFromArrow && member == "FromArrow");
         }
         if (expr is BinaryExpressionSyntax binary && binary.IsKind(SyntaxKind.BitwiseOrExpression) &&
-            TryParseDamageFlags(binary.Left, out var left) && TryParseDamageFlags(binary.Right, out var right))
+            TryParseDamageFlags(binary.Left, out var left, allowFromArrow) &&
+            TryParseDamageFlags(binary.Right, out var right, allowFromArrow))
         {
             flags = (left.Unpowered || right.Unpowered, left.Unblockable || right.Unblockable, left.Move || right.Move);
             return true;
@@ -2767,7 +3282,8 @@ internal static partial class Program
                     ("CreatureCmd", "TriggerAnim") => true,
                     ("ArgumentNullException", "ThrowIfNull") => true,
                     ("PotionModel", var name) when name.StartsWith("AssertValid", StringComparison.Ordinal) => true,
-                    ("CardCmd", "PreviewCardPileAdd") => true,
+                    ("CardCmd", "PreviewCardPileAdd") => ((InvocationExpressionSyntax)UnwrapExpr(expr)).ArgumentList.Arguments is
+                        [{ Expression: IdentifierNameSyntax }],
                     (_, "Create") when ma.Expression is IdentifierNameSyntax receiver =>
                         receiver.Identifier.Text.EndsWith("Vfx", StringComparison.Ordinal),
                     _ => false
@@ -2776,12 +3292,196 @@ internal static partial class Program
         };
     }
 
+    private enum RenderValue { Node, Creature, Creatures, CombatVfxContainer }
+
+    // A private void helper may borrow the combat room's VFX container, bail
+    // out when it is missing, and attach only verified rendering nodes.
+    private static bool IsLocalCombatVfxHelper(InvocationExpressionSyntax invocation)
+    {
+        if (invocation.Expression is not IdentifierNameSyntax name ||
+            invocation.ArgumentList.Arguments.Count != 0 ||
+            invocation.Parent is not ExpressionStatementSyntax ||
+            invocation.FirstAncestorOrSelf<MethodDeclarationSyntax>() is not { Identifier.ValueText: "OnPlay" } onPlay ||
+            onPlay.Parent is not ClassDeclarationSyntax cls ||
+            onPlay.DescendantNodes().OfType<LocalFunctionStatementSyntax>()
+                .Any(f => f.Identifier.ValueText == name.Identifier.ValueText))
+            return false;
+
+        var helper = cls.Members.OfType<MethodDeclarationSyntax>().SingleOrDefault(m =>
+            m.Identifier.ValueText == name.Identifier.ValueText &&
+            m.ParameterList.Parameters.Count == 0 && m.TypeParameterList == null);
+        if (helper is not
+            {
+                Modifiers: [var access],
+                ReturnType: PredefinedTypeSyntax returnType,
+                Body: { Statements: [
+                    LocalDeclarationStatementSyntax
+                    {
+                        Declaration.Type: IdentifierNameSyntax { Identifier.ValueText: "Node" },
+                        Declaration.Variables: [{ Initializer.Value: ConditionalAccessExpressionSyntax container } local]
+                    },
+                    IfStatementSyntax
+                    {
+                        Else: null,
+                        Condition: BinaryExpressionSyntax guard,
+                        Statement: BlockSyntax { Statements: [ReturnStatementSyntax { Expression: null }] }
+                    },
+                    _, ..
+                ] } body
+            } || !access.IsKind(SyntaxKind.PrivateKeyword) || !returnType.Keyword.IsKind(SyntaxKind.VoidKeyword) ||
+            !IsPath(container.Expression, ["NCombatRoom", "Instance"]) ||
+            container.WhenNotNull is not MemberBindingExpressionSyntax { Name.Identifier.ValueText: "CombatVfxContainer" } ||
+            !guard.IsKind(SyntaxKind.EqualsExpression) || !IsPath(guard.Left, [local.Identifier.ValueText]) ||
+            !guard.Right.IsKind(SyntaxKind.NullLiteralExpression))
+            return false;
+
+        var locals = new Dictionary<string, RenderValue>(StringComparer.Ordinal)
+        {
+            [local.Identifier.ValueText] = RenderValue.CombatVfxContainer
+        };
+        var statements = body.Statements;
+        for (int i = 2; i < statements.Count; i++)
+            if (!IsRenderingOnlyStatement(statements[i], locals)) return false;
+        return true;
+    }
+
+    // Prove the extra VFX forms recursively. In particular, calls nested in render
+    // arguments, conditions, and foreach collections must not hide gameplay.
+    private static bool IsRenderingOnlyBody(BlockSyntax body) =>
+        IsRenderingOnlyBlock(body, new(StringComparer.Ordinal), allowCompletedTaskReturn: true);
+
+    private static bool IsRenderingOnlyBlock(BlockSyntax body, Dictionary<string, RenderValue> locals, bool allowCompletedTaskReturn)
+    {
+        int incomingLocals = locals.Count;
+        for (int i = 0; i < body.Statements.Count; i++)
+        {
+            if (allowCompletedTaskReturn && i == body.Statements.Count - 1 &&
+                body.Statements[i] is ReturnStatementSyntax { Expression: { } result } &&
+                IsPath(result, ["Task", "CompletedTask"]))
+                break;
+            if (!IsRenderingOnlyStatement(body.Statements[i], locals)) return false;
+        }
+        if (locals.Count != incomingLocals)
+        {
+            foreach (var declaration in body.Statements.OfType<LocalDeclarationStatementSyntax>())
+                locals.Remove(declaration.Declaration.Variables[0].Identifier.ValueText);
+        }
+        return true;
+    }
+
+    private static bool IsRenderingOnlyStatement(StatementSyntax statement, Dictionary<string, RenderValue> locals)
+    {
+        switch (statement)
+        {
+            case BlockSyntax block:
+                return IsRenderingOnlyBlock(block, locals, allowCompletedTaskReturn: false);
+            case LocalDeclarationStatementSyntax { Declaration.Variables: [var variable] } when variable.Initializer is { } init:
+                if (IsRenderCreatureList(init.Value))
+                    return locals.TryAdd(variable.Identifier.ValueText, RenderValue.Creatures);
+                return IsRenderNode(init.Value, locals) && locals.TryAdd(variable.Identifier.ValueText, RenderValue.Node);
+            case IfStatementSyntax { Else: null, Condition: BinaryExpressionSyntax condition } branch
+                when condition.IsKind(SyntaxKind.NotEqualsExpression) &&
+                    condition.Right.IsKind(SyntaxKind.NullLiteralExpression) &&
+                    condition.Left is IdentifierNameSyntax node && locals.TryGetValue(node.Identifier.ValueText, out var value) &&
+                    value == RenderValue.Node:
+                return IsRenderingOnlyStatement(branch.Statement, locals);
+            case ForEachStatementSyntax loop when IsRenderCreatureList(loop.Expression) ||
+                loop.Expression is IdentifierNameSyntax list && locals.TryGetValue(list.Identifier.ValueText, out var listValue) &&
+                    listValue == RenderValue.Creatures:
+                string name = loop.Identifier.ValueText;
+                if (!locals.TryAdd(name, RenderValue.Creature)) return false;
+                bool ok = IsRenderingOnlyStatement(loop.Statement, locals);
+                locals.Remove(name);
+                return ok;
+            case ExpressionStatementSyntax expression:
+                return IsRenderingOnlyCall(UnwrapAwait(expression.Expression), locals);
+            default:
+                return false;
+        }
+    }
+
+    private static bool IsRenderCreatureList(ExpressionSyntax expression)
+    {
+        if (IsPath(expression, ["CombatState", "HittableEnemies"])) return true;
+        if (expression is not InvocationExpressionSyntax { ArgumentList.Arguments.Count: 0 } materialize)
+            return false;
+        if (IsPath(materialize.Expression, ["CombatState", "HittableEnemies", "ToList"])) return true;
+        return IsMember(materialize.Expression, "ToList", out var receiver) &&
+            receiver is InvocationExpressionSyntax where &&
+            IsPath(where.Expression, ["CombatState", "Enemies", "Where"]) &&
+            where.ArgumentList.Arguments is [ArgumentSyntax
+            {
+                NameColon: null,
+                RefKindKeyword.RawKind: 0,
+                Expression: ParenthesizedLambdaExpressionSyntax
+                {
+                    ParameterList.Parameters: [var creature], ExpressionBody: { } test
+                }
+            }] && IsPath(test, [creature.Identifier.ValueText, "IsAlive"]);
+    }
+
+    private static bool IsRenderingOnlyCall(ExpressionSyntax expression, Dictionary<string, RenderValue> locals)
+    {
+        if (expression is ConditionalAccessExpressionSyntax access && IsPath(access.Expression, ["NCombatRoom", "Instance"]) &&
+            access.WhenNotNull is InvocationExpressionSyntax
+            {
+                Expression: MemberAccessExpressionSyntax
+                {
+                    Expression: MemberBindingExpressionSyntax { Name.Identifier.ValueText: "CombatVfxContainer" },
+                    Name.Identifier.ValueText: "AddChildSafely"
+                },
+                ArgumentList.Arguments: [{ Expression: var child }]
+            })
+            return IsRenderNode(child, locals);
+        if (expression is not InvocationExpressionSyntax invocation) return false;
+        var args = invocation.ArgumentList.Arguments;
+        if (IsMember(invocation.Expression, "AddChildSafely", out var receiver) &&
+            receiver is IdentifierNameSyntax node && locals.TryGetValue(node.Identifier.ValueText, out var value) &&
+            value == RenderValue.CombatVfxContainer &&
+            args is [ArgumentSyntax { NameColon: null, RefKindKeyword.RawKind: 0 } rendered])
+            return IsRenderNode(rendered.Expression, locals);
+        return IsPath(invocation.Expression, ["Cmd", "Wait"]) && args is [{ Expression: LiteralExpressionSyntax { Token.Value: float } }] ||
+            IsPath(invocation.Expression, ["CreatureCmd", "TriggerAnim"]) &&
+            args is [var owner, { Expression: LiteralExpressionSyntax { Token.Value: string } }, var delay] &&
+            IsPath(owner.Expression, ["Owner", "Creature"]) &&
+            (IsPath(delay.Expression, ["Owner", "Character", "AttackAnimDelay"]) ||
+             IsPath(delay.Expression, ["Owner", "Character", "CastAnimDelay"]) ||
+             IsPath(delay.Expression, ["Owner", "Character", "PowerUpAnimDelay"]));
+    }
+
+    private static bool IsRenderNode(ExpressionSyntax expression, Dictionary<string, RenderValue> locals)
+    {
+        if (expression is IdentifierNameSyntax id && locals.TryGetValue(id.Identifier.ValueText, out var value))
+            return value == RenderValue.Node;
+        if (expression is not InvocationExpressionSyntax call ||
+            !IsMember(call.Expression, "Create", out var receiver) ||
+            receiver is not IdentifierNameSyntax { Identifier.ValueText:
+                "NDaggerSprayImpactVfx" or "NSweepingBeamVfx" or "NGroundFireVfx" or "NFireBurningVfx" or "NHellraiserVfx"
+                or "NSmokyVignetteVfx" or "NSmokePuffVfx" or "NHyperbeamVfx" or "NHyperbeamImpactVfx" })
+            return false;
+        return call.ArgumentList.Arguments.All(arg => arg.RefKindKeyword.RawKind == 0 &&
+            (arg.Expression is LiteralExpressionSyntax ||
+             arg.Expression is IdentifierNameSyntax local && locals.TryGetValue(local.Identifier.ValueText, out var localValue) &&
+                localValue is RenderValue.Creature or RenderValue.Creatures ||
+             IsPath(arg.Expression, ["Owner", "Creature"]) ||
+             receiver is IdentifierNameSyntax { Identifier.ValueText: "NHyperbeamVfx" } &&
+                arg.Expression is InvocationExpressionSyntax { ArgumentList.Arguments.Count: 0 } last &&
+                IsMember(last.Expression, "Last", out var source) && source is IdentifierNameSyntax collection &&
+                locals.TryGetValue(collection.Identifier.ValueText, out var kind) && kind == RenderValue.Creatures ||
+             IsPath(arg.Expression, ["NSmokePuffVfx", "SmokePuffColor", "Green"]) ||
+             arg.Expression is ObjectCreationExpressionSyntax
+             {
+                 Type: IdentifierNameSyntax { Identifier.ValueText: "Color" },
+                 Initializer: null, ArgumentList: { } colorArgs
+             } && colorArgs.Arguments.All(a => a.Expression is LiteralExpressionSyntax)));
+    }
+
     private static bool IsVisualAttackCallback(ExpressionSyntax callback)
     {
         if (callback is LambdaExpressionSyntax lambda)
             return lambda.Body switch
             {
-                BlockSyntax block => IsVisualBlockOrStmt(block),
+                BlockSyntax block => IsVisualBlockOrStmt(block) || IsRenderingOnlyBody(block),
                 ExpressionSyntax expression => IsVisualExpression(UnwrapAwait(expression)),
                 _ => false
             };
@@ -2979,6 +3679,7 @@ internal static partial class Program
         IrTarget.RandomEnemy => ".randomEnemy",
         IrTarget.AllAllies => ".allAllies",
         IrTarget.FirstLivingPlayer => ".firstLivingPlayer",
+        IrTarget.OwnOsty => ".ownOsty",
         _ => ".self"
     };
 
@@ -3020,11 +3721,26 @@ internal static partial class Program
         ValueSource.ActorBlock => "actorBlock",
         ValueSource.ChosenBlock => "chosenBlock",
         ValueSource.DiscardCount => "discardCount",
+        ValueSource.DrawCount => "drawCount",
+        ValueSource.ExhaustCount => "exhaustCount",
+        ValueSource.ChosenVulnerable => "chosenVulnerable",
+        ValueSource.ChosenDoom => "chosenDoom",
         _ => throw new ArgumentOutOfRangeException(nameof(source))
     };
 
-    private static string LeanRuntimeValue(RuntimeValue value) =>
-        $"(.{RuntimeValueName(value.Source)} {LeanDec(value.Base)} {LeanDec(value.Multiplier)})";
+    private static string LeanRuntimeValue(RuntimeValue value)
+    {
+        string source = value.Source switch
+        {
+            ValueSource.DiscardCount => "pileCount .discard",
+            ValueSource.DrawCount => "pileCount .draw",
+            ValueSource.ExhaustCount => "pileCount .exhaust",
+            ValueSource.ChosenVulnerable => "chosenPowerAmount (ModelId.mkPower \"VULNERABLE_POWER\")",
+            ValueSource.ChosenDoom => "chosenPowerAmount (ModelId.mkPower \"DOOM_POWER\")",
+            _ => RuntimeValueName(value.Source)
+        };
+        return $"(.{source} {LeanDec(value.Base)} {LeanDec(value.Multiplier)})";
+    }
 
     private static string LeanInt(int value) =>
         value < 0 ? $"({value.ToString(CultureInfo.InvariantCulture)})" : value.ToString(CultureInfo.InvariantCulture);
@@ -3043,40 +3759,85 @@ internal static partial class Program
 
     private static string LeanOp(IrOp op) => op switch
     {
-        OpDealDamage d => $".dealDamage {LeanTarget(d.Target)} {LeanDec(d.Amount)} {d.Hits} {LeanDmgProps(d.Props)}",
+        OpDealDamage d => $".dealDamage {LeanTarget(d.Target)} {LeanDec(d.Amount)} {d.Hits} {LeanDmgProps(d.Props)}{(d.IsAttackCommand ? " true" : "")}",
         OpGainBlock b => $".gainBlock {LeanTarget(b.Target)} {LeanDec(b.Amount)} {LeanBlkProps(b.Props)}",
         OpApplyPower p => $".applyPower {LeanTarget(p.Target)} ({LeanPowerTemplate(p.Power)}) {LeanDec(p.Amount)}",
         OpRemovePower r => $".removePower {LeanTarget(r.Target)} (ModelId.mkPower {LeanStr(r.PowerEntryId)})",
         OpDraw dr => $".draw {dr.Count}",
-        OpDiscardChosen dc => $".discardChosen {dc.ChoiceId} {dc.Count}",
+        OpDiscardFromHand dc => $".discardFromHand {dc.Count}",
         OpDiscardAllHand => ".discardAllHand",
         OpExhaustSelf => ".exhaustSelf",
-        OpExhaustChosen ec => $".exhaustChosen {ec.ChoiceId} {ec.Count}",
+        OpExhaustFromHand ec => $".exhaustFromHand {ec.Count}",
         OpGainEnergy ge => $".gainEnergy {ge.Amount}",
         OpGainStars gs => $".gainStars {gs.Amount}",
         OpHeal h => $".heal {LeanTarget(h.Target)} {LeanDec(h.Amount)}",
+        OpHealMaxHpPercent h => $".healMaxHpPercent {LeanTarget(h.Target)} {LeanDec(h.Percent)}",
+        OpChangeMaxHp h => $".{(h.Gain ? "gainMaxHp" : "loseMaxHp")} {LeanTarget(h.Target)} {LeanDec(h.Amount)}",
         OpChannelOrb o => $".channelOrb {LeanOrb(o.Kind)}",
-        OpEvokeOrb e => $".evokeOrb {e.Times}",
+        OpEvokeOrb e => $".evokeOrb (.fixed {e.Times})",
         OpForge f => $".forge {LeanDec(f.Amount)}",
-        OpAddGeneratedCard g => $".addGeneratedCard {LeanStr(g.CardEntry)} .{g.CardType} {(g.Cost < 0 ? $"({g.Cost})" : g.Cost.ToString(CultureInfo.InvariantCulture))} .{g.Pile} {g.Count} .{g.Pos}",
+        OpAddGeneratedCard g => $".addGeneratedCard {LeanStr(g.CardEntry)} .{g.Pile} (.fixed {g.Count}) .{g.Pos}",
         OpSummonOsty s => $".summonOsty {LeanDec(s.Amount)}",
-        OpDealDamageAsc d => $".dealDamageAsc {LeanTarget(d.Target)} {LeanAscVal(d.Amt)} {d.Hits} {LeanDmgProps(d.Props)}",
+        OpDealDamageAsc d => $".dealDamageAsc {LeanTarget(d.Target)} {LeanAscVal(d.Amt)} {d.Hits} {LeanDmgProps(d.Props)}{(d.IsAttackCommand ? " true" : "")}",
         OpGainBlockAsc b => $".gainBlockAsc {LeanTarget(b.Target)} {LeanAscVal(b.Amt)} {LeanBlkProps(b.Props)}",
         OpApplyPowerAsc p => $".applyPowerAsc {LeanTarget(p.Target)} ({LeanPowerTemplate(p.Power)}) {LeanAscVal(p.Amt)}",
         OpAddOrbSlots add => $".addOrbSlots {add.Count}",
         OpRemoveOrbSlots remove => $".removeOrbSlots {remove.Count}",
+        OpGainArrowSlot => ".gainArrowSlot",
         OpAddPlayedCardCombatCost cost => $".addPlayedCardCombatCost {LeanInt(cost.Amount)}",
-        OpDealDamageValue d => $".dealDamageValue {LeanTarget(d.Target)} {LeanRuntimeValue(d.Value)} {d.Hits} {LeanDmgProps(d.Props)}",
+        OpSetPlayedCardCombatCost cost => $".setPlayedCardCombatCost {LeanInt(cost.Amount)}",
+        OpDealDamageValue d => $".dealDamageValue {LeanTarget(d.Target)} {LeanRuntimeValue(d.Value)} {d.Hits} {LeanDmgProps(d.Props)}{(d.IsAttackCommand ? " true" : "")}",
         OpGainBlockValue b => $".gainBlockValue {LeanTarget(b.Target)} {LeanRuntimeValue(b.Value)} {LeanRuntimeBlockProps(b.Props)}",
         OpGainCurrentEnergy => ".gainCurrentEnergy",
         OpApplyPowerIfPresent p => $".applyPowerIfPresent {LeanTarget(p.Target)} ({LeanPowerTemplate(p.Power)}) {LeanDec(p.Amount)}",
-        OpDealDamageIfPower d => $".dealDamageIfPower {LeanTarget(d.Target)} (ModelId.mkPower {LeanStr(d.HitCount.Power.EntryId)}) {LeanDec(d.Amount)} {d.HitCount.Present} {d.HitCount.Otherwise} {LeanDmgProps(d.Props)}",
+        OpDealDamageIfPower d => $".dealDamageIfPower {LeanTarget(d.Target)} (ModelId.mkPower {LeanStr(d.HitCount.Power.EntryId)}) {LeanDec(d.Amount)} {d.HitCount.Present} {d.HitCount.Otherwise} {LeanDmgProps(d.Props)}{(d.IsAttackCommand ? " true" : "")}",
         OpDrawIfNoAttacks dr => $".drawIfNoAttacks {dr.Count}",
         _ => throw new InvalidOperationException($"Unexpected IrOp {op}")
     };
 
     private static string LeanOpList(List<IrOp> ops) =>
         ops.Count == 0 ? "[]" : "[ " + string.Join(", ", ops.Select(LeanOp)) + " ]";
+
+    private static void WriteCardDefaultsLean(string path, GeneratedCardDefaults[] cards)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine("/-");
+        sb.AppendLine("  AUTO-GENERATED by `tools/Sts2AstExtractor` (Roslyn AST extractor).");
+        sb.AppendLine("  Base mutable instances, from each card's base constructor and canonical overrides");
+        sb.AppendLine("  (including inherited defaults from reference/sts2/MegaCrit.Sts2.Core.Models/CardModel.cs).");
+        sb.AppendLine("  Zero/empty mutable fields use CardInstance defaults; no in-combat hooks or upgrades");
+        sb.AppendLine("  are applied here. Shiv's owner-dependent target override is not constructor state.");
+        sb.AppendLine("-/");
+        sb.AppendLine("import Sts2Model.Model.Card");
+        sb.AppendLine();
+        sb.AppendLine("namespace Sts2Model.Sim.Generated");
+        sb.AppendLine();
+        sb.AppendLine("open Sts2Model.Core Sts2Model.Model");
+        sb.AppendLine();
+        sb.AppendLine("def makeGeneratedCard (entry : String) (owner : PlayerId) (id : CardInstanceId) : Option CardInstance :=");
+        sb.AppendLine("  match entry with");
+        foreach (var c in cards)
+        {
+            sb.AppendLine($"  -- {c.Source}");
+            sb.AppendLine($"  | {LeanStr(c.EntryId)} => some");
+            sb.AppendLine("      { instanceId := id, modelId := ModelId.mkCard entry, ownerId := owner");
+            sb.AppendLine($"      , cardType := .{c.CardType}, rarity := .{c.Rarity}, targetType := .{c.TargetType}");
+            sb.AppendLine($"      , energyCost := CardEnergyCost.mkCanonical {LeanInt(c.Cost)} {CsBool(c.CostsX)}, baseStarCost := {LeanInt(c.BaseStarCost)}");
+            if (c.Keywords.Length != 0) sb.AppendLine($"      , keywords := {LeanEnumList(c.Keywords)}");
+            if (c.Tags.Length != 0) sb.AppendLine($"      , tags := {LeanEnumList(c.Tags)}");
+            if (c.HasStarCostX) sb.AppendLine("      , hasStarCostX := true");
+            if (c.BaseDamage != 0) sb.AppendLine($"      , baseDamage := {LeanDec(c.BaseDamage)}");
+            if (c.BaseBlock != 0) sb.AppendLine($"      , baseBlock := {LeanDec(c.BaseBlock)}");
+            if (c.GainsBlock) sb.AppendLine("      , gainsBlock := true");
+            sb.AppendLine("      }");
+        }
+        sb.AppendLine("  | _ => none");
+        sb.AppendLine();
+        sb.AppendLine("end Sts2Model.Sim.Generated");
+        File.WriteAllText(path, sb.ToString());
+
+        static string LeanEnumList(string[] values) => "[" + string.Join(", ", values.Select(v => "." + v)) + "]";
+    }
 
     private static void WriteTypesLean(string path)
     {
@@ -3106,11 +3867,12 @@ internal static partial class Program
         sb.AppendLine("  id          : String");
         sb.AppendLine("  baseOps     : EffectProgram");
         sb.AppendLine("  upgradedOps : EffectProgram");
+        sb.AppendLine("  inheritsEmptyOnPlay : Bool := false");
         sb.AppendLine("  deriving Repr, DecidableEq");
         sb.AppendLine();
         sb.AppendLine("structure GeneratedPotionEntry where");
-        sb.AppendLine("  id  : String");
-        sb.AppendLine("  ops : EffectProgram");
+        sb.AppendLine("  id      : String");
+        sb.AppendLine("  program : PotionProgram");
         sb.AppendLine("  deriving Repr, DecidableEq");
         sb.AppendLine();
         sb.AppendLine("structure GeneratedMonsterNode where");
@@ -3153,11 +3915,11 @@ internal static partial class Program
         sb.AppendLine();
         sb.AppendLine("/-- Decidable structural well-formedness check for generated card entries. -/");
         sb.AppendLine("def cardEntryWellFormed (c : GeneratedCardEntry) : Bool :=");
-        sb.AppendLine("  !c.id.isEmpty && (!c.baseOps.isEmpty || !c.upgradedOps.isEmpty)");
+        sb.AppendLine("  !c.id.isEmpty && (c.inheritsEmptyOnPlay == (c.baseOps.isEmpty && c.upgradedOps.isEmpty))");
         sb.AppendLine();
         sb.AppendLine("/-- Decidable structural well-formedness check for generated potion entries. -/");
         sb.AppendLine("def potionEntryWellFormed (p : GeneratedPotionEntry) : Bool :=");
-        sb.AppendLine("  !p.id.isEmpty && !p.ops.isEmpty");
+        sb.AppendLine("  !p.id.isEmpty && !p.program.ops.isEmpty");
         sb.AppendLine();
         sb.AppendLine("/-- Decidable structural well-formedness check for generated monster blueprints. -/");
         sb.AppendLine("def monsterEntryWellFormed (m : GeneratedMonsterEntry) : Bool :=");
@@ -3208,7 +3970,8 @@ internal static partial class Program
             {
                 var c = chunks[ci][i];
                 string comma = i + 1 < chunks[ci].Count ? "," : "";
-                sb.AppendLine($"  {{ id := {LeanStr(c.EntryId)}, baseOps := {LeanOpList(c.BaseOps)}, upgradedOps := {LeanOpList(c.UpgradedOps)} }}{comma}");
+                string inherited = c.InheritsEmptyOnPlay ? ", inheritsEmptyOnPlay := true" : "";
+                sb.AppendLine($"  {{ id := {LeanStr(c.EntryId)}{inherited}, baseOps := {LeanOpList(c.BaseOps)}, upgradedOps := {LeanOpList(c.UpgradedOps)} }}{comma}");
             }
             sb.AppendLine("]");
             sb.AppendLine();
@@ -3239,7 +4002,8 @@ internal static partial class Program
             {
                 var p = chunks[ci][i];
                 string comma = i + 1 < chunks[ci].Count ? "," : "";
-                sb.AppendLine($"  {{ id := {LeanStr(p.EntryId)}, ops := {LeanOpList(p.Ops)} }}{comma}");
+                string applier = p.PowerFromTarget ? ", powerFromTarget := true" : "";
+                sb.AppendLine($"  {{ id := {LeanStr(p.EntryId)}, program := {{ targetType := .{p.TargetType}, ops := {LeanOpList(p.Ops)}{applier} }} }}{comma}");
             }
             sb.AppendLine("]");
             sb.AppendLine();
@@ -3380,15 +4144,18 @@ internal static partial class Program
         EmitVerifySection(sb, "monsters", "allGeneratedMonsters", "monsterEntryWellFormed",
             mChunks.Count, mChunks.Select(c => c.Count).ToList(), monsters.Count);
 
-        sb.AppendLine("/-- Lookup Tier-2 extracted card effect program by model entry ID and upgrade flag. -/");
+        var cardChunkNames = string.Join(", ", Enumerable.Range(0, cChunks.Count).Select(i => $"cardsChunk{i}"));
+        sb.AppendLine($"private def generatedCardChunks : List (List GeneratedCardEntry) := [{cardChunkNames}]");
+        sb.AppendLine();
+        sb.AppendLine("/-- Lookup an extracted card program without unfolding the whole catalog in the kernel. -/");
         sb.AppendLine("def lookupGeneratedCard (entry : String) (upgraded : Bool) : Option EffectProgram :=");
-        sb.AppendLine("  match allGeneratedCards.find? (·.id == entry) with");
+        sb.AppendLine("  match generatedCardChunks.findSome? (fun chunk => chunk.find? (·.id == entry)) with");
         sb.AppendLine("  | none => none");
         sb.AppendLine("  | some c => some (if upgraded then c.upgradedOps else c.baseOps)");
         sb.AppendLine();
-        sb.AppendLine("/-- Lookup Tier-2 extracted potion effect program by model entry ID. -/");
-        sb.AppendLine("def lookupGeneratedPotion (entry : String) : Option EffectProgram :=");
-        sb.AppendLine("  (allGeneratedPotions.find? (·.id == entry)).map (·.ops)");
+        sb.AppendLine("/-- Lookup an extracted potion program and its original target type. -/");
+        sb.AppendLine("def lookupGeneratedPotion (entry : String) : Option PotionProgram :=");
+        sb.AppendLine("  (allGeneratedPotions.find? (·.id == entry)).map (·.program)");
         sb.AppendLine();
         sb.AppendLine("/-- Lookup Tier-2 extracted monster AI blueprint by model entry ID. -/");
         sb.AppendLine("def lookupGeneratedMonster (entry : String) : Option MonsterBlueprint :=");
@@ -3407,54 +4174,81 @@ internal static partial class Program
     private static string CsFlatOp(IrKind kind, int count) =>
         $"new T2Op({CsKind(kind)}, \"Self\", {CsDecimal(count)})";
 
-    private static string CsValueOp(IrKind kind, IrTarget target, RuntimeValue value, int hits, IrProps props) =>
-        $"new T2Op({CsKind(kind)}, {CsStr(target.ToString())}, {CsDecimal(value.Base)}, {hits}, " +
+    private static string CsValueOpArgs(IrKind kind, IrTarget target, RuntimeValue value, int hits, IrProps props) =>
+        $"{CsKind(kind)}, {CsStr(target.ToString())}, {CsDecimal(value.Base)}, {hits}, " +
         $"{CsBool(props.Unpowered)}, {CsBool(props.Unblockable)}, {CsBool(props.IsCard)}, {CsStr(RuntimeValueName(value.Source))}, " +
-        $"Move: {CsBool(props.Move)}, Multiplier: {CsDecimal(value.Multiplier)})";
+        $"Move: {CsBool(props.Move)}, Multiplier: {CsDecimal(value.Multiplier)}";
+
+    private static string CsAttackCommandArg(bool isAttackCommand) => isAttackCommand ? ", AttackCommand: true" : "";
 
     private static string CsOp(IrOp op) => op switch
     {
-        OpDealDamage d => $"new T2Op(\"dealDamage\", {CsStr(d.Target.ToString())}, {d.Amount.ToString(CultureInfo.InvariantCulture)}m, {d.Hits}, {(d.Props.Unpowered ? "true" : "false")}, {(d.Props.Unblockable ? "true" : "false")}, {(d.Props.IsCard ? "true" : "false")}{(d.Props.Move ? "" : ", Move: false")})",
+        OpDealDamage d => $"new T2Op(\"dealDamage\", {CsStr(d.Target.ToString())}, {d.Amount.ToString(CultureInfo.InvariantCulture)}m, {d.Hits}, {(d.Props.Unpowered ? "true" : "false")}, {(d.Props.Unblockable ? "true" : "false")}, {(d.Props.IsCard ? "true" : "false")}{(d.Props.Move ? "" : ", Move: false")}{CsAttackCommandArg(d.IsAttackCommand)})",
         OpGainBlock b => $"new T2Op(\"gainBlock\", {CsStr(b.Target.ToString())}, {b.Amount.ToString(CultureInfo.InvariantCulture)}m, 1, {(b.Props.Unpowered ? "true" : "false")}, false, {(b.Props.IsCard ? "true" : "false")})",
         OpApplyPower p => $"new T2Op(\"applyPower\", {CsStr(p.Target.ToString())}, {p.Amount.ToString(CultureInfo.InvariantCulture)}m, 1, false, false, false, {CsStr(p.Power.EntryId)}, {(p.Power.PowerType == "debuff" ? "true" : "false")}, {(p.Power.AllowNegative ? "true" : "false")}, {(p.Power.StackType == "single" ? "true" : "false")})",
         OpRemovePower r => $"new T2Op(\"removePower\", {CsStr(r.Target.ToString())}, 0m, 1, false, false, false, {CsStr(r.PowerEntryId)})",
         OpDraw dr => $"new T2Op(\"draw\", \"Self\", {dr.Count}m)",
-        OpDiscardChosen dc => $"new T2Op(\"discardChosen\", \"Self\", {dc.Count}m, {dc.ChoiceId})",
+        OpDiscardFromHand dc => $"new T2Op(\"discardFromHand\", \"Self\", {dc.Count}m)",
         OpDiscardAllHand => "new T2Op(\"discardAllHand\", \"Self\", 0m)",
         OpExhaustSelf => "new T2Op(\"exhaustSelf\", \"Self\", 0m)",
-        OpExhaustChosen ec => $"new T2Op(\"exhaustChosen\", \"Self\", {ec.Count}m, {ec.ChoiceId})",
+        OpExhaustFromHand ec => $"new T2Op(\"exhaustFromHand\", \"Self\", {ec.Count}m)",
         OpGainEnergy ge => $"new T2Op(\"gainEnergy\", \"Self\", {ge.Amount}m)",
         OpGainStars gs => $"new T2Op(\"gainStars\", \"Self\", {gs.Amount}m)",
         OpHeal h => $"new T2Op(\"heal\", {CsStr(h.Target.ToString())}, {h.Amount.ToString(CultureInfo.InvariantCulture)}m)",
+        OpHealMaxHpPercent h => $"new T2Op(\"healMaxHpPercent\", {CsStr(h.Target.ToString())}, {CsDecimal(h.Percent)})",
+        OpChangeMaxHp h => $"new T2Op(\"{(h.Gain ? "gainMaxHp" : "loseMaxHp")}\", {CsStr(h.Target.ToString())}, {CsDecimal(h.Amount)})",
         OpChannelOrb o => $"new T2Op(\"channelOrb\", \"Self\", 0m, 1, false, false, false, {CsStr(o.Kind.ToString().ToLowerInvariant())})",
         OpEvokeOrb e => $"new T2Op(\"evokeOrb\", \"Self\", {e.Times}m)",
         OpForge f => $"new T2Op(\"forge\", \"Self\", {f.Amount.ToString(CultureInfo.InvariantCulture)}m)",
-        OpAddGeneratedCard g => $"new T2Op(\"addGeneratedCard\", {CsStr(g.Pile)}, {g.Count}m, {g.Cost}, false, false, false, {CsStr(g.CardEntry)}, false, false, false, {CsStr(g.CardType)}, {CsStr(g.Pos)})",
+        OpAddGeneratedCard g => $"new T2Op(\"addGeneratedCard\", {CsStr(g.Pile)}, {CsDecimal(g.Count)}, StrArg: {CsStr(g.CardEntry)}, StrArg3: {CsStr(g.Pos)})",
         OpSummonOsty s => $"new T2Op(\"summonOsty\", \"Self\", {s.Amount.ToString(CultureInfo.InvariantCulture)}m)",
-        OpDealDamageAsc d => $"new T2Op(\"dealDamageAsc\", {CsStr(d.Target.ToString())}, {d.Amt.BaseValue}m, {d.Hits}, {(d.Props.Unpowered ? "true" : "false")}, {(d.Props.Unblockable ? "true" : "false")}, false, \"\", false, false, false, \"\", \"\", {d.Amt.Threshold}, {d.Amt.AscValue}{(d.Props.Move ? "" : ", Move: false")})",
+        OpDealDamageAsc d => $"new T2Op(\"dealDamageAsc\", {CsStr(d.Target.ToString())}, {d.Amt.BaseValue}m, {d.Hits}, {(d.Props.Unpowered ? "true" : "false")}, {(d.Props.Unblockable ? "true" : "false")}, false, \"\", false, false, false, \"\", \"\", {d.Amt.Threshold}, {d.Amt.AscValue}{(d.Props.Move ? "" : ", Move: false")}{CsAttackCommandArg(d.IsAttackCommand)})",
         OpGainBlockAsc b => $"new T2Op(\"gainBlockAsc\", {CsStr(b.Target.ToString())}, {b.Amt.BaseValue}m, 1, {(b.Props.Unpowered ? "true" : "false")}, false, false, \"\", false, false, false, \"\", \"\", {b.Amt.Threshold}, {b.Amt.AscValue})",
         OpApplyPowerAsc p => $"new T2Op(\"applyPowerAsc\", {CsStr(p.Target.ToString())}, {p.Amt.BaseValue}m, 1, false, false, false, {CsStr(p.Power.EntryId)}, {(p.Power.PowerType == "debuff" ? "true" : "false")}, {(p.Power.AllowNegative ? "true" : "false")}, {(p.Power.StackType == "single" ? "true" : "false")}, \"\", \"\", {p.Amt.Threshold}, {p.Amt.AscValue})",
         OpAddOrbSlots add => CsFlatOp(IrKind.AddOrbSlots, add.Count),
         OpRemoveOrbSlots remove => CsFlatOp(IrKind.RemoveOrbSlots, remove.Count),
+        OpGainArrowSlot => CsFlatOp(IrKind.GainArrowSlot, 0),
         OpAddPlayedCardCombatCost cost => CsFlatOp(IrKind.AddPlayedCardCombatCost, cost.Amount),
-        OpDealDamageValue d => CsValueOp(IrKind.DealDamageValue, d.Target, d.Value, d.Hits, d.Props),
-        OpGainBlockValue b => CsValueOp(IrKind.GainBlockValue, b.Target, b.Value, 1, b.Props),
+        OpSetPlayedCardCombatCost cost => CsFlatOp(IrKind.SetPlayedCardCombatCost, cost.Amount),
+        OpDealDamageValue d => $"new T2Op({CsValueOpArgs(IrKind.DealDamageValue, d.Target, d.Value, d.Hits, d.Props)}{CsAttackCommandArg(d.IsAttackCommand)})",
+        OpGainBlockValue b => $"new T2Op({CsValueOpArgs(IrKind.GainBlockValue, b.Target, b.Value, 1, b.Props)})",
         OpGainCurrentEnergy => CsFlatOp(IrKind.GainCurrentEnergy, 0),
         OpApplyPowerIfPresent p => $"new T2Op({CsKind(IrKind.ApplyPowerIfPresent)}, {CsStr(p.Target.ToString())}, {CsDecimal(p.Amount)}, " +
             $"StrArg: {CsStr(p.Power.EntryId)}, IsDebuff: {CsBool(p.Power.PowerType == "debuff")}, " +
             $"AllowNeg: {CsBool(p.Power.AllowNegative)}, IsSingle: {CsBool(p.Power.StackType == "single")})",
         OpDealDamageIfPower d => $"new T2Op({CsKind(IrKind.DealDamageIfPower)}, {CsStr(d.Target.ToString())}, {CsDecimal(d.Amount)}, " +
             $"{d.HitCount.Present}, {CsBool(d.Props.Unpowered)}, {CsBool(d.Props.Unblockable)}, {CsBool(d.Props.IsCard)}, " +
-            $"{CsStr(d.HitCount.Power.EntryId)}, Move: {CsBool(d.Props.Move)}, Param2: {d.HitCount.Otherwise})",
+            $"{CsStr(d.HitCount.Power.EntryId)}, Move: {CsBool(d.Props.Move)}, Param2: {d.HitCount.Otherwise}{CsAttackCommandArg(d.IsAttackCommand)})",
         OpDrawIfNoAttacks dr => CsFlatOp(IrKind.DrawIfNoAttacks, dr.Count),
         _ => throw new InvalidOperationException($"Unexpected IrOp {op}")
     };
+
+    private static IEnumerable<PowerMeta> TemporaryPowers(IEnumerable<PowerMeta> powers) =>
+        powers.Where(p => p.LinkedStat != null).OrderBy(p => p.EntryId, StringComparer.Ordinal);
+
+    private static void WriteTemporaryPowersLean(string path, IEnumerable<PowerMeta> powers)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine("-- AUTO-GENERATED from the four Temporary*Power base classes.");
+        sb.AppendLine("namespace Sts2Model.Catalog");
+        sb.AppendLine();
+        sb.AppendLine("/-- Linked stat and sign read by the temporary power's lifecycle. -/");
+        sb.AppendLine("def temporaryPowerLink : String → Option (String × Int)");
+        foreach (var power in TemporaryPowers(powers))
+            sb.AppendLine($"  | {LeanStr(power.EntryId)} => some ({LeanStr(power.LinkedStat!)}, {power.LinkSign})");
+        sb.AppendLine("  | _ => none");
+        sb.AppendLine();
+        sb.AppendLine("end Sts2Model.Catalog");
+        File.WriteAllText(path, sb.ToString());
+    }
 
     private static void WriteTier2OracleDataCs(
         string path,
         List<ExtractedCard> cards,
         List<ExtractedPotion> potions,
-        List<ExtractedMonster> monsters)
+        List<ExtractedMonster> monsters,
+        GeneratedCardDefaults[] cardDefaults,
+        IEnumerable<PowerMeta> powers)
     {
         var sb = new StringBuilder();
         sb.AppendLine("// AUTO-GENERATED by `tools/Sts2AstExtractor` — DO NOT EDIT MANUALLY.");
@@ -3482,16 +4276,43 @@ internal static partial class Program
         sb.AppendLine("    int AscValue = 0,");
         sb.AppendLine("    bool Move = true,");
         sb.AppendLine("    decimal Multiplier = 0m,");
-        sb.AppendLine("    int Param2 = 1);");
+        sb.AppendLine("    int Param2 = 1,");
+        sb.AppendLine("    bool AttackCommand = false);");
         sb.AppendLine();
         sb.AppendLine("internal sealed record T2Card(string Id, T2Op[] BaseOps, T2Op[] UpgradedOps);");
-        sb.AppendLine("internal sealed record T2Potion(string Id, T2Op[] Ops);");
+        sb.AppendLine("internal sealed record T2CardDefaults(string CardType, int Cost, string Rarity, string TargetType,");
+        sb.AppendLine("    bool CostsX, int BaseStarCost, bool HasStarCostX, decimal BaseDamage, decimal BaseBlock, bool GainsBlock, string[] Keywords, string[] Tags);");
+        sb.AppendLine("internal sealed record T2Potion(string TargetType, T2Op[] Ops);");
         sb.AppendLine("internal sealed record T2MonsterNode(string Id, string FollowUpId, bool IsRandomBranch, (string TargetId, int Weight)[] RandomTargets, bool MustPerformOnce);");
         sb.AppendLine("internal sealed record T2MonsterMove(string MoveId, T2Op[] Ops);");
         sb.AppendLine("internal sealed record T2Monster(string Id, string InitialStateId, T2MonsterNode[] Nodes, T2MonsterMove[] Moves);");
         sb.AppendLine();
         sb.AppendLine("internal static class Tier2OracleData");
         sb.AppendLine("{");
+        sb.AppendLine("    public static readonly Dictionary<string, (string Stat, int Sign)> TemporaryPowerLinks = new(StringComparer.Ordinal)");
+        sb.AppendLine("    {");
+        foreach (var power in TemporaryPowers(powers))
+            sb.AppendLine($"        [{CsStr(power.EntryId)}] = ({CsStr(power.LinkedStat!)}, {power.LinkSign}),");
+        sb.AppendLine("    };");
+        sb.AppendLine();
+        sb.AppendLine("    public static readonly Dictionary<string, string> NonSingletonPowerTypes = new(StringComparer.Ordinal)");
+        sb.AppendLine("    {");
+        foreach (var power in powers.Where(p => p.InstanceType != "none").OrderBy(p => p.EntryId, StringComparer.Ordinal))
+            sb.AppendLine($"        [{CsStr(power.EntryId)}] = {CsStr(power.InstanceType)},");
+        sb.AppendLine("    };");
+        sb.AppendLine();
+        sb.AppendLine("    public static readonly Dictionary<string, T2CardDefaults> GeneratedCardDefaults = new(StringComparer.Ordinal)");
+        sb.AppendLine("    {");
+        foreach (var c in cardDefaults)
+        {
+            sb.AppendLine($"        // {c.Source}");
+            sb.AppendLine($"        [{CsStr(c.EntryId)}] = new({CsStr(c.CardType)}, {c.Cost.ToString(CultureInfo.InvariantCulture)}, {CsStr(c.Rarity)}, {CsStr(c.TargetType)}, " +
+                $"{CsBool(c.CostsX)}, {c.BaseStarCost.ToString(CultureInfo.InvariantCulture)}, {CsBool(c.HasStarCostX)}, " +
+                $"{CsDecimal(c.BaseDamage)}, {CsDecimal(c.BaseBlock)}, {CsBool(c.GainsBlock)}, " +
+                $"[{string.Join(", ", c.Keywords.Select(CsStr))}], [{string.Join(", ", c.Tags.Select(CsStr))}]),");
+        }
+        sb.AppendLine("    };");
+        sb.AppendLine();
         sb.AppendLine("    public static readonly Dictionary<string, T2Card> Cards = new(StringComparer.Ordinal)");
         sb.AppendLine("    {");
         foreach (var c in cards)
@@ -3507,7 +4328,7 @@ internal static partial class Program
         foreach (var p in potions)
         {
             string pOps = string.Join(", ", p.Ops.Select(CsOp));
-            sb.AppendLine($"        [{CsStr(p.EntryId)}] = new T2Potion({CsStr(p.EntryId)}, new T2Op[] {{ {pOps} }}),");
+            sb.AppendLine($"        [{CsStr(p.EntryId)}] = new T2Potion({CsStr(p.TargetType)}, new T2Op[] {{ {pOps} }}),");
         }
         sb.AppendLine("    };");
         sb.AppendLine();
@@ -3562,7 +4383,7 @@ internal static partial class Program
             string entry;
             if (card != null)
             {
-                entry = JsonSerializer.Serialize(new
+                var payload = JsonSerializer.SerializeToNode(new
                 {
                     id = m.EntryId,
                     source = sourceDir + card.FileName,
@@ -3571,7 +4392,10 @@ internal static partial class Program
                     upgradedMetadata = new { cost = card.Upgrade.Cost, starCost = m.BaseStarCost, keywords = card.Upgrade.Keywords },
                     baseOps = card.BaseOps.Select(LeanOp).ToArray(),
                     upgradedOps = card.UpgradedOps.Select(LeanOp).ToArray()
-                });
+                })!.AsObject();
+                if (card.InheritsEmptyOnPlay)
+                    payload["inheritsEmptyOnPlay"] = true;
+                entry = payload.ToJsonString();
             }
             else
             {
