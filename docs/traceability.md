@@ -4,7 +4,257 @@
 
 **规则与证据边界**：`v0.113.1`（`d09d48e5`）的原版无 UI 规则只从核验后的 C# 调用链建模，含基类、命令和钩子。反编译结果不清楚时看同一程序集的 IL，不以局部录制替代规则。种子、解锁进度、玩家选择和服务器时间作为输入。目录收录、行为实现、独立 C# 差分、实机观测是不同证据；未录到的分支仍按源码实现和构造定向用例。
 
-**换机后的首批行为建模**：先做 `RingOfTheSnake` 和 `BagOfPreparation`。两者的 `ModifyHandDraw` 都只给持有者在 `TurnNumber ≤ 1` 时加 2。沿 `Hook.ModifyHandDraw` → `CombatManager.SetupPlayerTurn` 核对普通／Late 两阶段，以及 Innate、手牌上限的处理顺序；Lean 接点是 `Hook/Pipeline.lean` 与 `Combat/TurnLoop.lean::setupPlayerTurn`。验收覆盖两遗物叠加、不影响其他玩家及后续回合、不改变普通效果抽牌。`Akabeko` 留给攻击生命周期批次：它施加的 Vigor 要追踪整条攻击命令和起始层数，不能近似成每次伤害扣层。
+**已实现：首回合抽牌遗物。** `RingOfTheSnake.cs:14–24` 与 `BagOfPreparation.cs:14–24` 均在 `player == Owner` 且 `TurnNumber ≤ 1` 时加 2。`Hook.cs:1746–1769` 先遍历普通修正，再遍历 Late；`Hook.cs:790–799` 仅对改变了向零截断值的监听者按快照顺序回调。`CombatManager.cs:924–945` 先完成修正与回调，再在首回合将 Imbued 按原顺序移到底部、其余 Innate 依次移到顶端（因此逆序），并用有效 Innate 数量抬高请求、用 10 张封顶。`CardPileCmd.cs:1016–1074` 对正请求向上取整，并按实际空余手牌位抽牌。普通效果抽牌不走 `ModifyHandDraw`。
+
+**回合遗物与能力。** `RingOfTheDrake.ModifyHandDraw` 为持有者的第 1–3 回合加 2；`PaelsBlood.ModifyHandDraw` 每回合加 1。`Fiddle` 每回合起手加 2，只拦截持有者所属一侧回合的普通抽牌；敌方回合与其他玩家不受限。`IceCream.ShouldPlayerResetEnergy` 仅跳过持有者首回合以后的重置，转用 `PlayerCombatState.AddMaxEnergyToCurrent`。`RunicPyramid.ShouldFlush` 只阻止持有者常规弃手牌；`CombatManager.DoTurnEnd` 的 Ethereal 消耗先执行。`MachineLearningPower` 按当前层数增加持有者的起手；`DemesnePower` 同时增加起手与 `MaxEnergy`。两张能力牌均通过出牌后推进一回合的用例验证。
+
+`PyrePower.ModifyMaxEnergy` 按层数增加持有者的最大能量，不增加抽牌。`SpinnerPower.AfterEnergyReset` 复用球命令按层数充入 Glass；普通与 Late 回调均先于手牌抽取。`Spinner+` 在施加能力前已充入一个 Glass。差分同时覆盖无原生球槽的角色：第一个球获得一槽，再充能会先激发前球。`Hellraiser` 已提取 `OnPlay` 的能力施加，但 `HellraiserPower` 的 Strike 自动出牌未建模。
+
+**牌面提取增量。** 新收录 `DAGGER_SPRAY`、`FLASH_OF_STEEL`、`HELLRAISER`、`INFLAME`、`NEUTRALIZE`、`PYRE`、`SLICE`、`SPINNER`、`SUPPRESS`、`SWEEPING_BEAM`；原有 373 个生成条目及变体程序不变。静态 `IsUpgraded` 分支逐变体解析；视觉回调只有在识别为纯表现时才跳过。`ARMAMENTS` 的选择、`MYTHIC_FORM` 的能力内部状态变更继续拒收。
+
+**卡牌执行去层级。** `vanillaCardSourcesDisjoint` 证明手写与生成 `OnPlay` 不重叠。`Survivor.OnPlay` → `CardSelectCmd.FromHandForDiscard` → `FromHand` 现在由生成表发出 `.discardFromHand`，用运行态的选择 ID；其他生成牌面未改动。手写 `Dualcast.OnPlay` 按 `OrbCmd.EvokeNext` 源码两次激发首球，仅第二次移除。旧 `Anger` 使用合成克隆 ID，旧 `SovereignBlade` 缺少多段、目标与 Parry 分支，均不再作为原版程序运行。严格拒绝表示缺少牌面程序，不保证已经收录的卡具备所有关联能力或回合钩子。
+
+**X 费用与攻击。** `CardModel.ResolveEnergyXValue` 读取实际扣除的 `CapturedXValue`，再通过 `Hook.ModifyXValue`；`ChemicalX.ModifyXValue` 仅为持有者的卡增 2，可从零增加，不改变支付额。`Eradicate`、`Heavenly Drill`、`Malaise`、`Skewer`、`Volley`、`Whirlwind` 共用该结算。`Heavenly Drill` 的倍增门槛是修饰后的 X ≥ 4；`Malaise` 先施加负力量，再施加虚弱。`AttackCommand.Execute` 的随机攻击每段按仍存活的候选重取，单候选仍消耗一次 RNG；`Volley` 及同类生成牌复用该路径。`StrikeDummy.ModifyDamageAdditive` 只增加动力攻击的 Strike 标签伤害，且攻击者或牌的所有者须为遗物持有者。
+
+**球与生成牌。** `Multi-Cast` 和 `Quadcast` 与 `Dualcast` 共用首球重复激发，只有末次移除；`Tempest` 用修饰后的 X（升级再加 1）逐个充入 Lightning。出牌、满槽溢出、回合被动共用 `OrbCmd` 的 Focus、Hibernate 和 Lightning 的 `CombatTargets` 抽样。若激发杀死最后一名主敌，尚未发起的激发或充能不执行；已经发起的那次充能仍尝试入队。
+
+`Haze.SpawnVfx` 经确认只操作渲染节点，忽略后按源码先施加中毒、再施加虚弱。`Grave Warden` 在格挡之后创建带 Exhaust 的 Soul；`PreviewCardPileAdd` 内的命令调用不能当成纯渲染丢弃。`CardPileCmd.Add` 按 `Shuffle.NextInt(牌堆大小 + 1)` 随机插入，满手改入弃牌堆。生成事件触发生成者的 `Arsenal` 与 `Pillar of Creation`。`Spore Mind` 等 13 张牌从 `CardModel.OnPlay` 取得可核验的空程序；无额外接口和行为覆盖，清单及 Lean 表显式标记 `inheritsEmptyOnPlay`。这不跳过关键词、支付或归堆；未识别程序不可当作空程序。
+
+`PreviewCardPileAdd` 的显示不能抹掉求值副作用：提取器现在保留 `Boost Away`、`Fight Through`、`Gunk Up`、`Mighty Shield`、`Mighty Weapon`、`Overclock`、`Turbo` 的逐张生成。`Void.AfterCardDrawn` 在牌移入手牌后仅对被抽到的实例扣 1 能量；`Burn.OnTurnEndInHand` 在普通 Ethereal 处理之后移入 Play 并造成 2 点可格挡的无动力自伤，然后弃置，不受 Runic Pyramid 阻止。致死时先判战败，不执行敌人动作。
+
+`Decay`、`Infection`、`Toxic` 复用可格挡的手牌末自伤；`Beckon` 与 `Bad Luck` 绕过格挡。`Toxic` 打出时消耗，留在手中触发后弃置（`ResolveTurnEndCardEffects` 只按 Ethereal 决定是否消耗）；`Beckon` 可打出以避免该回合自伤。`Dirge` 先按修饰后的 X 逐次召唤 Osty，再创建同等数量的 Soul；升级版每次召唤加 4 HP 并升级所有新 Soul，随后按独立 Shuffle 流逐张随机入抽牌堆。
+
+`Lantern`、`Runic Capacitor`、`Infused Core` 只在持有者参加首回合的 `AfterSideTurnStart` 处理，分别是加 1 能量、加 3 球槽（上限 10）、逐个充入 3 个 Lightning。`ModifyOrbValue` 按监听者顺序执行：Focus 先钳到非负，Infused Core 再给自己的 Lightning 加 1。有效 `NoEnergyGainPower` 拦 `PlayerCmd.GainEnergy`（包括 Plasma、Lantern 与效果指令），不拦回合复位或扣能量，在所属侧回合末移除。
+
+`Barrage` 段数等于占用球槽数；`Chill` 按可击中敌人的快照逐个充入 Frost；`Compile Driver` 先攻击，再按球的模型 ID 去重抽牌，战斗已结束则不抽。`CreatureCmd.Damage` 在 `BeforeDamageReceived` 前已读取攻击者并计算当前伤害：Thorns 杀死攻击者不会取消已发起的单目标伤害，但不再发起后续攻击段。
+
+`Headbutt`、`Hologram`、`Graveblast`、`Wish`、`Secret Technique`、`Secret Weapon`、`Locked In` 使用共用的 `FromCombatPile` 路径，与 `Survivor` 的 `FromHand` 共用选择 ID 和恢复协议。牌堆选择在先前伤害或格挡完成后预留 ID，零或一张合格候选不消费选择结果，多候选按原实例 ID 验证；`PlayerChoiceOptions.None` 不取消已排队的出牌。把 `Void` 从抽牌堆移入手牌不是抽牌，不扣能量。Lean 回归核验排队的 Flash of Steel 能在恢复 Headbutt 后抽到刚放回顶端的牌；C# 牌面差分显式传入选择，不声称覆盖原生多人录制。
+
+`Cleanse` 先召唤 Osty，再从抽牌堆选择消耗。主动消耗、出牌结果堆消耗、Ethereal 均经 `CardCmd.Exhaust` 语义：进入消耗堆后才分发回调。`Feel No Pain` 只给牌主增加无动力格挡；`Charon's Ashes` 由牌主持有时对可击中敌人各造成 3 点无动力伤害。`Doubt`、`Shame` 在手牌末施加 Weak / Frail：若 Artifact 未拦截，仅新实例跳过首次衰减，已存在的叠层不刷新此标记。
+
+`Acrobatics`、`Dagger Throw`、`Brand`、`Burning Pact`、`Scavenge` 不再用固定选择 ID 或默认选第一张。生成程序在 `FromHand` 处按实例暂停；原版 `CancelPlayCardActions` 取消同玩家已排队的出牌。`Brand` 先扣血，消耗选择恢复后才加力量。
+
+`Energy Next Turn` 重置后给能量并移除；`Radiance` 给 1 能量并减一层；`Lightning Rod` 先充一个 Lightning 再减一层，满槽被激发的 Plasma / Frost 收益不会被本轮重置擦掉。`Gold-Plated Cables` 只给持有者的物理首槽增加一次被动；两次触发之间读取实时球值，Glass 会逐次衰减。
+
+侧回合开始、重置能量前快照 `AmountOnTurnStart`。`Draw Cards Next Turn` 与 `Summon Next Turn` 以快照非零为门槛，读取当前层数；前者改变起手请求后移除，后者在起手抽牌后召唤并移除。`Clarity` 每次只增加一张起手牌，再于 `AfterSideTurnStart` 减一层；`Hibernate` 在抽牌后的 `AfterPlayerTurnStart` 减一层。
+
+`Ashen Strike`、`Mind Blast`、`Bully`、`Time's Up` 由 Roslyn 识别实时仿射输入：消耗堆张数、抽牌堆张数、目标易伤层数、目标 Doom 层数。`CalculatedVar.Calculate` 先计算基础加倍率，再走攻击修正；`Bully` 的易伤层数增伤不会替代正常的易伤乘法。
+
+`beginCombat` 在已填充角色、敌人与牌堆的状态上依次派发 `AfterRoomEntered`、`BeforeCombatStart` 和侧回合准备；不会在已处于出牌阶段的 Trace 快照上重放开场。Vajra 与 Oddly Smooth Stone 施加真正的 Strength / Dexterity；Anchor 和 Fake Anchor 在清块前给无动力格挡，Horn Cleat 和 Captain's Wheel 在第 2 / 3 回合清块后工作，Bag of Marbles 在首回合清块前施加 Vulnerable（可被 Artifact 抵消）。两种 Phylactery 在开场先召唤，后续按各自的能量重置 Late / 侧回合开始阶段增强 Osty。
+
+`Stardust` 使用 `CardModel.LastStarsSpent` 与 `ChemicalX.ModifyXValue`；`Mini Regent` 只处理持有者的首次实际支付，`Regalite` 只处理持有者作为生成者的首次事件（不要求一定在其侧行动时发生），两者在持有者参与侧回合开始和胜利时复位。`Galactic Dust` 按原版 `float` 向下取整处理每十颗星的无动力格挡，保留余额跨战斗。`Scrawl` 和 `Crash Landing` 读取执行时的剩余手牌容量；前者经过 `ShouldDraw` 并触发抽牌回调，后者批量生成 Debris，不经过抽牌。`No Draw` 不阻止起手抽牌，持有者参与的侧回合结束时移除。
+
+`Shiv.CreateInHand` 在战斗将结束时不分配新实例。`Blade Dance` 等逐张创建，允许每张生成触发的能力先改变状态；`The Moon` 先分配整个批次并入堆，再把该批次中的实例升级。满手溢出进入弃牌堆。`Fan of Knives` 通过持有者的实时能力改变 Shiv 目标，`Accuracy` 只修饰持有者带 `Shiv` 标签的有动力攻击。
+
+`Quiver` 复用 `ArrowCmd.GainArrowSlot`：追加可用的新箭槽，不移动或恢复旧槽。`Momentum Strike` 攻击完成后对自身写入战斗内绝对 0 费，遮盖之前的临时修饰而不改变本次实际支付。两张牌的程序由原版语句生成，旧 391 个生成条目保持不变。
+
+临时属性能力由四种 `Temporary*Power` 基类及 `IsPositive` 生成 22 条基础属性映射。首次施加与叠层同步对应基础属性，移除跟踪能力后按原版端点撤回；Strength、Dexterity、Focus 在持有者参与的侧回合末撤回，Thorns 在相反侧回合末撤回。`Helical Dart` 只响应持有者的 Shiv，`Hyperbeam` 先群攻再失去临时 Focus，视觉回调仅因其源码确认为表现才省略。最后一个敌人死亡后，`PowerCmd.Apply` 拒绝后续施加，`CardPileCmd.Add` 与 `CardCmd.Exhaust` 拒绝打出的牌进入结果战斗牌堆；`CardModel` 仍清理打出即失效的费用。
+
+战斗药水不再使用手写优先表或虚构 ID。`UsePotionAction` 先根据 `PotionModel.TargetType` 验证目标，缺少单体目标时按原版尝试使用者，无效即取消；`PotionModel.OnUseWrapper` 先移走药水，执行效果，再为尚存活的使用者派发 `AfterPotionUsed`。源 AST 区分药水持有者与目标；例如 `Radiant Tincture` 给目标能量、以持有者施加 Radiance，而 `Focus Potion` 的施加者是目标自己。`Reptile Trinket` 关心持有者而非目标，最后一击的药水不在战斗将结束时施加临时力量。
+
+六张多人牌复用 `CombatState.GetTeammatesOf` 的同侧顺序并过滤死亡、非玩家单位。`Huddle Up`、`Energy Surge`、`Rally`、`Plot` 与 `Glimpse Beyond` 都包括施放者；`Self Deprecate` 先给自己 Sadness，再给其他活玩家 Joy。每个接收者单独批量生成，`CardGenerated.Creator` 仍为施放者；`Glimpse Beyond` 按 `CardPilePosition.Random` 对每次插入走 Shuffle RNG。`Rally` 使用施放者的 Dexterity。
+
+`CreatureCmd.Damage` 在选出实际接收者后执行普通及 Late HP 损失修饰，并按原版在扣血前派发 `AfterModifyingHpLostAfterOsty`。Buffer 对真正改变整数损失的命中减层；Tungsten Rod 的普通 -1 修饰优先，避免零伤消耗 Buffer；Osty 溢伤单独走原目标的同一管线。`dispatchAfterModifyingHpLost_preserves_players` 核验回调不改变玩家表。
+
+`CreatureCmd.GainMaxHp` 以实际增加的生命上限为治疗量，`Blood Potion` 则以目标当前上限乘以 20% 后按原版截断。`Brightest Flame` 先给能量和抽牌，再用 `LoseMaxHp` 处理超出新上限的生命；该命中不可格挡、有施放者和牌来源，Buffer 不消耗。持有者在自身效果中死亡时不写出牌完成历史；若队友仍存活，效果退出后清理死者的战斗牌堆。
+
+`OrbCmd.Channel` 成功入槽后先写充球历史，再派发已建模的 `AfterOrbChanneled` 监听。`Metronome` 只记持有者；第七次对可命中的敌人各造成 30 点普通可格挡无动力伤害，房间进入及胜利钩子归零，不在第八次或第十四次重复。
+
+`Flechettes` 在 `OnPlay` 数当前手牌的技能。`Fiend Fire` 和 `Flak Cannon` 在进入逐张 `CardCmd.Exhaust` 前捕获实例与段数，并让每张牌的已建模消耗回调先结算。Flak Cannon 按手牌、抽牌、弃牌、打出中牌堆的顺序选状态牌，不检查消耗堆；`unexhaustedCardIdsOfType_exhaust_irrelevant` 证明消耗堆内容不影响这个快照。
+
+原版 AST 的 `DamageCmd.Attack` 现在保留来源（106 个生成牌程序；直接 `CreatureCmd.Damage` 无此标记），与手写行为使用同一开始条件、段数修饰和攻击历史路径。`Thumbscrew` 只修改持有者的攻击牌，且只修改大于一段的攻击；`thumbscrew_preserves_single_hit` 核验一段不变。目标批次开始后反伤致死不取消该批其余目标，后续命中则停止。怪物群攻选活玩家而非宠物，宠物代伤仍由伤害命令决定。
+
+原版 `CombatHistoryEntry.HappenedThisTurn` 校验轮次、阵营与记录时各玩家的个人回合号。完成出牌、耗能和星星变更复用同一个回合印记。`CardPlayFinishedEntry.WasEthereal` 在效果完成时捕获；`Pull from Below` 不限当前回合。`Tear Asunder` 按实际接收者和正的 `UnblockedDamage` 计次；`Helix Drill` 扣除本次尚未完成的同一实例支付；`Radiate` 求本回合正的星星变更之和。`ownFinishedThisTurn_ignores_other_player` 核验队友出牌不会计入，`TRACE_JSON` 固定向量要求缺历史在第一步明确拒绝。
+
+Osty 牌保留牌来源，但攻击者和力量等战斗属性来自活着的 Osty。`Protector` 读生命上限，`Unleash` 读当前生命，`Squeeze` 数五个战斗牌堆中除本牌实例外带 `OstyAttack` 的牌。`Rattle` 数本回合该 Osty 发出的攻击命令而非命中数；`ostyAttackCount_ignores_other_attacker` 验证其他攻击者不影响它。`Bone Shards` 先造成伤害再为牌主格挡并献祭；献祭保留可原位复活的宠物实例和 `DieForYouPower`。`Fetch` 只在该实例本回合首次完成前抽牌；`Snap` 即使没有活着的 Osty，仍可按手牌选择给尚无 Retain 的实例加上关键词。
+
+`Flatten` 在持有者的 Osty 完成攻击时把该实例设为本回合零费；新进入战斗的实例检查同一攻击历史。`Right Hand Hand` 在持有者打出实际支付至少 2 能量的牌后，从弃牌堆回手，即使 Osty 缺席。`Sic ’Em` 的标记按施加者堆叠，只在其 Osty 对实际接收标记的生物造成命中时触发（含完全阻止与致死结果），并在标记持有者所属一侧结束回合时移除。Osty 被反伤杀死后，可由已发起攻击的给伤回调原位复活。
+
+`Sentry Mode` 通过 `BeforeHandDraw` 在普通抽牌前按层数逐张生成 `Sweeping Gaze`；拥有者和生成者相同，满手溢入弃牌。生成牌沿用源码构造值与 `Ethereal`、`Exhaust`、`OstyAttack`，不从效果名称推断。
+
+`Blood Vial` 与 `Fake Blood Vial` 在持有者首回合的 `AfterPlayerTurnStartLate` 分别治疗 2 和 1。胜利时先按 `Player.ReviveBeforeCombatEnd` 复活倒下的队友并恢复其监听资格，再使 `Meat on the Bone` 在 `AfterCombatVictoryEarly` 按向下取整的半血门槛治疗 12，最后由 `Burning Blood` / `Black Blood` 治疗 6 / 12。不会在败局运行胜利治疗。终局 Trace 保留战斗末态供回看；胜利钩子只访问已脱离本次战斗的局级监听者，不重发战斗内钩子。
+
+`Spur` 先按 `OstyCmd.Summon` 生成、增容或复活，再通过 `CreatureCmd.Heal` 治疗同一只 Osty；额外治疗不增加最大生命。`Legion of Bone` 在执行前固定 `CombatState.PlayerCreatures` 中存活玩家的顺序，跳过倒下的队友，不向宠物本身发起额外召唤。
+
+`Necro Mastery` 监听实际 HP 减少，在伤害结果的 `AfterDamageGiven` 之前处理，也响应 Bone Shards 的献祭。只有自己 Osty 丢失的生命乘以当前层数，无动力且穿甲地伤害可击中的敌人；全格挡不触发，本体承受的溢伤不计入。
+
+`The Sun` 按抽牌、回能、创建 Soot 并生成入弃牌堆的顺序执行；禁止抽牌或获得能量不会取消第三步。`Second Wind` 捕获手中非攻击牌，再逐张消耗并结算 `GainBlock`；消耗监听若使战斗结束，后续格挡和消耗被原版命令拦截。`Fisticuffs` 使用本次攻击的 `BlockedDamage + UnblockedDamage + OverkillDamage`，再走自己的格挡修饰；战斗结束不加格挡。
+
+`Ninja Scroll` 在普通抽牌前批量加入 3 张 Shiv；`Funerary Mask` 逐张随机插入 3 张 Soul；`Blessed Antler` 在所有回合加 1 最大能量，只在首回合批量随机插入 3 张 Dazed。`Radiant Pearl` 加入 1 张 Luminesce，`Bizarre Lamp` 用一个批次按 Joy、Sadness 顺序生成。`Bath Towel` 不走抽牌阶段，首回合在 `AfterPlayerTurnStartLate` 治疗 8。固定向量核对牌堆实例顺序、洗牌 RNG 计数、满手溢出及多人持有者隔离。
+
+`Perfected Strike` 数持有者五个战斗牌堆中的 Strike 标签；`Crescent Spear` 数原价含星费或为星费 X 的牌，包括正在出牌的实例。`Precise Cut` 数打出它后实际剩余的手牌。`Mirage` 只汇总仍存活敌人的 Poison。`FTL` 与 `Harmonic Shield` 分别读取精确回合戳的己方已完成出牌数与不重复旋律；缺历史时拒绝支付。
+
+`All for One` 攻击后从弃牌堆取当前有效能量费用为 0 的非能量 X 攻击、技能与能力，直接入手不计为抽牌；满手的实例按原版顺序回到弃牌堆底。`Summon Forth` 先尝试从手外取回王剑（含消耗堆），再检查是否还需生成并增加伤害。`No Escape` 读取目标当前 Doom，每完整 10 层令本次施加量增加 5，仍由 Artifact 正常拦截。
+
+`Escape Plan` 按抽牌命令实际返回的卡，且仅在该卡为技能时结算格挡；`Pillage` 攻击后逐张调用抽牌，第一张非攻击也收入手，之后停止。禁止抽牌、满手和战斗结束均不会把堆顶的卡当作已抽到。`Cosmic Indifference` 先加格挡，再走弃牌堆选择协议，把实际选中的实例移到抽牌堆顶。
+
+`Evil Eye` 和 `Forgotten Ritual` 检查本回合实际发生的己方耗尽，而非消耗堆非空；`Death’s Door` 检查本角色施加 Doom 的 `PowerReceived`。新能力被 Artifact 完全抵消不记收取事件；在已有能力上被抵消的零增量仍按 `ModifyAmount` 记事件。同回合比较包含所有玩家的回合号；额外格挡逐次应用修饰与取整。
+
+`Darkness` 先充入黑暗球（满槽先激发旧球），再按当前队列触发每个黑暗球的被动。`Tesla Coil` 先结算攻击，再令每个雷电球被动命中同一个指定敌人；不消耗随机目标流，也不在目标死亡后改打其他敌人。`Loop Power` 在拥有者的 `AfterPlayerTurnStart` 按层数触发当前首球；这三条显式被动路径均不应用回合常规触发的 Gold-Plated Cables 倍数。
+
+`Expose` 先清空指定敌人的格挡，再移除 Artifact，最后施加易伤。`Hand Drill` 在持有者或其宠物破敌人格挡时先施加易伤，包括恰好耗尽格挡且未造成 HP 损失的命中；这次命中的伤害不回算。回合开始只派发首个格挡清除阻止者的回调：`Sturdy Clamp` 最多留下 10 点；由 Barricade 或 Blur 先阻止时不截断。Burrowed 破格挡后的眩晕尚未实现。
+
+`Blight Strike` 从本次攻击收据取已格挡伤害与真实 HP 损失之和，不计过杀；`Fisticuffs` 仍包含过杀。`Sunder`、`Knockout Blow`、`Timber` 仅在该攻击的收据记载击杀时触发，复用能量、星星和后继攻击各自的战斗结束守卫。`Bouncing Flask` 每次重新从可命中的敌人抽样，再尝试施加 3 层 Poison；单一敌人及被 Artifact 拦截的尝试也消耗目标随机流。
+
+`Soul Storm` 只数自己耗尽堆的 Soul；`Pact’s End` 数任意三张耗尽牌，未达到阈值时正常支付和归堆但不执行攻击。`Molten Fist` 在伤害及破格挡回调之后读取活目标的实时易伤层数，额外施加仍会被 Artifact 拦截。`Spite` 只看当前回合自己收到的非零未格挡伤害，宠物代伤不计，额外回合改变精确回合戳；`Tear Asunder` 仍按整场次数。v1 初始战斗快照缺前置历史时拒绝 `Spite`。
+
+`Shatter` 先打全体，再快照球数；每轮先激发首球但不移除，再激发并移除，若首次激发已结束战斗则不再移除。`Restlessness` 在出牌后没有其他手牌时逐张抽取，最后单独加能量；禁止抽牌并不禁止能量。`Sacrifice` 先记录存活 Osty 的最大生命三倍，献祭后才结算动力格挡；Necro Mastery 若已结束战斗则不再加格挡。
+
+`Bronze Scales` 与 `Data Disk` 在进入战斗房时由持有者施加 Thorns 与 Focus。`Red Mask`、`Twisted Funnel` 在持有者首回合的阵营启动前按遗物顺序施加减益，因此顺序决定哪个效果被 Artifact 拦截。`Diamond Diadem` 在阵营启动后先给非动力格挡、再施加 Blur；`Sai` 每次同阶段给 7 点非动力格挡。`Fake Strike Dummy` 仅给归属匹配并带 Strike 标签的动力攻击加 1 点伤害。
+
+`Dredge` 从弃牌堆选恰好 `min(3, 剩余手牌空间)` 张；候选不足时全取。`Neow’s Fury` 先攻击，再从弃牌堆选零至上限；`Purity` 从手牌选零至三张、升级后五张，并按提交顺序耗尽。无人可选时自动完成；区间选择仍需确认，即使只有一张候选。回放拒绝越界、重复和已离开原始牌堆的候选；手牌选择取消已排队的出牌，弃牌堆选择不取消。
+
+`Tutor` 由目标玩家从自己的抽牌堆选择原实例，满手时进其弃牌堆，不触发抽牌。恢复仍排在原出牌者的行动队列；选择编号、候选和答复则属于目标玩家。只剩一名存活玩家时不可打出；存在存活同伴时允许选自己。
+
+`Bullet Time` 先让手中非能量 X 牌临时零能量费和零星费，再施加可被 Artifact 拦截的 No Draw；星费 X 仍付实际星星。`Enlightenment` 只把能量费用压到至多 1，基础版到出牌或轮末，升级版持续整场。`Expect a Fight` 先获得动力格挡，再让手中非能量 X 攻击减 1 费直至打出。`Kingly Kick` 只在真正抽到该实例时永久降低本场能量费，直接移入手牌不触发。
+
+`Orichalcum` 和 `Fake Orichalcum` 在 Plating 前分别记录零格挡，在普通回合末阶段再给 6/3 点非动力格挡。`Cloak Clasp`、`Screaming Flagon`、`Obsidian Vice` 读清空前的手牌；`Lunar Pastry`、`Parrying Shield` 在清理后的 `AfterSideTurnEnd` 执行。随机伤害使用真实遗物持有者作为伤害来源，因此可以触发 Hand Drill；普通回合末阶段结束战斗后不再运行后续回合阶段。
+
+`Gang Up` 按对所选目标造成动力伤害的同侧其他单位计次，含宠物及全格挡，排除施放者、其他接收者与旧的回合戳。`Beat Into Shape` 攻击后读取对同一接收者的自身动力命中，再扣本次 `AttackCommand.Results.Count`。`Rend` 用实例当前类型，剔除 `ITemporaryPower`；`Dominate` 先尝试施加易伤，再按目标现存易伤给施放者力量。
+
+`Capture Spirit` 使用 `CreatureCmd.Damage` 的穿甲、无动力伤害，造 3/4 张 Soul 随机进抽牌堆；`Reave` 先发起攻击，升级版在入堆前升级生成的 Soul。`Severance` 先分配三张，再按随机入抽牌堆、弃牌堆底、手牌的顺序逐张运行生成事件。只有随机入堆消耗 Shuffle；满手入弃牌堆、战斗结束拒绝入堆。
+
+`CardCmd.Discard` 在每张牌尝试入弃牌堆后记录精确回合的弃牌条目，再按监听者顺序分派 `AfterCardDiscarded`。`Tingsha`（随机 3 点无动力伤害）与 `Tough Bandages`（3 点无动力格挡）仅响应持有者在己侧的主动弃牌。直接归堆和回合清手不分派；致死后本批剩余牌没有入堆或新回调，本次已打开的回调仍保持监听顺序，格挡命令拒绝已结束的战斗。
+
+`CardCmd.DiscardAndDraw:172–205` 按入堆前的原实例与手牌状态捕获 Sly，逐张尝试入堆并回调；`Calculated Gamble` 然后按原手牌张数抽牌，最后按次序自动打出已标记的实例，即使该实例已经由重洗抽回手牌。`Prepared` 先抽再选择同数量的手牌弃置；`Hidden Daggers` 等批量弃牌及 Sly 结算完成后才创建两张 Shiv，升级版只升级新批次。
+
+`CardCmd.AutoPlay:51–130` 不支付资源；仍捕获实时能量 X 和星费，并为 `AnyEnemy` / `AnyAlly` 按 `CombatTargets` 抽样（单候选也推进 RNG）。`Memento Mori.OnPlay` 另按当前 HP 最低选敌人，同血量取列表首个。`Hand Trick` 格挡后给所选未有 Sly 的技能牌临时标记，回合清理不删除永久关键词（`isSlyAfterTurnCleanup`）。`Master Planner` 在自己技能牌完成但尚未归堆时添加永久 Sly；`Sneaky` 仅响应其他玩家完成的攻击（含自动出牌），给自身无动力格挡。`Shadow Step` 在持有者下次参与侧回合时把层数转成 `Double Damage`；只有自身或其宠物、有牌来源的动力攻击翻倍，持有者侧回合末减一层，不按命中次数消耗。
+
+Lean 的暂停态同时保存外层剩余程序和内层选择；例如 `Survivor` 的弃牌自动打出 `Tutor` 后，由队友选择其抽牌堆的实例，恢复原玩家的同一个排队动作。C# 对拍覆盖自动选择和显式牌面用例，不验证任意多人选择续接。
+
+### Fool 箭槽、射击与拔箭
+
+`Fool.cs:46` 和 `PlayerCombatState.cs:138–153,181–185`：Fool 新战斗默认一槽。`Quiver` 只追加可用槽。`ArrowCmd.cs:68–75,102–207`：选择最后一个可用槽，置为 `Away` 并记 `ArrowShot`；`AfterArrowShot` 在无槽时也派发，随后只有实际射出的箭进入 `FromArrow` 攻击。`RepeatShot.cs:31–44` 在 X 为零时连射击尝试都不发起。`CoveringFirePower.cs:23–35` 响应有牌来源的无槽尝试；`WhistlingArrows.cs:32–37` 只在实际射击时把持有者弃牌堆里的该实例移回手。`AimPower.cs:34–99`、`QuietusPower.cs:33–118` 以整次 `AttackCommand` 为消耗边界；`HeavyShot.cs:52–54` 倍增 Aim。Honing 修饰射手，Dislike You 修饰目标。
+
+`ImpaledPower.cs:27–43,63–132`：每目标、每施加者一实例，数量保持 1；队列独立保存槽号及从 3 起算的命中计数。只有该施加者命中该接收者的动力伤害计数，全格挡也算；真实致死结果走 `AfterDeath`，不重复计数。旧箭在 `AttackCommand` 内可能先被拔除，新箭只在整次攻击结束后附着。`CreatureCmd.cs:456–499,619–647` 保证致死回收在伤害回调之后、移除生物前；仍活着的施加者收回旧箭。普通死亡使目标脱离战斗，新致死箭不留下实际能力实例，但仍走 `ArrowCmd` 的临时附着和收回流程。
+
+`ArrowCmd.cs:191–205,272–295`：实际或临时附着后派发 `AfterArrowImpaled`，`ExplosiveArrowsPower.cs:25–36` 对仍可命中的敌人造成无动力伤害，再处理毁箭或取回。普通拔箭先按快照顺序触发 `AfterArrowDislodged`，再设为 `Retrieved`。`Twine.cs:24–32` 给箭主人 4 点无动力格挡；`YahPower.cs:32–53` 每所属回合首次给能量；`EpicRetrieval.cs:42–47` 要求实际施加者和牌实例都匹配。销毁不触发这些拔箭回调。固定向量区分旧箭触发的 Twine（另一敌人尚活）和新箭收回时的 Twine（Explosion 刚结束战斗，不再给格挡）。
+
+`RainShot.cs:35–79`：占用箭槽后，用直接伤害命令完成主击并移除射手的 Aim、Quietus。第一条 `DamageResult` 的 `TotalDamage + OverkillDamage` 是溅射基值；按该回执的接收者选同队可命中者，排除原指定目标。`CreatureCmd.cs:285–355,453–499` 和 `Hook.cs:2626–2678`：溅射只启用伤害封顶，不重复应用力量、易伤或附魔，但仍是可格挡、可触发 Impaled 的动力伤害。先溅射再附着新箭；已建模的攻后监听在附着、爆炸或取回之后派发，终场后不派发。`AttackContext.cs:30–74` 和 `AttackCommand.cs:665–666` 区分钩子分组与攻击历史；雨箭不增加 `CreatureAttacked` 记录。固定向量覆盖完全格挡、Buffer 使实际回执小于名义伤害、Intangible、过杀和终场 Twine 顺序。
+
+`Recall.cs:26–45`、`Uproot.cs:42–57`、`Wrest.cs:38–53` 共走 `ArrowCmd.cs:82–88,253–281` 的主动拔箭：每次取队首，只清理选定目标上出牌者的队列；毁箭不派发拔箭监听，另一施加者及其他目标上的箭不动。至少拔出一支才运行后续：`Uproot` 走正常能力命令（Artifact 可抵消），`Wrest` 走正常抽牌，`Recall` 走弃牌堆选择并把原实例移到抽牌堆顶。`CardSelectCmd.cs:271–313,340–353` 在零或一个候选时自动选择，也会开始及结束选择动作。Lean CLI 验证手动选择暂停前已结算 Twine 和 Yah，拒绝队友答复，恢复时不重复拔箭；C# 回放对拍自动选择，不验证手动队列续接。
+
+`HobblingShot.cs:42–60` 与 `ArrowCmd.cs:127–161,169–207`：成功指占用到箭槽，不取决于伤害或箭最终状态；整次附着、爆炸、毁箭或取回结束后才依次向原目标施加 Weak、Vulnerable。Artifact 优先抵消 Weak；普通死亡后原目标已脱离战斗，不留下减益。`TrickShot.cs:41–48` 与 `CardModel.cs:2043–2048`：在射击前查出牌者的可用箭，只可把默认弃牌改为手牌；Rebound 在该结果之后才判定。`DivineShot.cs:23–45` 和 `SkyShot.cs:21–49` 复用单支箭攻击；零费、保留、消耗、固有仍走通用卡牌流程。
+
+`BlossomShot.cs:36–51`：成功射击后由 `AttackCommand` 先完成伤害与死亡回调，汇总全组 `TotalDamage + OverkillDamage`，再走普通 `PowerCmd.Apply` 给射手 Stretch，随后才附着新箭与派发爆炸。全格挡计入回执；击杀最后一名主敌时，能力命令拒绝终场施加。若射手被反伤杀死但队友仍维持战斗，原版能力命令不以施加目标的 HP 拒绝，已提交的射击继续结算。
+
+`StretchPower.cs:35–111`、`CreatureCmd.cs:751–783`、`BlockVar.cs:43`：在 `BeforeCardPlayed` 绑定持有者本次有 `GainsBlock` 的出牌；每次匹配的动力格挡计算加当前层数。预览不绑定；不同玩家、嵌套出牌与非动力格挡不借用绑定。普通 `AfterCardPlayed` 仅在实际计算过增益时减去出牌开始层数。`Glitterstream.cs:30–36` 的延迟格挡先用同一次 `CardPlay` 计算再存入能力，`Rally` 则由同一次出牌给多个队友格挡。回放覆盖 `Survivor` 暂停、Sly 自动出牌新增层数、附着钩子已观察到新层数，以及外层出牌恢复后只消耗原层数。
+
+`MelodyCmd.cs:33–74` 从已完成的出牌记录按出牌者和精确回合查询 Wah、Cho、Ki；旋律 VFX 不写状态。`MelodicShot.cs:32–62` 在占槽前计算 `1 + 不同标签数`，整组只用一支箭；同标签重复不叠加，一张多标签牌分别贡献不同标签，队友标签不计。旧箭先受本次全部命中并可能触发 Twine，新箭随后从 3 起算。v1 Trace 默认不持有起点前的历史；只有明确声明初始快照从战斗开始，才允许运行依赖完整历史的牌。
+
+`Florescence.cs:30–44`、`PlayerCombatState.cs:73–85`、`CardCmd.cs:238–251`：按手牌、抽牌堆、弃牌堆、出牌堆顺序快照持有者未耗尽的 Shoot 实例，逐张走原版耗尽命令，然后生成并按原牌升级 The Shot，再进手牌。`TheShot.cs:44–74` 以本实例快照张数乘 10/13 作为单发基础伤害；零张也生成并能射击，正常出牌后进弃牌堆。v1 保存每张 The Shot 的 `florescenceExhausted`；缺值不会当作零。
+
+`Coda.cs:33–59`、`ChoLimbs.cs:34–77`：牌实例在普通 `Hook.ModifyEnergyCostInCombat` 阶段修饰自己的局部修饰后正费用；Coda 按不同标签每个减 2，Cho Limbs 有 Wah 或 Ki 就只减 2，最低为零。`AllForOne.cs:29–46` 从弃牌堆查询同一最终费用。严格回放缺历史时不把正费用按无旋律处理；已经被局部修饰为零的费用不需要旋律历史。Cho Limbs 的两次格挡分别结算，并可各自得到同一次出牌的 Stretch。
+
+`KiRest.cs:56–64`：先给下回合能量，有 Wah 或 Cho 才保留手牌。`WahBlast.cs:29–55`：有 Cho 或 Ki 时执行两轮全体攻击，不倍增单击；上回合标签不计。`SteadyCadence.cs:38–44`：执行攻击后按当前不同旋律标签数抽牌，不按打过的旋律牌数量。
+
+`ChoKi.cs:44–60` 在动力格挡前快照 Stretch，格挡后通过普通能力命令重施正的快照量，之后仍由 `StretchPower.cs:99–109` 扣除本次绑定的起始层数。格挡基础值为 8/11；无 Stretch 时不新建能力。
+
+`LostLute.cs:23–36` 是能力牌，不是遗物。`LostLutePower.cs:27–53` 在普通 `AfterCardPlayed` 中，只对持有者出牌的、当回合恰好出现一次的**开始记录**逐标签计数；同一张 Cho+Ki 可以贡献两个标签。已完成记录供 `MelodyCmd.PlayedThisTurn` 使用，不能代替开始记录。`CardModel.cs:2094–2134` 先记录本次完成，再派发出牌后钩子。依 `Hook.cs:317–332`，普通监听者须等待其自动出牌批次（含暂停选牌）全部结束，才到下一个普通监听者及 Late 阶段。
+
+`CardPileCmd.cs:1162–1212` 先将整批牌从抽牌堆顶放入 Play，必要时重洗，之后逐张进入 `CardCmd.AutoPlay`（`CardCmd.cs:51–137`）。没有抽牌事件、手牌上限或支付，自动挑选合法目标；X 值仍捕获当时的资源。`Cascade.cs:17–24` 的升级额外保留一张，`Havoc.cs:19–26` 使用强制耗尽；三者走同一可暂停执行路径。固定向量区分先保留与逐张取牌、Stretch 两种监听顺序和致死后的未执行尾部。Lean CLI 验证 `Tutor` 由同伴选择、用外层行动编号恢复；C# 差分未覆盖跨玩家的手动续接。
+
+`TheDevil.cs:19–32` 在 The Devil 已移入 Play 后快照手牌，再逐张耗尽；批次大小读原快照，不读耗尽后的手牌。升级版通过 `CardPileCmd.cs:1180–1193` 在移入 Play 前升级每张保留牌，之后才逐张无支付地自动出牌。`CardCmd.cs:272–290` 跳过已达上限的牌；`CardModel.cs:2308–2334` 先升等级再执行 `OnUpgrade`，不派发战斗钩子。`CardEnergyCost.cs:353–384` 降低基础能量费时压低过高的绝对修饰；`CardModel.cs:1445–1462` 降星费时移除高于新基础值的临时星费。此批次不强制耗尽嵌套牌。
+
+`DarkEmbracePower.cs:37–58` 按被耗尽牌的所有者触发。普通耗尽立即走普通抽牌，哪怕牌自身带 Ethereal；只有 `causedByEthereal` 为真才记一次事件。`CombatManager.cs:1868–1895,1900–1933` 先清手并处理回合末费用，再触发侧回合结束监听；Dark Embrace 按当前层数乘待结算次数抽牌，然后清零，即使抽牌被阻断也不累积到下回合。`NoDrawPower.cs:19–38` 在同一监听阶段移除，故能力顺序决定本次抽牌是否受阻。普通抽牌可在 The Devil 保留批次前改变堆顶，但不改变批次张数。
+
+`BurningSticks.cs:33–60` 每场只复制第一张耗尽的己方技能牌（包括因 Ethereal 耗尽），先标记用过，再按 `CardModel.CreateClone` / `CardPileCmd.AddGeneratedCardToCombat` 保留实例升级与费用、清除临时强制耗尽、生成到手牌。`JossPaper.cs:60–74,102–149` 跨战斗保留余数；每满五次抽一张，Ethereal 次数在清手后并入，抽取被阻止也不返还计数，战斗结束只清零待结算次数。`ForgottenSoul.cs:16–29` 每次己方耗尽后从此刻可击中的敌人中用 CombatTargets 抽一个，即使只有一个目标也消耗随机数；空列表不抽样。`CombatState.cs:423–448` 按取得顺序遍历同一玩家的遗物；`Hook.cs:36–46,276–285` 已开始的耗尽派发不会被先行致死打断，故 Charon's Ashes 先致死时，后续 Joss Paper 仍计数，其抽牌命令单独判定停战。
+
+`CardPileCmd.cs:1016–1074,1082–1141,1162–1198,1204–1213`：弃牌重洗入抽牌堆后派发 `AfterShuffle`，再回到调用它的抽牌或自动出牌批次。`TheAbacus.cs:17–27` 获得 6 点无动力格挡；`WhittlingKnife.cs:17–27` 对持有者施加 5 层 Aim；`BiiigHug.cs:30–39` 随机将真实 Soot 实例加入抽牌堆。生成可触发 Smokestack 并致死：后续普通抽牌或自动出牌不能实际取走牌。开局洗牌不派发这一回调；v1 延用旧版单随机流。
+
+`SpeedsterPower.cs:15–22` 只响应持有者在自己一侧的非起手抽牌，对可击中的敌人造成无动力、可格挡的直接群伤，不创建攻击命令。`CorrosiveWavePower.cs:26–50` 对每次持有者抽牌（包括起手）分别向当前可击中敌人施加 Poison，按各目标的 Artifact 结算；持有者参与侧回合结束时移除。两者不响应移牌、生成和自动出牌储备。`StratagemPower.cs:17–27` 的重洗选牌需要暂停并恢复抽牌或自动出牌，目前未建模；`BiiigHug.cs:24–27` 取得时移除四张永久卡也不在战斗覆盖内。
+
+`PoisonPower.cs:31–39,55–80` 冻结触发次数（当前层数与 1 加存活对手 Accelerant 层数总和的较小者），逐次读取最新层数并造成无来源、无动力的穿甲伤害。每个回执之后仍存活才调用 `PowerCmd.Decrement`；原版死亡清理移除 Poison 而不是先减一层。`EnvenomPower.cs:20–25` 与 `ConcoctPower.cs:21–34` 在 `CreatureCmd.cs:457–478` 的实际接收者回执上触发，要求动力攻击且 `UnblockedDamage > 0`；Concoct 在持有者的对侧回合末移除。`NoxiousFumesPower.cs:26–43` 在持有者参与侧开始后对可击中敌人逐个施加 Poison。`SneckoSkull.cs:19–29` 按真实施加者加一层，再通过 `PowerCmd.cs:123–131,231–239` 的 Artifact 与叠加处理。战斗未结束时，死亡回执可先进入施加命令；`Creature.CanReceivePowers` 仍检查 `ShouldAllowHitting`，存在 `DieForYouPower` 时会拒绝死亡目标。
+
+`Hook.cs:1214–1225` 的侧回合开始监听逐个结算。同一快照中，先行 Poison 致死会移除持有者的 Noxious Fumes，轮到后者时不再施毒。
+
+`AutomationPower.cs:27–50` 每个独立能力实例计十次己方实际抽牌（包括起手），第十次经 `PlayerCmd.GainEnergy` 获能，阻断也复位。`CacophonyPower.cs:20–38` 每个实例计三十三次全队实际抽牌，抽样一个当时可击中的目标并造成无动力、可格挡伤害；无目标仍复位。移牌、生成和自动出牌储备不算抽牌。Roslyn 提取 `PowerModel.InstanceType`，Lean/C# 严格按同类型是否独立或按施加者分实例；v1 从原版目录恢复实例类型，按实例保存可选的 `drawsUntilTrigger`。
+
+`ConfusedPower.cs:31–54` 在普通 `AfterCardDrawn` 为持有者的每张实际抽牌按 `Canonical >= 0` 取样，写入本场绝对费用；X 的 Canonical 为零，仍取样但支付规则不变。`SneckoEye.cs:33–49` 与 `FakeSneckoEye.cs:31–39` 在战斗开始前施加同一个 Single 减益，只有真品每次起手加抽二张。`SneckoOil.cs:43–65` 先令目标玩家抽七张，再按其当前手牌顺序为非 X 且未修饰基础费用非负的牌追加绝对费用，期限为回合末或打出；抽牌被阻止不跳过后续费用操作。`RunRngSet.cs:139–142`、`Rng.cs:65–67,94–98`、`StringHelper.cs:139–151` 确定独立费用流；v1 含该能力或药水时缺少 `combatEnergyCostsRng` 明确拒绝。
+
+`Pocketwatch.cs:35–107` 在普通 `AfterCardPlayed` 按牌所有者累计，实际完成的自动出牌照计。`BeforeSideTurnStart` 仅给参与的持有者把本回合计数移到上回合；非首回合且上回合至多三次时起手加三。结束战斗清零两项；v1 沿用 `counter` 并用可选字段 `pocketwatchPlayedLastTurn` 保存上一回合。
+
+`PanachePower.cs:44–75` 同一持有者的实例独立计算：首次自己的 `AfterCardPlayed` 只启用；之后每满五次，对当时可击中的全体敌人造成可格挡、无动力、无牌来源的直接伤害，然后复位。`Panache.cs:15–29` 在出牌结算中施加伤害值 10/14 的新实例，所以打出第二张 Panache 也会推进旧实例，但不推进自身。持有者参与 `AfterSideTurnEnd` 时复位进度而不提前启用。v1 可选字段 `playsUntilTrigger` 保存启用状态及剩余次数。
+
+`Shuriken.cs:90–113,123–129`、`Kunai.cs:90–113,123–129`、`OrnamentalFan.cs:90–113,123–127` 仅在战斗进行中的普通 `AfterCardPlayed` 统计持有者的攻击牌，每三张依遗物持有顺序分别加 1 力量、1 敏捷、4 无动力格挡。持有者参与 `BeforeSideTurnStart` 时清零；胜利的 `AfterCombatEnd` 仅 Shuriken、Kunai 清零，Fan 等下一次起始钩子。`Nunchaku.cs:59–72,88–100` 统计自己的已完成攻击牌，跨战斗保存，不要求计数时战斗仍在进行；获能需战斗仍进行且通过 `PlayerCmd.GainEnergy` 的终局及获能修饰。没有合格箭槽或存在多段命中不改变一次完成出牌的计数。
+
+`Kusarigama.cs:39–43,87–122,132–138` 在持有者第三张已完成的攻击牌后对当时可击中的一名随机敌人造成 6 点伤害。按 `Rng.cs:300–309`，没有敌人时不消耗随机数，只有一个也取样一次。`LetterOpener.cs:39–43,87–121,131–136` 每三张自己的技能牌对当时可击中的全体敌人造成 5 点伤害。两者都走 `CreatureCmd.Damage` 的无牌来源、无动力、可格挡路径。两者开战前清零；Kusarigama 在持有者参与侧回合末和战斗结束时清零，Letter Opener 则在持有者参加的非首回合 `AfterSideTurnStart` 清零，战斗结束回调不清其计数。
+
+`CreatureCmd.cs:635–656` 在最后一名主要敌人死亡后直接杀死其余存活的次要敌人，再返回出牌结算。该清理不是攻击或伤害回执，仍按死亡流程回收次要敌人携带的箭；仅逃跑不发起此死亡链。因此最后一击后的 Kusarigama 不会为这些敌人消耗随机数。
+
+`Permafrost.cs:33–52` 进入战斗房间时重置，本场首次完成自己的能力牌时先锁存再获 7 无动力格挡。`TuningFork.cs:59–75,97–109` 以存档计数累计持有者已完成的技能牌，达到十时先尝试获 7 无动力格挡，再扣十，余数跨战斗保留。`RippleBasin.cs:22–33` 在普通 `BeforeSideTurnEnd` 阶段按参与者与 `CombatHistoryEntry.cs:62–94` 的完整回合戳查持有者已完成的攻击牌，不看命中；没有则给 4 无动力格挡。`CardModel.cs:2128–2134` 先记完成再派发出牌后回调。部分 v1 回放可用已观测的本回合攻击排除触发，否则无法证明「无攻击」，严格模式拒绝。格挡统一走 `CreatureCmd.cs:751–772` 的终局检查与数值管线。
+
+`RazorTooth.cs:13–29` 与 `CardType.cs:3–11` 只对自己的已完成攻击牌或技能牌调用 `CardCmd.Upgrade`。`CardCmd.cs:272–290` 在战斗正在结束时跳过升级，检查等级上限并当场完成升级。Razor Tooth 和 The Devil 共用源码升级规格；不同实例和永久牌组不变。
+
+`Apotheosis.cs:22–36` 遍历 `PlayerCombatState.cs:63–85` 的手、抽、弃、耗尽、出牌堆，按实例排除自身；永久牌组和队友不参与。`Armaments.cs:23–38` 先获 5 动力格挡，基础版按 `CardSelectCmd.cs:746–792` 取消同玩家已排队的出牌，对零或一张可升级候选自动确定结果；升级版不选牌，直接升级手牌。`CardModel.cs:866–875,2308–2334` 按实例等级检查上限，升级并立即清除预览状态，不派发战斗钩子。
+
+`Charge.cs:24–35` 与 `Seance.cs:26–38` 选择抽牌堆，`Begone.cs:21–32` 与 `Guards.cs:23–35` 选择手牌。`CardSelectCmd.cs:266–313,653–680` 不筛查 Eternal 或 Unplayable；抽牌堆选择不取消排队出牌，手牌选择取消。`CardModel.cs:818–830` 仅在永久牌组禁止变形 Eternal。`CardCmd.cs:342–459,535–545` 的单张战斗替换创建同归属的新实例，在原索引插入，记一次生成并派发入战与生成钩子；这批牌的改堆与变形专用回调不改变战斗状态。Charge+ 在生成回调后升级，Begone+／Guards+ 在插入前升级，Seance+ 只降自身费用。`VitruvianMinion.cs:17–48` 按来源牌拥有者和 Minion 标签翻倍伤害及格挡，不限制攻击属性。若原版会运行尚未建模的相关附加状态回调或 `SoulboundPower` 跟随生成，严格回放拒绝。
+
+`CardModel.cs:2043–2195,2208–2213` 先选归堆位置和段数，支付、选定目标与归堆在整个系列中各一次；每段单独派发开始、牌面、完成、普通和晚期回调。`Hook.cs:715–725,1426–1440` 只通知实际改变段数的修饰器。`DuplicationPower.cs:18–37`、`BurstPower.cs:19–42`、`OneTwoPunchPower.cs:19–42`、`KiVersePower.cs:19–43` 和 `SignalBoostPower.cs:15–31` 每次匹配加一段、减一层，只有 Signal Boost 不在持有者回合末移除。`EchoFormPower.cs:56–68` 统计完整回合戳内的第一段开始；`TagTeamPower.cs:19–43` 按独立实例消耗，排除施加者并匹配单体目标或全体攻击；`ThrowingAxe.cs:27–63` 只使持有者本场第一次出牌增加一段。
+
+后续段读取同一实例的新状态，因此 Razor Tooth 可改变同一系列后续段的数值。`BlackHolePower.cs:21–26` 只在有实付星费的最后一段触发；`RightHandHand.cs:44–53` 查询的是 `ResourceInfo.EnergyValue` 而非实付，`CardCmd.cs:99–130` 的自动出牌也可有非零能量值。
+
+`Cinder.cs:27–45` 先完成动力攻击，再对当时的手牌用 `CombatCardSelection.NextItem`；`Rng.cs:300–309` 空集不推进、单候选也推进。`CardCmd.cs:238–251` 在终战或牌主死亡时跳过耗尽；因此最后一击仍可能推进选牌随机数，但不会触发耗尽钩子。
+
+`Yoga.cs:27–43` 将同侧存活玩家（含施法者，不含宠物）快照后交给 `PowerCmd.cs:36–51,71–92` 逐个施加 Stretch。`BladeSymphony.cs:26–49` 则在遍历到每名队友时检查资格，逐张调用 `Shiv.cs:83–104`；每张飞刀的生成者是接收者，不是施法者，满手改入弃牌。联机限定见 `CardModel.cs:1196–1213` 的局内可用卡池判断，战斗回放不负责组建该卡池。
+
+`IntimidatingHelmet.cs:24–30` 与 `IvoryTile.cs:26–32` 同样读取每段的 `Resources.EnergyValue`：前者在开始前给 4 无动力、无卡来源格挡（阈值 2），后者在完成后走 `PlayerCmd.GainEnergy`（阈值 3，回 1，受禁止获得能量和战斗结束保护）。`ResourceInfo.cs:5–15` 明确区分该值与实付；`CardModel.cs:2064–2094` 各段复用同一份资源回执。
+
+`CardModel.cs:452–488,1250–1253,1764–1776` 将基础 Replay 与当前回合的额外 Replay 相加，再应用附魔，最后由 `GeneratePlayCount` 加基础的一段并派发战斗钩子。`Glam.cs:24–41` 首次完成该实例时关闭附魔，当前系列的段数已确定；`Spiral.cs:30–33` 每次均加一。`Transfigure.cs:31–48,CardSelectCmd.cs:653–679` 从整手选一张原实例；只对非 X、非负基础费用加 1 本场费用，但总是加 1 Replay。`SoldiersStew.cs:18–34,PlayerCombatState.cs:63–85` 在五个战斗牌堆中只更改受药玩家的 Strike 标签牌。v1 的 Replay 字段不纳入既有校验和；尚缺 `SwordSagePower.cs` 的王剑变更回调。
+
+`Adroit.cs:17–29` 与 `CardModel.cs:2101–2134`：每段先运行牌面，再以同一 `CardPlay` 发送 `Amount` 的动力格挡命令，随后才记录出牌完成；`StretchPower.cs:35–111` 将附魔赋予的格挡资格纳入绑定。`Nimble.cs:20–22`、`Sharp.cs:15–21`、`Instinct.cs:13–19` 分别增加格挡、增加动力伤害和翻倍动力伤害；`Hook.cs:1364–1393,1537–1550` 在战斗钩子前应用附魔，并让 cap-only 伤害跳过它。四者都不读 `disabled`。
+
+`Corrupted.cs:20–31` 的动力乘数 1.5 先于战斗加算；每段牌面后走 `CreatureCmd.cs:119–121,285–363` 的同一有来源自伤命令，穿甲但不免疫 Buffer 或 Tungsten Rod。最后一个敌人死亡不阻断自伤；玩家死亡会先于出牌完成检查。`Momentum.cs:34–46` 在每段牌面后累加附魔私有值，v1 以 `momentumDamage` 恢复，不改永久牌组。`Vigorous.cs:18–37` 在持有实例的普通出牌后钩子禁用，故整次多段攻击均有增伤，而同一张牌的下一次 Replay 段没有。`CardModel.cs:1337–1341` 与 `Player.cs:813–821` 区分当前战斗实例克隆与新战斗从牌组克隆。
+
+`Swift.cs:15–30` 和 `Sown.cs:13–27` 在未禁用时于牌面之后走常规抽牌或能量命令。`CardPileCmd.cs:1016–1075` 与 `PlayerCmd.cs:29–41` 决定终战、禁止抽牌与禁止获得能量等边界；`CardModel.cs:2101–2134` 先运行附魔，再记录出牌完成，最后由附魔的普通完成监听禁用同一实例（即使抽牌或能量命令未生效）。
+
+`Goopy.cs:25–46` 施加时加 Exhaust，格挡加算为 `Amount - 1`，在持有实例的普通出牌后回调分别增加本牌以及 `DeckVersion.Enchantment.Amount`。`Player.cs:813–821` 仅在入战时赋予永久牌链接；`CardModel.cs:1314–1374,2378–2393` 复制附魔却清除链接。`BurningSticks.cs:44–53` 在消耗触发时复制当时的层数，打出副本不回写永久牌。
+
+局外的 `RelicCmd.cs:35–54` 先获得遗物、移除非叠加遗物的池条目，再执行 `AfterObtained`。`PaelsClaw.cs:32–42` 对**所有**合格永久牌施加 1 层 Goopy；`Pael.cs:172–178` 的三张门槛只决定古神选项是否展示。`TriBoomerang.cs:23–33`、`PunchDagger.cs:24–32` 和 `GnarledHammer.cs:28–40` 分别为三张攻击施加 Instinct、一张攻击施加 5 层 Momentum、零到三张攻击施加 3 层 Sharp。`EnchantmentModel.cs:280–300` 拒绝状态、诅咒、任务、不可打出与已有附魔的牌（这些附魔均不可叠加）；`CardSelectCmd.cs:490–553` 在候选数不超过最少选择数时自动全选。模型接收已确认的永久牌 ID，不生成古神选项、商店报价或选择界面。
+
+`FresnelLens.cs:23–73` 在奖励候选、商店候选及新牌实际入组前为直接获得格挡的牌施加 Nimble 2，不覆盖已有附魔。`Kifuda.cs:24–36` 让持有者选零至三张永久牌施加 Adroit 3。`MoltenEgg.cs`、`ToxicEgg.cs` 和 `FrozenEgg.cs` 共用 `EggRelicHelper.cs:10–20`，按牌型升级；`NoHookUpgrades` 只阻止奖励预览的 Egg，不阻止商店或实际入组。入组时 Molten/Toxic 不再升级已升级的牌，Frozen 仍按原版升级上限判断。`Hook.cs:1399–1420,1496–1518,1845–1850` 与 `CardPileCmd.cs:483–513` 区分成批改候选与逐张入组。已恢复的奖励快照不重复生成。
+
+`BeautifulBracelet.cs:31–44` 依 `IEnumerableExtensions.TakeRandom` 完整洗牌后取最多四张可附魔的永久牌，施加 Swift 2；`ListExtensions.UnstableShuffle:45–59` 即使候选为空也从 `NonCombatGeneration` 取一次子种子。`WingCharm.cs:24–44` 用持有者的 `Rewards.NextItem` 给一张合格奖励施加 Swift 1：空集不推进，单候选仍推进一次。`Glitter.cs:18–35` 给所有合格奖励施加 Glam，不消耗随机数；按遗物顺序读取已变更的候选。同一玩家的多个奖励共用并推进自己的流，领取时不再抽样。输入使用明确的玩家已解析 RNG 状态，不从战斗 RNG 或旧 v1 快照猜测。
+
+`SilkenTress.cs:42–82` 获得时扣清金币，对首批带 `IsCardReward` 的候选施加 Glam。`SilverCrucible.cs:94–147` 升级前三批这类奖励的所有可升级牌，不读取 `NoHookUpgrades`。二者的次数在 `Hook.AfterModifyingCardRewardOptions:730–737` 统一提交，生成时消耗，候选无可修改项也消耗；跳过整个修改阶段或恢复已经生成的奖励不消耗。`TreasureRoom.cs:34–47` 先增加 Silver Crucible 的到访数；其首个宝箱同时阻止金币与遗物生成（`OneOffSynchronizer.cs:79–95`、`TreasureRoomRelicSynchronizer.cs:96–116`），不读取已用升级次数。模型接通宝箱门槛，不预测箱内奖励。
+
+`LavaLamp.cs:20–88` 在房间进入时复位；仅在战斗房间中，对 `CreatureCmd.cs:457–478` 传入的实际伤害接收者检查持有者、正数 `UnblockedDamage` 和非 `Unblockable`。若从未记录该伤害，则在同一房间的晚期奖励回调升级所有可升级候选，不读取 `IsCardReward` 或 `NoHookUpgrades`。战斗后的奖励结算保留伤害标记，下场战斗在 `CombatRoom.cs:222–227` 的房间回调重新初始化。单独恢复旧快照不凭空补出无伤状态。
+
+`DemonTongue.cs:19–36` 同侧首次实际损血先标记再治疗，以 `AfterDamageReceived` 的实际接收者为准，敌方回合、零损血和仍死亡的致死回执不触发。`BeatingRemnant.cs:35–82` 在 Osty 定位或溢伤后，以 `min(amount, 20 - 已结算损失)` 修饰 HP 损失，遗物按原库存顺序执行；仅回执的实际 HP 损失累加，治疗不归还额度。`CreatureCmd.cs:303–355,456–479` 先计算同批回执再派发受伤钩子，因此额度不是对整个批次预扣的硬上限。`CombatManager.cs:723–742` 按真正开始回合的参战者复位，非参与者（包括额外回合中被跳过的队友）不复位。
+
+`EmotionChip.cs:19,40–56` 在正常 `AfterPlayerTurnStart` 检查持有者收到的 `!WasFullyBlocked` 回执；显示状态仅供 UI，不能代替判定。`CombatHistoryEntry.cs:99–107` 只对比持有者独立的 `TurnNumber - 1`，敌方回合和额外回合不靠阵营或轮数猜测。`CreatureCmd.cs:325–354` 在真实接收者 HP 损失修饰后判定全挡，故零失血未必全挡。`OrbCmd.cs:155–167` 对每一槽依次检查战斗结束，再按次数钩子执行被动；较早槽位致死后跳过后续槽位。
+
+`HiddenGem.cs:27–64` 从抽牌堆按可打出关键词、牌型及附魔后的 Replay 筛选，优先攻击、技能与能力牌；只给选中实例增加 2/3 Replay，不移牌。`TrueGrit.cs:27–49` 先获得格挡，再在基础版随机耗尽剩余手牌；升级版改用手牌选择。两者均依 `RunRngSet.cs:59–72` 使用独立选牌流；`Rng.cs:300–309` 空集不推进、单元素也推进一次。v1 的 `combatCardSelectionRng` 缺省不影响无需采样的路径，也不加入原校验和。
+
+`PenNib.cs:53–65,94–166` 在牌移入 Play 后、牌面执行前累计攻击牌并按十取余，第十次绑定当前牌实例；仅该牌的普通完成钩子解除绑定。未绑定时，计数九只放大 Play 之外的来源牌（如预览）。实际倍增要求动力伤害、非空来源及持有者本体或 `Player.Osty` 为伤害者。`RainShot.cs:63–76` 的主伤害获倍增，后续溅射沿用本次伤害回执并仅走伤害上限修饰，不再乘二。无箭攻击和实际开始的自动攻击也会推进计数；v1 可选字段 `attackToDoubleCardId` 保留牌实例身份。
+
+`ViolentChordPower.cs:21–27` 与 `MelodyCmd.cs:42–55` 比较持有者本回合第一条 Wah 开始记录的 **出牌身份**，而不是牌实例 ID 或 Wah 次数。`Lost Lute` 在前面自动打出第二次 Wah 时，第二次不触发，第一张恢复后仍触发；同一实例重新出牌也不重复触发。伤害为按实时层数结算的一组无动力、可格挡、无牌来源的直接伤害；不增加攻击命令历史，也不推进 Impaled。`ViolentChord.cs:16–31` 施加 9/12 层。
+
+`LullabyPower.cs:44–70` 以持有者的 Wah、Cho、Ki **完成记录**为准。补齐第三个标签时，在普通出牌后阶段先锁存再给无动力格挡；首次施加时若三类已齐则只锁存，不补发格挡。`PowerCmd.cs:111–160` 的叠层路径不再调用 `AfterApplied`。只有持有者参与 `BeforeSideTurnStart` 才复位。v1 `lullabyTriggered: true` 可恢复已触发状态；缺历史且需要查标签时严格拒绝。
+
+`Tune.cs:22–35` 施加 1 层 Tune，升级只把能量费从 2 降到 1。`TunePower.cs:20–26` 在玩家侧 `AfterSideTurnEnd`（`CombatManager.cs:1868–1895`，清手完成后）读持有者本回合的**已完成 Ki**。至少一次就按 Tune 当前层数施加 Free Card；重复 Ki 不倍增，队友或旧回合的 Ki 不计，已有层数叠加而非覆盖。含 Tune 的严格 v1 回放缺完整历史前缀时拒绝推进该玩家回合结束。
+
+`FreeCardPower.cs:14–60` 分开处理费用与耗层：只在持有者的 Hand 或 Play 将普通能量费在 Late 阶段归零，不改变星费、能量 X 或弃牌堆查询。`CardModel.cs:1969–2004,2026–2097` 先支付、移入 Play，随后 `BeforeCardPlayed` 扣一层，所以原本零费、能量 X 和已进入实际出牌的自动牌也耗层；未出牌不耗层。不另存牌面费用覆盖，未使用层数可跨回合。
+
+`VigorPower.cs:30–86`、`AimPower.cs:34–99` 与 `QuietusPower.cs:51–110`：符合条件的攻击在命令开始时绑定能力实例。每次命中的伤害修饰读实时层数；Vigor 和 Aim 在匹配的命令结束时扣除开始时层数，即使中途叠加也不多扣。原版这两种能力未清除旧绑定；剩余层数不会由另一张牌的新命令消耗。`GigantificationPower.cs:28–84` 以卡牌所有者为准（包括 Osty 代打），动力伤害乘 3；匹配命令结束时解除绑定并减一层。没有箭槽时不开始攻击；Rain Shot 只在成功占槽后开始一个分组，附着后才结束。其溅射不重复加算或乘算。终场抑制攻击后钩子，但普通 AttackCommand 仍记录攻击历史。
+
+`Akabeko.cs:23–29`：只在持有者参与且其个人回合数不超过 1 时走普通能力命令施加 8 Vigor，能与现有层数叠加；熔毁不触发。`CreatureCmd.cs:635–650` 的死亡后清理覆盖模型中的这些攻击能力。
+
+`Omnislice.cs:25–46` 与 `RainShot.cs:35–79` 共用回执溅射。`Omnislice` 没有 `FromArrow`，不清 Aim 或 Quietus。`EchoingSlash.cs:23–34` 每次实际击杀追加一轮，下一轮重新选取可命中的敌人；同一轮两次击杀会追加两轮。`AttackContext.cs:30–74` 仅派发一次前置和一次后置，不经过普通攻击的命中次数修饰（如 Thumbscrew），不生成 `CreatureAttacked` 历史。
+
+`SkittishPower.cs:56–86`：只有带 `Move` 且来源为卡牌的攻击符合条件；在有序回执中只查自己的第一条，完全格挡后同组的后续扣血不会补触发。格挡在整组攻击完成后无动力、无牌来源地结算；两名玩家在同一侧回合共享该能力的触发标记。在另一侧回合结束时复位。`PowerCmd.cs:124–143` 的多人倍率仅用于能力首次施加到敌方，不重新缩放叠层或快照恢复的现有层数。
+
+`BoneFlute.cs:17–30` 只查攻击者是否为 Osty、其 `PetOwner.Creature` 是否为遗物持有者。`AttackCommand.cs:663–666` 在最后一段后先记录命令，再派发 `AfterAttack`。它不查伤害回执，因此全挡同样触发；反伤杀死 Osty 不会抹去这次已发起命令的归属，`DieForYouPower.cs:40–51` 保留宠物。`Hook.cs:56–65,131–137` 与 `CreatureCmd.cs:751–760` 共同限制终局及死者格挡。
+
+`AttackCommand.cs:663–666,683–685` 在记录原始攻击历史前保留每次伤害调用的回执组，`AttackContext.cs:55–59` 按 `AddHit` 的调用分组。`SuckPower.cs:22–45` 浅拷贝外层列表，删同组宠物主人的回执，再按正未格挡伤害的组数给力量；后继监听者会看到删改，历史及已结算的 HP 不变。`PainfulStabsPower.cs:24–62` 在死亡时保留，按首次出现顺序统计玩家受伤回执；`CardPileCmd.cs:1237–1254` 对存活玩家逐张生成无创建者的 Wound。两种能力只处理自身对不同阵营发起的动力攻击命令。
+
+`CreatureCmd.cs:696–718` 的逃跑不是死亡：快照所有 Impaled 实例，不检查施加者生死，按队列拔箭且不传卡牌来源；再清能力、重置怪物状态机并加入逃跑名单（`CombatManager.cs:1445–1463`、`CombatState.cs:274–278`）。`ArrowCmd.cs:272–282` 先出队，再派发回调，才回收普通槽；已标记摧毁的槽跳过回调。最后一个主敌仍在场时 Twine 与 Yah 可正常结算，但 `EpicRetrieval.cs:42–47` 不会因无牌来源的拔箭给能量。
+
+`FatGremlin.cs:50–79` 先醒来（仅演出），下一次行动进入共享逃跑命令。逃跑发生在敌方回合末的 Doom 之前。`CombatManager.cs:1506–1523` 每只怪行动后检查终局；只剩带 `MinionPower` 的次要敌人时，后续敌方行动及回合末不再执行。v1 可选 `escapedCreatures` 恢复逃跑名单，保留 HP 与逃跑顺序；FNV v1 不单独哈希该名单。
+
+**范围边界。** 尚未接入 Gremlin Merc 的召唤、Heist 与赃款奖励，以及 Thieving Hopper 的偷牌和逃跑分支；Fossil Stalker 的完整状态机、Test Subject 的复活阶段及 Hellraiser 的抽牌自动出牌仍未覆盖。v1 Trace 未序列化攻击绑定；也不从已暂停的初始快照恢复出牌。v1 可恢复已建模的附魔实例及 Goopy 链接；局外附魔施加走显式 Expedition 动作，不从战斗快照推断。严格回放拒绝未建模的出牌和所需升级（包括 Dingy Dagger 的逐级增伤、Show Off 的实例累积）；能打出某张牌不代表所有能力或遗物组合已经实现。`AfterOrbEvoked` 的其他订阅者仍未覆盖。
+
+本批以本地反编译树为规则输入：`AssemblyInformationalVersion` 含 `d09d48e516…`；3,887 个 C# 文件的原始指纹为 `ee7e2f617cdf5bfe515240e3cf3d68b27bcc0e1647711de7b615a060a9e049e8`，无 `decompilation.json`，不等同于锁定的 Windows x64 导出。未做实机验收。
 
 - **Lean 工具链**: `leanprover/lean4:v4.36.0`（纯 `Std`，零 `Mathlib`）
 - **可信核保证**: `Sts2Model/` 与 `Sts2Sim/` 的代码主体无 `sorry`、自定义 `axiom` 或 `native_decide`
@@ -45,16 +295,21 @@
 | [Sts2Model/Hook/Registry.lean](../Sts2Model/Hook/Registry.lean) | `Core.Hooks/Hook.cs`, `CombatState.cs` (`IterateHookListeners`, `Contains`), `RunState.cs` (`IterateHookListeners`) | `Hook.cs` 全部 **154** 个公开钩子名录（`16 Before` / `68 After` / `41 Modify` / `27 Should` / `2 Try`）、13 种 `ListenerRef`、快照收集 (`snapshotCombatListeners` / `snapshotRunListeners`) 与执行前存活校验 (`isListenerAlive`) |
 | [Sts2Model/Hook/ModHelper.lean](../Sts2Model/Hook/ModHelper.lean) | `Core.Modding/ModHelper.cs`, `Core.Models/AbstractModel.cs`, `Core.Models.Powers/*.cs`, `Core.Models.Relics/*.cs` | 统一建模 `HookBehavior` 接口、`ModPoolRegistry`（卡池/遗物池/药水池不可逆冻结 `isFrozen`）与 `ModHookRegistry`（Ordinal 字符串排序去重注册表） |
 | [Sts2Model/Hook/Pipeline.lean](../Sts2Model/Hook/Pipeline.lean) | `Core.Hooks/Hook.cs` | 完整还原 `ModifyDamage` / `ModifyDamageInternal`（附魔 → 加算 → 乘算 → 后期乘算 → 上限截断 → `max 0`）、`ModifyBlock`、`ModifyHpLost`（Before/After Osty 四阶段与截断增量日志）、`ModifyEnergyCostInCombat`（含 `originalCost < 0` 早返回）、`ModifyPowerAmountGiven/Received`、`ModifyPreBlockDamageTarget`、`ModifyUnblockedDamageTarget` 及 `Should*` / `Before*` / `After*` 流水线 |
+| `modifyHandDraw` / `setupPlayerTurn` | `Core.Hooks/Hook.cs` → `Core.Combat/CombatManager.cs::SetupPlayerTurn` → `Core.Commands/CardPileCmd.cs::DrawInternal` | 首回合双遗物走普通阶段；支持 Late 与修改后回调；Imbued/Innate 重排、手牌上限、正小数向上取整 |
+| `modifyMaxEnergy` / `setupPlayerTurn` | `Core.Hooks/Hook.cs::ModifyMaxEnergy` → `Core.Entities.Players/PlayerCombatState.cs::{MaxEnergy,ResetEnergy,AddMaxEnergyToCurrent}` | Decimal 的监听者折叠后向零截断；重置或累加本回合最大能量 |
+| `setupPlayerTurn` 能量重置后回调 | `Core.Hooks/Hook.cs::AfterEnergyReset`、`Core.Models.Powers/{Spinner,EnergyNextTurn,Radiance,LightningRod}Power.cs`、`Core.Commands/OrbCmd.cs` | 正常/Late 各自取监听快照，在抽牌前派发增能、充球和层数结算 |
 
 ### 1.4 `Sts2Model/Command/` 与 `Sts2Model/Combat/` 战斗命令与状态机层
 
 | Lean 4 模块 | C# 参考源码 (`reference/sts2/`) | 建模范围与关键对齐点 |
 |---|---|---|
 | [Sts2Model/Command/AttackCommand.lean](../Sts2Model/Command/AttackCommand.lean) | `Core.Commands.Builders/AttackCommand.cs` | 多段攻击构建器，按段分发伤害、汇总 `DamageResult` 并驱动 `AfterAttack` |
-| [Sts2Model/Command/CreatureCmd.lean](../Sts2Model/Command/CreatureCmd.lean) | `Core.Commands/CreatureCmd.cs`, `Core.Entities.Creatures/Creature.cs` | `CreatureCmd.Damage` 全流程：伤前目标改写 (`ModifyPreBlockDamageTarget` 如 `DieForYou`)、格挡吸收、AfterOsty 转嫁过量伤害、Unblockable 绕过格挡、`LoseHp`、`GainBlock`、`Heal`、`GainMaxHp` 与死亡判定 |
-| [Sts2Model/Command/CardCmd.lean](../Sts2Model/Command/CardCmd.lean) | `Core.Commands/CardCmd.cs`, `CardPileCmd.cs`, `Core.Models/CardModel.cs` | 原子化抽牌/弃牌/消耗/洗牌、`moveCard` 五堆转移、`canPlay` 合法性校验、`spendResources` 资源扣除及 `cloneDeckForCombat`（战斗卡变更不回写主牌组） |
+| [Sts2Model/Command/CreatureCmd.lean](../Sts2Model/Command/CreatureCmd.lean) | `Core.Commands/CreatureCmd.cs`、`Core.Entities.Creatures/Creature.cs`、`SelfFormingClay.cs`、`SlipperyPower.cs` | 伤害预计算 → 伤前反应 → 目标改写 → 格挡吸收 → Osty 转伤和溢伤 → 按实际接收者执行伤后回调；仍死亡的致死结果不触发 Clay 或层数扣减，已开始的伤害不因反应杀死攻击者而中断 |
+| [Sts2Model/Command/CardCmd.lean](../Sts2Model/Command/CardCmd.lean) | `Core.Commands/CardCmd.cs`、`CardPileCmd.cs`、`Core.Models/CardModel.cs`、`ReboundPower.cs`、`CorruptionPower.cs` | 抽牌/弃牌/消耗/洗牌与支付；普通和可暂停出牌共用收尾，先求牌自身归堆位置，再顺序修改并通知确实改变位置的监听者；回手遇满手改入弃牌堆。生成牌先记历史，再尝试入堆，最后派发生成监听 |
 | [Sts2Model/Command/PowerCmd.lean](../Sts2Model/Command/PowerCmd.lean) | `Core.Commands/PowerCmd.cs`, `Core.Models/PowerModel.cs`, `Core.Models.Powers/ArtifactPower.cs` | 能力施加：`Single` 幂等覆盖、`Counter` 叠加、Artifact 对可见 Debuff（含可负 Counter 降为负数场景）拦截并自减 1、`±999999999` 截断、零/非正值自动移除 |
-| [Sts2Model/Command/OrbCmd.lean](../Sts2Model/Command/OrbCmd.lean) | `Core.Commands/OrbCmd.cs`, `Core.Models.Orbs/*.cs` | 充能球 `channel`（满槽时先触发首位 `evoke`）、`evoke`（Dark 打最高血量敌、Plasma 回能、Glass 双倍触发且衰减）、扩容/缩容 |
+| [Sts2Model/Command/PlayerCmd.lean](../Sts2Model/Command/PlayerCmd.lean) | `Core.Commands/PlayerCmd.cs`、`NoEnergyGainPower.cs`、`StarNextTurnPower.cs`、`BlackHolePower.cs`、`ChildOfTheStarsPower.cs` | 能量效果不改变回合复位；星星增益（含延迟增益）在资源入账后派发，Child of the Stars 在支付后给格挡，Black Hole 的支付伤害在 `OnPlay` 后、归堆前派发 |
+| [Sts2Model/Command/OrbCmd.lean](../Sts2Model/Command/OrbCmd.lean) | `Core.Commands/OrbCmd.cs`、`Core.Models.Orbs/*.cs`、`ThunderPower.cs`、`Voltaic.cs` | 共用被动/激发/满槽充能路径；Thunder 沿用激发抽到的存活目标、不再抽样，Voltaic 读取本人已成功充入的雷电球事件 |
+| [Sts2Model/Command/HookEffects.lean](../Sts2Model/Command/HookEffects.lean) | `Hook.cs` 与原版命令模块 | 回合、抽牌与生成后的效果指令共用执行器；手牌回合末伤害保留牌源 |
 | [Sts2Model/Combat/GameAction.lean](../Sts2Model/Combat/GameAction.lean) | `Core.GameActions/{GameAction,ActionExecutor,PlayCardAction,EndPlayerTurnAction,UndoEndPlayerTurnAction}.cs` | 多人同步确定的 `GameAction` 队列模型与序列化执行器 |
 | [Sts2Model/Combat/MonsterAI.lean](../Sts2Model/Combat/MonsterAI.lean) | `Core.MonsterMoves.MonsterMoveStateMachine/*.cs` | `MonsterState`（`MoveState` / `ConditionalBranchState` / `RandomBranchState`）与良基无环 (`StrictlyDecreasingRank`) 状态机解析 |
 | [Sts2Model/Combat/TurnLoop.lean](../Sts2Model/Combat/TurnLoop.lean) | `Core.Combat/CombatManager.cs`、`Core.Models.Powers/{Poison,Doom,Plating,Ritual,Vulnerable,Weak,Frail}Power.cs`、`OrbQueue.cs` | 两阶段结束玩家回合，Hook 收集/执行回合始末效果；Poison 先伤后按存活减层、Doom 敌侧回合末处决、Plating 格挡与衰减、Ritual 叠加力量、球被动及停战早退 |
@@ -66,18 +321,19 @@
 | [Sts2Model/Multiplayer/ActionQueueSet.lean](../Sts2Model/Multiplayer/ActionQueueSet.lean) | `Core.Entities.Actions/GameActionState.cs`, `Core.Entities.Multiplayer/{GameActionType,PlayerChoiceOptions}.cs`, `Core.GameActions.Multiplayer/{ActionQueueSet,PlayerChoiceSynchronizer}.cs` | 多玩家独立动作队列、`getReadyAction` 最小 ID 选择、`pauseActionForPlayerChoice`（含 `cancelPlayCardActions` 与 `waitingForResumption` 缓冲）、`resumeAction` 及 `ChoiceStream` |
 | [Sts2Model/Replay/History.lean](../Sts2Model/Replay/History.lean) | `Core.Combat.History/CombatHistory.cs`, `Entries/*.cs` (18 种), `Core.Runs.History/*.cs` (9 种) | 全量 18 种战斗语义历史 (`CombatHistoryEntryEx`)、通用步索引包装 `TimedCombatHistoryEntry`、9 种局外历史 (`RunHistoryEntryEx`) 与单次命中归因快照 `DamageAttribution` |
 | [Sts2Model/Sim/EffectIR.lean](../Sts2Model/Sim/EffectIR.lean) | 脱机无 UI 效果 DSL（抽象自 `Cards/*.cs`, `Potions/*.cs`, `Monsters/*.cs`） | 闭环纯函数效果解释器（`execPlayCardHeadless`、`execUsePotionHeadless`、`execEnemyTurnHeadless`）与长尾 `OpaqueStateDelta` 黑盒步进 |
-| [Sts2Model/Sim/VanillaEffects.lean](../Sts2Model/Sim/VanillaEffects.lean) | `Core.Models.{Powers,Cards,Potions,Monsters}/*.cs` | `tier1EffectEnv` 保持轻量；`fullVanillaEffectEnv` 优先手写 Tier-1，其次生成 Tier-2，否则通用回退；`--inspect` 使用全量环境 |
+| [Sts2Model/Sim/VanillaEffects.lean](../Sts2Model/Sim/VanillaEffects.lean) | `Core.Models.{Powers,Cards,Potions,Monsters}/*.cs` | `vanillaEffectEnv` 唯一原版卡牌入口；每个 `OnPlay` 由生成或手写实现，缺项拒绝；`exploratoryVanillaEffectEnv` 显式近似，药水与怪物分发不变 |
 | [Sts2Model/Replay/Timeline.lean](../Sts2Model/Replay/Timeline.lean) | `Core.Multiplayer.Replay/{CombatReplay,CombatReplayEvent,CombatReplayEventType,CombatReplayWriter}.cs`, `ChecksumTracker.cs` | 统一时间线事件流、`buildArchive` 关键帧归档、随机定位 `seek`、通用分叉 `forkTimeline`、纯内核可归约 64 位 FNV-1a 状态校验和 (`computeStateChecksum`) 与视角切换 `switchViewer` |
-| [Sts2Model/Replay/TraceCodec.lean](../Sts2Model/Replay/TraceCodec.lean) | `NetFullCombatState.cs`, `CombatReplayEvent.cs`, `ChecksumTracker.cs` | `schemaVersion = 1`，64 位整数用十进制字符串，战斗 `ascensionLevel` 可缺省并回退到局状态；`verifyTraceChecksums` 与 `inspectArchiveStep` |
+| [Sts2Model/Replay/TraceCodec.lean](../Sts2Model/Replay/TraceCodec.lean) | `NetFullCombatState.cs`、`CombatReplayEvent.cs`、`ChecksumTracker.cs` | `schemaVersion = 1`，64 位整数用十进制字符串；战斗 `ascensionLevel` 可回退到局状态；以 `petOwnerId` 和 `applierId` 保存归属，不保存初始历史 |
 
 ### 1.6 `Sts2Model/Mechanics/` 角色核心机制层
 
 | Lean 4 模块 | C# 参考源码 (`reference/sts2/`) | 建模范围与关键对齐点 |
 |---|---|---|
-| [Sts2Model/Mechanics/Orbs.lean](../Sts2Model/Mechanics/Orbs.lean) | `OrbModel.cs`, `Core.Models.Orbs/*.cs`, `FocusPower.cs`, `OrbCmd.cs` | Defect 充能球系统：Focus 免疫规则（Plasma 无视 Focus）、Glass 被动衰减与 `evoke = 2 * passive`、Dark 充能蓄力、Hibernate 护甲共享与回合始末触发顺序 |
+| [Sts2Model/Mechanics/Orbs.lean](../Sts2Model/Mechanics/Orbs.lean) | `Core.Models.Orbs/*.cs`、`OrbCmd.cs` | Plasma 在回合开始触发；其他内置球在回合结束前触发。实际效果统一调用 `OrbCmd` |
 | [Sts2Model/Mechanics/Necrobinder.lean](../Sts2Model/Mechanics/Necrobinder.lean) | `Core.Commands/OstyCmd.cs`, `Core.Models.Powers/DieForYouPower.cs`, `DoomPower.cs` | Osty 召唤/复活与动力攻击代伤；模型在敌方回合末对 `HP ≤ DoomAmount` 的活目标调用 `kill`，未覆盖玩家侧 Doom 结算 |
 | [Sts2Model/Mechanics/Regent.lean](../Sts2Model/Mechanics/Regent.lean) | `Core.Commands/ForgeCmd.cs`, `Core.Models.Cards/SovereignBlade.cs`, `PlayerCombatState.cs` | 星辰 (`Stars`) 资源、1 点缺少的能量由 2 颗星替代 (`shouldPayExcessEnergyCostWithStars`)、`Forge` 自动生成/强化 `SovereignBlade` 并标记锻造状态 |
-| [Sts2Model/Mechanics/Fool.lean](../Sts2Model/Mechanics/Fool.lean) | `Core.Entities.FoolArrows/{ArrowSlot,ArrowStatus}.cs`, `Core.Commands/{ArrowCmd,MelodyCmd}.cs`, `ImpaledPower.cs` | `ArrowSlot` 状态流转（`Ready` / `Impaled` / `Destroyed`，已毁箭槽不可回收）与旋律 (`Wah` / `Cho` / `Ki`) 回合去重统计（每回合至多 3 种不同旋律） |
+| [Sts2Model/Mechanics/Fool.lean](../Sts2Model/Mechanics/Fool.lean) | `Core.Entities.FoolArrows/{ArrowSlot,ArrowStatus}.cs`, `Core.Commands/ArrowCmd.cs`, `ImpaledPower.cs` | `Retrieved` / `Away` / `Destroyed`、末可用槽预留、施加者独立绑定和箭拔除 |
+| [Sts2Model/Mechanics/Melody.lean](../Sts2Model/Mechanics/Melody.lean) | `Core.Commands/MelodyCmd.cs`, `Coda.cs`, `ChoLimbs.cs` | 旋律标签去重、首次开始与已完成出牌查询、费用修饰 |
 | [Sts2Model/Mechanics/Dread.lean](../Sts2Model/Mechanics/Dread.lean) | `Core.Models.Dread/{DreadRunModel,DominionModel}.cs`, `Core.Models.Cards/AscendersBane.cs` | `Dread` 模式生命周期：`actIndex > 0` 插入 `Ascender's Bane`、进房附加 `Dominion`、进入 Boss 房强制清除当前幕 `Dominion` |
 
 ### 1.7 `Sts2Model/Run/` 局外爬塔地图与概率层
@@ -89,6 +345,21 @@
 | `PotionRewardOdds` | `PotionRewardOdds.cs:54–72` | Float32 严格小于，精英奖励阈值加 `0.25 × 0.5`，成功减 `0.1`、失败加 `0.1`；强制掉落提前返回，不改赔率或 RNG。`uv run python scripts/check_potion_reward_odds.py` 独立核对阈值和补偿。 |
 | [Sts2Model/Run/RunLoop.lean](../Sts2Model/Run/RunLoop.lean) | `Core.Rewards/LinkedRewardSet.cs`, `Core.Runs/RunState.cs` | 地图跳转、`LinkedRewardSet` 互斥选取、切幕重置 `UnknownMapPointOdds` 与 Dread 领域状态刷新 |
 | [Sts2Model/Run/Expedition.lean](../Sts2Model/Run/Expedition.lean) | `RunManager.EnterMapCoord` / `EnterNextAct` / `WinRun`、`CombatRoom`、`Player.PopulateCombatState` / `AfterCombatEnd`、`RewardsSet` | 显式地图/房间输入，分离战斗实例与永久牌组，使用战斗引擎首次返回的结果；奖励处理、二 Boss 与最终事件分阶段 |
+| [Sts2Model/Run/Expedition.lean](../Sts2Model/Run/Expedition.lean) | `PotionReward.cs:54–101`、`PotionCmd.cs:28–60`、`Player.cs:635–713`、`PotionModel.cs:301–307` | 已填充药水奖励的满槽保留、首空槽、弃置不移动、跨房消费；交互不重抽已解析奖励 |
+| [Sts2Model/Run/CombatRewards.lean](../Sts2Model/Run/CombatRewards.lean)、[Sts2Model/Run/CardRewardRoll.lean](../Sts2Model/Run/CardRewardRoll.lean) | `RewardsSet.cs:85–100,126–147,223–255`、`PlayerOddsSet.cs:22–26`、`PotionRewardOdds.cs:54–72`、`PotionFactory.cs:76–95`、`GoldReward.cs:69–73`、`CardFactory.cs:90–109,215–305`、`WhiteBeastStatue.cs:11–22` | 同一玩家的 Rewards 流先决出掉落，再填充金币、药水、三张牌；Float32 补偿及原版升级比较，不按已建模效果筛池；末幕无默认抽样 |
+| [Sts2Model/Run/SilentRewardPools.lean](../Sts2Model/Run/SilentRewardPools.lean)、[候选池提取](../scripts/extract_silent_reward_pools.py) | `SilentCardPool.cs:24–137`、`CardPoolModel.cs:101–114`、`CardCreationOptions.cs:79–106,132–136`、`CardModel.cs:1196–1213`、`SilentPotionPool.cs:16–32`、`SharedPotionPool.cs:13–86`、`PotionFactory.cs:92–95` | 单人候选按原版顺序过滤六个 Epoch 和多人专用卡；药水按职业、共享顺序拼接；抽到的牌仅记 ID 与升级，缺构造或出牌规则在领取时拒绝 |
+| [MerchantStockRoll.lean](../Sts2Model/Run/MerchantStockRoll.lean)、[MerchantCards.lean](../Sts2Model/Run/MerchantCards.lean) | `MerchantInventory.cs:22–35,125–165,192–205,238–246`、`MerchantCardEntry.cs:36–48,65–90,108–143`、`MerchantRelicEntry.cs:36–49`、`MerchantPotionEntry.cs:27–34,49–90`、`RelicGrabBag.cs:156–173,218–272`、`CardFactory.cs:37–79`、`CardRarityOdds.cs:96–125`、`Rng.cs:189–196` | 先两次遗物稀有度、后取袋并定价，再选药水并定价；最后五张有色、两张无色，折扣重新抽价后向下取半。仅推进 Shops，不改掉落补偿；完整报价保留未建模商品 |
+| [卡牌构造表](../Sts2Model/Sim/Generated/CardDefaults.lean)、[跨战夹具](../Sts2Sim/OvergrowthFixture.lean) | `Acrobatics.cs:14–34`、`CardSelectCmd.cs:653–679,721–734`、`Flechettes.cs:18–43`、`CalculatedVar.cs:62–70`、`Slice.cs:19–43`、`ExplosiveAmpoule.cs:18–36` | 原始掉落沿现有构造、升级、暂停恢复、动态多段及全体伤害路径领取并结算；领取或跳过不额外消耗 Rewards 流 |
+| [Sts2Model/Run/EncounterSetup.lean](../Sts2Model/Run/EncounterSetup.lean) | `CombatState.CreateCreature`、`Creature.SetUniqueMonsterHpValue`、`VantomBoss.cs:35–38`、`FuzzyWurmCrawlerWeak.cs:12–20`、`FuzzyWurmCrawler.cs:29–33,48–89`、`TunnelerWeak.cs:12–20` | 按遭遇生成顺序消耗 Niche 流；Overgrowth 弱遭遇的酸液、蓄力与独立进阶阈值使用共用行动解释器 |
+| [Sts2Model/Run/EncounterSetup.lean](../Sts2Model/Run/EncounterSetup.lean)、[Sts2Model/Sim/VanillaEffects.lean](../Sts2Model/Sim/VanillaEffects.lean) | `NibbitsWeak.cs:18–22`、`NibbitsNormal.cs:13–29`、`Nibbit.cs:28–38,70–118`、`CombatState.cs:512–517` | 单只/前槽/后槽各自初始化同一行动循环；先后槽顺序建立同侧互异生命，不消耗 Monster AI；缺已解析招式时拒绝 |
+| [Sts2Model/Run/EncounterSetup.lean](../Sts2Model/Run/EncounterSetup.lean)、[Sts2Model/Command/PowerCmd.lean](../Sts2Model/Command/PowerCmd.lean)、[Sts2Model/Hook/ModHelper.lean](../Sts2Model/Hook/ModHelper.lean)、[Sts2Model/Command/CreatureCmd.lean](../Sts2Model/Command/CreatureCmd.lean) | `ShrinkerBeetleWeak.cs:10–20`、`ShrinkerBeetle.cs:21–67`、`BeetleJuice.cs:19–35`、`ShrinkPower.cs:25–41,80–107`、`PowerCmd.cs:110–161,169–203`、`CreatureCmd.cs:619–647` | 甲虫永久 `-1`、甲虫汁有限 `+4`；原施加者保留；有限层按所属侧减少；仅持有者的动力攻击乘 0.70；非玩家源死亡才解除 |
+| [Sts2Model/Run/AncientRoom.lean](../Sts2Model/Run/AncientRoom.lean) | `AncientEventModel.cs:165–185,259–266,299–357`、`Pael.cs:25–78,172–191` | 二幕 Pael 入场缺血治疗、Weary Traveler 截断、已解析三池与资格校验；Claw 与 Blood 共用局外获得入口 |
+| [Sts2Model/Run/AncientRoom.lean](../Sts2Model/Run/AncientRoom.lean) | `Nonupeipe.cs:36–49,144–154`、`AncientEventModel.cs:165–185,259–276`、`BeautifulBracelet.cs:31–37` | 三幕古神入场治疗复用；单池三项去重、Swift 资格、按显示槽领取及玩家随机流隔离 |
+| [Sts2Model/Command/CreatureCmd.lean](../Sts2Model/Command/CreatureCmd.lean)、[Sts2Model/Sim/VanillaEffects.lean](../Sts2Model/Sim/VanillaEffects.lean) | `BurrowedPower.cs:16–42`、`Creature.cs:524–543`、`MonsterModel.cs:425–430`、`Tunneler.cs:40–54,69–103,132–146` | 破盾共用监听；潜地格挡跨回合保留，主动破盾和伤害破盾均排入一次 `STUNNED`，不写常规行动滚动日志，之后回到 Bite |
+| [Sts2Model/Command/HookEffects.lean](../Sts2Model/Command/HookEffects.lean)、[Sts2Model/Sim/VanillaEffects.lean](../Sts2Model/Sim/VanillaEffects.lean) | `TheInsatiable.cs:58–78,105–183`、`SandpitPower.cs:33–37,70–124`、`FranticEscape.cs:28–50`、`Hook.cs:1214–1225`、`CardPileCmd.cs:507–511` | 二幕 The Insatiable：逐玩家绑定沙坑、按 Shuffle 流随机入堆、侧回合晚阶段到期、解除后的强制死亡和打出牌实例费用递增 |
+| [Sts2Model/Sim/VanillaEffects.lean](../Sts2Model/Sim/VanillaEffects.lean)、[Sts2Model/Run/Expedition.lean](../Sts2Model/Run/Expedition.lean) | `Aeonglass.cs:42–98,111–184`、`WitheringPresencePower.cs:46–58`、`Wither.cs:54–100`、`RunManager.cs:1394–1427`、`TheArchitect.cs:330–369` | 第三幕附着目标的出牌计数、变化中的手牌末伤害、随机状态与强度增长；首领胜利不直接进入整局胜利，Architect 的 Proceed 才记胜 |
+| [Sts2Model/Run/Expedition.lean](../Sts2Model/Run/Expedition.lean) | `RewardsSet.cs:85–100,154–165`、`NRewardsScreen.cs:575–589`、`RoyaltiesPower.cs:14–17` | 末幕所有首领禁止默认掉落，保留已解析附加奖励；可推进空奖励页，双首领仍由地图点决定换幕或进入终局 |
+| [Sts2Sim/SilentVictoryFixture.lean](../Sts2Sim/SilentVictoryFixture.lean) | `Silent.cs:34–60`、`EncounterModel.cs:65–100`、`RewardsSet.cs:223–255`、`MerchantCardEntry.cs:36–48,114–142`、`RunManager.cs:1394–1427` | 原版起始牌组经已解析奖励、商店、营火和三幕首领，实际把同一份 Expedition 推进到 Architect 胜利；不从存档恢复或重置跨战牌组 |
 
 ### 1.8 `Sts2Model/Catalog/`, `Examples/`, `Sts2Sim/`, `DiffTest/` 与 `scripts/`
 
@@ -98,22 +369,26 @@
 | [Sts2Model/Catalog/Cards.lean](../Sts2Model/Catalog/Cards.lean) | `MegaCrit.Sts2.Core.Models.Cards/*.cs` | 自动生成：全部 717 张原版卡牌（分 24 个块，每块至多 30 项） |
 | [Sts2Model/Catalog/Relics.lean](../Sts2Model/Catalog/Relics.lean) | `MegaCrit.Sts2.Core.Models.Relics/*.cs` | 自动生成：全部 316 个原版遗物（分 11 个块） |
 | [Sts2Model/Catalog/Powers.lean](../Sts2Model/Catalog/Powers.lean) | `MegaCrit.Sts2.Core.Models.Powers/*.cs` | 自动生成：全部 304 个具体能力（分 11 个块） |
+| [TemporaryPowers.lean](../Sts2Model/Catalog/TemporaryPowers.lean) | 四种 `Temporary*Power` 基类及 `IsPositive` | Roslyn 生成临时属性 ID、基础能力与方向；执行到期规则由基础能力族区分 |
 | [Sts2Model/Catalog/Verify.lean](../Sts2Model/Catalog/Verify.lean) | 纯 Lean 4 内核目录证明 | 自动生成：精确数量定理、ID 严格递增 + `Nodup` 定理（零 `native_decide`）与 `lookupCard`/`lookupRelic`/`lookupPower` |
-| [Sts2Model/Examples/VanillaShowcase.lean](../Sts2Model/Examples/VanillaShowcase.lean) | 30 个原版核心规则验证用例 | 覆盖伤害/格挡、Osty/Doom、Forge/SovereignBlade、Orb/Dark/Glass、Fool 箭矢与旋律、RNG 洗牌、地图/稀有度保底等 |
+| [Sts2Model/Examples/VanillaShowcase.lean](../Sts2Model/Examples/VanillaShowcase.lean) | 32 个可执行用例 | 原版核心规则，以及一个 Mod 监听者用例：普通/Late 顺序、截断筛选、回调顺序与正小数实际抽牌 |
 | [Sts2Model/Examples/ModTemplates.lean](../Sts2Model/Examples/ModTemplates.lean) | 4 个 Mod 开发者模板与安全证明 | `modBloodthirst`（Power）、`modAegisWard`（Relic）、`modStarStrike`（Card）、`modComposition`（组合安全性） |
-| [Sts2Model/Examples/TimelineShowcase.lean](../Sts2Model/Examples/TimelineShowcase.lean) | 14 个可执行 `Bool` 场景 | 前 10 个覆盖排队、唤醒、Seek、分叉、视角、Opaque 步与 Trace 往返/审计；`tl_11`–`tl_14` 覆盖生命周期、球、Tier-2 卡/药及怪物进阶效果，不是通用定理 |
+| [Sts2Model/Examples/TimelineShowcase.lean](../Sts2Model/Examples/TimelineShowcase.lean) | 47 个可执行 `Bool` 场景 | 队列、回合、牌堆选择、历史、战斗副本和快照、队友用药和出牌、零 HP 损失、射击与拔箭、Stretch 暂停恢复、攻击中叠加 Vigor、Skittish 多人首次施加、Lost Lute 等待同伴选择 |
 | [Sts2Model/Examples/ReplayAnalyzerExample.lean](../Sts2Model/Examples/ReplayAnalyzerExample.lean) | **[非核心] 独立下游参考示例项目** | 演示如何仅调用公开核心 API 构建迟打易伤分析 `analyzeMissedVulnerable`、`branchCounterfactual`、`findLethalActionOrder`、2 项可运行校验与 CLI 演示 `runLateVulnerableDemo` |
-| [Sts2Sim/Main.lean](../Sts2Sim/Main.lean) | CLI 仿真器与 `--diff <input.tsv>` 入口 | 59 项回归；包含 [跨房、换幕与终局](../Sts2Model/Examples/ExpeditionShowcase.lean)。原生文件审计不使用 v1 Trace |
+| [Sts2Sim/Main.lean](../Sts2Sim/Main.lean) | CLI 仿真器与 `--diff <input.tsv>` 入口 | 100 项回归；包含 [跨房、换幕与终局](../Sts2Model/Examples/ExpeditionShowcase.lean)。原生文件审计不使用 v1 Trace |
 | [Sts2Sim/RunHistoryAudit.lean](../Sts2Sim/RunHistoryAudit.lean) · [Sts2Sim/ActMapAudit.lean](../Sts2Sim/ActMapAudit.lean) | `RunHistory` / `MapPointHistoryEntry` 与 `SerializableRun` / `SerializableActMap` | 两个独立只读命令：schema 9 账目与终局记录，schema 16 当前幕图和已走边 |
 | [scripts/check_observed_survivor.py](../scripts/check_observed_survivor.py) | `Survivor.OnPlay` → `CardSelectCmd.FromHandForDiscard` → `FromHand` | 首次支付、移入 Play、给格挡，随后等本次预订的手牌实例选择并从原动作恢复；单候选/空手不消费 `PlayerChoice` 结果 |
 | [DiffTest/Sts2Oracle/Sts2Oracle.csproj](../DiffTest/Sts2Oracle/Sts2Oracle.csproj) | `.NET 9` 对拍项目配置 | `net9.0`，零第三方依赖 |
 | [DiffTest/Sts2Oracle/Program.cs](../DiffTest/Sts2Oracle/Program.cs) | `reference/sts2/` C# 语义直译对拍程序 | 按行解析 `--diff <input.tsv>`，支持 `--export-sample-trace` 与 `--verify-trace`，执行原生 C# `System.Text.Json` / `ulong` / `decimal` / `float` / FNV-1a 验证 |
 | [DiffTest/Sts2Oracle/CombatEffects.cs](../DiffTest/Sts2Oracle/CombatEffects.cs) | C# 回合与效果执行 | `RunRound` 共用回合序列；按生成操作/节点执行 `TIER2_EFFECTS`，不调用 Lean |
 | [tools/Sts2AstExtractor/Program.cs](../tools/Sts2AstExtractor/Program.cs) | 参考源码中的卡、药、怪物与能力定义 | SDK 内置 Roslyn AST：解析效果与怪物状态图；不能识别的语义拒收整条目 |
+| [行为清单](model_behavior_inventory.json) · [生成器](../tools/Sts2AstExtractor/BehaviorInventory.cs) | 本地 C# 行为声明索引 | 717 卡、316 遗物、304 能力、68 药水、122 怪物；记录基类、接口、覆盖成员和行号。1540 个原始源码文件的子树指纹不同于整个导出树的版本锁；声明不计入行为覆盖 |
 | [Sts2Model/Sim/Generated/](../Sts2Model/Sim/Generated) · [Tier2OracleData.cs](../DiffTest/Sts2Oracle/Tier2OracleData.cs) | 同源生成的两端效果表 | Lean [Verify.lean](../Sts2Model/Sim/Generated/Verify.lean) 对数量、有序唯一性和结构良构提供纯内核证明 |
-| [提取审计](tier2_extraction_audit.md) · [全量卡牌清单](tier2_cards.json) | 用户侧提取审计 | 卡 373/717、药水 36/68、怪物 19/122；清单区分基础/升级程序与整卡拒收的首个源码位置；不将覆盖率或两端对拍视为游戏等价 |
+| [CardDefaults.lean](../Sts2Model/Sim/Generated/CardDefaults.lean) | `CardModel.cs` 与具体卡的基础构造/覆盖成员 | 生成卡的运行态基础构造数据；生成效果不重复编码卡类型或费用 |
+| [CardUpgrades.lean](../Sts2Model/Catalog/CardUpgrades.lean) · [CardUpgradeData.cs](../DiffTest/Sts2Oracle/CardUpgradeData.cs) | 原版 `MaxUpgradeLevel` 和 `OnUpgrade` | 生成升级上限及实例字段变化，与出牌程序独立。其余已识别的动态量由等级对应的出牌程序读取；未知升级程序不执行 |
+| [提取审计](tier2_extraction_audit.md) · [全量卡牌清单](tier2_cards.json) | 用户侧提取审计 | 卡 410/717、药水 38/68、怪物 19/122；清单区分基础/升级程序、原版默认空程序与未提取的首个源码位置；不将覆盖率或两端对拍视为游戏等价 |
 | [scripts/extract_catalog.py](../scripts/extract_catalog.py) | 方案 C 静态目录提取脚本 (`uv run python`) | 扫描 `reference/sts2/` 生成 `Cards.lean` / `Relics.lean` / `Powers.lean` / `Verify.lean` |
-| [scripts/run_diff_test.py](../scripts/run_diff_test.py) | `.NET 9` ↔ Lean 4 对拍驱动 | 16 族 1110 条；保留逐行全串比较，固定预期分别核对两端，双向 JSON 文件交接；临时输入/输出隔离于 `.agent_works/diff-*` |
+| [scripts/run_diff_test.py](../scripts/run_diff_test.py) | `.NET 9` ↔ Lean 4 对拍驱动 | 19 族 2454 条；逐行全串比较，固定用例分别核对两端，双向 JSON 文件交接 |
 
 ---
 
@@ -128,9 +403,15 @@
 | `modifyBlockWithListeners_nonneg` | 带监听器格挡管线输出恒非负 |
 | `modifyBlock_nonneg` | `Hook.ModifyBlock` 结果恒非负 |
 | `damage_cap_dominates` | 伤害上限（如 `IntangiblePower` 压制至 1）最终主导结果上界 |
+| `capOnly_damage_eq` | 仅封顶的命令直接封顶输入数值，不再应用附魔、加算、乘算 |
 | `enchantment_applied_before_listeners` | 附魔伤害修正必先于能力/遗物全局监听器生效 |
 | `unpowered_ignores_powered_damage_modifiers` | 非动力攻击（`!isPoweredAttack`）跳过力量等动力加算与易伤/虚弱等动力乘算 |
+| `unpoweredAttack_does_not_claim_attack_powers` | 非动力攻击不绑定或消耗攻击作用域能力 |
+| `firstUnblocked_ignores_later_hits` | 攻击收尾只使用该接收者的第一条伤害回执，后续命中不改变判定 |
 | `unpowered_ignores_powered_block_modifiers` | 非动力获得格挡（`!isPoweredCardOrMonsterBlock`）跳过敏捷与脆弱修正 |
+| `stretch_ignores_unpowered_block` | 非动力格挡不会取得 Stretch 增益 |
+| `accuracy_ignores_unpowered` | 非动力伤害不受 Accuracy 增伤 |
+| `pen_nib_distinguishes_preview_binding_and_cap_only` | 预览、Play 中实例匹配及仅伤害上限路径分别按各自乘区结算 |
 | `unblockable_bypasses_block` | `ValueProp.unblockable` 伤害完全无视目标现有格挡、不消耗格挡直接扣血 |
 | `truncate_ofNat` | 自然数转换与向零截断幂等一致性引理 (`(Dec.ofNat n).truncate = (n : Int)`) |
 | `damage_block_hp_conservation` | 存活生物受 `dmg ≤ Creature.statCap` 伤害时严格满足 `blocked + res.unblockedDamage + res.overkillDamage = dmg`，且准确扣减 `block` 与 `currentHp` |
@@ -151,11 +432,13 @@
 | `mod_additive_hooks_commute` | 任意两个纯加法型 Hook 修改器满足交换律 |
 | `mod_multiplicative_hooks_commute` | 任意两个纯乘法型 Hook 修改器满足交换律 |
 | `mod_mixed_add_mul_noncommutative` | 显式构造反例证明加乘混合 Mod 钩子**不满足**交换律（因此需要固定阶段与确定性注册顺序） |
+| `chemicalX_owner_order_and_melted` | X 从零也可增加；Chemical X 只影响持有者的牌，熔化后不生效，且在尾部 Mod 订阅者之前应用 |
 
 ### 2.3 卡牌堆守恒与费用安全 — [Sts2Model/Proofs/CardPiles.lean](../Sts2Model/Proofs/CardPiles.lean)
 
 | 定理名 | 核心保证 |
 |---|---|
+| `upgradeProgram_preserves_card_identity` | 升级不改变牌实例 ID、模型 ID 或所有者 |
 | `removeCardById_none` | 按不存在 `instanceId` 删除牌时原列表无损保留 |
 | `removeCardById_some_perm` | 删除存在的卡牌时与原列表互为单元素移除置换 |
 | `removeCardById_some_length` | 成功删除后列表长度精确减 1 |
@@ -167,6 +450,9 @@
 | `shuffleDiscardIntoDraw_preserves_invariant` | 洗牌操作维持牌堆互异与无重不变量 |
 | `cloneDeckForCombat_preserves_deck` | 开战克隆生成临时实例后，原始局外主牌组 `deck` 与其中卡牌列表严格不变 |
 | `canPlay_implies_sufficient_resources` | 若 `canPlay` 返回 `true`，则资源检定保证能量/星辰足以支付且不发生无符号下溢 |
+| `capturePayments_lastStarsSpent` | 出牌捕获值等于实际支付的星星，包括覆盖上次非零支付的本次零支付 |
+| `unexhaustedCardIds_exhaust_irrelevant` | 使用任意牌筛选条件时，修改耗尽堆不会改变待耗尽的快照 |
+| `trickShot_preserves_nonDiscard` | 可用箭只影响 Trick Shot 的默认弃牌结果，不覆盖消耗或移除 |
 | `canonicalModel_toMutable_preserves_id` | 权威静态原型转换为战斗可变实例时保留 `ModelId` |
 
 ### 2.4 能力叠加与 Artifact — [Sts2Model/Proofs/PowerSystem.lean](../Sts2Model/Proofs/PowerSystem.lean)
@@ -183,22 +469,40 @@
 | [`tickDownDuration_clears_skip_without_decrementing`](../Sts2Model/Proofs/PowerSystem.lean#L185) | 已置跳过标志时仅清标志 |
 | [`tickDownDuration_decrements_when_not_skipped`](../Sts2Model/Proofs/PowerSystem.lean#L194) | 未置跳过标志时执行层数递减 |
 | [`thornsBehavior_ignores_unpowered_attacks`](../Sts2Model/Proofs/PowerSystem.lean#L203) | 无动力攻击不触发 Thorns |
-| [`poisonBehavior_emits_unblockable_unpowered_damage_and_decrement`](../Sts2Model/Proofs/PowerSystem.lean#L212) | Hook 发出无动力穿甲伤害和后续递减指令；执行器在伤后检查存活 |
+| [`poisonBehavior_schedules_live_instance`](../Sts2Model/Proofs/PowerSystem.lean#L212) | 参与者的 Poison 钩子按实例派发，不预计算单次扣血 |
 | [`doomBehavior_triggers_only_on_enemy_side`](../Sts2Model/Proofs/PowerSystem.lean#L228) | 模型 Hook 只在敌侧回合末发出处决指令 |
 
 ### 2.5 回合状态机与怪物 AI — [Sts2Model/Proofs/TurnMachine.lean](../Sts2Model/Proofs/TurnMachine.lean)
 
 | 定理名 | 核心保证 |
 |---|---|
+| `prepareOpeningDraw_perm` / `prepareOpeningDraw_count_capped` | 起手重排保留全部牌实例，首回合的抽牌请求不超过手牌上限 |
+| `openingHandRelic_other_player` | 两件起手遗物的共用行为不修改其他玩家的抽牌量 |
+| `fiddle_allows_hand_draw` / `iceCream_still_resets_first_turn` / `demesne_does_not_increase_teammate_energy` | Fiddle 放行起手抽牌、Ice Cream 不跳过首回合重置、Demesne 不修改队友最大能量 |
+| `spinner_channels_per_stack` | Spinner 为持有者按当前正层数请求充入 Glass |
 | `checkWinCondition_none_ongoing_when_stopped` | 当全局战斗结束锁存为已结束或停机标志生效时不会维持进行中状态 |
 | `pendingLoss_implies_defeat` | `PendingLossState` 激活时优先结算为失败，压倒常规胜利分支 |
 | `checkWinCondition_respects_stopCombatHook` | 即使主要敌方单位全灭，只要存在监听器声明 `ShouldStopCombatFromEnding = true` 就阻断胜利判定 |
 | `victory_iff_conditions` | 胜利状态充要刻画：无等待失败、敌方主单位全灭、无监听器阻断 |
 | `win_loss_mutually_exclusive` | 胜利与失败严格互斥 |
 | `monster_stateMachine_terminates` | 具备良序等级函数 `rank` 的无环 `MonsterStateMachine` 必然在有限步内停机于 `MoveState` |
-| [`orb_turn_end_passives_preserve_capacity`](../Sts2Model/Proofs/TurnMachine.lean#L433) | 回合末球被动保持各玩家球槽容量 |
-| [`runSideTurnEndLifecycle_noop_when_not_in_progress`](../Sts2Model/Proofs/TurnMachine.lean#L459) | 停战后回合末生命周期保持原状态 |
-| [`ascensionVal_eval_monotone_when_asc_ge_base`](../Sts2Model/Proofs/TurnMachine.lean#L466) | 进阶值不低于基础值时，`eval` 随等级单调不减 |
+| `orb_turn_end_passives_preserve_capacity` | 回合末球被动保持各玩家球槽容量 |
+| `dispatchHpLost_preserves_orbCapacities` | 生命损失回调可能因致死拔箭而改变箭槽及能量，但不改变各玩家球槽容量 |
+| `dislodgePlayerArrows_preserves_orbCapacities` | 主动拔箭及其回调不改变任何玩家的球槽容量 |
+| `escapeCreature_preserves_orbCapacities` | 逃跑前回收箭槽并执行回调，不改变任何玩家的球槽容量 |
+| `escapeCreature_not_targetable` | 已逃跑的活体不再能被活动战斗实体查询找到 |
+| `runSideTurnEndLifecycle_noop_when_not_in_progress` | 停战后回合末生命周期保持原状态 |
+| `lethal_burn_ends_player_side` | 单人战斗中手牌 Burn 致死即结束玩家侧，不切敌侧 |
+| `darkEmbrace_ethereal_draw_after_flush` | 场景核验：Ethereal 耗尽先仅计数；清手后抽牌并清零 |
+| `jossPaper_ethereal_keeps_remainder_after_flush` | 场景核验：清手后合并 Ethereal 次数，按整五次抽牌并保留余数 |
+| `draw_recycle_triggers_owner_relics_once` | 场景核验：单张重洗触发持有者遗物一次，不影响队友 |
+| `poison_trigger_uses_living_opponents_and_bypasses_block` | 场景核验：计入多个存活对手，按不同层数产生独立穿甲回执并减层 |
+| `automation_own_draw_keeps_independent_counters` | 场景核验：两实例分别结算，队友抽牌不推进持有者的 Automation |
+| `panache_two_instances_skip_and_trigger_independently` | 场景核验：未启用实例跳过本次完成出牌，另一实例触发可格挡直接伤害 |
+| `snecko_oil_samples_only_eligible_hand_cards` | 场景核验：跳过 X 和负费用；只消耗费用 RNG，临时到期后恢复战斗费用 |
+| `letter_opener_uses_direct_unpowered_damage` | 场景核验：技能触发可格挡直接伤害，攻击牌不触发，不新增攻击记录 |
+| `noDraw_allows_hand_draw` | `NoDrawPower.ShouldDraw` 不阻止起手抽牌 |
+| `ascensionVal_eval_monotone_when_asc_ge_base` | 进阶值不低于基础值时，`eval` 随等级单调不减 |
 
 ### 2.6 PRNG 与多人确定性 — [Sts2Model/Proofs/Determinism.lean](../Sts2Model/Proofs/Determinism.lean)
 
@@ -226,10 +530,15 @@
 | `dieForYou_ignores_unpowered` / `dieForYou_ignores_dead_osty` | `DieForYouPower` 绝不拦截非动力攻击且跳过已死 Osty |
 | `isCreatureDoomed_iff` | 生物因 Doom 被处决当且仅当有正数 Doom 层且 `currentHp ≤ doomAmt` |
 | `updatePlayer_findPlayer` | 更新玩家状态与查询函数互换律 |
-| `forge_sets_forged_flag` | `ForgeCmd` 必定在牌组内构造或强化 `SovereignBlade` 并置已锻造标志 |
+| `forgeSovereignBlade_stopped_noop` | 战斗停止后，锻造不分配牌实例、不改牌堆、不记生成历史 |
 | `loseStars_le_available` | 星辰消耗量严格不超过玩家当前持有量 |
 | `retrieveArrowSlot_destroyed_none` | 已被摧毁 (`Destroyed`) 的 Fool 箭槽不可再次回收 |
+| `impaledCounterAfterHit_bounded` | 有效的 Impaled 命中计数在动力命中后仍在 1–3 范围内 |
 | `melodiesThisTurn_le_three` | Fool 每回合激活的不同旋律标签严格 `≤ 3` |
+| `playedAnyTagThisTurn_ignores_started` | 仅开始而未完成的出牌不能触发按已完成标签查询的效果 |
+| `firstStartedMelodyCount_ignores_finished` | 仅增加出牌完成记录不会改变 Lost Lute 查询的本回合首见标签数 |
+| `isFirstMelodyPlayThisTurn_ignores_result_pile` | 首见判定依赖出牌身份，和该次出牌的归堆位置无关 |
+| `freeCard_lateCost_ignores_discarded_card` | 不在手牌或出牌堆的实例不享受 Free Card 的 Late 能量费修饰 |
 | `dreadBeforeRoomEntered_boss_clears_dominion` | 进入 Boss 房间时必定清空当前活跃的 `Dominion` 模型 |
 
 ### 2.8 地图拓扑、赔率与局外运行 — [Sts2Model/Proofs/MapTopology.lean](../Sts2Model/Proofs/MapTopology.lean)
@@ -313,8 +622,7 @@
 
 `RelicGrabBag.cs:184–190` 的 `Remove` 删除各稀有度队列（含事件、古神）里的同 ID 遗物，保留独立多人回退队列；`GetAvailableDeque` 在稀有度队列不可用时才用它（`:218–242`）。`uv run python scripts/check_relic_bag.py` 独立校验两端的删除结果与回退队列前后取值。
 
-由 [scripts/run_diff_test.py](../scripts/run_diff_test.py) 生成 **16 族 1110 条** TSV 向量，逐行全串比对 `sts2sim --diff` 与 `dotnet .../Sts2Oracle.dll --diff`。固定向量还将两端各自与源码预期比较，最后验证双向 v1 JSON Trace 文件交接。
-由 [scripts/run_diff_test.py](../scripts/run_diff_test.py) 生成 **19 族 2397 条** TSV 向量，逐行全串比对 `sts2sim --diff` 与 `dotnet .../Sts2Oracle.dll --diff`。固定向量将两端各自与源码预期比较，最后验证双向 v1 JSON Trace 文件交接。
+由 [scripts/run_diff_test.py](../scripts/run_diff_test.py) 生成 **19 族 2454 条** TSV 向量，逐行全串比对 `sts2sim --diff` 与 `dotnet .../Sts2Oracle.dll --diff`。固定向量将两端各自与源码预期比较，最后验证双向 v1 JSON Trace 文件交接。
 
 | 族 ID | 向量数 | 对拍目标与精度要求 |
 |---|---:|---|
@@ -329,14 +637,17 @@
 | `MOD_SORT` | 45 | `ModHelper` 战斗钩子按 Ordinal 字典序排序并去重（大小写敏感、`a9`/`A9`/`com.A`/`com.1` 边界） |
 | `QUEUE_SET` | 60 | 多玩家并发 `ActionQueueSet`（入队取消守护、min-ID `getReadyAction`、`pauseActionForPlayerChoice` 仅阻断持有者、早发 `resumeAction` 缓冲、停战清理） |
 | `TIMELINE_SEEK` | 60 | 双人协作多回合无头回放（出牌 + 药水 + 跨回合 `Rng.unstableShuffle` 重洗 + `COOP_GUARDIAN` AI + 关键帧 `seek` + 64 位 FNV-1a 状态校验和位一致） |
-| `TRACE_JSON` | 60 | `schemaVersion = 1` 外部 JSON 线协议（`> 2^53` 全 64 位字符串 `runSeed`、`CULTIST` / `COOP_GUARDIAN` 多回合、`Artifact` / 药水 / 局外 `runSync` / `opaqueStep` 与双向序列化回放 FNV-1a 一致性） |
-| `TURN_LIFECYCLE` | 60 | 减益首次跳过和有符号 Artifact 判定、Poison 存活减层、敌侧 Doom、Thorns、Plating、Ritual、五种球的 Focus/停战边界 |
+| `TRACE_JSON` | 91 | v1：64 位种子与校验和、多人回放、临时 Sly、自动出牌、宠物与能力施加者归属、无效 Shrink 与缺历史拒绝、队友用药、生命上限、Artifact、`runSync` 与 `opaqueStep` |
+| `ARROW_TRACE` | 375 | 箭槽、拔箭、逃跑与终局；回执、旋律及费用；攻击上下文、实例升级与 Replay；Osty 攻击完成与同伴锻造；重洗、生成、中毒、抽牌与出牌计数遗物；出牌型格挡及结算能量值（含自动出牌与 X）；随机耗尽、团队 Stretch、飞刀溢出与生成者归属；战斗牌批量升级、原位替换和 Minion 遗物；独立费用和选牌流；清手费用、全手保留、附魔状态及 Goopy 永久牌回写与克隆隔离 |
+| `ATTACK_TRACE` | 39 | Suck 与 Painful Stabs 的分组回执、Osty 溢伤及反伤致死；Corrupted、Demon Tongue、Beating Remnant、Buffer、Tungsten Rod 和 Emotion Chip 的回执、遗物顺序、历史窗口和角色球槽回放 |
+| `TURN_LIFECYCLE` | 144 | 房间与回合遗物、Osty、减益、Accelerant 多次 Poison、实际受伤者施毒、Artifact、Doom、Thorns、Plating、Ritual、球、延迟格挡、Clay、Slippery、Buffer、Tungsten Rod 与 Lava Lamp |
 | `TIER2_EFFECTS` | 80 | 40 张卡牌版本用例、16 药水、20 怪物、4 缺表边界；验证效果而非出牌支付。怪物初始 HP 由 TSV 提供，仅对拍动作参数的进阶缩放和实际执行的 move |
-| `TIER2_CARD` | 119 | 读实时格挡/弃牌/能量，带条件的出牌，球槽边界、对象作用域与同名实例的整场费用；对拍基础/升级和固定源码预期 |
-| `EXPEDITION` | 1 | [独立 C# 参考](../DiffTest/Sts2Oracle/ExpeditionReference.cs)：合法图边、跨幕、已结算房恢复、战败、奖励互斥、战斗实例清理；不是原版 RNG 或游戏整局对拍 |
-| **合计** | **1110** | **逐行比较与两端固定预期；之后双向 JSON 交接** |
+| `TIER2_CARD` | 747 | 牌面、支付和归堆；主动弃牌与 Sly、双倍伤害回合边界、Strike 遗物归属、球、抽牌、献祭、耗尽、回合历史、混合牌堆批量生成、伤害回执、格挡、选牌（含升级候选）、星费 X 与跨玩家结算 |
+| `EXPEDITION` | 117 | 普通房间、跨战永久牌与命名流、猎手默认奖励和原版商店报价、药水满槽、末幕首领奖励与出口；不是整局对拍 |
+| `HAND_DRAW` | 71 | 起手前生成、首回合治疗、Pocketwatch、真假 Snecko Eye、随机入堆、延迟及阻止抽牌、保留、Ethereal 和手牌末回调；`FencingManual.cs` 的起手后锻造 |
+| **合计** | **2454** | **逐行比较与两端固定预期；之后双向 JSON 交接** |
 
-`found=1` 仅表示对应 Tier-2 表存在 ID（如执行 `NOTHING` 的 `BIG_DUMMY`）；`found=0` 不排除 Tier-1 效果（如 `HEAL_POTION`）。代表锚点独立取自 `ThornsPower.BeforeDamageReceived`、`DaggerThrow.OnPlay`、`Bloodletting.OnPlay`、`SuckerPunch.OnPlay`、`PotionOfDoom.OnUse` 和 `BowlbugEgg.BiteMove`。
+`found=1` 仅表示生成表存在 ID；`TIER2_EFFECTS` 直接运行已提取的卡牌与药水程序，不测试支付、药水消费、遗物触发或手写牌面。战斗消费实际走 `TRACE_JSON` 等用例中的动作入口；未提取的药水不作为空效果成功消费。
 
 共享生成表对拍验证的是两个解释器在向量上的一致性，不证明提取器与游戏等价。固定种子的加权分支只锁定模型 RNG；未注册能力的持续行为不在覆盖范围。`ShrinkPower.StackType` 随层数动态变化，而表中为静态值，不能作为原版预期。`FightMe.OnUpgrade` 的属性与规范键现在指向同一个变量，升级固定预期为两击各 6、自己力量 +4、对手 +1。
 

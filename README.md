@@ -1,6 +1,6 @@
 # sts2_ideal — 《杀戮尖塔 2》(Slay the Spire 2) Lean 4 逻辑建模参考项目
 
-面向 **Slay the Spire 2 (STS2) Mod 开发者**的完整可执行 Lean 4 形式化建模与跨语言差分验证参考工程，严格溯源于本地反编译 C# 参考源码（`reference/sts2/`）。
+面向 **Slay the Spire 2 (STS2) Mod 开发者**的可执行 Lean 4 形式化建模与跨语言差分验证参考工程，行为以本地反编译 C#（`reference/sts2/`）为准。静态目录已覆盖当前源码版本；行为模型仍在补齐。
 
 ## 核心设计保障
 
@@ -8,9 +8,14 @@
 - **核心与下游严格隔离**：核心 `Sts2Model/` 仅建模 STS2 原版逻辑、通用无 UI 时间线引擎（`TimedCombatHistoryEntry` / `seek` / `switchViewer` / `forkTimeline` / FNV-1a）与标准化外部 JSON Trace 协议（[TraceCodec.lean](Sts2Model/Replay/TraceCodec.lean)）；特定局后分析、What-If 对比与斩杀求解示例隔离于 [ReplayAnalyzerExample.lean](Sts2Model/Examples/ReplayAnalyzerExample.lean)，绝不反向侵入核心库。
 - **纯净可信证明内核**：`Sts2Model/` 与 `Sts2Sim/` 的代码主体无 `sorry`、自定义 `axiom` 或 `native_decide`。
 - **方案 C 全量静态目录与核证**：自动扫描并核证原版 **717 张卡牌**、**316 个遗物**（不含辅助类 `VakuuCardSelector`）、**304 个具体能力**（不含 4 个 `Temporary*Power` 抽象基类）以及 `Hook.cs` 全部 **154 个公开钩子**（`Nodup` 全数经纯内核 `decide` + `strictlySorted_join` 证毕）。
-- **`.NET 9` ↔ Lean 4 差分验证**：内置 C# 预言机、**16 族 1110 条**确定性向量与双向 v1 JSON Trace 交接。新增 119 条实际出牌/动态效果向量和 1 条跨房路线向量；两端分别核对源码固定预期。
-- **Tier-2 离线提取**：SDK 内置 Roslyn 生成 [Lean 效果表](Sts2Model/Sim/Generated)与 [C# 效果表](DiffTest/Sts2Oracle/Tier2OracleData.cs)。[卡牌清单](docs/tier2_cards.json)对齐 717 个 ordinal ID：373 项生成、344 项整卡拒收；[审计](docs/tier2_extraction_audit.md)另列药水 36/68、怪物 19/122。表命中和解释器一致性不等于游戏等价。
-- **显式单人整局模型**：[Expedition.step](Sts2Model/Run/Expedition.lean) 连接合法地图边、房间、战斗、独立/互斥奖励、换幕和终局。地图、遭遇与填充后的奖励由场景给出；严格模式拒绝缺规则的卡牌，不以 v1 Trace 补齐局外信息。
+- **`.NET 9` ↔ Lean 4 差分验证**：19 族 2454 条确定性向量与双向 v1 JSON Trace 交接；固定用例分别核对两端。
+- **统一卡牌出牌行为**：`vanillaEffectEnv` 每张卡只使用一份 `OnPlay` 程序：410 张由 Roslyn 提取，179 张手写，另有 128 张未注册。`lake exe sts2sim --audit-card-programs` 逐张检查基础与升级版并列出缺项。原版明确继承空 `OnPlay` 的牌正常走支付和归堆；缺程序或必需历史则严格停止。`--approximate` 仅用于探索，不能与 `--verify` 同用。见[卡牌提取清单](docs/tier2_cards.json)和[行为溯源](docs/traceability.md)；程序收录数不是完整行为覆盖率。
+- **Fool 射击与旋律**：统一箭槽、伤害、按施加者的穿刺计数和拔箭；敌人逃跑时先回收箭，再移出战场，不走死亡钩子。`Rain Shot` 与 `Omnislice` 共用回执溅射，`Blossom Shot` 按回执施加 Stretch，`Recall` 先拔箭再选牌。`Cho Ki` 按原版重施 Stretch；`Lost Lute`、`Cascade` 和 `Havoc` 共用牌堆顶批次自动出牌。见[源码时序与缺口](docs/traceability.md#fool-箭槽射击与拔箭)。
+- **统一战斗药水入口**：38 个原版 `OnUse` 程序从反编译源码生成，按实际目标结算，非法目标不消耗，未建模药水在严格回放中报错。
+- **现版本源码行为索引**：[行为清单](docs/model_behavior_inventory.json)列出卡牌、遗物、能力、药水和怪物的 1527 个具体模型、源码指纹、基类与覆盖成员。用于定位未建模入口，不计为可执行覆盖。
+- **显式单人整局模型**：[Expedition.step](Sts2Model/Run/Expedition.lean) 连接合法地图边、房间、战斗、金币/卡牌/药水奖励、换幕和终局。地图与遭遇由场景提供；A0 猎手可按已揭示 Epoch 构建原版候选池，再生成普通战和前两幕首领奖励。缺规则的奖励仍参与抽取，但不能作为已建模物品领取。
+- **A0 单人猎手原版商店**：从已揭示 Epoch 生成原版候选池和开局遗物袋，按 Shops 流定价、抽取和打折。未建模商品仍可报价，购买时明确拒绝。
+- **猎手单人跨战模型**：`lake exe sts2sim --replay-silent-victory` 从原版 A0 起始牌组经过三幕和七场战斗，由 Architect 确认整局胜利。跑的是一条已解析固定路线，不是任意种子的原版地图；[范围与来源](docs/silent_rl.md)区分核心模型、回放夹具和下游示例。
 
 ---
 
@@ -24,7 +29,7 @@
 | [Sts2Model/Command/](Sts2Model/Command) | `AttackCommand`、`CreatureCmd`、`CardCmd`、`PowerCmd`、`OrbCmd` |
 | [Sts2Model/Combat/](Sts2Model/Combat) | 多人 `GameAction` 队列、`MonsterAI` 无环状态机、Hook 驱动的回合生命周期 |
 | [Sts2Model/Multiplayer/](Sts2Model/Multiplayer) | 多人并发 `ActionQueueSet`（分玩家队列、选牌暂停、早发唤醒缓冲、取消标志）与 `PlayerChoiceSynchronizer` |
-| [Sts2Model/Sim/](Sts2Model/Sim) | `EffectIR` 无头执行、`OpaqueStateDelta` 与 Tier-1 → Tier-2 → 通用回退效果环境 |
+| [Sts2Model/Sim/](Sts2Model/Sim) | `EffectIR` 无头执行、统一原版卡牌行为入口与显式探索环境 |
 | [Sts2Model/Replay/](Sts2Model/Replay) | 全 18+9 语义历史与通用步索引记录 (`History.lean`)、关键帧 Seek / `forkTimeline` 分叉原语与 64 位 FNV-1a 校验和 (`Timeline.lean`)、外部 JSON Trace 协议与审计 (`TraceCodec.lean`) |
 | [Sts2Model/Mechanics/](Sts2Model/Mechanics) | Orbs (Defect)、Necrobinder (Osty/Doom)、Regent (Stars/Forge)、Fool (Arrows/Melodies)、Dread (`Dominion` / `Ascender's Bane`) |
 | [Sts2Model/Run/](Sts2Model/Run) | `ActMap` DAG 拓扑、`CardRarityOdds` (`Dec` + `Float32`)、`UnknownMapPointOdds`、`RelicGrabBag`、`RunLoop` |
@@ -98,8 +103,11 @@ lake build
 # 验证零 sorry / axiom / native_decide
 rg '\bsorry\b|\baxiom\b|\bnative_decide\b' Sts2Model Sts2Sim
 
-# 59 项内置测试：原版规则、模板、目录、时间线、下游示例和跨房流程
+# 100 项内置测试：原版规则、模板、目录、嵌套出牌、时间线、下游示例和跨房流程
 lake exe sts2sim
+
+# 由原版猎手起始牌组完整打完固定三幕路线，不读取存档
+lake exe sts2sim --replay-silent-victory
 
 # 输出基于核心无 UI 引擎构建的下游复盘/What-If/求解示例演示
 lake exe sts2sim --timeline-demo
@@ -109,7 +117,7 @@ mkdir -p .agent_works
 lake exe sts2sim --export-sample-trace .agent_works/sample_trace.json
 lake exe sts2sim --inspect .agent_works/sample_trace.json --verify --viewer 2 --seek 2
 
-# 16 族 1110 条差分向量 + 双向 JSON 交接验证
+# 19 族 2454 条差分向量 + 双向 JSON 交接验证
 dotnet build DiffTest/Sts2Oracle/Sts2Oracle.csproj --nologo
 uv run python scripts/run_diff_test.py
 

@@ -17,7 +17,7 @@ sts2_ideal/
 │   ├── Command/     # AttackCommand、CreatureCmd、CardCmd、PowerCmd、OrbCmd
 │   ├── Combat/      # GameAction 队列、MonsterAI 状态机、Hook 驱动的回合生命周期
 │   ├── Multiplayer/ # 多玩家并发 ActionQueueSet 与 PlayerChoiceSynchronizer
-│   ├── Sim/         # EffectIR、OpaqueStateDelta、分层环境与 Generated/ Tier-2 表
+│   ├── Sim/         # EffectIR、OpaqueStateDelta、统一卡牌入口与 Generated/ 效果表
 │   ├── Replay/      # 18+9 语义历史与通用步索引、关键帧 Seek / forkTimeline 分叉原语 / FNV-1a、外部 JSON Trace 线协议 (TraceCodec)
 │   ├── Mechanics/   # Orbs、Necrobinder (Osty/Doom)、Regent (Stars/Forge)、Fool (Arrow/Melody)、Dread
 │   ├── Run/         # ActMap DAG、CardRarityOdds / UnknownMapPointOdds / RelicGrabBag、RunLoop
@@ -45,14 +45,14 @@ sts2_ideal/
 # 1. 编译全量 Lean 模型与证明
 lake build
 
-# 2. 59 项回归（含显式地图、两幕流程与跨战斗状态边界）
+# 100 项回归（含嵌套出牌、卡牌严格执行与跨战斗状态边界）
 lake exe sts2sim
 lake exe sts2sim --timeline-demo
 mkdir -p .agent_works
 lake exe sts2sim --export-sample-trace .agent_works/sample_trace.json
 lake exe sts2sim --inspect .agent_works/sample_trace.json --verify --viewer 2 --seek 2
 
-# 3. 16 族 1110 条差分向量及双向 v1 JSON 交接
+# 3. 19 族 2454 条差分向量及双向 v1 JSON 交接
 dotnet build DiffTest/Sts2Oracle/Sts2Oracle.csproj --nologo
 uv run python scripts/run_diff_test.py
 
@@ -127,6 +127,8 @@ Regent 风格的费星双资源攻击牌 `modStarStrikeCardId`（由 `mkModStarS
 - `ModPoolRegistry.concatModelsFromMods` 一旦执行拼池即冻结对应 `poolKey`（`isFrozen = true`），后续调用 `addModelToPool` 均为空操作（`modHelper_pool_freeze_monotonic`）；
 - `modComposition_safe` 示例展示了上述三条静态保证的联合证明写法。
 
+修改每回合的起手抽牌量时，在 `HookBehavior` 中优先使用 `modifyHandDraw`；所有普通修正先于 `modifyHandDrawLate`。只有让向零截断值发生变化的监听者才会收到 `afterModifyingHandDraw`，最后由抽牌命令对正数向上取整。`RingOfTheSnake` 与 `BagOfPreparation` 只影响各自持有者的首回合，可叠加；卡牌或药水的普通抽牌不经过这条修正管线。
+
 ### 3.5 脱机无 UI 多人时间线底座与独立下游扩展示例
 
 如果你在编写**多人复盘时间线 Mod**、**对局分析工具**或需要在脱离 Godot UI/动画的无头环境中做反事实推演，核心库已经为你准备好通用基础设施，无需自己重造协议轮子（核心用法见 [TimelineShowcase.lean](../Sts2Model/Examples/TimelineShowcase.lean)）：
@@ -139,13 +141,107 @@ Regent 风格的费星双资源攻击牌 `modStarStrikeCardId`（由 `mkModStarS
    即可在脱离 Godot/游戏本体的纯命令行中校验全部关键帧 FNV-1a 校验和、切换检视视角并跳转检查任意一步完整状态；
 4. **如何作为独立下游项目构建特定分析器（参考示例）**：具体业务层的分析与求解（例如局后迟打易伤扫描 `analyzeMissedVulnerable`、针对敌我总血量的 `branchCounterfactual`、有限步联机斩杀搜索 `findLethalActionOrder` 及专属案例见证定理 `late_vulnerable_counterfactual_witness`）并未硬编码进核心库，而是作为**独立的下游参考项目**放置在 [ReplayAnalyzerExample.lean](../Sts2Model/Examples/ReplayAnalyzerExample.lean) 中展示写法（可运行 `lake exe sts2sim --timeline-demo` 查看演示报告）。你在开发自己的 Mod 分析工具时，直接参照该文件在独立项目/命名空间内调用核心公共 API 即可。
 
-`vanillaEffectEnv` 是轻量 Tier-1，便于证明归约。需要运行已提取效果时，使用 `fullVanillaEffectEnv`（CLI 的 `--inspect` 默认使用它）：Tier-1 优先，其次 Tier-2，最后通用回退。外部 Trace 含 `schemaVersion = 1`；旧快照未提供战斗 `ascensionLevel` 时，按局状态读取。
+`vanillaEffectEnv` 是唯一默认原版卡牌环境；`EffectEnv.cardEffect` 返回 `none` 表示没有程序，`some []` 才表示已确认的空行为。增加牌面时选择生成或手写，不为同一 ID 注册两份 `OnPlay`。缺行为的出牌不会扣费，回放停在首个出错事件。只做近似探索时，可显式传入 `exploratoryVanillaEffectEnv` 或使用 `--inspect FILE --approximate`；该选项不能和 `--verify` 同用。外部 Trace 仍是 `schemaVersion = 1`。
+
+逃跑怪物的动作使用 `.escapeActor`，由共享 `escapeCreature` 在清除能力与移出战斗前回收箭；没有出牌来源，也不派发死亡反应。v1 可选字段 `combat.escapedCreatures` 用普通实体记录保存已离场的活体；`findCreature`、战斗目标和钩子不包含它们。`--observe-combat` 可查看各步的逃跑名单，旧版 FNV 校验和不单独覆盖该字段。
+
+显式耗尽一张带 Ethereal 的牌不等于因 Ethereal 耗尽：Dark Embrace 只将后者留到手牌清理后抽取。v1 可选字段 `darkEmbraceEtherealCount` 是该能力实例尚未消费的事件数，不是要抽的牌数；缺省为零。
+
+同一次耗尽中，遗物按持有顺序结算。Burning Sticks 每场首次耗尽自己的技能牌时生成副本，手满则入弃牌堆；Joss Paper 每累计五次从牌堆抽一张，Ethereal 触发留到清手后计算。v1 用遗物 `counter` 保留 Joss Paper 余数（跨战斗）及 Burning Sticks 的本场使用标记，`jossPaperEtherealCount` 保存 Joss Paper 尚未结算的次数，缺省为零。Forgotten Soul 对当时可击中的一个随机敌人造成 1 点可格挡、无动力伤害。
+
+抽牌堆空且弃牌堆非空时，普通抽牌和批次自动出牌经同一个重洗入口。The Abacus、Whittling Knife、Biiig Hug 在牌进入抽牌堆后依持有顺序触发，分别获格挡、施加 Aim、随机插入一张 Soot；开局洗牌不触发这三个回调。自动出牌从抽牌堆移牌不算抽牌。Speedster 仅响应自己一侧的非起手抽牌；Corrosive Wave 响应自己实际抽到的每张牌，包含起手抽牌，并在持有者所在参与侧回合结束时移除。
+
+Poison 在持有者参与的一侧开始时结算：存活对手的每层 Accelerant 增加一次触发，总次数不超过当时的 Poison 层数。每次独立扣血，绕过格挡，受 Buffer 等实际损血修饰；持有者存活才执行减层。Snecko Skull 只增加其持有者亲自施加的 Poison；Envenom 和 Concoct 使用动力攻击的实际受伤者，完全格挡不触发，替挡的 Osty 会接收 Poison。
+
+Automation 每次实际抽牌只推进该牌所有者的计数；Cacophony 也计入队友的实际抽牌。两种能力每次施加都独立，不合并层数或计数。v1 能力的 `drawsUntilTrigger` 省略时分别从 10 和 33 开始。Pocketwatch 的 `counter` 是本回合已完成的出牌次数，`pocketwatchPlayedLastTurn` 是上回合的次数；自动出牌实际完成时也计数，禁止出牌分支不计数。
+
+Panache 在自己的施加牌完成时启用，每个实例独立计五次己方完成出牌，参与侧回合末重置。v1 用 `playsUntilTrigger` 保存已启用实例的剩余次数；省略或为 `null` 表示尚未启用。Shuriken、Kunai 和 Ornamental Fan 每累计三张自己的攻击牌触发一次，Nunchaku 则每十张尝试获能，计数跨战斗保留。一次多段攻击和一次无箭射击各算一次已完成的攻击牌；自动出牌完成也计数。
+
+Kusarigama 每三张自己的已完成攻击牌对一名当前可击中的随机敌人造成 6 伤害；Letter Opener 每三张自己的已完成技能牌对当时可击中的所有敌人造成 5 伤害。两者均可被格挡，不算攻击命令，也不推进 Impaled。计数按玩家在 v1 遗物 `counter` 中保存。
+
+Permafrost 在每场战斗首次完成自己的能力牌时给 7 格挡；Tuning Fork 每完成十张自己的技能牌给 7 格挡，余数跨战斗保留。两者沿用遗物 `counter`。Ripple Basin 在持有者未完成攻击牌的参与侧回合末给 4 格挡；即使没射出箭，已完成的攻击牌仍挡住触发。部分回放没有该回合已完成攻击的证据时，严格模式拒绝推断。三者均为无动力格挡。
+
+Bone Flute 在自己的 Osty 完成整个攻击命令后给予 2 无动力格挡。多段只给一次，完全格挡仍触发；主人亲自攻击、队友的 Osty 攻击、原本没有可攻击的 Osty 或战斗已经结束均不会获得格挡。
+
+Suck 按一次伤害命令一组回执计数，不按受伤者人数计数。同组有 Osty 的回执时，它移除该宠物主人的回执，再按仍有未格挡伤害的组数获得力量。Painful Stabs 读取轮到自己的回执，每次有未格挡伤害的玩家回执生成相应层数的 Wound 到该玩家弃牌堆。因此监听顺序可决定 Osty 溢伤是否产牌，但不会改变已造成的伤害。
+
+Razor Tooth 在自己的攻击牌或技能牌每段完成后升级该战斗实例，包含实际完成的自动出牌。当前段仍用旧数值；下一段或重抽后的出牌使用新数值。已选好的归堆位置不变；战斗正在结束则跳过升级，缺失的升级程序会报错。
+
+Burst、Duplicator、One Two Punch、Ki Verse、Signal Boost、Tag Team、Echo Form 和 Throwing Axe 增加同一次支付的结算次数。每段有独立的开始/完成记录和选牌；只最后归堆一次。Echo Form 查持有者本回合第一段的开始记录，缺少前史时严格拒绝。
+
+Transfigure 给选中的战斗实例增加 Replay，并把非 X、非负基础费用的能量费在本场战斗内加 1；Soldier’s Stew 给指定玩家所有带 Strike 标签的战斗牌加 Replay。v1 牌可携带 `baseReplayCount`、`extraReplayThisTurn` 与 `replayEnchantment`（`modelEntry` 为 `GLAM` 或 `SPIRAL`，`disabled` 缺省为 `false`）。回合结束只清 `extraReplayThisTurn`；Glam 首次完成后失效，不影响已确定的后续段。旧版校验和不单独覆盖这些字段。
+
+Sword Sage 的层数变化改写拥有者五个战斗牌堆中已有王剑的 Replay；新锻造的王剑入战时获得当前层数，克隆沿用原实例的 Replay，不重复叠加。移除能力时只扣除它自己的层数。
+
+Hammer Time 在本人的锻造结算完成后，为每名仍存活的队友锻造同样数值；即使队友也有 Hammer Time，转发的锻造也不会再次转发。Furnace 和 Fencing Manual 在己方侧回合开始时（起手抽牌之后）走同一命令，Fencing Manual 仅限首回合。
+
+Hidden Gem 与基础 True Grit 只在有可选牌时使用独立的 `combatCardSelectionRng`，单选候选也消耗一次。v1 快照缺这条随机流且必须采样时严格拒绝。True Grit+ 由玩家选牌，不消耗随机数。
+
+Bookmark 在常规清手之后、回合费用修饰失效之前，从持有者保留的非 X、局部费用为正的牌中用同一随机流抽一张。减 1 持续到该实例打出。Well-Laid Plans 阻止持有者清手，不为队友保留牌，也不会在回合末减层。
+
+Slumbering Essence 在 Ethereal 和手牌末效果结算后、清手前，对仍在持有者手牌中的附魔实例减 1 费，持续到打出。不要求这张牌有 Retain；同一实例跨回合可累加，且 Bookmark 读取的是减费后的费用。v1 用 `enchantment: {"modelEntry":"SLUMBERING_ESSENCE"}` 表示；`GLAM` 和 `SPIRAL` 仍兼容 `replayEnchantment`，同一张牌不可同时给出两个字段。
+
+Adroit 在每段牌面结算后、记录出牌完成前获得 `amount` 点动力格挡；即使 `amount` 是 0，仍可触发 Stretch。Nimble 给该来源牌的格挡加 `amount`；Sharp 给动力伤害加 `amount`；Instinct 将动力伤害基础值乘二。后三者在战斗能力和遗物修饰前结算；只走上限修饰的溅射不会重复吃伤害附魔。四者使用 v1 的 `enchantment` 字段，`amount` 为整数、缺省为 0。
+
+Corrupted 将动力伤害基础值乘 1.5，每段牌面后令持有者自己受到 2 点无动力、穿甲伤害。即使该段击杀最后一个敌人仍结算自伤；若持有者死于自伤，不记录该段完成。Momentum 在每段牌面后把 `amount` 加入该战斗实例的 `momentumDamage`，后续段读取累积值；Vigorous 则只在该实例尚未禁用时加 `amount`，首次完成该实例即禁用，不会改变已确定的重播段数。
+
+Swift 在牌面之后抽 `amount` 张，Sown 则获得 `amount` 点能量。两者使用常规命令，受阻时也会在该实例完成出牌后禁用，所以同一次 Replay 不会再次触发。v1 在 `enchantment` 中保留 `amount` 与 `disabled`；不会改变其他附魔实例。
+
+Goopy 每段出牌按当前 `amount - 1` 增加牌的格挡，在该实例完成后再加一层；从永久牌入战的副本也使对应永久牌加一。Burning Sticks 等普通克隆复制层数，不能回写永久牌。v1 的 Goopy 卡必须显式携带 `deckVersionId`：数值指向 `players[].deck` 内的永久牌实例，`null` 表示确认没有链接；缺字段或无效链接直接拒绝。`keywords` 仍表示实时关键词；例如从原版已施加的 Goopy 读取输入时需保留其 Exhaust。以上字段不改变 v1 校验和。
+
+`ExpeditionAction.obtainRelic` 接收已经确定的非战斗房遗物获得结果；不替场景生成古神选项、扣除商店价格或读取 v1 战斗快照。Pael’s Claw 为合格的 Defend 永久牌全量施加 Goopy。Tri-Boomerang、Punch Dagger 与 Gnarled Hammer 的手动选择使用永久牌实例 ID；自动选择时省略参数，Gnarled Hammer 手动确认零张时传入 `some []`。未知获得效果或不合法的选择会拒绝整步。
+
+卡牌奖励候选进入晚期修饰后，选中的牌仍会单独经过入组修饰；从快照恢复的已生成奖励不会走前一阶段。Fresnel Lens 只给直接获得格挡且尚无附魔的牌附加 Nimble 2；Molten、Toxic、Frozen Egg 分别处理攻击、技能、能力。奖励的 `noHookUpgrades` 可以跳过预览升级，不能取消领取时的合法升级。已创建的商店候选可用 `modifyRunCards … .merchant` 运行同一层，不生成价格或货架。
+
+在 `RunNavigationState.playerRngs` 中以玩家 ID 显式提供 `nonCombatGeneration` 与 `rewards` 的当前状态。Beautiful Bracelet 从前者取一次子种子（空牌组也推进），在所有合格永久牌完整洗牌后取前四张。Wing Charm 从后者为每批非空合格奖励抽一张；Glitter 不消耗随机数。缺少实际要用的流会拒绝操作，不会重置或替用其他流。此接口不负责从原版局外存档恢复 RNG。
+
+Silken Tress 获得时移除单人当前金币，对首批卡牌奖励附加 Glam；Silver Crucible 升级前三批卡牌奖励并关闭首个宝箱的正常生成。奖励生成后提交次数，领取、跳过或恢复已生成选项均不会再消耗。v1 的 `counter` 对这两件遗物表示已用次数，`treasureRoomsEntered` 单独保存 Silver Crucible 的宝箱到访数。局外金币目前只建模单人。
+
+Lava Lamp 在战斗房间的奖励生成阶段升级全部可升级候选，只排除持有者实际受到过可格挡 HP 损失的战斗。v1 为该遗物保存 `counter: 0`（未受合格伤害）或 `counter: 1`（已受）。字段缺省时，不把回放前缀默认为无伤；若奖励有可能被升级，模型明确拒绝。全格挡、Osty 完全代承和 `Unblockable` 不改变该标记。
+
+Demon Tongue 首次在持有者一侧实际受伤后按本次 HP 损失治疗，穿甲自伤也算，致死回执不触发。Beating Remnant 在 Osty 分摊后用已结算的 HP 损失计算 20 HP 的剩余额度。两件遗物只随各自持有者开始回合复位。v1 `counter` 分别存本回合是否已触发（0/1）和已损失的 HP；从战斗中段恢复时需要提供此值，不凭空当作未触发。
+
+Emotion Chip 在抽牌后检查持有者**上一玩家回合编号**下的伤害回执，不按敌方/我方或轮数过滤，也不要求掉血量为正。满足条件时按槽位触发各球被动，受 Gold-Plated Cables 等次数钩子影响。回放从中段开始时，已观察到的合格回执足以触发；若仍缺此前证据且该窗口未完整观测，开回合会明确报错。v1 快照仍不保存既有球队列或额外球槽；带球场景从空球队列开始回放，以角色原版基础容量初始化（Defect 为 3，其他原版角色为 0）。
+
+Pen Nib 在第十次攻击牌开始时绑定该牌实例，只翻倍由持有者或其 Osty 发出的、以该牌为来源的动力伤害。未绑定且计数为九时，尚未进入 Play 的牌在预览中可以显示双倍伤害。v1 `counter` 是十进制余数，`attackToDoubleCardId` 是可选的绑定；这不表示 v1 初始快照可以恢复任意进行中的出牌。
+
+Intimidating Helmet 在持有者的每段出牌开始时，若结算能量值至少为 2，给予 4 无动力格挡。Ivory Tile 在每段完成后，若该值至少为 3，通过能量命令获得 1 能量。自动出牌可以未支付却有能量值；Replay 每段读取同一份凭据，不重新支付或重新取 X。
+
+Confused 只在拥有者实际抽到牌时随机修改该牌的本场费用。Snecko Oil 先令目标抽七张，再随机修改其当前非 X、非负基础费用的手牌；药水修饰只保留到回合结束或该牌打出。含 Confused 或 Snecko Oil 的 v1 战斗快照必须提供独立的 `combatEnergyCostsRng`；不可用目标 RNG 或初始局种子替代已推进的费用流。
 
 ---
 
 ### 3.6 从一场遭遇推进到下一间房
 
 用 [`Expedition.step`](../Sts2Model/Run/Expedition.lean) 提交地图坐标、遭遇、战斗输入或奖励操作。`Except.error` 不返回任何后继；保留原状态即可重试。战斗从永久牌组成独立实例，结束后只提交永久状态。多选手牌的动作可暂停；用 `answerCardChoice` 回传本次预订的玩家、同步 ID、实例 ID，不能用手牌位置替代。示例见 [`ExpeditionShowcase`](../Sts2Model/Examples/ExpeditionShowcase.lean)。它不生成地图、房型、遭遇或奖励 RNG，也不把 v1 Trace 当作局存档。
+
+药水奖励传入 `.potion modelId`，通过 `.claimPotion rewardIndex` 填首个空槽。满槽时奖励保留待处理；用战斗外的 `.discardPotion slot` 腾出原槽，或用 `.skipReward` 跳过。领取和丢弃不抽随机数；下一场用 `.combatInput (.usePotion slot target)`。这不生成掉落、扩充药水栏或支持战斗外使用。
+
+普通 A0 遭遇也可用 `Expedition.standardRewardPools`：传入保持原顺序、已经按解锁和资格筛选的**完整**卡牌与药水候选池，交给胜利转移滚出金币、药水和三张牌。不要同时传已填充奖励，也不要只传已建模的候选。末幕首领不会抽取默认奖励；精英、逃跑后的金币比例、奖励替换、教学以及改变池或奖励的未建模遗物不在范围内。
+
+单人猎手可用 [`silentRewardPools`](../Sts2Model/Run/SilentRewardPools.lean) 从已揭示的 `SilentRewardUnlocks` 构建候选池。卡牌按原版顺序应用 Epoch 与多人资格，药水先职业池、后共享池。可选的精确卡牌模板只用于领取：缺构造或效果的牌仍占有原版抽选位置，报价保留原 ID 和升级结果；选中时才拒绝，不重抽。用 `uv run python scripts/extract_silent_reward_pools.py --check` 对照本地反编译源码校验池表。
+
+单人 A0 猎手可在进第一间房前用 `Expedition.initializeSilentNativePools` 初始化普通奖励和个人、共享遗物袋。提供已揭示 Epoch 后，调用 `Expedition.step .stockSilentMerchant` 生成报价；地图、古神选项仍可由调用者提供。其他单人 A0 场景可用 `.stockNativeMerchant pools` 传入有序候选与遗物资格。报价只推进玩家 Shops 流；购买按已报价的槽扣费。变价遗物和补货不在此范围。
+
+用 [`Expedition.startVantomBoss`](../Sts2Model/Run/EncounterSetup.lean) 启动已进入的一幕 A0 首领房。可以传填好的首领奖励，或启用原版抽取并传空奖励。敌人生命消耗 Niche 流，开局和行动走共用战斗状态机。击败首领只进入战后奖励和换幕，不是整局胜利。
+
+一幕 Overgrowth 的 `Expedition.startFuzzyWurmCrawlerWeak` 同样接受已进入的普通房和已解析奖励。按 Niche 流抽取单只敌人的生命（A8 改区间）；先 Acid Goop、后 Inhale 加 7 力量、再两次 Acid Goop，之后重复。酸液基础伤害独立按 A9 缩放。
+
+`Expedition.startNibbits` 的 `.weak` 生成单只 Nibbit，首招 Butt；`.normal` 以前、后槽顺序生成两只，分别以 Slice、Hiss 起手。它们使用同一行动循环，不因同伴死亡而改首招。重放保留已解析的当前招式；缺失该状态时不按单只版本猜测。
+
+`Expedition.startShrinkerBeetleWeak` 消耗 Niche 流抽取甲虫生命。甲虫首招施加无限 Shrink，再交替 Chomp 和 Stomp；Beetle Juice 对敌人施加 4 层。Shrink 只影响持有者的动力攻击，有限层数在持有者一侧回合结束时减少；真实死亡的非玩家施加者会移除其 Shrink。回放需要有效的层数和施加者 ID，不猜来源。
+
+二幕起点可提交 `.enterPael offers`，其中三件已解析的遗物按原版池顺序给出。入场先结算治疗；选中已建模的 Pael’s Claw 或 Pael’s Blood 后才可 `.leaveRoom`。这不生成古神或候选，也不把未建模的遗物当成无效果领取。
+
+三幕同样走 `.enterNonupeipe offers`、`.chooseAncientRelic slot` 和 `.leaveRoom`。三个已解析选项来自一个池，可按任意原版显示顺序提交，但不能重复；Beautiful Bracelet 要求至少四张能附 Swift 的永久牌。已支持领取 Diadem、Antler、Bracelet 与 Glitter。
+
+用 `Expedition.startTunnelerWeak` 启动已进入的二幕普通房。潜地格挡跨回合保留；打破时替换下一次行动为一轮眩晕，之后回到 Bite。未破盾则一直使用 From Below。奖励仍由调用方给出。
+
+`Expedition.startInsatiableBoss` 接受已进入的二幕首领房和已解析奖励。第一招先为各玩家挂独立沙坑，再把三张 Frantic Escape 随机放入抽牌堆、三张放入弃牌堆。沙坑在敌方回合晚阶段先倒数，到零强制击杀其目标和该玩家的 Osty；打出 Frantic Escape 为自己的实例加一，并使该牌本场费用增加一。
+
+`Expedition.startAeonglassBoss` 启动三幕首领。Withering Presence 每六次本人出牌向手牌生成一张 Wither；Increasing Intensity 提高现有及后续 Wither 的伤害，不增加普通升级等级。末幕首领不生成默认奖励；双首领时第一战离开奖励页后回地图，最后一战才可进入 Architect。标准 Aeonglass 在空奖励页用 `.leaveRewards`，再 `.enterFinalEvent` 和 `.confirmVictory`。通用 `.startEncounter` 将默认首领奖励和已解析的特殊附加奖励分开，末幕只允许后者。
+
+`lake exe sts2sim --replay-silent-victory` 可复查完整用法：从原版 A0 猎手起始牌组开始，跨七战检查生命、金币、永久牌与战斗牌的关联、药水和命名随机流，最终由 Architect 确认整局胜利。固定路线给出已解析房间、库存和奖励，不生成原版地图，也不加载存档。
 
 原生审核请分别运行 `--audit-run-history FILE`（schema 9，逐点有符号账目）和 `--audit-act-map FILE`（schema 16，当前幕地图与已走边）。退出码 `1` 是账目差异或路线错误，`2` 是不支持或输入错误。两项审核都不重演战斗。
 
@@ -165,7 +261,67 @@ lake build
 
 即可全自动重新生成 `Cards.lean` / `Relics.lean` / `Powers.lean` 与纯内核 `Nodup` 证明（不使用 `native_decide`）。
 
-静态目录是元数据，不是可执行效果覆盖。[全量卡牌清单](tier2_cards.json)包含 **373 项生成 / 344 项拒收**，另见[提取审计](tier2_extraction_audit.md)的药水 **36/68** 与怪物 **19/122**。更新参考版本时须全量重新提取和对拍；用 `uv run python scripts/check_tier2_cards.py --compare OLD_MANIFEST` 按 ID 核对增删、元数据、基础/升级程序与首个拒收原因。不能用单个卡牌源文件的时间戳跳过共享命令或能力变化。
+[行为清单](model_behavior_inventory.json)随 Roslyn 提取器生成。按类别及 ID 定位 C# 定义、基类和成员行号，再追到 `Hook` 或具体命令核对时序。清单记录的是声明，不代表已经建模；例如牌面的 `OnPlay` 可生成，并不意味着它所施加的能力钩子也已实现。
+
+静态目录是元数据，不是可执行行为覆盖。[全量卡牌提取清单](tier2_cards.json)包含 **410 项生成 / 307 项未提取**；未提取项中 179 张在 `VanillaEffects.lean` 手写注册，其余 128 张未注册 `OnPlay` 程序。`lake exe sts2sim --audit-card-programs` 逐张查询统一入口，报告缺基础版、升级版或两者的 ID；不检查牌外钩子的覆盖。`inheritsEmptyOnPlay` 标记已核实继承原版空实现的卡，仍由共用规则处理 `Unplayable`、`Ethereal`、支付及归堆。生成入堆依赖 [CardDefaults.lean](../Sts2Model/Sim/Generated/CardDefaults.lean) 的构造元数据。另见[提取审计](tier2_extraction_audit.md)的药水 **38/68** 与怪物 **19/122**。
+
+运行时升级查独立的 [CardUpgrades.lean](../Sts2Model/Catalog/CardUpgrades.lean)：只升级现有战斗实例，保留身份、所有者和未被原版升级规则改写的费用修饰。自动出牌批次在任何牌开打前升级本批实例；需要的升级规则未建模时停止，和 `OnPlay` 是否已登记是两个不同的判断。
+
+`Apotheosis` 升级自己的五个战斗牌堆并排除当前实例；`Armaments` 先获得格挡，基础版选择一张可升级手牌，升级版升级所有合格手牌。它们不改变关联的永久牌，也不把升级当成移堆或生成事件。
+
+`Charge`、`Seance` 从抽牌堆选择，不取消原玩家的排队出牌；`Begone`、`Guards` 从手牌选择，取消原玩家排队出牌。替换留在原牌堆原位置，但使用新牌 ID 和新牌的构造数据。不要把替换当作抽取、弃置、耗尽，也不要把原牌的附魔、费用修饰或永久牌链接复制到新牌。
+
+实现增加格挡的卡时，保留原版 `GainsBlock` 标记与当前 `CardPlay`。`Stretch` 在实际出牌开始时绑定，同一次出牌可得到多次增益；普通出牌后钩子只减去开始时的层数。纯预览不消耗层数；没有出牌上下文的真实格挡命令也不能冒充一次卡牌出牌。v1 Trace 应从未暂停的初始快照重放，而不是从已暂停的出牌中途重新初始化。
+
+`initialState.combat.historyStartsAtCombatStart: true` 表示调用者确认快照位于战斗开始、未遗漏战斗历史；仅允许第 1 轮玩家侧，缺省为假。即使处于第 1 轮，已打过牌或遗漏起手抽牌记录的快照也不能标记为真。`THE_SHOT` 的牌快照以 `florescenceExhausted` 保存该实例的耗尽张数，严格执行区分缺值和 `0`。
+
+主动弃牌可能触发 Sly 自动出牌；手牌清理和出牌归堆不会。v1 牌快照以 `singleTurnSly: true` 表示本回合临时 Sly，以 `keywords: ["sly"]`（可与其他关键词并列）表示持久的 Sly。Lean 回放中，自动出牌若发起选择，答复归选择者，恢复事件使用外层队列当前的行动编号，不新建一次付费出牌。
+
+`Lost Lute` 在持有者出牌完成后，按本回合已经**开始**的出牌判定 Wah、Cho、Ki 是否首次出现。它与 `Cascade`、`Havoc` 都先把整批牌移到 Play，再自动出牌：不会触发抽牌监听，且首张的抽牌不能拿走同批保留的牌。`Havoc` 强制耗尽。触发 Lost Lute 的牌缺少历史前缀时严格回放拒绝；其嵌套选择沿用外层行动，下一普通监听者须等嵌套出牌结束。
+
+`Violent Chord` 比较本回合第一条 Wah 开始记录的出牌身份，嵌套 Wah 不会抢走外层的首次触发。`Lullaby` 使用已完成的三类标签；v1 快照中的 `lullabyTriggered: true` 表示本回合已触发或首次施加时已集齐，缺省为 `false`。缺历史时，持有者需要查询标签的出牌会被拒绝；已锁存的 Lullaby 不查询，队友出牌也不查询该能力持有者的历史。
+
+`Tune` 在玩家侧结束清手后只看持有者本回合是否完成过 Ki。`FREE_CARD_POWER` 的层数沿用普通能力快照；它只将持有者手牌或 Play 中的普通能量费归零。每次实际出牌在 `BeforeCardPlayed` 耗一层，包含原本零费、能量 X 和自动出牌，星费照付。
+
+Fool 的 v1 快照以 `arrows` 保存每位玩家的槽状态。`IMPALED_POWER` 必须给出 `applierId`（生物 ID）、`amount: 1` 和 `impaled: {"slots": [1, 0], "hitCounter": 2}`（示例）；`slots` 是该施加者按附着先后排列的零基槽号，必须唯一且处于 `away`。缺少数据、重复绑定或通过 `opaqueStep` 直接改该能力均不能严格重放。`yahTriggered: true` 和 `skittishTriggered: true` 分别表示对应能力已经触发；省略视为 `false`。v1 校验和不含这些字段，机制验收另查伤害与格挡结果及实际回放帧。
+
+`Rain Shot` 和 `Omnislice` 的主击与溅射是不同的直接伤害命令，但共用一个攻击上下文。雨箭在实际占槽后才开始该上下文，在附着结算后完成。两者都以第一条实际回执的格挡、扣血和过杀之和作为溅射基值，只重新应用伤害封顶；已经计入主击的 Vigor、巨化、力量或易伤不会重复计算。`Echoing Slash` 也只开一个上下文，每次击杀为该分组追加一轮。分组不生成 `CreatureAttacked` 历史，也不应用普通攻击的命中次数修饰。
+
+`Recall`、`Uproot`、`Wrest` 只拔指定目标上属于出牌者的箭；目标只有其他玩家的箭时不启动后续效果。`Recall` 多候选时等待本次预订的 `playerChoice`，再用原动作编号执行 `resumeAction`；零或一个候选仍需恢复动作，但不发送选牌答复。
+
+`Hobbling Shot` 在整个射击结算后才尝试施加 Weak 和 Vulnerable；射出的箭随后被毁仍算成功，无槽尝试则不施加。`Trick Shot` 在射击前查看可用槽，只把自己的默认弃牌改为回手；归堆修饰器随后才执行。因此射出最后一支箭后仍可回手，Rebound 仍留给下次走弃牌结果的位置计算。
+
+`Voltaic`、`Anguish`、`Supermassive`、`Death March`、`Murder`、`Gold Axe` 读取统一战斗历史，不从当前牌堆或球槽猜测。抽牌事件记录是否为起手抽牌和所有玩家当时的回合号；同一全局轮次的额外回合会使旧事件不再属于当前回合。v1 JSON 初始战斗快照没有历史，缺失时这些牌在支付前拒绝。
+
+`Finisher` 和 `Lunar Blast` 只数持有者本回合完成的相应类别；`FTL` 在攻击后读取本回合已完成的个人出牌数，不计自身或队友；`Rhythm Strike` 和 `Harmonic Shield` 数不同旋律。`Pull from Below` 与 `Tear Asunder` 读取整场战斗的虚无出牌和穿过格挡的实际受伤；`Helix Drill` 排除自身本次实际支付，`Radiate` 只累加本回合获得的星星，不扣已花掉的星星。v1 快照缺历史时也拒绝这些牌。
+
+`Gang Up` 和 `Beat Into Shape` 按实际伤害接收者、攻击者、动力属性和回合戳找命中；完全格挡仍计数。`Beat Into Shape` 按原版从账面扣除本次命令的结果数。`Rend` 数非临时减益实例，不数其层数；`Dominate` 施加易伤后才读取目标实有层数，因此 Artifact 可以拦下新增量但不抹掉旧层。
+
+v1 初始战斗中的 Osty 必须声明 `petOwnerId`（玩家 ID，不是生物 ID）；Sic ’Em 能力必须声明 `applierId`（施加者的生物 ID）。导入时不会猜测归属。`Rattle` 和 `Fetch` 仅在持有者有活着的 Osty 时读取历史；快照缺历史时该分支拒绝，无活着的宠物仍可打牌并正常跳过效果。
+
+`Anger`、`Adaptive Strike`、`Undeath` 和 `Dual Wield` 克隆现有战斗牌，不从目录重建。副本保留升级和已有临时费用、清除一次性消耗标记，并通过统一生成命令入堆。`Adaptive Strike` 只给副本设定战斗内的绝对 0 费。
+
+星费 X 是独立于能量 X 的支付记录：`Stardust` 在支付实际星费后应用 `ModifyXValue`；Chemical X 增加段数，不重复派发支付事件。v1 JSON 可选的 `starCostX`、遗物 `counter` / `isMelted`、卡牌 `keywords` / `tags` 和玩家 `arrows` 传递实例状态；旧快照字段缺失时不猜测这些状态。
+
+v1 牌张快照用可选的 `canonicalCost`、`energyCostModifiers`（应用顺序）和 `temporaryStarCosts`（最新优先）保留费用。修饰记录使用 `endOfTurn` / `whenPlayed` 控制清理，省略时为 `false`；已过期的覆盖不会抹去仍生效的较早覆盖。旧 v1 缺字段仍可导入；原有校验和投影不变。
+
+`Sovereign Blade` 的伤害来自该实例的实时锻造数值。只剩消耗堆里的王剑时，新王剑从 10 点基础伤害开始，但本次锻造也会强化旧王剑。`Seeking Edge` 的群攻目标由出牌解释器和整局入口共用。
+
+临时属性能力先按原版继承关联基础属性，撤除时仅撤回对应层数。属性减益可以被 Artifact 抵消；临时 Thorns 在对方侧回合结束撤回，而非持有者的回合末。致死后 `PowerCmd.Apply` 与 `CardPileCmd.Add` 拒绝继续施加能力或移入战斗牌堆；卡仍可以从 Play 移除，也仍清理打出即失效的费用。
+
+战斗药水从同一张原版生成表取得 `PotionProgram`，保留 `TargetType` 和能力施加者。选择队友时，抽牌、能量和能力给队友；Reptile Trinket 只为使用者叠加临时力量。目标无效时动作取消且不消耗库存；缺 `OnUse` 程序时严格回放停止，不以空程序代替。当前不覆盖未提取药水或完整的局外、自动药水钩子。
+
+`Huddle Up`、`Energy Surge`、`Rally`、`Plot`、`Self Deprecate` 和 `Glimpse Beyond` 走同一套同侧存活玩家遍历，不把 Osty 算成玩家。团队生成牌保留实际接收者，生成事件仍归于施放者；满手的 Joy 进弃牌堆，Soul 按原版随机插入各自抽牌堆。
+
+`Buffer` 在格挡及 Osty 重定向后介入。若此前的普通修饰器（如 Tungsten Rod）已把整数 HP 损失压为 0，Buffer 不消耗；否则在真正扣血前消耗一层。Osty 溢伤另对原目标执行同一管线。
+
+`Fruit Juice` 提高接收者的生命上限，并按实际增加值治疗；`Blood Potion` 用接收者当前上限计算治疗。`Brightest Flame` 先给能量、抽牌，再按原版削减自身上限；溢出当前生命的部分走有牌来源、不可格挡的扣血，不消耗 Buffer。
+
+`Metronome` 只统计持有者成功入槽的球；恰好第七次结算一次无动力、可格挡群伤。进入战斗房间和战斗胜利时重置计数。
+
+`Flechettes` 只数出牌时手里的技能；`Fiend Fire` 与 `Flak Cannon` 先快照并逐张消耗，再用快照长度攻击。Flak Cannon 排除已在消耗堆的状态牌；若消耗钩子先使战斗结束，攻击和随机选敌都不启动。
+
+提取器保留 `DamageCmd.Attack` 与 `CreatureCmd.Damage` 的区别。`Thumbscrew` 在攻击命令开始时只给持有者的多段攻击牌增加一段。反伤致死只停止后续段数，不取消已经开始的这段群攻的其余目标。
 
 ---
 
@@ -182,7 +338,7 @@ lake build
 3. 在 `scripts/run_diff_test.py` 加入正常值、边界值及可从原版源码独立推导的固定预期，分别核对 Lean 与 C# 的结果；
 4. 构建后运行 `uv run python scripts/run_diff_test.py`，要求 `mismatches: 0` 与 `Bi-directional C# <-> Lean JSON trace handoff: PASS`。临时 TSV 和 JSON 由驱动放在 `.agent_works/diff-*`。
 
-`TIER2_EFFECTS` 只比较卡牌/药水效果或怪物动作，不检查费用支付或怪物初始 HP 缩放。`found` 是对应 Tier-2 表的 ID 存在位，独立于 Tier-1 回退和效果是否改变状态；两端读取同一提取结果，逐行一致不构成原版等价证明。
+`TIER2_EFFECTS` 的卡牌分支直接测试生成程序，不检查费用支付；`found` 是生成表命中位，不是完整行为标记。`TIER2_CARD` 的 `PLAY` 路径则走统一入口，也覆盖手写程序和缺行为拒绝。两端共享生成结果，逐行一致不构成原版等价证明。
 
 ---
 
