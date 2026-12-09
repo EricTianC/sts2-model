@@ -39,6 +39,13 @@ def selectIndex (lrs : LinkedRewardSet α) (idx : Nat) : LinkedRewardSet α × O
 
 end LinkedRewardSet
 
+/-- Explicit snapshots of the independent per-player streams used by run commands. -/
+structure PlayerRunRngs where
+  rewards : Option Rng := none
+  shops : Option Rng := none
+  nonCombatGeneration : Option Rng := none
+  deriving Repr, DecidableEq
+
 /-- Extended run navigation wrapper bundling `RunState`, `UnknownMapPointOdds`, `RelicGrabBag`,
     and visited coordinates on the current `ActMap`. -/
 structure RunNavigationState where
@@ -50,13 +57,52 @@ structure RunNavigationState where
   grabBag      : RelicGrabBag := {}
   rarityOdds   : CardRarityOddsF32 := {}
   potionOdds   : PotionRewardOdds := {}
+  playerRngs   : List (PlayerId × PlayerRunRngs) := []
   deriving Repr, DecidableEq
+
+def RunNavigationState.rngsFor (nav : RunNavigationState) (pid : PlayerId) : PlayerRunRngs :=
+  ((nav.playerRngs.find? (·.1 == pid)).map (·.2)).getD {}
+
+def RunNavigationState.setPlayerRngs (nav : RunNavigationState) (pid : PlayerId) (rngs : PlayerRunRngs) :
+    RunNavigationState :=
+  let entry := (pid, rngs)
+  match nav.playerRngs.findIdx? (·.1 == pid) with
+  | none => { nav with playerRngs := nav.playerRngs ++ [entry] }
+  | some index => { nav with playerRngs := nav.playerRngs.set index entry }
+
+private def activeSilverCrucible (r : RelicInstance) : Bool :=
+  r.modelId == ModelId.mkRelic "SILVER_CRUCIBLE" && !r.isMelted
+
+/-- Apply persistent room-entered callbacks for noncombat rooms. `beginCombat` dispatches
+    the combat-room callback after combat setup; resuming a room is not another entry. -/
+def afterRunRoomEntered (room : RoomType) (player : Player) : Player :=
+  if !player.isActiveForHooks then player
+  else
+    let isTreasure := room == .treasure
+    let isNoncombatRoom := isTreasure || room == .shop || room == .restSite || room == .event
+    let modify := fun (r : RelicInstance) =>
+      if isTreasure && activeSilverCrucible r then { r with treasureRoomsEntered := r.treasureRoomsEntered + 1 }
+      else if !r.isMelted && r.modelId == ModelId.mkRelic "LAVA_LAMP" && r.counter != 0 then
+        { r with counter := 0 }
+      else r
+    if isNoncombatRoom then { player with relics := player.relics.map modify } else player
+
+/-- The treasure gate runs before both the normal gold reward and the relic roll. -/
+def shouldGenerateTreasure (player : Player) : Bool :=
+  !player.isActiveForHooks || !player.relics.any (fun r => activeSilverCrucible r && r.treasureRoomsEntered ≤ 1)
+
+/-- Spending all reward upgrades does not change the separate treasure gate. -/
+theorem silverCrucible_treasure_independent_of_charges (p : Player) (visits : Nat) (a b : Int) :
+    let relic : RelicInstance := { modelId := ModelId.mkRelic "SILVER_CRUCIBLE", treasureRoomsEntered := visits }
+    shouldGenerateTreasure { p with relics := [{ relic with counter := a }] } =
+      shouldGenerateTreasure { p with relics := [{ relic with counter := b }] } := rfl
 
 def enterMapPoint (nav : RunNavigationState) (dest : MapCoord) (room : RoomType) :
     RunNavigationState × Bool :=
   if nav.actMap.hasEdge nav.currentCoord dest then
     let rs' := { nav.runState with
       currentRoom := room
+      players := nav.runState.players.map (afterRunRoomEntered room)
       totalFloors := nav.runState.totalFloors + 1 }
     ({ nav with
        runState := rs'

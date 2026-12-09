@@ -20,6 +20,7 @@ structure RelicInstance where
   modelId  : ModelId
   rarity   : RelicRarity := .common
   isMelted : Bool := false
+  treasureRoomsEntered : Nat := 0
   counter  : Int := -1
   deriving Repr, DecidableEq, Inhabited
 

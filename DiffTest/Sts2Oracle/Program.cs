@@ -1998,6 +1998,7 @@ public static partial class Program
             "CARD_UPGRADE_SPEC" => EvalCardUpgradeSpec(f[1]),
             "NATIVE_REWARD" => EvalNativeRewardLine(f),
             "NATIVE_MERCHANT" => EvalNativeMerchant(f[1], f[2], f[3]),
+            "RUN_RELICS"    => EvalRunRelics(f),
             "CREATURE_DMG"  => EvalCreatureDmg(f),
             "POWER_STACK"   => EvalPowerStack(f),
             "CARD_COST"     => EvalCardCost(f),

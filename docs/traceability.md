@@ -305,6 +305,8 @@
 
 普通 A0 商店先抽两次遗物稀有度，再从个人遗物袋尾部取货并定价；三瓶药水全部抽完再定价；随后生成五张职业牌、两张无色牌，并为一张职业牌重新抽价后减半（`MerchantInventory.cs:125–164,192–205,238–246`；`MerchantCardEntry.cs:65–89,108–124`）。商店只推进 `Shops`，读取但不改写战斗卡牌稀有度保底（`CardFactory.cs:37–79`、`CardRarityOdds.cs:96–125`）。`uv run python scripts/check_native_merchant.py` 分别核对 Lean/C# 的连续两店报价、保底偏移和个人袋耗尽时的 Circlet 回退；报价不等于可购买。
 
+[`RelicObtain.lean`](../Sts2Model/Run/RelicObtain.lean) 从房间结算中分离已选定遗物的获取：按 `RelicCmd.cs:35–54` 入栏并从共享遗物袋移除，再执行获取效果。`PaelsClaw.cs:32–43` 遍历全部合格防御牌；`CardSelectCmd.cs:505–526` 区分自动选择和确认选择；`BeautifulBracelet.cs:31–43` 用 `NonCombatGeneration` 从合格永久牌抽四张，不改变牌组顺序。`SilverCrucible.cs:131–147` 在宝箱房访问计数后判定是否生成奖励，独立于升级次数；`LavaLamp.cs:36–39` 进入房间时清除受伤标志。用 `uv run python scripts/check_run_relics.py` 核对两端固定预期；不包含商店成交、个人遗物袋或战斗钩子。
+
 `RunManager.cs:576–595` 在生成房间前先填共享遗物袋，再填个人袋；`RelicGrabBag.cs:69–114` 和 `ListExtensions.cs:45–60` 按首次出现的稀有度依次洗牌，每个非空队列消耗一次 UpFront。`ColorlessCardPool.cs:24–121` 与 `CardPoolModel.cs:101–114` 保留 Epoch 过滤后的原版顺序并排除多人专用牌。[`SilentStartup.lean`](../Sts2Model/Run/SilentStartup.lean) 把这些规则与战斗和商店执行分开；`uv run python scripts/check_silent_startup.py` 对开局顺序、各 Epoch 与种子回绕独立核对两端的 12 条源码预期。
 
 `RelicGrabBag.cs:184–190` 的 `Remove` 删除各稀有度队列（含事件、古神）里的同 ID 遗物，保留独立多人回退队列；`GetAvailableDeque` 在稀有度队列不可用时才用它（`:218–242`）。`uv run python scripts/check_relic_bag.py` 独立校验两端的删除结果与回退队列前后取值。
