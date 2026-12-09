@@ -36,4 +36,9 @@ def gainPlayerStars (cs : CombatState) (reg : BehaviorRegistry) (pid : PlayerId)
                       DamageProps.nonCardUnpowered (some dealer) none .all modSubscribers).1
           (next, true)
 
+/-- `PlayerCmd.GainGold`: awards combat gold directly onto the player's run counter. -/
+def gainPlayerGold (cs : CombatState) (pid : PlayerId) (amount : Nat) : CombatState :=
+  if amount == 0 then cs
+  else cs.updatePlayer pid fun p => { p with gold := p.gold + amount }
+
 end Sts2Model.Command

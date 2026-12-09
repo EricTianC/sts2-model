@@ -203,6 +203,10 @@ def afterCardPlayedCleanup (c : CardInstance) : CardInstance :=
 def addCombatBaseDamage (c : CardInstance) (delta : Dec) : CardInstance :=
   { c with baseDamage := c.baseDamage.add delta }
 
+/-- Change the live block variable without performing a normal card upgrade. -/
+def addCombatBaseBlock (c : CardInstance) (delta : Dec) : CardInstance :=
+  { c with baseBlock := c.baseBlock.add delta }
+
 end CardInstance
 
 abbrev CardFactory := String → PlayerId → CardInstanceId → Option CardInstance

@@ -563,7 +563,9 @@ def regentCardsChunk1 : List CardDef := [
   , rarity := .uncommon
   , targetType := .anyEnemy
   , baseDamage := Dec.ofInt 8
-  , upgradeOps := some [.damage (Dec.ofInt 2)] },
+  , upgradeOps := some [.damage (Dec.ofInt 2)]
+  , onPlay := some (constSpec EffectM.attackWithSourceDamage)
+  , hooks := some (fun _ => kinglyPunchBehavior) },
   { id := "KNOCKOUT_BLOW"
   , className := "KnockoutBlow"
   , baseCost := 3
@@ -610,7 +612,9 @@ def regentCardsChunk2 : List CardDef := [
   , rarity := .rare
   , targetType := .anyEnemy
   , baseDamage := Dec.ofInt 6
-  , upgradeOps := some [.damage (Dec.ofInt 3)] },
+  , upgradeOps := some [.damage (Dec.ofInt 3)]
+  , onPlay := some (effSpec fun up => EffectM.attack .chosenTarget (Dec.ofInt (if up then 9 else 6)))
+  , hooks := some (fun _ => makeItSoBehavior) },
   { id := "MANIFEST_AUTHORITY"
   , className := "ManifestAuthority"
   , baseCost := 1

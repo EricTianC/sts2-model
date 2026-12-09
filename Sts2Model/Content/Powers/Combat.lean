@@ -123,7 +123,7 @@ def machineLearningBehavior : HookBehavior :=
   { modifyHandDraw := addPowerAmountForOwner }
 
 def sentryModeBehavior : HookBehavior :=
-  { beforeHandDraw := fun ctx player =>
+  { beforeHandDraw := fun ctx _ player =>
       if ctx.ownerId == some player.creatureId && ctx.amount > 0 then
         [.generate "SWEEPING_GAZE" ctx.amount.toNat]
       else [] }

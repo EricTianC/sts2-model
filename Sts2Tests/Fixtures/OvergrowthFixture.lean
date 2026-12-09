@@ -376,9 +376,9 @@ private def fullSilentPoolCheck : Except String Unit := do
     throw "BACKSTAB did not materialize with canonical stats"
   let fakeLocked := { locked with rewards :=
     [.independent (.rolledCards
-      [ { candidate := ⟨ModelId.mkCard "FEED", .rare, none⟩, upgraded := false }
+      [ { candidate := ⟨ModelId.mkCard "BYRDONIS_EGG", .rare, none⟩, upgraded := false }
       , { candidate := ⟨ModelId.mkCard "UNKNOWN_CARD_999", .common, none⟩, upgraded := false } ])] }
-  unless failedWith (send fakeLocked (.chooseCard 0 0)) "unmodeled reward card behavior: FEED" &&
+  unless failedWith (send fakeLocked (.chooseCard 0 0)) "unmodeled reward card behavior: BYRDONIS_EGG" &&
       failedWith (send fakeLocked (.chooseCard 0 1)) "unmodeled reward card construction: UNKNOWN_CARD_999" do
     throw "missing constructor or unmodeled card was mistaken for a usable reward"
   let won ← win

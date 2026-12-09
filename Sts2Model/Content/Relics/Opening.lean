@@ -36,7 +36,7 @@ def openingEnemyDebuffRelic (power : ModelId) (amount : Int) : HookBehavior :=
       | _, _ => [] }
 
 def openingHandGeneration (effect : BeforeHandDrawEffect) (includeTurnZero : Bool := false) : HookBehavior :=
-  { beforeHandDraw := fun ctx player =>
+  { beforeHandDraw := fun ctx _ player =>
       if ctx.ownerId == some player.creatureId &&
           player.combatState.any (fun pcs => pcs.turnNumber == 1 || (includeTurnZero && pcs.turnNumber == 0)) then
         [effect]

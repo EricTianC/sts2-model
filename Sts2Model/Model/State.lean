@@ -96,6 +96,7 @@ structure CombatState where
   monsterAiRng      : Option Rng := none
   combatEnergyCostsRng : Option Rng := none
   combatCardSelectionRng : Option Rng := none
+  totalFloors       : Nat := 0
   deriving Repr, DecidableEq, Inhabited
 
 namespace CombatState

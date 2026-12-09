@@ -359,16 +359,31 @@ def releaseArrowsOnDeath (cs : CombatState) (reg : BehaviorRegistry) (target : C
 def dispatchConfirmedDeath (cs : CombatState) (reg : BehaviorRegistry) (target : CreatureId)
     (source : Option CardInstance) (subs : List (ModId × ModelId) := []) : CombatState :=
   let released := releaseArrowsOnDeath cs reg target source subs
-  if !(cs.findCreature target).any (fun dead => dead.isDead && !dead.isPlayer) then released
-  else runSnapshotHooks (snapshotCombatListeners released subs) released fun state ref =>
-    match ref with
-    | .power owner iid mid =>
-        if mid == ModelId.mkPower "SHRINK_POWER" &&
-            ((state.findCreature owner).bind (fun c => c.powers.find? (·.instanceId == iid))).any
-              (·.applierId == some target) then
-          removePower state owner iid
-        else state
-    | _ => state
+  let afterShrink := if !(released.findCreature target).any (fun dead => dead.isDead && !dead.isPlayer) then released
+    else runSnapshotHooks (snapshotCombatListeners released subs) released fun state ref =>
+      match ref with
+      | .power owner iid mid =>
+          if mid == ModelId.mkPower "SHRINK_POWER" &&
+              ((state.findCreature owner).bind (fun c => c.powers.find? (·.instanceId == iid))).any
+                (·.applierId == some target) then
+            removePower state owner iid
+          else state
+      | _ => state
+  match afterShrink.findCreature target with
+  | none => afterShrink
+  | some dead =>
+      if !dead.isDead then afterShrink
+      else
+        let wasRemovalPrevented := !shouldCreatureBeRemovedFromCombatAfterDeath afterShrink reg dead subs
+        runSnapshotHooks (snapshotCombatListeners afterShrink subs) afterShrink fun state ref =>
+          let effects := (reg ref.modelId).afterDeath (resolveListenerCtx state ref) state dead wasRemovalPrevented
+          effects.foldl (fun s eff =>
+            match eff with
+            | .modifyCardEnergyCost pid cid modifier =>
+                s.updatePlayer pid fun p =>
+                  { p with combatState := p.combatState.map fun pcs =>
+                      { pcs with piles := pcs.piles.mapCards fun c =>
+                          if c.instanceId == cid then { c with energyCost := c.energyCost.addModifier modifier } else c } }) state
 
 /-- `CreatureCmd.Escape`: dislodge before removal, even for a dead applier.
     Escape clears powers without death reactions and detaches the still-living creature. -/
@@ -424,7 +439,7 @@ def stunMonster (cs : CombatState) (targetId : CreatureId) (followUp : String) :
   cs.updateCreature targetId fun c =>
     if !c.isAlive || c.isStunned then c
     else { c with monster := c.monster.map fun m =>
-      { m with nextMoveId := "STUNNED", stunFollowUp := some followUp } }
+      { m with nextMoveId := "STUNNED", stunFollowUp := some followUp, intendsToAttack := false } }
 
 /-- This native hook is still dispatched for the hit that ends combat. -/
 def dispatchBlockBroken (cs : CombatState) (reg : BehaviorRegistry) (targetId : CreatureId)

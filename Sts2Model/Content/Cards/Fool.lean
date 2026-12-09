@@ -70,7 +70,10 @@ def foolCardsChunk0 : List CardDef := [
   , baseCost := 1
   , cardType := .skill
   , rarity := .rare
-  , targetType := .self },
+  , targetType := .self
+  , onPlay := some (effSpec fun up =>
+      EffectM.applyPower .self (mkGenPower "STRETCH_POWER" .buff .counter .none false) (Dec.ofInt (if up then 13 else 10)))
+  , hooks := some (fun _ => returnCardIfPlayedLastTurn) },
   { id := "BOW_SMACK"
   , className := "BowSmack"
   , baseCost := 1

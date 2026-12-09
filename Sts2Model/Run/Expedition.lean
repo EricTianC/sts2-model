@@ -303,6 +303,7 @@ private def acceptCombat (upgradeSpec : CardUpgradeLookup) (s : Expedition) (cs 
         resolveCombatRewards upgradeSpec s p rngs.rewards (!cs.escapedCreatures.isEmpty) cs.extraCardRewards
       else pure (s.nav, [], p.relics, rngs.rewards)
     let rs' := { rs with
+      gold := p.gold
       players := [{ p with relics, combatState := none }]
       rngSet := { rng with
         shuffle := cs.shuffleRng.getD rng.shuffle
@@ -351,9 +352,9 @@ private def startEncounter (env : EffectEnv) (s : Expedition) (e : ExpeditionEnc
     { id := p.creatureId, modelId := p.characterId, side := .player
       playerId := some p.playerId, currentHp := s.currentHp, maxHp := s.maxHp }
   let cs : CombatState :=
-    { allies := [pc], enemies := e.enemies, players := [{ p with combatState := some pCombat }]
+    { allies := [pc], enemies := e.enemies, players := [{ p with gold := rs.gold, combatState := some pCombat }]
       modifiers := rs.modifiers, badges := rs.badges, runModels := rs.runModels
-      dominion := rs.dominion, ascensionLevel := rs.ascensionLevel, nextInstanceId := afterDeckId
+      dominion := rs.dominion, ascensionLevel := rs.ascensionLevel, totalFloors := rs.totalFloors, nextInstanceId := afterDeckId
       rng := rs.rngSet.combatTargets, shuffleRng := some shuffle, monsterAiRng := some rs.rngSet.monsterAi
       combatEnergyCostsRng := some rs.rngSet.combatEnergyCosts
       combatCardSelectionRng := some rs.rngSet.combatCardSelection }

@@ -403,7 +403,9 @@ def ironcladCardsChunk1 : List CardDef := [
   , targetType := .anyEnemy
   , keywords := [.exhaust]
   , baseDamage := Dec.ofInt 10
-  , upgradeOps := some [.damage (Dec.ofInt 2)] },
+  , upgradeOps := some [.damage (Dec.ofInt 2)]
+  , onPlay := some (effSpec fun up =>
+      EffectM.fatalAttackForMaxHp (Dec.ofInt (if up then 12 else 10)) (Dec.ofInt (if up then 4 else 3))) },
   { id := "FEEL_NO_PAIN"
   , className := "FeelNoPain"
   , baseCost := 1
@@ -616,7 +618,9 @@ def ironcladCardsChunk2 : List CardDef := [
   , rarity := .rare
   , targetType := .anyEnemy
   , baseDamage := Dec.ofInt 60
-  , upgradeOps := some [.damage (Dec.ofInt 12)] },
+  , upgradeOps := some [.damage (Dec.ofInt 12)]
+  , onPlay := some (effSpec fun up => EffectM.attack .chosenTarget (Dec.ofInt (if up then 72 else 60)))
+  , hooks := some (fun _ => midnightBehavior) },
   { id := "MOLTEN_FIST"
   , className := "MoltenFist"
   , baseCost := 1
@@ -733,7 +737,9 @@ def ironcladCardsChunk2 : List CardDef := [
   , baseCost := 0
   , cardType := .skill
   , rarity := .rare
-  , targetType := .self },
+  , targetType := .self
+  , onPlay := some (effSpec fun up =>
+      EffectM.transformAllInHand (·.cardType == .attack) "GIANT_ROCK" (if up then .beforeTransform else .none)) },
   { id := "PYRE"
   , className := "Pyre"
   , baseCost := 2
@@ -758,7 +764,10 @@ def ironcladCardsChunk2 : List CardDef := [
   , cardType := .attack
   , rarity := .uncommon
   , targetType := .anyEnemy
-  , baseDamage := Dec.ofInt 10 },
+  , baseDamage := Dec.ofInt 10
+  , onPlay := some (effSpec fun up => do
+      EffectM.attackWithSourceDamage
+      EffectM.addCombatDamageToSource (Dec.ofInt (if up then 10 else 5)) false) },
   { id := "RUPTURE"
   , className := "Rupture"
   , baseCost := 1
@@ -843,7 +852,9 @@ def ironcladCardsChunk2 : List CardDef := [
   , rarity := .uncommon
   , targetType := .allEnemies
   , baseDamage := Dec.ofInt 12
-  , upgradeOps := some [.damage (Dec.ofInt 3)] },
+  , upgradeOps := some [.damage (Dec.ofInt 3)]
+  , onPlay := some (effSpec fun up => EffectM.attack .allEnemies (Dec.ofInt (if up then 15 else 12)))
+  , hooks := some (fun _ => stompBehavior) },
   { id := "STONE_ARMOR"
   , className := "StoneArmor"
   , baseCost := 1

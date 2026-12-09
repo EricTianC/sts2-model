@@ -33,6 +33,7 @@ structure MonsterMove where
   moveId             : StateId
   effect             : EffectM Unit := pure ()
   requiresShuffleRng : Bool := false
+  isAttackIntent     : Bool := false
 
 /-- Monster move state machine paired with `EffectM` moves and room-entry setup. -/
 structure MonsterBlueprint where
@@ -599,6 +600,7 @@ def execEnemyTurnHeadless (env : EffectEnv) (cs : CombatState) (stepIdx : Nat :=
                                     currentMoveId := moveId
                                   , nextMoveId := if stunned then mi.stunFollowUp.getD baseSm.initialStateId else ""
                                   , stunFollowUp := none
+                                  , intendsToAttack := false
                                   , stateLog := nextLog }
                                 { c with monster := some mi' }
                               let defaultPlayerCid :=

@@ -12,7 +12,7 @@
 |---|---|---|
 | `Sts2Model` | `lean_lib` | 核心规则引擎 + 局外状态机 + 原版静态/行为内容库（零 `Sts2Proofs` / `Sts2Tests` / `Sts2Sim` / `contrib/` 导入） |
 | `Sts2Proofs` | `lean_lib` | 10 个独立形式化证明模块（单向依赖 `Sts2Model`，不参与运行时体积） |
-| `Sts2Tests` / `sts2test` | `lean_lib` / `testDriver` | `lake test` 一键执行 181 项 Lean 单元/见证测试 + 5 域 2,458 条黄金回归向量（`Sts2Tests/Data/*.tsv`） |
+| `Sts2Tests` / `sts2test` | `lean_lib` / `testDriver` | `lake test` 一键执行 186 项 Lean 单元/见证测试 + 5 域 2,459 条黄金回归向量（`Sts2Tests/Data/*.tsv`） |
 | `Sts2Sim` / `sts2sim` | `lean_lib` / `lean_exe` | 极简 CLI：卡牌程序覆盖审计、样例 Trace 导出与 `--inspect --verify`、只读原生 `.run`/`.save` 审计 |
 
 严格无环依赖顺序如下：
@@ -30,7 +30,7 @@ flowchart TD
     Run["Run (Map · Odds · Rewards · Merchant · Acquisition · Rooms · Expedition)"]
     Content["Content (Cards/* · Powers/* · Relics/* · Potions/* · Monsters/* · Characters/* · Encounters/* · Registry)"]
     Proofs["Sts2Proofs (10 个独立证明模块)"]
-    Tests["Sts2Tests (5 域单元/见证 + 2,458 黄金向量)"]
+    Tests["Sts2Tests (5 域单元/见证 + 2,459 黄金向量)"]
     CLI["Sts2Sim (sts2sim 极简 CLI)"]
 
     Core --> Model --> Hook --> Command --> Mechanics --> Combat
@@ -68,7 +68,7 @@ flowchart TD
 
 3. **五合一 `CardDef` 与 717 全量造牌**（[Sts2Model/Content/Types.lean](../Sts2Model/Content/Types.lean)、[Sts2Model/Content/Cards/](../Sts2Model/Content/Cards/Verify.lean)）
    - 每张卡聚合为单一 `CardDef`（静态属性、默认实例化、`upgradeOps`、`onPlay : Option (Bool → CardPlaySpec)`、及关联钩子），按原版卡池拆分 9 个文件（`Ironclad` / `Silent` / `Defect` / `Necrobinder` / `Regent` / `Fool` / `Colorless` / `Tokens` / `Special`）。
-   - `instantiateCard` 唯一覆盖全部 **717 张卡牌**（`628/717` 具备双变体可执行 `onPlay`，Silent `91/91` 全量打通，`89` 张未建模并在严格模式明确报错）。`inheritsEmptyOnPlay` 与未建模 `none` 严格区分。
+   - `instantiateCard` 唯一覆盖全部 **717 张卡牌**（`652/717` 具备双变体可执行 `onPlay`，Silent `91/91` 全量打通，`65` 张未建模并在严格模式明确报错）。`inheritsEmptyOnPlay` 与未建模 `none` 严格区分。
 
 4. **`HashMap` O(1) `Registry` 与字符/遭遇模板**（[Sts2Model/Content/Registry.lean](../Sts2Model/Content/Registry.lean)、[Sts2Model/Content/Characters/SharedPools.lean](../Sts2Model/Content/Characters/SharedPools.lean)）
    - `vanillaBehaviorRegistry` 与 `vanillaEffectEnv` 通过编译期证明 `Nodup`、运行期 `Std.HashMap` 实现 O(1) 查表。

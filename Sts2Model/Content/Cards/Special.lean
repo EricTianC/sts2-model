@@ -399,7 +399,10 @@ def specialCardsChunk1 : List CardDef := [
   , rarity := .ancient
   , targetType := .anyEnemy
   , baseDamage := Dec.ofInt 5
-  , upgradeOps := some [.damage (Dec.ofInt 1)] },
+  , upgradeOps := some [.damage (Dec.ofInt 1)]
+  , onPlay := some (effSpec fun up => do
+      EffectM.attackWithSourceDamageHits 2
+      EffectM.addCombatDamageToMatching (·.modelId == ModelId.mkCard "MAUL") (Dec.ofInt (if up then 3 else 2))) },
   { id := "METAMORPHOSIS"
   , className := "Metamorphosis"
   , baseCost := 2
@@ -678,7 +681,10 @@ def specialCardsChunk2 : List CardDef := [
   , targetType := .anyEnemy
   , keywords := [.exhaust]
   , baseDamage := Dec.ofInt 33
-  , upgradeOps := some [.damage (Dec.ofInt 11)] },
+  , upgradeOps := some [.damage (Dec.ofInt 11)]
+  , onPlay := some (effSpec fun up => do
+      EffectM.attack .chosenTarget (Dec.ofInt (if up then 44 else 33))
+      EffectM.stunTarget) },
   { id := "WISH"
   , className := "Wish"
   , baseCost := 0

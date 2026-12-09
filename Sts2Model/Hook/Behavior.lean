@@ -107,6 +107,7 @@ inductive HookEffect where
   | advanceMomentum (player : PlayerId) (card : CardInstanceId) (amount : Int)
   | advanceGoopy (player : PlayerId) (card : CardInstanceId) (deckVersion : Option CardInstanceId)
   | moveDiscardCardToHand (player : PlayerId) (card : CardInstanceId)
+  | moveCombatCardToHand (player : PlayerId) (card : CardInstanceId)
   | discardHandCards (player : PlayerId) (cards : List CardInstanceId)
   | markArrowForDestruction (owner : PlayerId) (slot : Nat)
   | heal (target : CreatureId) (amount : Dec)
@@ -153,7 +154,12 @@ inductive BeforeHandDrawEffect where
       (position : CardPilePosition := .bottom) (requireOngoing : Bool := false)
   | cloneStoredCard (template : CardInstance) (count : Nat) (pile : PileType := .hand)
       (position : CardPilePosition := .bottom)
+  | moveCardToHand (player : PlayerId) (card : CardInstanceId)
   | removePower (ownerId : CreatureId) (instId : PowerInstanceId)
+
+inductive AfterDeathEffect where
+  | modifyCardEnergyCost (player : PlayerId) (card : CardInstanceId) (modifier : LocalCostModifier)
+  deriving Repr, DecidableEq
 
 /-- One receipt group per damage call, ordered as in `AttackCommand.Results`. -/
 structure AttackResolution where
@@ -268,7 +274,7 @@ structure HookBehavior where
   modifyMaxEnergy : ListenerCtx → Player → Dec → Dec := fun _ _ amount => amount
   afterEnergyReset : ListenerCtx → Player → List HookEffect := fun _ _ => []
   afterEnergyResetLate : ListenerCtx → Player → List HookEffect := fun _ _ => []
-  beforeHandDraw : ListenerCtx → Player → List BeforeHandDrawEffect := fun _ _ => []
+  beforeHandDraw : ListenerCtx → CombatState → Player → List BeforeHandDrawEffect := fun _ _ _ => []
   afterPlayerTurnStart : ListenerCtx → CombatState → Player → Except String (List HookEffect) :=
     fun _ _ _ => pure []
   afterPlayerTurnStartLate : ListenerCtx → CombatState → Player → Except String (List HookEffect) :=
@@ -342,6 +348,7 @@ structure HookBehavior where
     Option CardInstance → List DamageReceivedEffect := fun _ _ _ _ _ => []
   afterDamageGiven : ListenerCtx → CombatState → DamageResult → Option CreatureId →
     Option CardInstance → Option DamageGivenEffect := fun _ _ _ _ _ => none
+  afterDeath : ListenerCtx → CombatState → Creature → Bool → List AfterDeathEffect := fun _ _ _ _ => []
   afterBlockBroken : ListenerCtx → Creature → Option Creature → Option BlockBrokenEffect :=
     fun _ _ _ => none
   afterArrowShot : ListenerCtx → CombatState → Player → Option Nat → Option CardInstance →

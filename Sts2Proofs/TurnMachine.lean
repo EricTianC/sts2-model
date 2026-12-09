@@ -692,20 +692,74 @@ private theorem dispatchConfirmedDeath_preserves_orbCapacities (cs : CombatState
     (target : CreatureId) (source : Option CardInstance) (subs : List (ModId × ModelId)) :
     playerOrbCapacities (dispatchConfirmedDeath cs reg target source subs) = playerOrbCapacities cs := by
   unfold dispatchConfirmedDeath
-  split
-  · exact releaseArrowsOnDeath_preserves_orbCapacities _ _ _ _ _
-  · calc
-      _ = playerOrbCapacities (releaseArrowsOnDeath cs reg target source subs) := by
-        unfold runSnapshotHooks
-        apply foldl_preserves_orbCapacities
-        intro s ref
-        split
-        · cases ref <;> dsimp only <;> try rfl
+  dsimp only
+  let released := releaseArrowsOnDeath cs reg target source subs
+  let afterShrink :=
+    if !(released.findCreature target).any (fun dead => dead.isDead && !dead.isPlayer) then released
+    else runSnapshotHooks (snapshotCombatListeners released subs) released fun state ref =>
+      match ref with
+      | .power owner iid mid =>
+          if mid == ModelId.mkPower "SHRINK_POWER" &&
+              ((state.findCreature owner).bind (fun c => c.powers.find? (·.instanceId == iid))).any
+                (·.applierId == some target) then
+            removePower state owner iid
+          else state
+      | _ => state
+  have hAfterShrink : playerOrbCapacities afterShrink = playerOrbCapacities cs := by
+    dsimp only [afterShrink]
+    split
+    · exact releaseArrowsOnDeath_preserves_orbCapacities _ _ _ _ _
+    · calc
+        _ = playerOrbCapacities released := by
+          unfold runSnapshotHooks
+          apply foldl_preserves_orbCapacities
+          intro s ref
           split
-          · exact removePower_preserves_orbCapacities _ _ _
+          · cases ref <;> dsimp only <;> try rfl
+            split
+            · exact removePower_preserves_orbCapacities _ _ _
+            · rfl
           · rfl
-        · rfl
-      _ = playerOrbCapacities cs := releaseArrowsOnDeath_preserves_orbCapacities _ _ _ _ _
+        _ = playerOrbCapacities cs := releaseArrowsOnDeath_preserves_orbCapacities _ _ _ _ _
+  change playerOrbCapacities
+    (match afterShrink.findCreature target with
+    | none => afterShrink
+    | some dead =>
+        if !dead.isDead then afterShrink
+        else
+          let wasRemovalPrevented := !shouldCreatureBeRemovedFromCombatAfterDeath afterShrink reg dead subs
+          runSnapshotHooks (snapshotCombatListeners afterShrink subs) afterShrink fun state ref =>
+            let effects := (reg ref.modelId).afterDeath (resolveListenerCtx state ref) state dead wasRemovalPrevented
+            effects.foldl (fun s eff =>
+              match eff with
+              | .modifyCardEnergyCost pid cid modifier =>
+                  s.updatePlayer pid fun p =>
+                    { p with combatState := p.combatState.map fun pcs =>
+                        { pcs with piles := pcs.piles.mapCards fun c =>
+                            if c.instanceId == cid then { c with energyCost := c.energyCost.addModifier modifier } else c } }) state) =
+    playerOrbCapacities cs
+  cases afterShrink.findCreature target with
+  | none => exact hAfterShrink
+  | some dead =>
+      dsimp only
+      split
+      · exact hAfterShrink
+      · calc
+          _ = playerOrbCapacities afterShrink := by
+            unfold runSnapshotHooks
+            apply foldl_preserves_orbCapacities
+            intro s ref
+            split
+            · dsimp only
+              apply foldl_preserves_orbCapacities
+              intro st eff
+              cases eff with
+              | modifyCardEnergyCost pid cid modifier =>
+                  apply updatePlayer_preserves_orbCapacities
+                  intro p
+                  cases p.combatState <;> simp
+            · rfl
+          _ = playerOrbCapacities cs := hAfterShrink
 
 private theorem killRemainingSecondaries_preserves_orbCapacities (cs : CombatState) (reg : BehaviorRegistry)
     (source : Option CardInstance) (subs : List (ModId × ModelId))
@@ -1442,15 +1496,15 @@ theorem loopBehavior_ignores_other_player (ctx : ListenerCtx) (player : Player)
   simp [loopBehavior, other]
   rfl
 
-theorem sentryMode_ignores_other_player (ctx : ListenerCtx) (player : Player)
+theorem sentryMode_ignores_other_player (ctx : ListenerCtx) (cs : CombatState) (player : Player)
     (other : ctx.ownerId ≠ some player.creatureId) :
-    sentryModeBehavior.beforeHandDraw ctx player = [] := by
+    sentryModeBehavior.beforeHandDraw ctx cs player = [] := by
   simp [sentryModeBehavior, other]
 
-theorem blessedAntler_ignores_other_player (ctx : ListenerCtx) (player : Player) (amount : Dec)
-    (other : ctx.ownerId ≠ some player.creatureId) :
+theorem blessedAntler_ignores_other_player (ctx : ListenerCtx) (cs : CombatState) (player : Player)
+    (amount : Dec) (other : ctx.ownerId ≠ some player.creatureId) :
     blessedAntlerBehavior.modifyMaxEnergy ctx player amount = amount ∧
-      blessedAntlerBehavior.beforeHandDraw ctx player = [] := by
+      blessedAntlerBehavior.beforeHandDraw ctx cs player = [] := by
   simp [blessedAntlerBehavior, openingHandGeneration, other]
 
 end Sts2Proofs

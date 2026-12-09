@@ -147,6 +147,126 @@ def wahHammerBehavior : HookBehavior :=
           else Dec.one
       | _ => Dec.one }
 
+def kinglyPunchBehavior : HookBehavior :=
+  { afterCardDrawn := fun ctx _ drawn _ =>
+      match ctx.ref with
+      | .card pid cid _ =>
+          if drawn.ownerId == pid && drawn.instanceId == cid then
+            let increase := Dec.ofNat (if drawn.upgradeLevel > 0 then 6 else 4)
+            [.addCombatCardDamage pid cid increase]
+          else []
+      | _ => [] }
+
+def stompBehavior : HookBehavior :=
+  { afterCardEnteredCombat := fun ctx cs entered isClone =>
+      match ctx.ref with
+      | .card pid cid _ =>
+          if entered.ownerId != pid || entered.instanceId != cid || isClone then []
+          else
+            let amount := cs.history.countP fun
+              | .cardPlayFinished turn play _ kind _ =>
+                  play.playerId == pid && kind == .attack && cs.matchesTurnStamp turn
+              | _ => false
+            if amount > 0 then [.modifyCardEnergyCost pid cid ⟨-(amount : Int), .relative, .onlyEndOfTurn, false⟩] else []
+      | _ => []
+    beforeCardPlayed := fun ctx _ card play =>
+      match ctx.ref with
+      | .card pid cid _ =>
+          if play.playerId == pid && card.cardType == .attack then
+            [.modifyCardEnergyCost pid cid ⟨-1, .relative, .onlyEndOfTurn, false⟩]
+          else []
+      | _ => [] }
+
+def midnightBehavior : HookBehavior :=
+  { afterCardEnteredCombat := fun ctx cs entered isClone =>
+      match ctx.ref with
+      | .card pid cid _ =>
+          if entered.ownerId != pid || entered.instanceId != cid || isClone then []
+          else
+            let amount := cs.history.countP fun
+              | .cardExhausted .. => true
+              | _ => false
+            if amount > 0 then [.modifyCardEnergyCost pid cid ⟨-(amount : Int), .relative, .endOfCombat, false⟩] else []
+      | _ => []
+    afterCardExhausted := fun ctx _ _ _ =>
+      match ctx.ref with
+      | .card pid cid _ =>
+          [.modifyCardEnergyCost pid cid ⟨-1, .relative, .endOfCombat, false⟩]
+      | _ => [] }
+
+def bansheesCryBehavior : HookBehavior :=
+  { afterCardEnteredCombat := fun ctx cs entered isClone =>
+      match ctx.ref with
+      | .card pid cid _ =>
+          if entered.ownerId != pid || entered.instanceId != cid || isClone then []
+          else
+            let num := cs.history.countP fun
+              | .cardPlayFinished _ play _ _ wasEthereal => wasEthereal && play.playerId == pid
+              | _ => false
+            if num > 0 then [.modifyCardEnergyCost pid cid ⟨-(2 * (num : Int)), .relative, .endOfCombat, false⟩] else []
+      | _ => []
+    afterCardPlayed := fun ctx _ card play =>
+      match ctx.ref with
+      | .card pid cid _ =>
+          if play.playerId == pid && card.hasKeyword .ethereal then
+            [.modifyCardEnergyCost pid cid ⟨-2, .relative, .endOfCombat, false⟩]
+          else []
+      | _ => [] }
+
+def rocketPunchBehavior : HookBehavior :=
+  { afterCardGenerated := fun ctx generated creator =>
+      match ctx.ref, creator with
+      | .card pid cid _, some c =>
+          if c.playerId == pid && generated.ownerId == pid && generated.cardType == .status then
+            [.modifyCardEnergyCost pid cid ⟨-1, .relative, .onlyWhenPlayed, false⟩]
+          else []
+      | _, _ => [] }
+
+def melancholyBehavior : HookBehavior :=
+  { afterDeath := fun ctx cs _ wasRemovalPrevented =>
+      match ctx.ref with
+      | .card pid cid _ =>
+          if wasRemovalPrevented then []
+          else
+            let inCombatPile := ((cs.findPlayer pid).bind (·.combatState)).any fun pcs =>
+              (pcs.piles.findPileOf cid).isSome
+            if inCombatPile then
+              [.modifyCardEnergyCost pid cid ⟨-1, .relative, .endOfCombat, false⟩]
+            else []
+      | _ => [] }
+
+def makeItSoBehavior : HookBehavior :=
+  { afterCardPlayedLate := fun ctx cs card play =>
+      match ctx.ref with
+      | .card pid cid _ =>
+          let notInHand := ((cs.findPlayer pid).bind (·.combatState)).any fun pcs =>
+            (pcs.piles.findPileOf cid).any (· != .hand)
+          if play.playerId == pid && card.cardType == .skill && notInHand then
+            let num := cs.history.countP fun
+              | .cardPlayFinished turn p _ kind _ =>
+                  cs.matchesTurnStamp turn && kind == .skill && p.playerId == pid
+              | _ => false
+            if num > 0 && num % 3 == 0 then [.moveCombatCardToHand pid cid] else []
+          else []
+      | _ => [] }
+
+def returnCardIfPlayedLastTurn : HookBehavior :=
+  { beforeHandDraw := fun ctx cs player =>
+      match ctx.ref with
+      | .card pid cid _ =>
+          if player.playerId != pid then []
+          else
+            let inHand := (player.combatState.bind (·.piles.findPileOf cid)).any (· == .hand)
+            if inHand then []
+            else
+              let turn := (player.combatState.map (·.turnNumber)).getD 1
+              let playedLastTurn := cs.history.any fun
+                | .cardPlayFinished stamp play _ _ _ =>
+                    play.cardId == cid && stamp.happenedLastPlayerTurn pid turn
+                | _ => false
+              if playedLastTurn then [.moveCardToHand pid cid] else []
+      | _ => [] }
+
 def cardHookEntries : List (String × (CombatState → HookBehavior)) :=
   [ ("CODA", mkMelodyDiscountBehavior .distinct)
   , ("CHO_LIMBS", mkMelodyDiscountBehavior .wahOrKi)
@@ -173,6 +293,16 @@ def cardHookEntries : List (String × (CombatState → HookBehavior)) :=
   , ("PINPOINT", fun _ => pinpointBehavior)
   , ("GRAND_FINALE", fun _ => grandFinaleBehavior)
   , ("WAH_HAMMER", fun _ => wahHammerBehavior)
+  , ("KINGLY_PUNCH", fun _ => kinglyPunchBehavior)
+  , ("STOMP", fun _ => stompBehavior)
+  , ("MIDNIGHT", fun _ => midnightBehavior)
+  , ("BANSHEES_CRY", fun _ => bansheesCryBehavior)
+  , ("ROCKET_PUNCH", fun _ => rocketPunchBehavior)
+  , ("MELANCHOLY", fun _ => melancholyBehavior)
+  , ("MAKE_IT_SO", fun _ => makeItSoBehavior)
+  , ("BOLAS", fun _ => returnCardIfPlayedLastTurn)
+  , ("THRUMMING_HATCHET", fun _ => returnCardIfPlayedLastTurn)
+  , ("BOUNCE", fun _ => returnCardIfPlayedLastTurn)
   ]
 
 end Sts2Model.Content

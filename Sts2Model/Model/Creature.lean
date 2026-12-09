@@ -49,6 +49,7 @@ structure MonsterInfo where
   stateLog         : List String := []
   spawnedThisTurn  : Bool := false
   shouldDisappearFromDoom : Bool := true
+  intendsToAttack  : Bool := false
   deriving Repr, DecidableEq, Inhabited
 
 /-- Combat creature (either a Player's Creature, a Pet, or an Enemy Monster).

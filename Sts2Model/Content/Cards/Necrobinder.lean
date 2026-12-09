@@ -26,7 +26,9 @@ def necrobinderCardsChunk0 : List CardDef := [
   , rarity := .rare
   , targetType := .allEnemies
   , baseDamage := Dec.ofInt 33
-  , upgradeOps := some [.energy (-2)] },
+  , upgradeOps := some [.energy (-2)]
+  , onPlay := some (constSpec (EffectM.attack .allEnemies (Dec.ofInt 33)))
+  , hooks := some (fun _ => bansheesCryBehavior) },
   { id := "BLIGHT_STRIKE"
   , className := "BlightStrike"
   , baseCost := 1
@@ -532,7 +534,9 @@ def necrobinderCardsChunk1 : List CardDef := [
   , targetType := .self
   , baseBlock := Dec.ofInt 13
   , gainsBlock := true
-  , upgradeOps := some [.block (Dec.ofInt 4)] },
+  , upgradeOps := some [.block (Dec.ofInt 4)]
+  , onPlay := some (effSpec fun up => EffectM.gainBlock .self (Dec.ofInt (if up then 17 else 13)))
+  , hooks := some (fun _ => melancholyBehavior) },
   { id := "MISERY"
   , className := "Misery"
   , baseCost := 0
@@ -540,7 +544,8 @@ def necrobinderCardsChunk1 : List CardDef := [
   , rarity := .rare
   , targetType := .anyEnemy
   , baseDamage := Dec.ofInt 7
-  , upgradeOps := some [.damage (Dec.ofInt 2), .addKeyword .retain] },
+  , upgradeOps := some [.damage (Dec.ofInt 2), .addKeyword .retain]
+  , onPlay := some (effSpec fun up => EffectM.attackAndSpreadDebuffs (Dec.ofInt (if up then 9 else 7))) },
   { id := "NECRO_MASTERY"
   , className := "NecroMastery"
   , baseCost := 2
@@ -964,7 +969,10 @@ def necrobinderCardsChunk3 : List CardDef := [
   , rarity := .rare
   , targetType := .anyEnemy
   , keywords := [.exhaust]
-  , baseDamage := Dec.ofInt 13 },
+  , baseDamage := Dec.ofInt 13
+  , onPlay := some (effSpec fun up => do
+      EffectM.attackWithSourceDamage
+      EffectM.addCombatDamageToSource (Dec.ofInt (if up then 7 else 5)) true) },
   { id := "TIMES_UP"
   , className := "TimesUp"
   , baseCost := 2

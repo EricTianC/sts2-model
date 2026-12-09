@@ -230,6 +230,16 @@ private def executeHookEffectOne (acc : CombatState) (reg : BehaviorRegistry) (e
             return { pcs with piles.discard := discard ++ [card] }
           else
             return { pcs with piles := { pcs.piles with discard, hand := pcs.piles.hand ++ [card] } } }
+  | .moveCombatCardToHand pid cid =>
+      if !acc.isInProgress || acc.isEnding || isCombatEnding acc reg modSubscribers then acc
+      else acc.updatePlayer pid fun p =>
+        if !(acc.findCreature p.creatureId).any Creature.isAlive then p
+        else { p with combatState := p.combatState.map fun pcs =>
+          match pcs.piles.findPileOf cid with
+          | none | some .hand => pcs
+          | some _ =>
+              let dest := if pcs.piles.hand.length ≥ PlayerPiles.maxCardsInHand then .discard else .hand
+              { pcs with piles := (moveCard pcs.piles cid dest .bottom).1 } }
   | .discardHandCards .. => acc
   | .loseEnergy pid amount =>
       losePlayerEnergy acc reg pid amount modSubscribers

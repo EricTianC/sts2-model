@@ -215,7 +215,7 @@ private def runBeforeHandDraw (cs : CombatState) (reg : BehaviorRegistry)
     match state.findPlayer pid with
     | none => state
     | some player =>
-        let effects := (reg ref.modelId).beforeHandDraw (resolveListenerCtx state ref) player
+        let effects := (reg ref.modelId).beforeHandDraw (resolveListenerCtx state ref) state player
         effects.foldl (init := state) fun acc effect =>
           match effect with
           | .generate model count pile pos =>
@@ -242,6 +242,16 @@ private def runBeforeHandDraw (cs : CombatState) (reg : BehaviorRegistry)
                 else
                   let (clone, allocated) := allocCombatCardClone s template
                   finishGeneratedCard (fun _ => reg) allocated clone (some pid) pile pos mods true) acc
+          | .moveCardToHand targetPid cid =>
+              if !acc.isInProgress || acc.isEnding || isCombatEnding acc reg mods then acc
+              else acc.updatePlayer targetPid fun p =>
+                if !(acc.findCreature p.creatureId).any Creature.isAlive then p
+                else { p with combatState := p.combatState.map fun pcs =>
+                  match pcs.piles.findPileOf cid with
+                  | none | some .hand => pcs
+                  | some _ =>
+                      let dest := if pcs.piles.hand.length ≥ PlayerPiles.maxCardsInHand then .discard else .hand
+                      { pcs with piles := (moveCard pcs.piles cid dest .bottom).1 } }
           | .removePower ownerId instId =>
               removePowerCommand acc reg ownerId (·.instanceId == instId) mods
 

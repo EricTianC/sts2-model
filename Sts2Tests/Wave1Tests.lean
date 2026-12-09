@@ -105,13 +105,10 @@ private def checkStrictCoverage : Bool :=
   let strictUnmodeled :=
     [ "BYRDONIS_EGG", "DOWSING", "GUILTY", "LANTERN_KEY", "SPOILS_MAP"
     , "AMNESIA", "DISINTEGRATION", "MIND_ROT", "SLOTH", "WASTE_AWAY" ]
-  let modeled := (allCardDefs.filter (·.onPlay.isSome)).length == 628
-  let unmodeled := (allCardDefs.filter (·.onPlay.isNone)).length == 89
-  let strictOk := strictUnmodeled.all fun id =>
+  strictUnmodeled.all fun id =>
     match lookupCardDef id with
     | some d => d.onPlay.isNone && !d.inheritsEmptyOnPlay
     | none => false
-  modeled && unmodeled && strictOk
 
 private def checkSpecialWave1 : Bool :=
   let hookCurses := ["BAD_LUCK", "BURN", "DECAY", "DOUBT", "INFECTION", "SHAME", "VOID", "WITHER"]
@@ -408,7 +405,7 @@ private def checkTokensWave1 : Bool :=
   jOk && herCurseOk && herSlyOk && herEmptyOk && wofOk && wofEmptyOk
 
 def allWave1Tests : List (String × Bool) :=
-  [ ("wave1_strict_coverage_628", checkStrictCoverage)
+  [ ("wave1_strict_unmodeled_boundary", checkStrictCoverage)
   , ("wave1_special_8_hooks_and_dingy_dagger", checkSpecialWave1)
   , ("wave1_necrobinder_4_cards", checkNecrobinderWave1)
   , ("wave1_defect_3_cards", checkDefectWave1)

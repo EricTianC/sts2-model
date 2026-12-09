@@ -105,6 +105,7 @@ structure Player where
   baseMaxEnergy   : Nat := 3
   baseOrbSlots    : Nat := 0
   baseArrowSlots  : Nat := if characterId.entry == "FOOL" then 1 else 0
+  gold            : Nat := 0
   combatState     : Option PlayerCombatState := none
   deriving Repr, DecidableEq, Inhabited
 

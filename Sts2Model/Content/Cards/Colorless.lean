@@ -63,7 +63,9 @@ def colorlessCardsChunk0 : List CardDef := [
   , rarity := .rare
   , targetType := .anyEnemy
   , baseDamage := Dec.ofInt 3
-  , upgradeOps := some [.damage (Dec.ofInt 1)] },
+  , upgradeOps := some [.damage (Dec.ofInt 1)]
+  , onPlay := some (effSpec fun up => EffectM.attack .chosenTarget (Dec.ofInt (if up then 4 else 3)))
+  , hooks := some (fun _ => returnCardIfPlayedLastTurn) },
   { id := "CALAMITY"
   , className := "Calamity"
   , baseCost := 3
@@ -229,7 +231,9 @@ def colorlessCardsChunk0 : List CardDef := [
   , rarity := .rare
   , targetType := .anyEnemy
   , baseDamage := Dec.ofInt 20
-  , upgradeOps := some [.damage (Dec.ofInt 5)] },
+  , upgradeOps := some [.damage (Dec.ofInt 5)]
+  , onPlay := some (effSpec fun up =>
+      EffectM.fatalAttackForGold (Dec.ofInt (if up then 25 else 20)) (if up then 25 else 20)) },
   { id := "HIDDEN_GEM"
   , className := "HiddenGem"
   , baseCost := 1
@@ -368,7 +372,8 @@ def colorlessCardsChunk1 : List CardDef := [
   , cardType := .attack
   , rarity := .rare
   , targetType := .anyEnemy
-  , baseDamage := Dec.ofInt 1 },
+  , baseDamage := Dec.ofInt 1
+  , onPlay := some (effSpec fun up => EffectM.attackHitsPerGold (Dec.ofInt 1) (if up then 10 else 20)) },
   { id := "NOSTALGIA"
   , className := "Nostalgia"
   , baseCost := 1
@@ -652,7 +657,9 @@ def colorlessCardsChunk2 : List CardDef := [
   , rarity := .uncommon
   , targetType := .anyEnemy
   , baseDamage := Dec.ofInt 11
-  , upgradeOps := some [.damage (Dec.ofInt 3)] },
+  , upgradeOps := some [.damage (Dec.ofInt 3)]
+  , onPlay := some (effSpec fun up => EffectM.attack .chosenTarget (Dec.ofInt (if up then 14 else 11)))
+  , hooks := some (fun _ => returnCardIfPlayedLastTurn) },
   { id := "ULTIMATE_DEFEND"
   , className := "UltimateDefend"
   , baseCost := 1

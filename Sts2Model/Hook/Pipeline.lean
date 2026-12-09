@@ -387,6 +387,11 @@ def shouldOwnerDeathTriggerFatal (cs : CombatState) (reg : BehaviorRegistry) (ta
   target.powers.all fun p =>
     (reg p.modelId).shouldOwnerDeathTriggerFatal (resolveListenerCtx cs (.power target.id p.instanceId p.modelId)) cs
 
+def shouldCreatureBeRemovedFromCombatAfterDeath (cs : CombatState) (reg : BehaviorRegistry) (c : Creature)
+    (modSubscribers : List (ModId × ModelId) := []) : Bool :=
+  let listeners := (snapshotCombatListeners cs modSubscribers).map (resolveListenerCtx cs)
+  (evalShouldAll listeners fun ctx => (reg ctx.ref.modelId).shouldCreatureBeRemovedFromCombatAfterDeath ctx c).1
+
 -- ============================================================================
 -- Turn Lifecycle & Reactive Hook Effect Collectors
 -- ============================================================================

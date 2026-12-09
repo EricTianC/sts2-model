@@ -396,7 +396,8 @@ def tokensCardsChunk1 : List CardDef := [
   , cardType := .attack
   , rarity := .token
   , targetType := .anyEnemy
-  , keywords := [.exhaust] },
+  , keywords := [.exhaust]
+  , onPlay := some (effSpec fun up => EffectM.attackScaledByTotalFloors (if up then 3 else 2)) },
   { id := "THE_WORLD"
   , className := "TheWorld"
   , baseCost := 0

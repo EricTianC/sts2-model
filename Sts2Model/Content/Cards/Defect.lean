@@ -191,7 +191,10 @@ def defectCardsChunk0 : List CardDef := [
   , rarity := .common
   , targetType := .anyEnemy
   , baseDamage := Dec.ofInt 3
-  , upgradeOps := some [.damage (Dec.ofInt 1)] },
+  , upgradeOps := some [.damage (Dec.ofInt 1)]
+  , onPlay := some (effSpec fun up => do
+      EffectM.attackWithSourceDamage
+      EffectM.addCombatDamageToMatching (·.modelId == ModelId.mkCard "CLAW") (Dec.ofInt (if up then 3 else 2))) },
   { id := "COLD_SNAP"
   , className := "ColdSnap"
   , baseCost := 1
@@ -215,7 +218,10 @@ def defectCardsChunk0 : List CardDef := [
   , targetType := .self
   , baseBlock := Dec.ofInt 6
   , gainsBlock := true
-  , upgradeOps := some [.block (Dec.ofInt 1)] },
+  , upgradeOps := some [.block (Dec.ofInt 1)]
+  , onPlay := some (effSpec fun up => do
+      EffectM.gainBlock .self (Dec.ofInt (if up then 7 else 6))
+      EffectM.transformAllInHand (·.cardType == .status) "FUEL" (if up then .beforeTransform else .none)) },
   { id := "COMPILE_DRIVER"
   , className := "CompileDriver"
   , baseCost := 1
@@ -432,7 +438,10 @@ def defectCardsChunk1 : List CardDef := [
   , targetType := .self
   , keywords := [.exhaust]
   , baseBlock := Dec.ofInt 1
-  , gainsBlock := true },
+  , gainsBlock := true
+  , onPlay := some (effSpec fun up => do
+      EffectM.gainBlockWithSource
+      EffectM.addCombatBlockToSource (Dec.ofInt (if up then 4 else 3)) true) },
   { id := "GLACIER"
   , className := "Glacier"
   , baseCost := 2
@@ -474,7 +483,11 @@ def defectCardsChunk1 : List CardDef := [
   , rarity := .common
   , targetType := .anyEnemy
   , baseDamage := Dec.ofInt 3
-  , upgradeOps := some [.damage (Dec.ofInt 1)] },
+  , upgradeOps := some [.damage (Dec.ofInt 1)]
+  , onPlay := some (effSpec fun up => do
+      EffectM.attack .chosenTarget (Dec.ofInt (if up then 4 else 3))
+      if (← EffectM.targetIntendsToAttack) then
+        EffectM.applyPower .chosenTarget (mkGenPower "WEAK_POWER" .debuff .counter .none false) (Dec.ofInt (if up then 2 else 1))) },
   { id := "GUNK_UP"
   , className := "GunkUp"
   , baseCost := 1
@@ -804,7 +817,11 @@ def defectCardsChunk2 : List CardDef := [
   , rarity := .uncommon
   , targetType := .anyEnemy
   , baseDamage := Dec.ofInt 13
-  , upgradeOps := some [.damage (Dec.ofInt 1)] },
+  , upgradeOps := some [.damage (Dec.ofInt 1)]
+  , onPlay := some (effSpec fun up => do
+      EffectM.attack .chosenTarget (Dec.ofInt (if up then 14 else 13))
+      let _ ← EffectM.draw (if up then 2 else 1))
+  , hooks := some (fun _ => rocketPunchBehavior) },
   { id := "SCAVENGE"
   , className := "Scavenge"
   , baseCost := 1

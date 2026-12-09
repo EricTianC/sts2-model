@@ -804,6 +804,11 @@ def getAllHandIds : EffectM (List CardInstanceId) := fun ctx st =>
 def targetHasPower (power : ModelId) : EffectM Bool := fun ctx st =>
   .done ((ctx.chosenTarget.bind st.combat.findCreature).any (·.hasPower power)) st
 
+def targetIntendsToAttack : EffectM Bool := fun ctx st =>
+  let intends := (ctx.chosenTarget.bind st.combat.findCreature).any fun c =>
+    !c.isStunned && c.monster.any (·.intendsToAttack)
+  .done intends st
+
 def getUnexhaustedCardIds (pred : CardInstance → Bool) : EffectM (List CardInstanceId) := fun ctx st =>
   let ids := ((ctx.actorPid.bind st.combat.findPlayer).bind (·.combatState)).elim []
     (fun pcs => pcs.piles.unexhaustedCardIds pred)
@@ -989,9 +994,24 @@ def attackAsc (tgt : EffectTarget) (av : AscensionVal) (hits : Nat := 1)
     (props : ValueProp := DamageProps.monsterMove) (isAttackCommand : Bool := true) : EffectM Unit := do
   dealDamage tgt (← evalAscensionVal av) hits props isAttackCommand
 
-def attackWithSourceDamage : EffectM Unit := do
+def attackWithSourceDamageHits (hits : Nat := 1) : EffectM Unit := do
   let some source := (← getCtx).cardSource | return ()
-  attack .chosenTarget source.baseDamage 1
+  attack .chosenTarget source.baseDamage hits
+
+def attackWithSourceDamage : EffectM Unit :=
+  attackWithSourceDamageHits 1
+
+def attackHitsPerGold (damage : Dec) (goldPerHit : Nat) : EffectM Unit := do
+  let ctx ← getCtx
+  let some pid := ctx.actorPid | return ()
+  let cs ← getCombat
+  let gold := (cs.findPlayer pid).elim 0 (·.gold)
+  let hits := if goldPerHit == 0 then 0 else gold / goldPerHit
+  attack .chosenTarget damage hits
+
+def attackScaledByTotalFloors (perFloor : Nat) : EffectM Unit := do
+  let cs ← getCombat
+  attack .chosenTarget (Dec.ofNat (perFloor * cs.totalFloors)) 1
 
 def attackWithCardTarget (amount : Option Dec := none) : EffectM Unit := do
   let ctx ← getCtx
@@ -1066,6 +1086,10 @@ def gainBlockVal (tgt : EffectTarget) (amt : Dec) (props : ValueProp := BlockPro
     EffectM Unit := do
   let _ ← gainBlockVal tgt amt props
 
+def gainBlockWithSource : EffectM Unit := do
+  let some source := (← getCtx).cardSource | return ()
+  gainBlock .self source.baseBlock BlockProps.card
+
 def gainBlockAsc (tgt : EffectTarget) (av : AscensionVal)
     (props : ValueProp := BlockProps.monsterMove) : EffectM Unit := do
   gainBlock tgt (← evalAscensionVal av) props
@@ -1125,6 +1149,18 @@ def killTargetIfHpLe (threshold : Nat) : EffectM Unit := do
   if target.isAlive && target.currentHp ≤ threshold then
     setCombat (Sts2Model.Command.kill cs reg tid false []).1
 
+def stunTarget : EffectM Unit := do
+  let ctx ← getCtx
+  let cs ← getCombat
+  let reg := ctx.behaviorReg cs
+  if !cs.isInProgress || cs.isEnding || isCombatEnding cs reg then return ()
+  let some tid := ctx.chosenTarget | return ()
+  let some target := cs.findCreature tid | return ()
+  if target.isAlive && !target.isStunned then
+    if let some m := target.monster then
+      let followUp := (m.stateLog.getLast?).getD (if m.currentMoveId != "" then m.currentMoveId else m.nextMoveId)
+      setCombat (Sts2Model.Command.stunMonster cs tid followUp)
+
 -- ============================================================================
 -- Power Primitives
 -- ============================================================================
@@ -1152,6 +1188,36 @@ def applyPowerIfPresent (tgt : EffectTarget) (template : PowerInstance) (amt : D
     let cs ← getCombat
     if (cs.findCreature tid).any (·.hasPower template.modelId) then
       applyPower (.creature tid) template amt
+
+def attackAndSpreadDebuffs (damage : Dec) : EffectM Unit := do
+  let ctx ← getCtx
+  let cs0 ← getCombat
+  let some tid := ctx.chosenTarget | return ()
+  let some target := cs0.findCreature tid | return ()
+  let rawDebuffs := target.powers.filterMap fun p =>
+    if p.typeForCurrentAmount == .debuff then some (p, p.amount) else none
+  let adjusted := rawDebuffs.foldl (fun (acc : List (PowerInstance × Int)) (p, amt) =>
+    match Sts2Model.Catalog.temporaryPowerLink p.modelId.entry with
+    | none => acc
+    | some (linkedEntry, sign) =>
+        let linkedMid := ModelId.mkPower linkedEntry
+        match acc.findFinIdx? (·.1.modelId == linkedMid) with
+        | none => acc
+        | some i =>
+            let (lp, lAmt) := acc[i.val]'i.isLt
+            acc.set i.val (lp, lAmt - sign * amt)) rawDebuffs
+  attack .chosenTarget damage 1
+  let enemies := (← getCombat).hittableEnemies.filter (·.id != tid)
+  for enemy in enemies do
+    for (tmpl, amt) in adjusted do
+      if amt != 0 then
+        let s ← getCombat
+        let reg := ctx.behaviorReg s
+        let copy : PowerInstance := { tmpl with instanceId := 0, ownerId := enemy.id }
+        let (next, applied) := Sts2Model.Command.applyPower s reg copy enemy.id (Dec.ofInt amt) tmpl.applierId []
+        setCombat next
+        if let some _ := applied then
+          emitHistory [.powerReceived next.roundNumber next.currentSide tmpl.modelId enemy.id tmpl.applierId amt]
 
 def applyDoublingPower (tgt : EffectTarget) (template : PowerInstance) (minAmt cap : Int) : EffectM Unit := do
   let tids ← resolveTargets tgt
@@ -1303,6 +1369,23 @@ def transformChosen (origin : PileType) (entry : String) (minimum maximum : Nat)
     (upgrade : ReplacementUpgrade := .none) : EffectM Unit := do
   let some pid := (← getCtx).actorPid | return ()
   let _ ← awaitChoice pid (.transformFromPile origin entry upgrade) minimum maximum
+
+def transformAllInHand (pred : CardInstance → Bool) (entry : String)
+    (upgrade : ReplacementUpgrade := .none) : EffectM Unit := do
+  let ctx ← getCtx
+  let some pid := ctx.actorPid | return ()
+  let cs ← getCombat
+  let hand := ((cs.findPlayer pid).bind (·.combatState)).elim [] (·.piles.hand)
+  let sourceId := ctx.cardSource.map (·.instanceId)
+  let targets := hand.filter fun c => some c.instanceId != sourceId && pred c
+  for card in targets do
+    let s ← getCombat
+    match transformCombatCard ctx.behaviorReg s pid card.instanceId entry upgrade with
+    | .error e => throw e
+    | .ok (next, replacement) =>
+        setCombat next
+        if let some id := replacement then
+          emitHistory [.cardGenerated next.roundNumber next.currentSide pid id (some pid)]
 
 def autoPlayCards (cards : List CardInstance) (type : AutoPlayType := .default)
     (forceExhaust : Bool := false) (forcedTarget : Option CreatureId := none)
@@ -1695,7 +1778,7 @@ def discardAllHandForShivs (upgradeAfterInsertion : Bool := false) : EffectM Uni
   autoPlayCards sly .slyDiscard false
   createShivs handSize upgradeAfterInsertion
 
-def fatalAttackForCardReward (damage : Dec) (powerId : ModelId) : EffectM Unit := do
+private def fatalAttackWith (damage : Dec) (onFatal : PlayerId → EffectM Unit) : EffectM Unit := do
   let ctx ← getCtx
   let cs ← getCombat
   let reg := ctx.behaviorReg cs
@@ -1704,10 +1787,21 @@ def fatalAttackForCardReward (damage : Dec) (powerId : ModelId) : EffectM Unit :
   let resultsOpt ← attackWithResults .chosenTarget damage 1
   if shouldTriggerFatal && resultsOpt.any (·.any (·.wasTargetKilled)) then
     if let some pid := ctx.actorPid then
-      modifyCombat fun s => { s with extraCardRewards := s.extraCardRewards ++ [pid] }
+      onFatal pid
+
+def fatalAttackForCardReward (damage : Dec) (powerId : ModelId) : EffectM Unit := do
+  let ctx ← getCtx
+  fatalAttackWith damage fun pid => do
+    modifyCombat fun s => { s with extraCardRewards := s.extraCardRewards ++ [pid] }
     applyPower .self
       { instanceId := 0, modelId := powerId, ownerId := ctx.actorCid,
         powerType := .buff, stackType := .counter } (Dec.ofInt 1)
+
+def fatalAttackForMaxHp (damage : Dec) (maxHpGain : Dec) : EffectM Unit :=
+  fatalAttackWith damage fun _ => gainMaxHp .self maxHpGain
+
+def fatalAttackForGold (damage : Dec) (goldGain : Nat) : EffectM Unit :=
+  fatalAttackWith damage fun pid => modifyCombat fun s => gainPlayerGold s pid goldGain
 
 def cloneSourceToDiscard (cost : Option Int := none) : EffectM Unit := do
   let ctx ← getCtx
@@ -1799,6 +1893,30 @@ def escalateCardDamage (mid : ModelId) (delta : Dec) : EffectM Unit := do
           if c.modelId == mid then c.addCombatBaseDamage delta else c) } }
     ({ cs with players }).updateCreature ctx.actorCid fun (c : Creature) =>
       { c with monster := c.monster.map (fun (m : MonsterInfo) => { m with escalation := m.escalation + 1 }) }
+
+private def updateOwnCards (f : CardInstance → CardInstance) (pred : CardInstance → Bool)
+    (deckCardId : Option CardInstanceId := none) : EffectM Unit := do
+  let some pid := (← getCtx).actorPid | return ()
+  modifyCombat fun cs => cs.updatePlayer pid fun p =>
+    { p with
+      combatState := p.combatState.map fun pcs =>
+        { pcs with piles := pcs.piles.mapCards fun c => if pred c then f c else c }
+      deck := match deckCardId with
+        | none => p.deck
+        | some did => p.deck.map fun c => if c.instanceId == did then f c else c }
+
+def addCombatDamageToMatching (pred : CardInstance → Bool) (delta : Dec) : EffectM Unit :=
+  updateOwnCards (·.addCombatBaseDamage delta) pred
+
+def addCombatDamageToSource (delta : Dec) (updateDeck : Bool := false) : EffectM Unit := do
+  let some source := (← getCtx).cardSource | return ()
+  let deckId := if updateDeck then source.deckVersionId else none
+  updateOwnCards (·.addCombatBaseDamage delta) (·.instanceId == source.instanceId) deckId
+
+def addCombatBlockToSource (delta : Dec) (updateDeck : Bool := false) : EffectM Unit := do
+  let some source := (← getCtx).cardSource | return ()
+  let deckId := if updateDeck then source.deckVersionId else none
+  updateOwnCards (·.addCombatBaseBlock delta) (·.instanceId == source.instanceId) deckId
 
 -- ============================================================================
 -- Resources, Orbs, Mechanics, & Team Iteration

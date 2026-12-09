@@ -223,7 +223,7 @@ private def capturePlayAmountBehavior
       | _ => [] }
 
 private def nightmareBehavior : HookBehavior :=
-  { beforeHandDraw := fun ctx player =>
+  { beforeHandDraw := fun ctx _ player =>
       if ctx.ownerId != some player.creatureId then []
       else match ctx.ref with
         | .power owner iid _ =>
@@ -241,7 +241,7 @@ private def flankingBehavior : HookBehavior :=
   , afterSideTurnEnd := fun ctx _ _ participants => removeAtOwnerTurnEnd ctx participants }
 
 private def infiniteBladesBehavior : HookBehavior :=
-  { beforeHandDraw := fun ctx player =>
+  { beforeHandDraw := fun ctx _ player =>
       if ctx.ownerId == some player.creatureId && ctx.amount > 0 then
         [.generateBatch [("SHIV", ctx.amount.toNat)] .hand .bottom true]
       else [] }
