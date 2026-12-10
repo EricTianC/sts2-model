@@ -1100,7 +1100,9 @@ def defectCardsChunk3 : List CardDef := [
   , rarity := .uncommon
   , targetType := .self
   , keywords := [.exhaust]
-  , upgradeOps := some [.energy (-1)] },
+  , upgradeOps := some [.energy (-1)]
+  , onPlay := some (effSpec fun _ =>
+      EffectM.generatePoolCards .character (.cardType .power) 1 true false .freeThisTurn) },
   { id := "ZAP"
   , className := "Zap"
   , baseCost := 1

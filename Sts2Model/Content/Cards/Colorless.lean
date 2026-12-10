@@ -16,7 +16,8 @@ def colorlessCardsChunk0 : List CardDef := [
   , rarity := .rare
   , targetType := .self
   , keywords := [.exhaust]
-  , upgradeOps := some [.energy (-1)] },
+  , upgradeOps := some [.energy (-1)]
+  , onPlay := some (effSpec fun _ => EffectM.generateRandomPotionInCombat) },
   { id := "ANOINTED"
   , className := "Anointed"
   , baseCost := 1
@@ -109,7 +110,9 @@ def colorlessCardsChunk0 : List CardDef := [
   , rarity := .uncommon
   , targetType := .self
   , keywords := [.exhaust]
-  , upgradeOps := some [.removeKeyword .exhaust] },
+  , upgradeOps := some [.removeKeyword .exhaust]
+  , onPlay := some (effSpec fun _ =>
+      EffectM.chooseFromGeneratedPool .character .all 3 false true true) },
   { id := "DRAMATIC_ENTRANCE"
   , className := "DramaticEntrance"
   , baseCost := 0
@@ -291,14 +294,20 @@ def colorlessCardsChunk1 : List CardDef := [
   , rarity := .rare
   , targetType := .anyEnemy
   , baseDamage := Dec.ofInt 25
-  , upgradeOps := some [.damage (Dec.ofInt 5)] },
+  , upgradeOps := some [.damage (Dec.ofInt 5)]
+  , onPlay := some (effSpec fun up => do
+      EffectM.attackWithSourceDamage
+      EffectM.generatePoolCards .character .zeroCanonicalEnergy 3 false up .none) },
   { id := "JACK_OF_ALL_TRADES"
   , className := "JackOfAllTrades"
   , baseCost := 0
   , cardType := .skill
   , rarity := .uncommon
   , targetType := .self
-  , keywords := [.exhaust] },
+  , keywords := [.exhaust]
+  , onPlay := some (effSpec fun up =>
+      EffectM.generatePoolCards .colorless (.excludeEntry "JACK_OF_ALL_TRADES")
+        (if up then 2 else 1) true false .none) },
   { id := "KNOCKDOWN"
   , className := "Knockdown"
   , baseCost := 3
@@ -592,7 +601,9 @@ def colorlessCardsChunk2 : List CardDef := [
   , baseCost := 1
   , cardType := .skill
   , rarity := .rare
-  , targetType := .self },
+  , targetType := .self
+  , onPlay := some (effSpec fun up =>
+      EffectM.chooseFromGeneratedPool .otherCharacters (.cardType .attack) 3 up true true) },
   { id := "STRATAGEM"
   , className := "Stratagem"
   , baseCost := 1

@@ -288,6 +288,14 @@ theorem unstableShuffle_perm {α : Type} (xs : List α) (rng : Rng) :
   have hp := shuffleLoop_perm xs.toArray xs.toArray.size (Rng.ofSeed (rng.nextULong).1)
   simpa using hp
 
+def nextFloat32 (rng : Rng) : Float32 × Rng :=
+  let (d, rng') := rng.nextDouble
+  (d.toFloat32, rng')
+
+def takeRandom {α : Type} (xs : List α) (count : Nat) (rng : Rng) : List α × Rng :=
+  let (shuffled, rng') := unstableShuffle xs rng
+  (shuffled.take count, rng')
+
 end Rng
 
 /-- Per-run deterministic RNG streams. Ref: `Core.Runs/RunRngSet.cs`. -/

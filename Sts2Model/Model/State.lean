@@ -95,9 +95,11 @@ structure CombatState where
   shuffleRng        : Option Rng := none
   monsterAiRng      : Option Rng := none
   combatEnergyCostsRng : Option Rng := none
-  combatCardSelectionRng : Option Rng := none
-  combatOrbsRng     : Option Rng := none
-  totalFloors       : Nat := 0
+  combatCardSelectionRng    : Option Rng := none
+  combatOrbsRng             : Option Rng := none
+  combatCardGenerationRng   : Option Rng := none
+  combatPotionGenerationRng : Option Rng := none
+  totalFloors               : Nat := 0
   deriving Repr, DecidableEq, Inhabited
 
 namespace CombatState

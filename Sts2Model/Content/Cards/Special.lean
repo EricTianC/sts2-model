@@ -8,6 +8,14 @@ namespace Sts2Model.Content
 
 open Sts2Model.Core Sts2Model.Model Sts2Model.Combat Sts2Model.Command Sts2Model.Hook Sts2Model.Mechanics
 
+def configureMadScience (card : CardInstance) (kind : CardType)
+    (rider : String := "NONE") : CardInstance :=
+  { card with
+    cardType := kind
+    targetType := if kind == .attack then .anyEnemy else .self
+    gainsBlock := kind == .skill
+    internalData := card.internalData.set InternalKey.madScienceRider (.str rider) }
+
 def specialCardsChunk0 : List CardDef := [
   { id := "ABUNDANCE"
   , className := "Abundance"
@@ -16,7 +24,9 @@ def specialCardsChunk0 : List CardDef := [
   , rarity := .ancient
   , targetType := .self
   , keywords := [.exhaust]
-  , upgradeOps := some [.energy (-1)] },
+  , upgradeOps := some [.energy (-1)]
+  , onPlay := some (effSpec fun _ =>
+      EffectM.chooseFromGeneratedPool .character (.cardType .power) 3 true false true) },
   { id := "APOTHEOSIS"
   , className := "Apotheosis"
   , baseCost := 2
@@ -223,7 +233,9 @@ def specialCardsChunk0 : List CardDef := [
   , rarity := .event
   , targetType := .self
   , keywords := [.exhaust]
-  , upgradeOps := some [.energy (-1)] },
+  , upgradeOps := some [.energy (-1)]
+  , onPlay := some (effSpec fun _ =>
+      EffectM.generatePoolCards .character (.cardType .skill) 1 true false .freeThisTurn) },
   { id := "DOUBT"
   , className := "Doubt"
   , baseCost := -1
@@ -400,7 +412,41 @@ def specialCardsChunk1 : List CardDef := [
   , targetType := .anyEnemy
   , baseDamage := Dec.ofInt 12
   , baseBlock := Dec.ofInt 8
-  , upgradeOps := some [.addKeyword .innate] },
+  , upgradeOps := some [.addKeyword .innate]
+  , onPlay := some (effSpec fun _ => do
+      let source := (← EffectM.getCtx).cardSource
+      let kind := (source.map (·.cardType)).getD .attack
+      let rider := (source.bind (·.internalData.getStr? InternalKey.madScienceRider)).getD "NONE"
+      match kind with
+      | .attack =>
+          EffectM.attackWithSourceDamageHits (if rider == "VIOLENCE" then 3 else 1)
+      | .skill =>
+          EffectM.gainBlockWithSource
+      | .power =>
+          match rider with
+          | "EXPERTISE" =>
+              EffectM.applyPower .self (mkStrengthPower 2) (Dec.ofInt 2)
+              EffectM.applyPower .self (mkDexterityPower 2) (Dec.ofInt 2)
+          | "CURIOUS" =>
+              EffectM.applyPower .self (mkGenPower "CURIOUS_POWER" .buff .counter .none false) (Dec.ofInt 1)
+          | "IMPROVEMENT" =>
+              EffectM.applyPower .self (mkGenPower "IMPROVEMENT_POWER" .buff .counter .none false) (Dec.ofInt 1)
+          | _ => pure ()
+      | _ => pure ()
+      match rider with
+      | "SAPPING" =>
+          EffectM.applyPower .chosenTarget (mkWeakPower 2) (Dec.ofInt 2)
+          EffectM.applyPower .chosenTarget (mkVulnerablePower 2) (Dec.ofInt 2)
+      | "CHOKING" =>
+          EffectM.applyPower .chosenTarget (mkGenPower "STRANGLE_POWER" .debuff .counter .instancedPerApplier false) (Dec.ofInt 6)
+      | "ENERGIZED" =>
+          EffectM.gainEnergy 2
+      | "WISDOM" =>
+          let _ ← EffectM.draw 3
+      | "CHAOS" =>
+          EffectM.generatePoolCards .character .all 1 true false .freeThisTurn
+      | _ => pure ())
+  , hooks := some (fun _ => madScienceBehavior) },
   { id := "MAUL"
   , className := "Maul"
   , baseCost := 1
@@ -418,7 +464,10 @@ def specialCardsChunk1 : List CardDef := [
   , cardType := .skill
   , rarity := .event
   , targetType := .self
-  , keywords := [.exhaust] },
+  , keywords := [.exhaust]
+  , onPlay := some (effSpec fun up =>
+      EffectM.generatePoolCards .character (.cardType .attack) (if up then 5 else 3)
+        false false .freeThisCombat .draw .random) },
   { id := "MIGHTY_SHIELD"
   , className := "MightyShield"
   , baseCost := 1

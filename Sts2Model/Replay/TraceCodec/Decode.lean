@@ -308,6 +308,7 @@ def decodePlayer (w : WirePlayer) : Except String Player := do
       , relics := rels
       , potions := pots
       , baseOrbSlots
+      , unlockedEpochIds := w.unlockedEpochIds
       , combatState := some
           { turnNumber := w.turnNumber
           , energy := w.energy
@@ -380,6 +381,8 @@ def decodeCombatSnapshot (w : WireCombatSnapshot) (fallbackAsc : Nat := 0) : Exc
   let combatEnergyCostsRng ← w.combatEnergyCostsRng.mapM decodeRng
   let combatCardSelectionRng ← w.combatCardSelectionRng.mapM decodeRng
   let combatOrbsRng ← w.combatOrbsRng.mapM decodeRng
+  let combatCardGenerationRng ← w.combatCardGenerationRng.mapM decodeRng
+  let combatPotionGenerationRng ← w.combatPotionGenerationRng.mapM decodeRng
   if combatEnergyCostsRng.isNone &&
       ((al ++ en).any (·.hasPower (ModelId.mkPower "CONFUSED_POWER")) ||
        pl.any (fun p => p.potions.any (·.any (fun pot => pot.modelId == ModelId.mkPotion "SNECKO_OIL")))) then
@@ -431,6 +434,8 @@ def decodeCombatSnapshot (w : WireCombatSnapshot) (fallbackAsc : Nat := 0) : Exc
       , combatEnergyCostsRng
       , combatCardSelectionRng
       , combatOrbsRng
+      , combatCardGenerationRng
+      , combatPotionGenerationRng
       , allies := al
       , enemies := en
       , escapedCreatures := escaped.map fun c => { c with isHittableFlag := false }

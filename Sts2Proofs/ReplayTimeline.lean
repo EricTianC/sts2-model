@@ -540,7 +540,20 @@ theorem pendingCardChoice_automatic_never_accepts_answer (p : PendingCardChoice)
 theorem pendingCardChoice_rejects_above_maximum (p : PendingCardChoice)
     (cs : CombatState) (pid : PlayerId) (id : Nat) (cards : List CardInstanceId) (h : p.maximum < cards.length) :
     p.accepts cs pid id (.cards cards) = false := by
-  simp [PendingCardChoice.accepts, Nat.not_le.mpr h]
+  unfold PendingCardChoice.accepts
+  cases p.action <;> simp [Nat.not_le.mpr h]
+
+theorem pendingCardChoice_chooseOffered_never_automatic (p : PendingCardChoice)
+    (offered : List CardInstance) (canSkip free : Bool)
+    (h : p.action = .chooseOfferedCard offered canSkip free) :
+    p.automatic = false := by
+  simp [PendingCardChoice.automatic, h]
+
+theorem pendingCardChoice_chooseOffered_rejects_skip_when_mandatory (p : PendingCardChoice)
+    (cs : CombatState) (pid : PlayerId) (id : Nat) (offered : List CardInstance) (free : Bool)
+    (h : p.action = .chooseOfferedCard offered false free) :
+    p.accepts cs pid id .skipped = false := by
+  simp [PendingCardChoice.accepts, h]
 
 theorem pendingCardChoice_rejects_wrong_chooser (p : PendingCardChoice)
     (cs : CombatState) (pid : PlayerId) (id : Nat) (answer : ChoiceResult) (h : pid ≠ p.chooser) :

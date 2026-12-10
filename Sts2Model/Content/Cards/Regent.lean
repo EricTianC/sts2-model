@@ -117,7 +117,9 @@ def regentCardsChunk0 : List CardDef := [
   , cardType := .skill
   , rarity := .rare
   , targetType := .self
-  , keywords := [.exhaust] },
+  , keywords := [.exhaust]
+  , onPlay := some (effSpec fun up =>
+      EffectM.generatePoolCards .colorless .all (if up then 4 else 3) true false .none) },
   { id := "CELESTIAL_MIGHT"
   , className := "CelestialMight"
   , baseCost := 2
@@ -599,7 +601,9 @@ def regentCardsChunk1 : List CardDef := [
   , baseCost := 0
   , cardType := .skill
   , rarity := .uncommon
-  , targetType := .anyAlly },
+  , targetType := .anyAlly
+  , onPlay := some (effSpec fun up =>
+      EffectM.generateForChosenAlly .colorless .all 1 true up .none) },
   { id := "LUNAR_BLAST"
   , className := "LunarBlast"
   , baseCost := 0
@@ -630,7 +634,10 @@ def regentCardsChunk2 : List CardDef := [
   , targetType := .self
   , baseBlock := Dec.ofInt 7
   , gainsBlock := true
-  , upgradeOps := some [.block (Dec.ofInt 1)] },
+  , upgradeOps := some [.block (Dec.ofInt 1)]
+  , onPlay := some (effSpec fun up => do
+      EffectM.gainBlockWithSource
+      EffectM.generatePoolCards .colorless .all 1 true up .none) },
   { id := "METEOR_SHOWER"
   , className := "MeteorShower"
   , baseCost := 0
@@ -781,7 +788,9 @@ def regentCardsChunk2 : List CardDef := [
   , baseStarCost := 2
   , cardType := .skill
   , rarity := .uncommon
-  , targetType := .self },
+  , targetType := .self
+  , onPlay := some (effSpec fun up =>
+      EffectM.chooseFromGeneratedPool .colorless .all 3 up true false) },
   { id := "RADIATE"
   , className := "Radiate"
   , baseCost := 0

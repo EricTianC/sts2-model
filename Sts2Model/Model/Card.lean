@@ -182,6 +182,15 @@ def setToFreeThisTurn (c : CardInstance) : CardInstance :=
     energyCost := c.energyCost.setThisTurnOrUntilPlayed 0
     temporaryStarCosts := TemporaryCardCost.thisTurn 0 :: c.temporaryStarCosts }
 
+/-- Ref: `CardModel.SetToFreeThisCombat()`. Persists for the rest of combat. -/
+def setToFreeThisCombat (c : CardInstance) : CardInstance :=
+  { c with
+    energyCost := c.energyCost.setThisCombat 0
+    temporaryStarCosts := TemporaryCardCost.thisCombat 0 :: c.temporaryStarCosts }
+
+def addEnergyCostThisTurnOrUntilPlayed (c : CardInstance) (delta : Int) : CardInstance :=
+  { c with energyCost := c.energyCost.addThisTurnOrUntilPlayed delta }
+
 /-- Ref: `CardModel.EndOfTurnCleanup()`. -/
 def endOfTurnCleanup (c : CardInstance) : CardInstance :=
   let (ecost', _) := c.energyCost.endOfTurnCleanup

@@ -631,6 +631,19 @@ private def simpletonBehavior : HookBehavior :=
         [.autoPlayLowestCostHand player.playerId ctx.amount.toNat]
       else [] }
 
+private def curiousBehavior (cs : CombatState) : HookBehavior :=
+  { modifyEnergyCostInCombat := fun ctx card amount =>
+      if (cs.findPlayer card.ownerId).map (·.creatureId) == ctx.ownerId &&
+          card.cardType == .power && Dec.zero < amount then
+        Dec.maxZero (Dec.sub amount (Dec.ofInt ctx.amount))
+      else amount }
+
+private def improvementBehavior : HookBehavior :=
+  { afterCombatEnd := fun ctx cs =>
+      match ctx.ownerId.bind fun cid => (cs.findCreature cid).bind (·.playerId) with
+      | some pid => if ctx.amount > 0 then [.upgradeRandomDeckCards pid ctx.amount.toNat] else []
+      | none => [] }
+
 def combatPowerEntries : List (String × (CombatState → HookBehavior)) :=
   [ ("VIGOR_POWER", fun _ => vigorBehavior)
   , ("GIGANTIFICATION_POWER", gigantificationBehavior)
@@ -702,6 +715,8 @@ def combatPowerEntries : List (String × (CombatState → HookBehavior)) :=
   , ("MAYHEM_POWER", fun _ => mayhemBehavior)
   , ("STAMPEDE_POWER", fun _ => stampedeBehavior)
   , ("SIMPLETON_POWER", fun _ => simpletonBehavior)
+  , ("CURIOUS_POWER", curiousBehavior)
+  , ("IMPROVEMENT_POWER", fun _ => improvementBehavior)
   ]
 
 end Sts2Model.Content

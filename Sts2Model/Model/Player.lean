@@ -95,18 +95,27 @@ end PlayerCombatState
 /-- Run-level player state, keeping out-of-combat `deck` separate from `combatState`.
     Ref: `Core.Entities.Players/Player.cs`. -/
 structure Player where
-  playerId        : PlayerId
-  creatureId      : CreatureId
-  characterId     : ModelId
+  playerId         : PlayerId
+  creatureId       : CreatureId
+  characterId      : ModelId
   isActiveForHooks : Bool := true
-  deck            : List CardInstance := []
-  relics          : List RelicInstance := []
-  potions         : List (Option PotionInstance) := []
-  baseMaxEnergy   : Nat := 3
-  baseOrbSlots    : Nat := 0
-  baseArrowSlots  : Nat := if characterId.entry == "FOOL" then 1 else 0
-  gold            : Nat := 0
-  combatState     : Option PlayerCombatState := none
+  deck             : List CardInstance := []
+  relics           : List RelicInstance := []
+  potions          : List (Option PotionInstance) := []
+  baseMaxEnergy    : Nat := 3
+  baseOrbSlots     : Nat := 0
+  baseArrowSlots   : Nat := if characterId.entry == "FOOL" then 1 else 0
+  gold             : Nat := 0
+  unlockedEpochIds : Option (List String) := none
+  combatState      : Option PlayerCombatState := none
   deriving Repr, DecidableEq, Inhabited
+
+/-- Place `potion` in the first empty potion slot (`Player.AddPotionInternal`). -/
+def Player.addPotionToFirstEmptySlot (p : Player) (potion : PotionInstance) : Option Player :=
+  let rec go : List (Option PotionInstance) → Option (List (Option PotionInstance))
+    | [] => none
+    | none :: rest => some (some potion :: rest)
+    | some q :: rest => (go rest).map (some q :: ·)
+  (go p.potions).map fun slots => { p with potions := slots }
 
 end Sts2Model.Model

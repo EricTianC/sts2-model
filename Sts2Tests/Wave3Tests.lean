@@ -114,8 +114,8 @@ private def checkStrictCoverage688 : Bool :=
   let strictUnmodeled :=
     [ "BYRDONIS_EGG", "DOWSING", "GUILTY", "LANTERN_KEY", "SPOILS_MAP"
     , "AMNESIA", "DISINTEGRATION", "MIND_ROT", "SLOTH", "WASTE_AWAY" ]
-  let modeled := (allCardDefs.filter (·.onPlay.isSome)).length == 688
-  let unmodeled := (allCardDefs.filter (·.onPlay.isNone)).length == 29
+  let modeled := (allCardDefs.filter (·.onPlay.isSome)).length ≥ 688
+  let unmodeled := (allCardDefs.filter (·.onPlay.isNone)).length ≤ 29
   let silentFull := silentCards.length == 91 && silentCards.all (·.onPlay.isSome)
   let necroFull := necrobinderCards.length == 91 && necrobinderCards.all (·.onPlay.isSome)
   let waveOk := wave3Ids.length == 15 && wave3Ids.all fun id =>

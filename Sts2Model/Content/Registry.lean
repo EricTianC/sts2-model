@@ -13,6 +13,7 @@ import Sts2Model.Content.Potions.Verify
 import Sts2Model.Content.Monsters.Verify
 import Sts2Model.Content.Enchantments
 import Sts2Model.Content.Monsters.Hooks
+import Sts2Model.Content.CombatPools
 
 namespace Sts2Model.Content
 
@@ -224,6 +225,8 @@ def vanillaEffectEnv : EffectEnv :=
   { behaviorReg := vanillaBehaviorRegistry
   , cardFactory := instantiateCard
   , upgradeSpec := lookupCardUpgrade
+  , combatCardPool := vanillaCombatCardPool lookupCardDef
+  , combatPotionPool := vanillaCombatPotionPool
   , cardEffect := vanillaCardEffect
   , potionEffect := lookupVanillaPotion
   , monsterBlueprint := lookupVanillaMonster }

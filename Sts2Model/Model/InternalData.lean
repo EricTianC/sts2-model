@@ -159,6 +159,7 @@ def showOffDeckVersionId : String := "showOff.deckVersionId"
 def showOffIncreasedAim : String := "showOff.increasedAim"
 def imitationTargetPlayer : String := "imitation.targetPlayer"
 def imitationPendingCardIds : String := "imitation.pendingCardIds"
+def madScienceRider : String := "madScience.rider"
 
 end InternalKey
 

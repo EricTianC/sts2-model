@@ -75,6 +75,7 @@ import Sts2Model.Content.Monsters.Generic
 import Sts2Model.Content.Monsters.Verify
 import Sts2Model.Content.Enchantments
 import Sts2Model.Content.Monsters.Hooks
+import Sts2Model.Content.CombatPools
 import Sts2Model.Content.Registry
 
 import Sts2Model.Mechanics.Orbs

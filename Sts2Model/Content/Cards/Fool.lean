@@ -64,7 +64,9 @@ def foolCardsChunk0 : List CardDef := [
   , rarity := .uncommon
   , targetType := .self
   , keywords := [.exhaust]
-  , upgradeOps := some [.energy (-1)] },
+  , upgradeOps := some [.energy (-1)]
+  , onPlay := some (effSpec fun _ =>
+      EffectM.generatePoolCards .character (.hasTag .shoot) 1 true false .freeThisTurn) },
   { id := "BOUNCE"
   , className := "Bounce"
   , baseCost := 1

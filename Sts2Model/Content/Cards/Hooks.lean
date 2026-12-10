@@ -379,6 +379,10 @@ def theBallBehavior : HookBehavior :=
               else { play with resultPlayer := some targetPid }
             ({ cs with rng := rng' }, play') }
 
+def madScienceBehavior : HookBehavior :=
+  { cardTargetType := fun _ card =>
+      if card.cardType == .attack then .anyEnemy else .self }
+
 def cardHookEntries : List (String × (CombatState → HookBehavior)) :=
   [ ("CODA", mkMelodyDiscountBehavior .distinct)
   , ("CHO_LIMBS", mkMelodyDiscountBehavior .wahOrKi)
@@ -425,6 +429,7 @@ def cardHookEntries : List (String × (CombatState → HookBehavior)) :=
   , ("HOWL_FROM_BEYOND", fun _ => howlFromBeyondBehavior)
   , ("I_AM_INVINCIBLE", fun _ => iAmInvincibleBehavior)
   , ("THE_BALL", fun _ => theBallBehavior)
+  , ("MAD_SCIENCE", fun _ => madScienceBehavior)
   ]
 
 end Sts2Model.Content

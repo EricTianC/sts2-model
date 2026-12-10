@@ -618,8 +618,9 @@ structure WirePlayer where
   exhaust        : List WireCard := []
   deck           : List WireCard := []
   relics         : List WireRelic := []
-  potions        : List WirePotion := []
-  arrows         : List WireArrowSlot := []
+  potions          : List WirePotion := []
+  arrows           : List WireArrowSlot := []
+  unlockedEpochIds : Option (List String) := none
   deriving Repr, DecidableEq, Inhabited
 
 instance : ToJson WirePlayer where
@@ -638,7 +639,8 @@ instance : ToJson WirePlayer where
     , ("relics", toJson p.relics)
     , ("potions", toJson p.potions) ] ++
     (if p.deck.isEmpty then [] else [("deck", toJson p.deck)]) ++
-    (if p.arrows.isEmpty then [] else [("arrows", toJson p.arrows)]))
+    (if p.arrows.isEmpty then [] else [("arrows", toJson p.arrows)]) ++
+    (p.unlockedEpochIds.elim [] fun ids => [("unlockedEpochIds", toJson ids)]))
 
 instance : FromJson WirePlayer where
   fromJson? j := do
@@ -657,9 +659,10 @@ instance : FromJson WirePlayer where
     let rel ← getFieldD j "relics" []
     let pot ← getFieldD j "potions" []
     let arrows ← getFieldD j "arrows" []
+    let unlockedEpochIds ← getFieldOpt j "unlockedEpochIds"
     .ok { playerId := pid, creatureId := cid, characterEntry := ch
         , energy := eng, baseMaxEnergy := bme, stars := strs, turnNumber := tn
-        , hand := hd, draw := dr, discard := ds, exhaust := ex, deck, relics := rel, potions := pot, arrows }
+        , hand := hd, draw := dr, discard := ds, exhaust := ex, deck, relics := rel, potions := pot, arrows, unlockedEpochIds }
 
 structure WireRng where
   counter : Nat := 0
@@ -699,8 +702,10 @@ structure WireCombatSnapshot where
   ascensionLevel : Option Nat := none
   rng            : WireRng := {}
   combatEnergyCostsRng : Option WireRng := none
-  combatCardSelectionRng : Option WireRng := none
-  combatOrbsRng : Option WireRng := none
+  combatCardSelectionRng    : Option WireRng := none
+  combatOrbsRng             : Option WireRng := none
+  combatCardGenerationRng   : Option WireRng := none
+  combatPotionGenerationRng : Option WireRng := none
   allies         : List WireCreature := []
   enemies        : List WireCreature := []
   escapedCreatures : List WireCreature := []
@@ -725,6 +730,8 @@ instance : ToJson WireCombatSnapshot where
     (c.combatEnergyCostsRng.elim [] fun rng => [("combatEnergyCostsRng", toJson rng)]) ++
     (c.combatCardSelectionRng.elim [] fun rng => [("combatCardSelectionRng", toJson rng)]) ++
     (c.combatOrbsRng.elim [] fun rng => [("combatOrbsRng", toJson rng)]) ++
+    (c.combatCardGenerationRng.elim [] fun rng => [("combatCardGenerationRng", toJson rng)]) ++
+    (c.combatPotionGenerationRng.elim [] fun rng => [("combatPotionGenerationRng", toJson rng)]) ++
     (if c.escapedCreatures.isEmpty then [] else [("escapedCreatures", toJson c.escapedCreatures)]) ++
     (if c.historyStartsAtCombatStart then [("historyStartsAtCombatStart", toJson true)] else []))
 
@@ -741,6 +748,8 @@ instance : FromJson WireCombatSnapshot where
     let combatEnergyCostsRng ← getFieldOpt j "combatEnergyCostsRng"
     let combatCardSelectionRng ← getFieldOpt j "combatCardSelectionRng"
     let combatOrbsRng ← getFieldOpt j "combatOrbsRng"
+    let combatCardGenerationRng ← getFieldOpt j "combatCardGenerationRng"
+    let combatPotionGenerationRng ← getFieldOpt j "combatPotionGenerationRng"
     let al ← getFieldD j "allies" []
     let en ← getFieldD j "enemies" []
     let escaped ← getFieldD j "escapedCreatures" []
@@ -749,7 +758,7 @@ instance : FromJson WireCombatSnapshot where
     .ok { combatId := cid, roundNumber := rn, currentSide := cs, isInProgress := ip
         , isEnding := ie, nextInstanceId := nid, ascensionLevel := asc
         , rng := rng, combatEnergyCostsRng, allies := al, enemies := en, escapedCreatures := escaped, players := pl
-        , combatCardSelectionRng, combatOrbsRng
+        , combatCardSelectionRng, combatOrbsRng, combatCardGenerationRng, combatPotionGenerationRng
         , historyStartsAtCombatStart }
 
 structure WireRunSnapshot where

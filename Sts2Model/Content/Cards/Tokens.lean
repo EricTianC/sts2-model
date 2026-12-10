@@ -313,7 +313,10 @@ def tokensCardsChunk1 : List CardDef := [
   , cardType := .skill
   , rarity := .token
   , targetType := .self
-  , keywords := [.exhaust] },
+  , keywords := [.exhaust]
+  , onPlay := some (effSpec fun up =>
+      EffectM.generatePoolCards .colorless .all (if up then 4 else 3) true false
+        (.addEnergyThisTurnOrUntilPlayed (-1))) },
   { id := "THE_HIGH_PRIESTESS"
   , className := "TheHighPriestess"
   , baseCost := 0
@@ -332,7 +335,10 @@ def tokensCardsChunk1 : List CardDef := [
   , cardType := .skill
   , rarity := .token
   , targetType := .self
-  , keywords := [.exhaust] },
+  , keywords := [.exhaust]
+  , onPlay := some (effSpec fun up => do
+      let count ← EffectM.getHandSpace
+      EffectM.generatePoolCards .otherCharacters .all count false up .none) },
   { id := "THE_MAGICIAN"
   , className := "TheMagician"
   , baseCost := 0

@@ -113,6 +113,7 @@ inductive HookEffect where
   | heal (target : CreatureId) (amount : Dec)
   | loseGold (player : PlayerId) (amount : Nat)
   | patchCardData (player : PlayerId) (card : CardInstanceId) (patches : List (String × Option InternalVal))
+  | upgradeRandomDeckCards (player : PlayerId) (count : Nat)
   deriving Repr, DecidableEq
 
 /-- Hooks that can re-enter card-pile commands run these steps at their listener's position. -/
@@ -281,6 +282,9 @@ structure HookBehavior where
   afterCardPlayedLate : ListenerCtx → CombatState → CardInstance → CardPlay → List HookEffect := fun _ _ _ _ => []
   afterPotionUsed : ListenerCtx → CombatState → PlayerId → PotionInstance → Option CreatureId → List HookEffect :=
     fun _ _ _ _ _ => []
+  shouldProcurePotion : ListenerCtx → CombatState → PotionInstance → Player → Bool := fun _ _ _ _ => true
+  afterPotionProcured : ListenerCtx → CombatState → PlayerId → PotionInstance → List HookEffect :=
+    fun _ _ _ _ => []
   cardIsPlayable : CombatState → CardInstance → Bool := fun _ _ => true
   cardTargetType : CombatState → CardInstance → TargetType := fun _ c => c.targetType
   tryModifyKeywordsInCombat : ListenerCtx → CombatState → CardInstance → List CardKeyword := fun _ _ _ => []

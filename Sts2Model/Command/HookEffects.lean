@@ -133,6 +133,34 @@ def removePowerCommand (cs : CombatState) (reg : BehaviorRegistry) (owner : Crea
   let power := (cs.findCreature owner).bind fun c => c.powers.find? select
   power.elim cs fun p => settlePowerRemoval (removePower cs owner p.instanceId) reg p subs
 
+/-- Upgrade helper for deck cards via registry without circularly importing `CardCmd`. -/
+private def tryUpgradeDeckCard (reg : BehaviorRegistry) (card : CardInstance) : Option CardInstance := do
+  unless card.modelId.category == "CARD" do none
+  let (maxLevel, some ops) ← (reg card.modelId).cardUpgradeSpec | none
+  if card.upgradeLevel ≥ maxLevel then none
+  if card.hasStarCostX && ops.any (fun | .stars _ => true | _ => false) then none
+  return card.applyUpgradeProgram ops
+
+private def upgradeRandomDeckCardsCore (cs : CombatState) (reg : BehaviorRegistry)
+    (pid : PlayerId) (count : Nat) : CombatState := Id.run do
+  if count == 0 then return cs
+  let some selRng := cs.combatCardSelectionRng | return cs
+  let some player := cs.findPlayer pid | return cs
+  let mut avail := player.deck.filterMap fun c =>
+    (tryUpgradeDeckCard reg c).map fun _ => c.instanceId
+  let mut rng := selRng
+  let mut chosen : List CardInstanceId := []
+  for _ in [:count] do
+    if avail.isEmpty then break
+    let (idx, nextRng) := rng.nextInt avail.length
+    rng := nextRng
+    if let some cid := avail[idx]? then
+      chosen := cid :: chosen
+      avail := avail.erase cid
+  let next := cs.updatePlayer pid fun p =>
+    { p with deck := p.deck.map fun c =>
+        if chosen.contains c.instanceId then (tryUpgradeDeckCard reg c).getD c else c }
+  return { next with combatCardSelectionRng := some rng }
 /-- Execute a single non-batch hook effect. -/
 private def executeHookEffectOne (acc : CombatState) (reg : BehaviorRegistry) (eff : HookEffect)
     (modSubscribers : List (ModId × ModelId)) (source : Option CardInstance) : CombatState :=
@@ -247,6 +275,8 @@ private def executeHookEffectOne (acc : CombatState) (reg : BehaviorRegistry) (e
       losePlayerGold acc pid amount
   | .patchCardData pid cid patches =>
       modifyCardInPiles acc pid cid fun c => { c with internalData := c.internalData.patch patches }
+  | .upgradeRandomDeckCards pid count =>
+      upgradeRandomDeckCardsCore acc reg pid count
 
 /-- Execute emitted hook commands in order. A card callback can attribute damage to its source. -/
 def executeHookEffects (cs : CombatState) (reg : BehaviorRegistry) (effects : List HookEffect)
@@ -270,5 +300,31 @@ def executeHookEffects (cs : CombatState) (reg : BehaviorRegistry) (effects : Li
                 let react := (reg ref.modelId).afterCardDiscarded (resolveListenerCtx s ref) s card
                 react.foldl (fun s' subEff => executeHookEffectOne s' reg subEff modSubscribers source) s) acc
     | _ => executeHookEffectOne acc reg eff modSubscribers source) cs
+
+/-- `PotionCmd.TryToProcure`: check `ShouldProcurePotion`, place in first empty slot, and dispatch `AfterPotionProcured`. -/
+def procurePotion (cs : CombatState) (behaviorReg : CombatState → BehaviorRegistry) (pid : PlayerId)
+    (potion : PotionInstance) (modSubscribers : List (ModId × ModelId) := []) : CombatState × Bool :=
+  match cs.findPlayer pid with
+  | none => (cs, false)
+  | some player =>
+      let reg0 := behaviorReg cs
+      let allowed := (snapshotRunListeners { players := cs.players } (some cs) [] modSubscribers).all fun ref =>
+        if containsRunDeckListener cs ref || containsListener cs ref then
+          (reg0 ref.modelId).shouldProcurePotion (resolveListenerCtx cs ref) cs potion player
+        else true
+      if !allowed then (cs, false)
+      else match player.addPotionToFirstEmptySlot potion with
+        | none => (cs, false)
+        | some updatedPlayer =>
+            let placed := cs.updatePlayer pid fun _ => updatedPlayer
+            let refs := snapshotRunListeners { players := placed.players } (some placed) [] modSubscribers
+            let afterHook := refs.foldl (fun s ref =>
+              if containsRunDeckListener s ref || containsListener s ref then
+                let reg := behaviorReg s
+                executeHookEffects s reg
+                  ((reg ref.modelId).afterPotionProcured (resolveListenerCtx s ref) s pid potion)
+                  modSubscribers
+              else s) placed
+            (afterHook, true)
 
 end Sts2Model.Command

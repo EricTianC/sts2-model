@@ -551,7 +551,9 @@ def ironcladCardsChunk1 : List CardDef := [
   , rarity := .uncommon
   , targetType := .self
   , keywords := [.exhaust]
-  , upgradeOps := some [.energy (-1)] },
+  , upgradeOps := some [.energy (-1)]
+  , onPlay := some (effSpec fun _ =>
+      EffectM.generatePoolCards .character (.cardType .attack) 1 true false .freeThisTurn) },
   { id := "INFERNO"
   , className := "Inferno"
   , baseCost := 1
@@ -856,7 +858,10 @@ def ironcladCardsChunk2 : List CardDef := [
   , baseCost := 1
   , cardType := .skill
   , rarity := .rare
-  , targetType := .self },
+  , targetType := .self
+  , onPlay := some (effSpec fun up => do
+      let count ← EffectM.exhaustHandMatching (fun _ => true)
+      EffectM.generatePoolCards .character .all count false up .none) },
   { id := "STOMP"
   , className := "Stomp"
   , baseCost := 3

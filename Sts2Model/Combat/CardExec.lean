@@ -47,6 +47,9 @@ structure EffectEnv where
   behaviorReg      : CombatState → BehaviorRegistry := fun _ _ => HookBehavior.neutral
   cardFactory      : CardFactory := fun _ _ _ => none
   upgradeSpec      : CardUpgradeLookup := fun _ => none
+  combatCardPool   : CombatCardPoolKind → Player → Bool → CombatCardPoolFilter → List String :=
+    fun _ _ _ _ => []
+  combatPotionPool : Player → List (String × PotionRarity) := fun _ => []
   cardEffect       : CardInstance → Option CardPlaySpec := fun _ => none
   potionEffect     : ModelId → Option PotionProgram := fun _ => none
   monsterBlueprint : ModelId → Option MonsterBlueprint := fun _ => none
@@ -58,6 +61,8 @@ def EffectEnv.toEffectCtx (env : EffectEnv) (actorPid : Option PlayerId) (actorC
   { behaviorReg := env.behaviorReg
   , cardFactory := env.cardFactory
   , upgradeSpec := env.upgradeSpec
+  , combatCardPool := env.combatCardPool
+  , combatPotionPool := env.combatPotionPool
   , actorPid
   , actorCid
   , chosenTarget
@@ -129,18 +134,23 @@ instance : Repr PendingCardChoice where
     s!"PendingCardChoice(owner={p.actionOwner}, chooser={p.chooser}, choiceId={p.choiceId}, min={p.minimum}, max={p.maximum})"
 
 def PendingCardChoice.automatic (p : PendingCardChoice) : Bool :=
-  automaticCardChoice p.candidates p.minimum p.maximum
+  match p.action with
+  | .chooseOfferedCard .. => false
+  | _ => automaticCardChoice p.candidates p.minimum p.maximum
 
 def PendingCardChoice.accepts (p : PendingCardChoice) (cs : CombatState)
     (pid : PlayerId) (id : Nat) (choice : ChoiceResult) : Bool :=
   !p.automatic && pid == p.chooser && id == p.choiceId &&
-  match choice with
-  | .cards ids =>
+  match p.action, choice with
+  | .chooseOfferedCard offered _ _, .index idx => idx < offered.length
+  | .chooseOfferedCard _ canSkip _, .skipped => canSkip
+  | .chooseOfferedCard .., _ => false
+  | _, .cards ids =>
       let current := p.action.candidates (p.behaviorReg cs) p.upgradeSpec cs pid
       let count := ids.length
       p.minimum ≤ count && count ≤ p.maximum && ids.eraseDups.length == count &&
         ids.all (fun cid => p.candidates.contains cid && current.contains cid)
-  | _ => false
+  | _, _ => false
 
 structure HeadlessCardResult where
   combat : CombatState
@@ -473,7 +483,8 @@ private def runCardTasks (env : EffectEnv) (actionOwner : PlayerId) (stepIdx : N
             let ready := { next with combat := cs, sync }
             let resumeFn := fun (chosen : List CardInstanceId) =>
               CardTask.runEffect play source ctx (fun c s => resume chosen c s) :: rest
-            if !deferAutomatic && automaticCardChoice ids req.minimum req.maximum then
+            let isOffered := match req.action with | .chooseOfferedCard .. => true | _ => false
+            if !deferAutomatic && !isOffered && automaticCardChoice ids req.minimum req.maximum then
               let (queue, afterChoice) := applyChoiceTask env pid req.action ids (resumeFn ids) ready
               runCardTasks env actionOwner stepIdx deferAutomatic n queue afterChoice
             else
@@ -491,11 +502,25 @@ def PendingCardChoice.selection (p : PendingCardChoice) (cs : CombatState) (stre
     pure (p.candidates, stream)
   else
     let (result, rest) := PlayerChoiceSynchronizer.consumeFromStream pid p.choiceId stream
-    let some (.cards ids) := result | throw s!"missing or invalid card choice for player {pid}, choice {p.choiceId}"
-    if !p.accepts cs pid p.choiceId (.cards ids) ||
-        rest.any (fun (p', i, _) => p' == pid && i == p.choiceId) then
+    if rest.any (fun (p', i, _) => p' == pid && i == p.choiceId) then
       throw s!"invalid card choice for player {pid}, choice {p.choiceId}"
-    pure (ids, rest)
+    match p.action, result with
+    | .chooseOfferedCard offered canSkip _, some (.index idx) =>
+        if h : idx < offered.length then
+          if !canSkip && offered.isEmpty then throw s!"invalid card choice for player {pid}, choice {p.choiceId}"
+          else pure ([offered[idx].instanceId], rest)
+        else throw s!"invalid card choice for player {pid}, choice {p.choiceId}"
+    | .chooseOfferedCard _ canSkip _, some .skipped =>
+        if canSkip then pure ([], rest)
+        else throw s!"invalid card choice for player {pid}, choice {p.choiceId}"
+    | .chooseOfferedCard .., _ =>
+        throw s!"missing or invalid card choice for player {pid}, choice {p.choiceId}"
+    | _, some (.cards ids) =>
+        if !p.accepts cs pid p.choiceId (.cards ids) then
+          throw s!"invalid card choice for player {pid}, choice {p.choiceId}"
+        pure (ids, rest)
+    | _, _ =>
+        throw s!"missing or invalid card choice for player {pid}, choice {p.choiceId}"
 
 /-- Resume only the suspended tail, in the original action's resume slot. -/
 def resumeCardPlay (env : EffectEnv) (cs : CombatState) (p : PendingCardChoice)

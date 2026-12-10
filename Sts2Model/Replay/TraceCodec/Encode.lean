@@ -207,7 +207,8 @@ def encodePlayer (p : Player) : WirePlayer :=
   , deck := p.deck.map encodeCard
   , relics := p.relics.map encodeRelic
   , potions := p.potions.map encodePotion
-  , arrows := p.combatState.elim [] (fun pcs => pcs.arrows.map encodeArrowSlot) }
+  , arrows := p.combatState.elim [] (fun pcs => pcs.arrows.map encodeArrowSlot)
+  , unlockedEpochIds := p.unlockedEpochIds }
 
 def encodeRng (r : Rng) : WireRng :=
   { counter := r.counter
@@ -228,6 +229,8 @@ def encodeCombatSnapshot (cs : CombatState) : WireCombatSnapshot :=
   , combatEnergyCostsRng := cs.combatEnergyCostsRng.map encodeRng
   , combatCardSelectionRng := cs.combatCardSelectionRng.map encodeRng
   , combatOrbsRng := cs.combatOrbsRng.map encodeRng
+  , combatCardGenerationRng := cs.combatCardGenerationRng.map encodeRng
+  , combatPotionGenerationRng := cs.combatPotionGenerationRng.map encodeRng
   , allies := cs.allies.map encodeCreature
   , enemies := cs.enemies.map encodeCreature
   , escapedCreatures := cs.escapedCreatures.map encodeCreature

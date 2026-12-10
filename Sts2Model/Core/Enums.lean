@@ -301,6 +301,14 @@ inductive RelicRarity where
   | ancient
   deriving Repr, DecidableEq, Inhabited
 
+inductive PotionRarity where
+  | common
+  | uncommon
+  | rare
+  | event
+  | token
+  deriving Repr, DecidableEq, Inhabited
+
 inductive RoomType where
   | unassigned
   | monster
