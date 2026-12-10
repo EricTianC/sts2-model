@@ -90,8 +90,8 @@ def combatCorpus : CorpusSpec :=
 def cardsCorpus : CorpusSpec :=
   { domain := "cards"
   , path := "Sts2Tests/Data/cards.tsv"
-  , expectedTotal := 832
-  , expectedFamilies := [("TIER2_EFFECTS", 84), ("TIER2_CARD", 748)] }
+  , expectedTotal := 833
+  , expectedFamilies := [("TIER2_EFFECTS", 85), ("TIER2_CARD", 748)] }
 
 def replayCorpus : CorpusSpec :=
   { domain := "replay"

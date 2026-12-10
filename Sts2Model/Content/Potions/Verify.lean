@@ -1,5 +1,5 @@
 /-
-  Kernel-verified Potion catalog invariants (41 potions, 0 sorry, 0 native_decide).
+  Kernel-verified Potion catalog invariants (68 potions, 0 sorry, 0 native_decide).
 -/
 import Sts2Model.Core.SortedList
 import Sts2Model.Content.Potions.Common
@@ -15,7 +15,7 @@ def allPotionDefs : List PotionDef :=
 theorem commonPotionDefs_sorted : isStrictlySorted (commonPotionDefs.map (·.id)) = true := by decide
 theorem characterPotionDefs_sorted : isStrictlySorted (characterPotionDefs.map (·.id)) = true := by decide
 
-theorem allPotionDefs_length : allPotionDefs.length = 41 := by decide
+theorem allPotionDefs_length : allPotionDefs.length = 68 := by decide
 
 theorem allPotionDefs_nodup : (allPotionDefs.map (·.id)).Nodup := by
   have h := nodup_flatten_of_sortedDisjoint [commonPotionDefs.map (·.id), characterPotionDefs.map (·.id)]

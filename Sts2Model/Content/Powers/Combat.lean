@@ -644,6 +644,15 @@ private def improvementBehavior : HookBehavior :=
       | some pid => if ctx.amount > 0 then [.upgradeRandomDeckCards pid ctx.amount.toNat] else []
       | none => [] }
 
+private def extraTurnBehavior : HookBehavior :=
+  { shouldTakeExtraTurn := fun ctx player =>
+      ctx.amount > 0 && ctx.ownerId == some player.creatureId
+  , afterTakingExtraTurn := fun ctx player =>
+      match ctx.ref with
+      | .power owner instId _ =>
+          if ctx.ownerId == some player.creatureId then [.modifyPowerAmount owner instId (-1)] else []
+      | _ => [] }
+
 def combatPowerEntries : List (String × (CombatState → HookBehavior)) :=
   [ ("VIGOR_POWER", fun _ => vigorBehavior)
   , ("GIGANTIFICATION_POWER", gigantificationBehavior)
@@ -717,6 +726,7 @@ def combatPowerEntries : List (String × (CombatState → HookBehavior)) :=
   , ("SIMPLETON_POWER", fun _ => simpletonBehavior)
   , ("CURIOUS_POWER", curiousBehavior)
   , ("IMPROVEMENT_POWER", fun _ => improvementBehavior)
+  , ("EXTRA_TURN_POWER", fun _ => extraTurnBehavior)
   ]
 
 end Sts2Model.Content

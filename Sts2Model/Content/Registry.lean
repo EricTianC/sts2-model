@@ -10,6 +10,7 @@ import Sts2Model.Content.Relics.Opening
 import Sts2Model.Content.Relics.CardFlow
 import Sts2Model.Content.Cards.Verify
 import Sts2Model.Content.Potions.Verify
+import Sts2Model.Content.Potions.Hooks
 import Sts2Model.Content.Monsters.Verify
 import Sts2Model.Content.Enchantments
 import Sts2Model.Content.Monsters.Hooks
@@ -58,6 +59,7 @@ theorem relicEntries_nodup : (relicEntries.map Prod.fst).Nodup := by decide
 theorem cardHookEntries_nodup : (cardHookEntries.map Prod.fst).Nodup := by decide
 theorem enchantmentEntries_nodup : (enchantmentEntries.map Prod.fst).Nodup := by decide
 theorem monsterHookEntries_nodup : (monsterHookEntries.map Prod.fst).Nodup := by decide
+theorem potionHookEntries_nodup : (potionHookEntries.map Prod.fst).Nodup := by decide
 
 private def powerMap : Std.HashMap String (CombatState → HookBehavior) :=
   Std.HashMap.ofList powerEntries
@@ -98,6 +100,14 @@ private def lookupMonsterHookFast (k : String) : Option (CombatState → HookBeh
 @[implemented_by lookupMonsterHookFast]
 def lookupMonsterHookBehavior (k : String) : Option (CombatState → HookBehavior) :=
   monsterHookEntries.lookup k
+
+private def potionHookMap : Std.HashMap String (CombatState → HookBehavior) :=
+  Std.HashMap.ofList potionHookEntries
+private def lookupPotionHookFast (k : String) : Option (CombatState → HookBehavior) := potionHookMap[k]?
+
+@[implemented_by lookupPotionHookFast]
+def lookupPotionHookBehavior (k : String) : Option (CombatState → HookBehavior) :=
+  potionHookEntries.lookup k
 
 private def cardDefEntries : List (String × CardDef) :=
   allCardDefs.map fun d => (d.id, d)
@@ -218,6 +228,8 @@ def vanillaBehaviorRegistry (cs : CombatState) : BehaviorRegistry := fun mid =>
     (lookupEnchantmentBehavior mid.entry).elim HookBehavior.neutral (· cs)
   else if mid.category == ModelCategory.monster.slug then
     (lookupMonsterHookBehavior mid.entry).elim HookBehavior.neutral (· cs)
+  else if mid.category == ModelCategory.potion.slug then
+    (lookupPotionHookBehavior mid.entry).elim HookBehavior.neutral (· cs)
   else HookBehavior.neutral
 
 /-- Default original-game simulation environment over unified `Content`. -/
@@ -227,6 +239,7 @@ def vanillaEffectEnv : EffectEnv :=
   , upgradeSpec := lookupCardUpgrade
   , combatCardPool := vanillaCombatCardPool lookupCardDef
   , combatPotionPool := vanillaCombatPotionPool
+  , outOfCombatPotionPool := vanillaOutOfCombatPotionPool
   , cardEffect := vanillaCardEffect
   , potionEffect := lookupVanillaPotion
   , monsterBlueprint := lookupVanillaMonster }

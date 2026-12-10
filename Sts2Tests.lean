@@ -5,6 +5,7 @@ import Sts2Tests.Wave2ATests
 import Sts2Tests.Wave2BTests
 import Sts2Tests.Wave3Tests
 import Sts2Tests.Wave4Tests
+import Sts2Tests.PotionTests
 import Sts2Tests.TimelineTests
 import Sts2Tests.ExpeditionTests
 import Sts2Tests.SilentHarness

@@ -23,7 +23,7 @@ sts2_ideal/
 │   ├── Catalog/      # 静态目录 Relics (316) / Powers (304) / TemporaryPowers (22) 与 Verify.lean
 │   └── Content/      # Cards/ (717 CardDef)、Powers/、Relics/、Potions/、Monsters/、Characters/、Encounters/、Registry
 ├── Sts2Proofs/       # 10 个独立形式化证明模块（全项目零 sorry / zero axiom / zero native_decide）
-├── Sts2Tests/        # 独立测试套 (`lake test`)：198 项单元/见证测试 + 2,459 条黄金回归向量 (`Data/*.tsv`)
+├── Sts2Tests/        # 独立测试套 (`lake test`)：205 项单元/见证测试 + 2,460 条黄金回归向量 (`Data/*.tsv`)
 ├── Sts2Sim/          # 极简可执行 CLI (`lake exe sts2sim`)
 ├── scripts/          # `decompile_reference.py` 与原生存档只读审计测试 (`test_*_audit.py`)
 ├── tools/            # `Sts2VersionAudit/` (Roslyn 版本行为索引/diff) 与 `Sts2StateRecorderMod/`
@@ -46,7 +46,7 @@ sts2_ideal/
 lake build
 lake build sts2test
 
-# 2. 一键运行全量 198 项单元/见证测试 + 2,459 条黄金回归向量
+# 2. 一键运行全量 205 项单元/见证测试 + 2,460 条黄金回归向量
 lake test
 
 # 3. 审计全量 717 卡牌行为覆盖及导出/验证 Trace
@@ -260,7 +260,7 @@ dotnet run --no-build --project tools/Sts2VersionAudit/Sts2VersionAudit.csproj -
 
 [行为清单](model_behavior_inventory.json) 记录 717 卡、316 遗物、304 能力、68 药水与 122 怪物共 1,527 个具体模型的 C# 定义、基类与覆盖成员；详见 [card_extraction_status.md](./card_extraction_status.md)。
 
-静态目录与构造表覆全部 717 张卡牌，其中 **707/717** 已实现基础与升级双变体 `OnPlay`（10 张缺项）。`lake exe sts2sim --audit-card-programs` 逐张查询 [Content/Registry.lean](../Sts2Model/Content/Registry.lean) 并列出缺项；`inheritsEmptyOnPlay` 标记已核实继承原版空实现的卡，仍由共用规则处理 `Unplayable`、`Ethereal`、支付及归堆。另有药水 **41** 个与怪物 **28** 个。
+静态目录与构造表覆全部 717 张卡牌，其中 **707/717** 已实现基础与升级双变体 `OnPlay`（10 张缺项）。`lake exe sts2sim --audit-card-programs` 逐张查询 [Content/Registry.lean](../Sts2Model/Content/Registry.lean) 并列出缺项；`inheritsEmptyOnPlay` 标记已核实继承原版空实现的卡，仍由共用规则处理 `Unplayable`、`Ethereal`、支付及归堆。另有药水 **68 / 68** 个（含 `FAIRY_IN_A_BOTTLE` 钩子）与怪物 **28** 个。
 
 运行时升级查 `CardDef.upgradeOps` / `lookupCardUpgrade`：只升级现有战斗实例，保留身份、所有者和未被原版升级规则改写的费用修饰。自动出牌批次在任何牌开打前升级本批实例；需要的升级规则未建模时停止，和 `OnPlay` 是否已登记是两个不同的判断。
 
@@ -306,7 +306,7 @@ v1 牌张快照用可选的 `canonicalCost`、`energyCostModifiers`（应用顺�
 
 临时属性能力先按原版继承关联基础属性，撤除时仅撤回对应层数。属性减益可以被 Artifact 抵消；临时 Thorns 在对方侧回合结束撤回，而非持有者的回合末。致死后 `PowerCmd.Apply` 与 `CardPileCmd.Add` 拒绝继续施加能力或移入战斗牌堆；卡仍可以从 Play 移除，也仍清理打出即失效的费用。
 
-战斗药水从同一张原版生成表取得 `PotionProgram`，保留 `TargetType` 和能力施加者。选择队友时，抽牌、能量和能力给队友；Reptile Trinket 只为使用者叠加临时力量。目标无效时动作取消且不消耗库存；缺 `OnUse` 程序时严格回放停止，不以空程序代替。当前不覆盖未提取药水或完整的局外、自动药水钩子。
+战斗药水从同一张原版生成表取得 `PotionProgram`，保留 `TargetType`、`Usage` 与能力施加者；选牌/选牌堆类药水走 `execUsePotionResumable` 与 `awaitChoice` 统一暂停恢复协议。选择队友时，抽牌、能量和能力给队友；Reptile Trinket 只为使用者叠加临时力量。目标无效或标注 `.automatic`（`FAIRY_IN_A_BOTTLE`）时动作取消且不消耗库存；缺 `OnUse` 程序时严格回放停止，不以空程序代替。`FAIRY_IN_A_BOTTLE` 通过 `afterPreventingDeath` 按槽位防死并回调 `AfterPotionUsed`，`ENTROPIC_BREW` 使用局外生成池与每玩家 `nonCombatGenerationRng`。
 
 `Huddle Up`、`Energy Surge`、`Rally`、`Plot`、`Self Deprecate` 和 `Glimpse Beyond` 走同一套同侧存活玩家遍历，不把 Osty 算成玩家。团队生成牌保留实际接收者，生成事件仍归于施放者；满手的 Joy 进弃牌堆，Soul 按原版随机插入各自抽牌堆。
 

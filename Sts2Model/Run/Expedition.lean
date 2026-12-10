@@ -304,7 +304,7 @@ private def acceptCombat (upgradeSpec : CardUpgradeLookup) (s : Expedition) (cs 
       else pure (s.nav, [], p.relics, rngs.rewards)
     let rs' := { rs with
       gold := p.gold
-      players := [{ p with relics, combatState := none }]
+      players := [{ p with relics, nonCombatGenerationRng := none, combatState := none }]
       rngSet := { rng with
         shuffle := cs.shuffleRng.getD rng.shuffle
         monsterAi := cs.monsterAiRng.getD rng.monsterAi
@@ -314,7 +314,13 @@ private def acceptCombat (upgradeSpec : CardUpgradeLookup) (s : Expedition) (cs 
         combatCardGeneration := cs.combatCardGenerationRng.getD rng.combatCardGeneration
         combatPotionGeneration := cs.combatPotionGenerationRng.getD rng.combatPotionGeneration
         combatTargets := cs.rng } }
-    let nav := if next.isSome then nav.setPlayerRngs p.playerId { rngs with rewards := next } else nav
+    let nav :=
+      if next.isSome || p.nonCombatGenerationRng.isSome then
+        nav.setPlayerRngs p.playerId
+          { rngs with
+            rewards := if next.isSome then next else rngs.rewards
+            nonCombatGeneration := p.nonCombatGenerationRng.orElse (fun _ => rngs.nonCombatGeneration) }
+      else nav
     pure { s with
       nav := { nav with runState := rs' }, nextInstanceId := cs.nextInstanceId
       currentHp := creature.currentHp, maxHp := creature.maxHp, combat := none
@@ -354,8 +360,9 @@ private def startEncounter (env : EffectEnv) (s : Expedition) (e : ExpeditionEnc
   let pc : Creature :=
     { id := p.creatureId, modelId := p.characterId, side := .player
       playerId := some p.playerId, currentHp := s.currentHp, maxHp := s.maxHp }
+  let ncg := (s.nav.rngsFor p.playerId).nonCombatGeneration
   let cs : CombatState :=
-    { allies := [pc], enemies := e.enemies, players := [{ p with gold := rs.gold, combatState := some pCombat }]
+    { allies := [pc], enemies := e.enemies, players := [{ p with gold := rs.gold, nonCombatGenerationRng := ncg, combatState := some pCombat }]
       modifiers := rs.modifiers, badges := rs.badges, runModels := rs.runModels
       dominion := rs.dominion, ascensionLevel := rs.ascensionLevel, totalFloors := rs.totalFloors, nextInstanceId := afterDeckId
       rng := rs.rngSet.combatTargets, shuffleRng := some shuffle, monsterAiRng := some rs.rngSet.monsterAi
@@ -441,9 +448,9 @@ private def combatInput (env : EffectEnv) (s : Expedition) (input : ExpeditionCo
       if prog.isOpaque then throw s!"unmodeled potion operation: {pot.modelId.entry}"
       if live.relics.any (fun r => !r.isMelted && r.modelId == ModelId.mkRelic "BELT_BUCKLE") then
         throw "unmodeled potion-use hook: BELT_BUCKLE"
-      let (next, ok, _, _, _, outcome) := execUsePotionHeadless env cs p.playerId slot target
-      if !ok then throw s!"potion cannot be used: {pot.modelId.entry}"
-      acceptCombat env.upgradeSpec s next outcome
+      let r := execUsePotionResumable (withoutOpaqueEffects env) cs p.playerId slot target 0 [] s.choiceSync
+      if !r.accepted && r.error.isNone then throw s!"potion cannot be used: {pot.modelId.entry}"
+      acceptCardResult env s r
   | .answerCardChoice .. => throw "no pending card choice"
   | .endTurn =>
       if rippleBasinTurnNeedsHistory cs then throw "missing combat history for turn-end Ripple Basin"

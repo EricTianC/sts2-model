@@ -25,6 +25,7 @@ structure CardPlaySpec where
 structure PotionProgram where
   targetType      : TargetType
   effect          : EffectM Unit
+  usage           : PotionUsage := .combatOnly
   powerFromTarget : Bool := false
   isOpaque        : Bool := false
 
@@ -50,6 +51,7 @@ structure EffectEnv where
   combatCardPool   : CombatCardPoolKind → Player → Bool → CombatCardPoolFilter → List String :=
     fun _ _ _ _ => []
   combatPotionPool : Player → List (String × PotionRarity) := fun _ => []
+  outOfCombatPotionPool : Player → List (String × PotionRarity) := fun _ => []
   cardEffect       : CardInstance → Option CardPlaySpec := fun _ => none
   potionEffect     : ModelId → Option PotionProgram := fun _ => none
   monsterBlueprint : ModelId → Option MonsterBlueprint := fun _ => none
@@ -57,13 +59,15 @@ structure EffectEnv where
 def EffectEnv.toEffectCtx (env : EffectEnv) (actorPid : Option PlayerId) (actorCid : CreatureId)
     (chosenTarget : Option CreatureId := none) (cardSource : Option CardInstance := none)
     (cardPlay : Option CardPlay := none) (powerApplier : Option CreatureId := none)
-    (stepIdx : Nat := 0) : EffectCtx :=
+    (stepIdx : Nat := 0) (creatorPid : Option PlayerId := none) : EffectCtx :=
   { behaviorReg := env.behaviorReg
   , cardFactory := env.cardFactory
   , upgradeSpec := env.upgradeSpec
   , combatCardPool := env.combatCardPool
   , combatPotionPool := env.combatPotionPool
+  , outOfCombatPotionPool := env.outOfCombatPotionPool
   , actorPid
+  , creatorPid
   , actorCid
   , chosenTarget
   , cardSource
@@ -100,6 +104,9 @@ inductive CardTask where
   | autoPlay (cards : List CardInstance) (type : AutoPlayType) (forceExhaust : Bool)
       (forcedTarget : Option CreatureId := none) (upgradeBeforePlay : Bool := false)
   | afterPlay (info : CardPlay) (source : CardInstance) (listeners : List ListenerRef)
+  | runPotionEffect (ownerPid : PlayerId) (pot : PotionInstance) (target : Option CreatureId)
+      (ctx : EffectCtx) (eff : EffectM Unit)
+  | afterPotion (ownerPid : PlayerId) (pot : PotionInstance) (target : Option CreatureId)
 
 /-- Suspended `CardSelectCmd` request; payment and preceding operations already ran. -/
 structure PendingCardChoice where
@@ -292,7 +299,7 @@ private def runOrdinaryAfterPlay (env : EffectEnv) (play : CardPlay) (source : C
                 { pcs with piles := { pcs.piles with play := pcs.piles.play ++ [clone] } } }
           return (withClone, some ([clone], tail))
 
-private def applyChoiceTask (env : EffectEnv) (pid : PlayerId) (action : CardChoiceAction)
+private def applyChoiceTask (env : EffectEnv) (actionOwner pid : PlayerId) (action : CardChoiceAction)
     (ids : List CardInstanceId) (rest : List CardTask) (r : HeadlessCardResult) :
     List CardTask × HeadlessCardResult :=
   match action with
@@ -304,7 +311,7 @@ private def applyChoiceTask (env : EffectEnv) (pid : PlayerId) (action : CardCho
       let (next, hist, sly) := discardOrExhaustCurseCards r.combat env.behaviorReg pid ids
       (prependAutoPlay sly .slyDiscard false none false rest, { r with combat := next, history := r.history ++ hist })
   | _ =>
-      match applyCardChoice r.combat env.behaviorReg env.upgradeSpec pid action ids with
+      match applyCardChoice r.combat env.behaviorReg env.upgradeSpec pid action ids (some actionOwner) with
       | .ok (next, hist) => (rest, { r with combat := next, history := r.history ++ hist })
       | .error e => ([], { r with error := some e })
 
@@ -485,12 +492,86 @@ private def runCardTasks (env : EffectEnv) (actionOwner : PlayerId) (stepIdx : N
               CardTask.runEffect play source ctx (fun c s => resume chosen c s) :: rest
             let isOffered := match req.action with | .chooseOfferedCard .. => true | _ => false
             if !deferAutomatic && !isOffered && automaticCardChoice ids req.minimum req.maximum then
-              let (queue, afterChoice) := applyChoiceTask env pid req.action ids (resumeFn ids) ready
+              let (queue, afterChoice) := applyChoiceTask env actionOwner pid req.action ids (resumeFn ids) ready
               runCardTasks env actionOwner stepIdx deferAutomatic n queue afterChoice
             else
               let pending : PendingCardChoice :=
                 ⟨actionOwner, pid, id, req.action, ids, req.minimum, req.maximum, n, env.behaviorReg, env.upgradeSpec, resumeFn⟩
               { ready with pending := some pending }
+  | n + 1, .runPotionEffect ownerPid pot target ctx eff :: rest, r =>
+      let st0 : EffectState := { combat := r.combat, stream := r.stream }
+      match eff ctx st0 with
+      | .done () st' =>
+          let next :=
+            { r with
+              combat := st'.combat
+              history := r.history ++ st'.history
+              attributions := r.attributions ++ st'.attributions
+              stream := st'.stream }
+          runCardTasks env actionOwner stepIdx deferAutomatic n (.afterPotion ownerPid pot target :: rest) next
+      | .fail message _ => { r with error := some message }
+      | .autoPlay cards tp forceExhaust forcedTarget upgradeBeforePlay st' resume =>
+          let next :=
+            { r with
+              combat := st'.combat
+              history := r.history ++ st'.history
+              attributions := r.attributions ++ st'.attributions
+              stream := st'.stream }
+          let resumeTask := CardTask.runPotionEffect ownerPid pot target ctx (fun c s => resume c s) :: rest
+          runCardTasks env actionOwner stepIdx deferAutomatic n
+            (prependAutoPlay cards tp forceExhaust forcedTarget upgradeBeforePlay resumeTask) next
+      | .awaitChoice req st' resume =>
+          let next :=
+            { r with
+              combat := st'.combat
+              history := r.history ++ st'.history
+              attributions := r.attributions ++ st'.attributions
+              stream := st'.stream }
+          let cs := next.combat
+          let reg := env.behaviorReg cs
+          let pid := req.chooser
+          if !cs.isInProgress || cs.isEnding || isCombatEnding cs reg ||
+              !((cs.findPlayer pid).bind (fun p => cs.findCreature p.creatureId)).any Creature.isAlive then
+            let skipTask := CardTask.runPotionEffect ownerPid pot target ctx (fun c s => resume [] c s) :: rest
+            runCardTasks env actionOwner stepIdx deferAutomatic n skipTask next
+          else
+            let cs := (tryUndoReadyToEndTurn cs pid).1
+            let (sync, id) := next.sync.reserveChoiceId pid
+            let ids := req.action.candidates reg env.upgradeSpec cs pid
+            let ready := { next with combat := cs, sync }
+            let resumeFn := fun (chosen : List CardInstanceId) =>
+              CardTask.runPotionEffect ownerPid pot target ctx (fun c s => resume chosen c s) :: rest
+            let isOffered := match req.action with | .chooseOfferedCard .. => true | _ => false
+            if !deferAutomatic && !isOffered && automaticCardChoice ids req.minimum req.maximum then
+              let (queue, afterChoice) := applyChoiceTask env actionOwner pid req.action ids (resumeFn ids) ready
+              runCardTasks env actionOwner stepIdx deferAutomatic n queue afterChoice
+            else
+              let pending : PendingCardChoice :=
+                ⟨actionOwner, pid, id, req.action, ids, req.minimum, req.maximum, n, env.behaviorReg, env.upgradeSpec, resumeFn⟩
+              { ready with pending := some pending }
+  | n + 1, .afterPotion ownerPid pot target :: rest, r =>
+      let csAfterEff := r.combat
+      let (afterUse, extraHist) :=
+        if let some cleaned := finishDeadOwnerEffect csAfterEff ownerPid then
+          (if rest.isEmpty then cleaned else csAfterEff, [])
+        else
+          let refs := snapshotRunListeners { players := csAfterEff.players } (some csAfterEff)
+          let afterHook := refs.foldl (fun state ref =>
+            if containsRunDeckListener state ref || containsListener state ref then
+              let reg := env.behaviorReg state
+              let effects := (reg ref.modelId).afterPotionUsed
+                (resolveListenerCtx state ref) state ownerPid pot target
+              executeHookEffects state reg effects
+            else state) csAfterEff
+          let hist := if csAfterEff.isInProgress then
+            [CombatHistoryEntryEx.potionUsed csAfterEff.roundNumber csAfterEff.currentSide ownerPid pot.modelId target]
+          else []
+          (afterHook, hist)
+      let (csChecked, outcome) :=
+        if rest.isEmpty then checkWinCondition (checkAllPlayersDead afterUse) (env.behaviorReg afterUse)
+        else (afterUse, r.outcome)
+      runCardTasks env actionOwner stepIdx deferAutomatic n rest
+        { r with combat := csChecked, history := r.history ++ extraHist, outcome := outcome }
 
 /-- Validate only the result for the reserved player/ID. Automatic selection never consumes a result. -/
 def PendingCardChoice.selection (p : PendingCardChoice) (cs : CombatState) (stream : ChoiceStream) :
@@ -527,7 +608,7 @@ def resumeCardPlay (env : EffectEnv) (cs : CombatState) (p : PendingCardChoice)
     (stepIdx : Nat) (stream : ChoiceStream) (sync : PlayerChoiceSynchronizer)
     (deferAutomatic : Bool := false) : Except String HeadlessCardResult := do
   let (ids, rest) ← p.selection cs stream
-  let (work, next) := applyChoiceTask env p.chooser p.action ids (p.resumeTasks ids)
+  let (work, next) := applyChoiceTask env p.actionOwner p.chooser p.action ids (p.resumeTasks ids)
     { combat := cs, accepted := true, stream := rest, sync }
   pure (runCardTasks env p.actionOwner stepIdx deferAutomatic p.fuel work next)
 
@@ -567,50 +648,46 @@ def execPlayCardHeadless (env : EffectEnv) (cs : CombatState) (pid : PlayerId)
                   runCardTasks env pid stepIdx deferAutomatic cardWorkLimit [.startSegment play source (some spec)]
                     { combat := prepared, accepted := true, history := preHist, stream := choiceStream, sync := sync }
 
-/-- Execute using a potion at `slotIdx` headlessly. -/
-def execUsePotionHeadless (env : EffectEnv) (cs : CombatState) (pid : PlayerId)
+/-- Execute using a potion at `slotIdx`, supporting resumable `awaitChoice` and nested `autoPlay`. -/
+def execUsePotionResumable (env : EffectEnv) (cs : CombatState) (pid : PlayerId)
     (slotIdx : Nat) (targetId : Option CreatureId) (stepIdx : Nat := 0)
-    (choiceStream : ChoiceStream := []) :
-    CombatState × Bool × List CombatHistoryEntryEx × List DamageAttribution × ChoiceStream × CombatOutcome :=
+    (choiceStream : ChoiceStream := []) (sync : PlayerChoiceSynchronizer := {})
+    (deferAutomatic : Bool := false) : HeadlessCardResult :=
+  let rejected : HeadlessCardResult := { combat := cs, stream := choiceStream, sync := sync }
   match cs.findPlayer pid with
-  | none => (cs, false, [], [], choiceStream, .ongoing)
+  | none => rejected
   | some player =>
-      if !cs.isInProgress then (cs, false, [], [], choiceStream, .ongoing)
+      if !cs.isInProgress then rejected
       else
         let resolved := do
           let pot ← player.potions[slotIdx]?.join
           let prog ← env.potionEffect pot.modelId
-          let target ← resolvePotionTarget cs player.creatureId prog.targetType targetId
-          pure (pot, prog, target)
+          if prog.usage == PotionUsage.automatic then none
+          else
+            let target ← resolvePotionTarget cs player.creatureId prog.targetType targetId
+            pure (pot, prog, target)
         match resolved with
         | some (pot, prog, target) =>
             let csConsumed := cs.updatePlayer pid fun p =>
               { p with potions := p.potions.zipIdx.map fun (opt, idx) => if idx == slotIdx then none else opt }
-            let (csAfterEff, effHist, attrs, stream') :=
-              let recipient := match prog.targetType with
-                | .anyPlayer | .anyAlly | .self =>
-                    target.bind (cs.findCreature ·) |>.bind (·.playerId)
-                | _ => some pid
-              runEffectM env csConsumed recipient player.creatureId target none stepIdx choiceStream
-                prog.effect (if prog.powerFromTarget then target else none)
-            let (afterUse, hist) :=
-              if let some cleaned := finishDeadOwnerEffect csAfterEff pid then (cleaned, effHist)
-              else
-                let refs := snapshotRunListeners { players := csAfterEff.players } (some csAfterEff)
-                let afterHook := refs.foldl (fun state ref =>
-                  if containsRunDeckListener state ref || containsListener state ref then
-                    let reg := env.behaviorReg state
-                    let effects := (reg ref.modelId).afterPotionUsed
-                      (resolveListenerCtx state ref) state pid pot target
-                    executeHookEffects state reg effects
-                  else state) csAfterEff
-                let hist := if csAfterEff.isInProgress then
-                  effHist ++ [CombatHistoryEntryEx.potionUsed cs.roundNumber cs.currentSide pid pot.modelId target]
-                else effHist
-                (afterHook, hist)
-            let (csChecked, outcome) := checkWinCondition (checkAllPlayersDead afterUse) (env.behaviorReg afterUse)
-            (csChecked, true, hist, attrs, stream', outcome)
-        | _ => (cs, false, [], [], choiceStream, .ongoing)
+            let recipient := match prog.targetType with
+              | .anyPlayer | .anyAlly | .self =>
+                  target.bind (cs.findCreature ·) |>.bind (·.playerId)
+              | _ => some pid
+            let applier := if prog.powerFromTarget then target else none
+            let ctx := env.toEffectCtx recipient player.creatureId target none none applier stepIdx (some pid)
+            runCardTasks env pid stepIdx deferAutomatic cardWorkLimit
+              [.runPotionEffect pid pot target ctx prog.effect]
+              { combat := csConsumed, accepted := true, stream := choiceStream, sync := sync }
+        | none => rejected
+
+/-- Execute using a potion at `slotIdx` headlessly (synchronous wrapper over `execUsePotionResumable`). -/
+def execUsePotionHeadless (env : EffectEnv) (cs : CombatState) (pid : PlayerId)
+    (slotIdx : Nat) (targetId : Option CreatureId) (stepIdx : Nat := 0)
+    (choiceStream : ChoiceStream := []) :
+    CombatState × Bool × List CombatHistoryEntryEx × List DamageAttribution × ChoiceStream × CombatOutcome :=
+  let r := execUsePotionResumable env cs pid slotIdx targetId stepIdx choiceStream
+  (r.combat, r.accepted && r.error.isNone, r.history, r.attributions, r.stream, r.outcome)
 
 def runAutoPhaseAction (env : EffectEnv) (cs : CombatState) (stepIdx : Nat) (stream : ChoiceStream)
     (act : AutoPhaseAction) :

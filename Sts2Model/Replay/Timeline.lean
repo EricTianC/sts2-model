@@ -277,17 +277,21 @@ def execQueuedActionHeadless (env : EffectEnv) (st : TimelineState) (stepIdx : N
                     cardChoiceError := some e
                     queueSet := (st.queueSet.pauseActionForPlayerChoice act.actionId).1 }
       | .usePotion slotIdx tid =>
-          let pot := (cs.findPlayer act.ownerId).bind fun p => p.potions[slotIdx]?.join
-          if let some potion := pot.filter (fun p => cs.isInProgress && (env.potionEffect p.modelId).isNone) then
-            { st with actionError := some s!"step {stepIdx}: unmodeled potion: {potion.modelId.entry}" }
-          else
-            let (cs', _, hist, attrs, stream', _) :=
-              execUsePotionHeadless env cs act.ownerId slotIdx tid stepIdx st.choiceStream
-            { st with
-              combat := some cs'
-              choiceStream := stream'
-              combatHistory := st.combatHistory ++ hist.map (fun e => { stepIdx := stepIdx, entry := e })
-              attributions := st.attributions ++ attrs }
+          match st.pendingCards.find? (·.actionOwner == act.ownerId) with
+          | some choice =>
+              match resumeCardPlay env cs choice stepIdx st.choiceStream st.choiceSync true with
+              | .ok next => applyCardResult st stepIdx act next
+              | .error e =>
+                  { st with
+                    cardChoiceError := some e
+                    queueSet := (st.queueSet.pauseActionForPlayerChoice act.actionId).1 }
+          | none =>
+              let pot := (cs.findPlayer act.ownerId).bind fun p => p.potions[slotIdx]?.join
+              if let some potion := pot.filter (fun p => cs.isInProgress && (env.potionEffect p.modelId).isNone) then
+                { st with actionError := some s!"step {stepIdx}: unmodeled potion: {potion.modelId.entry}" }
+              else
+                applyCardResult st stepIdx act
+                  (execUsePotionResumable env cs act.ownerId slotIdx tid stepIdx st.choiceStream st.choiceSync true)
       | .discardPotion slotIdx =>
           let cs' := cs.updatePlayer act.ownerId fun p =>
             { p with potions := p.potions.zipIdx.map fun (opt, idx) => if idx == slotIdx then none else opt }

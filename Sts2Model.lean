@@ -67,6 +67,7 @@ import Sts2Model.Content.Cards.Special
 import Sts2Model.Content.Cards.Verify
 import Sts2Model.Content.Potions.Common
 import Sts2Model.Content.Potions.Character
+import Sts2Model.Content.Potions.Hooks
 import Sts2Model.Content.Potions.Verify
 import Sts2Model.Content.Monsters.Act1
 import Sts2Model.Content.Monsters.Act2

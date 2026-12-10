@@ -5,15 +5,18 @@
   All theorems proved in Lean 4 kernel with zero `sorry`, zero `axiom`, zero `native_decide`.
 -/
 import Sts2Model.Replay.TraceCodec
+import Sts2Model.Content.Registry
 
 namespace Sts2Proofs
 
 open Sts2Model.Core
 open Sts2Model.Model
+open Sts2Model.Hook
 open Sts2Model.Command
 open Sts2Model.Multiplayer
 open Sts2Model.Combat
 open Sts2Model.Replay
+open Sts2Model.Content
 
 -- ============================================================================
 -- 1. ActionQueueSet Scheduling & Concurrency Theorems
@@ -570,7 +573,22 @@ theorem execUsePotionHeadless_unmodeled_preserves_state (env : EffectEnv) (cs : 
     (hp : cs.findPlayer pid = some p) (hs : p.potions[slot]? = some (some pot))
     (hu : env.potionEffect pot.modelId = none) :
     (execUsePotionHeadless env cs pid slot target).1 = cs := by
-  simp [execUsePotionHeadless, hp, hs, hu] <;> split <;> rfl
+  simp [execUsePotionHeadless, execUsePotionResumable, hp, hs, hu] <;> split <;> rfl
+
+theorem execUsePotionResumable_rejects_automatic (env : EffectEnv) (cs : CombatState)
+    (pid : PlayerId) (p : Player) (slot : Nat) (pot : PotionInstance) (prog : PotionProgram)
+    (target : Option CreatureId) (hp : cs.findPlayer pid = some p)
+    (hs : p.potions[slot]? = some (some pot)) (he : env.potionEffect pot.modelId = some prog)
+    (hAuto : prog.usage = PotionUsage.automatic) :
+    let res := execUsePotionResumable env cs pid slot target
+    res.accepted = false ∧ res.combat = cs := by
+  simp [execUsePotionResumable, hp, hs, he, hAuto]
+
+theorem fairyInABottle_shouldDie_false_for_owner (cs : CombatState) (ctx : ListenerCtx) (creature : Creature)
+    (hOwner : ctx.ownerId = some creature.id) :
+    (vanillaBehaviorRegistry cs (ModelId.mkPotion "FAIRY_IN_A_BOTTLE")).shouldDie ctx creature = false := by
+  simp [vanillaBehaviorRegistry, ModelId.mkPotion, ModelCategory.slug, lookupPotionHookBehavior,
+    potionHookEntries, fairyInABottleBehavior, hOwner]
 
 theorem teamPlayerRecipient_excludes_caster (caster : PlayerId) (c : Creature)
     (h : c.playerId = some caster) : teamPlayerRecipient false caster c = none := by

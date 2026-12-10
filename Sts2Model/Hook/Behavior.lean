@@ -26,6 +26,7 @@ structure ListenerCtx where
   applierId         : Option CreatureId := none
   targetId          : Option CreatureId := none
   playerId          : Option PlayerId := none
+  potionSlot        : Option Nat := none
   amount            : Int := 0
   amountOnTurnStart : Int := 0
   escalation        : Nat := 0
@@ -52,9 +53,9 @@ def resolveListenerCtx (cs : CombatState) (ref : ListenerRef) : ListenerCtx :=
       { ref := ref, ownerId := player.map (·.creatureId), playerId := some pid,
         amount := relic.elim 0 (·.counter),
         internalData := relic.elim {} (·.internalData) }
-  | .potion pid _ _ =>
+  | .potion pid slotIdx _ =>
       let player := cs.findPlayer pid
-      { ref := ref, ownerId := player.map (·.creatureId), playerId := some pid }
+      { ref := ref, ownerId := player.map (·.creatureId), playerId := some pid, potionSlot := some slotIdx }
   | .orb pid _ _ =>
       let player := cs.findPlayer pid
       { ref := ref, ownerId := player.map (·.creatureId), playerId := some pid }
@@ -169,6 +170,11 @@ inductive AfterDeathEffect where
   | increaseCardDataNatAndRemovePower (player : PlayerId) (card : CardInstanceId)
       (deckVersion : Option CardInstanceId) (key : String) (delta : Nat)
       (powerOwner : CreatureId) (powerId : PowerInstanceId)
+  deriving Repr, DecidableEq
+
+inductive PreventDeathEffect where
+  | consumePotionAndHealMaxHpPercent (pid : PlayerId) (slotIdx : Nat) (potionId : ModelId)
+      (percent : Dec) (minHeal : Dec)
   deriving Repr, DecidableEq
 
 inductive AutoPhaseAction where
@@ -384,6 +390,8 @@ structure HookBehavior where
   afterDamageGiven : ListenerCtx → CombatState → DamageResult → Option CreatureId →
     Option CardInstance → Option DamageGivenEffect := fun _ _ _ _ _ => none
   afterDeath : ListenerCtx → CombatState → Creature → Bool → Bool → List AfterDeathEffect := fun _ _ _ _ _ => []
+  afterPreventingDeath : ListenerCtx → CombatState → Creature → Option PreventDeathEffect := fun _ _ _ => none
+  afterTakingExtraTurn : ListenerCtx → Player → List HookEffect := fun _ _ => []
   afterBlockBroken : ListenerCtx → Creature → Option Creature → Option BlockBrokenEffect :=
     fun _ _ _ => none
   afterArrowShot : ListenerCtx → CombatState → Player → Option Nat → Option CardInstance →

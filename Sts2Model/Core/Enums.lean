@@ -309,6 +309,14 @@ inductive PotionRarity where
   | token
   deriving Repr, DecidableEq, Inhabited
 
+/-- Potion usage window matching `Core.Entities.Potions/PotionUsage.cs`. -/
+inductive PotionUsage where
+  | none
+  | combatOnly
+  | anyTime
+  | automatic
+  deriving Repr, DecidableEq, Inhabited
+
 inductive RoomType where
   | unassigned
   | monster

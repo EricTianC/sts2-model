@@ -604,66 +604,6 @@ structure WireArrowSlot where
   destroyAfterImpaled : Bool
   deriving Repr, DecidableEq, Inhabited, ToJson, FromJson
 
-structure WirePlayer where
-  playerId       : Nat
-  creatureId     : Nat
-  characterEntry : String := "IRONCLAD"
-  energy         : Nat := 3
-  baseMaxEnergy  : Nat := 3
-  stars          : Nat := 0
-  turnNumber     : Nat := 1
-  hand           : List WireCard := []
-  draw           : List WireCard := []
-  discard        : List WireCard := []
-  exhaust        : List WireCard := []
-  deck           : List WireCard := []
-  relics         : List WireRelic := []
-  potions          : List WirePotion := []
-  arrows           : List WireArrowSlot := []
-  unlockedEpochIds : Option (List String) := none
-  deriving Repr, DecidableEq, Inhabited
-
-instance : ToJson WirePlayer where
-  toJson p := Json.mkObj (
-    [ ("playerId", toJson p.playerId)
-    , ("creatureId", toJson p.creatureId)
-    , ("characterEntry", toJson p.characterEntry)
-    , ("energy", toJson p.energy)
-    , ("baseMaxEnergy", toJson p.baseMaxEnergy)
-    , ("stars", toJson p.stars)
-    , ("turnNumber", toJson p.turnNumber)
-    , ("hand", toJson p.hand)
-    , ("draw", toJson p.draw)
-    , ("discard", toJson p.discard)
-    , ("exhaust", toJson p.exhaust)
-    , ("relics", toJson p.relics)
-    , ("potions", toJson p.potions) ] ++
-    (if p.deck.isEmpty then [] else [("deck", toJson p.deck)]) ++
-    (if p.arrows.isEmpty then [] else [("arrows", toJson p.arrows)]) ++
-    (p.unlockedEpochIds.elim [] fun ids => [("unlockedEpochIds", toJson ids)]))
-
-instance : FromJson WirePlayer where
-  fromJson? j := do
-    let pid ← getFieldReq j "playerId"
-    let cid ← getFieldReq j "creatureId"
-    let ch ← getFieldD j "characterEntry" "IRONCLAD"
-    let eng ← getFieldD j "energy" 3
-    let bme ← getFieldD j "baseMaxEnergy" 3
-    let strs ← getFieldD j "stars" 0
-    let tn ← getFieldD j "turnNumber" 1
-    let hd ← getFieldD j "hand" []
-    let dr ← getFieldD j "draw" []
-    let ds ← getFieldD j "discard" []
-    let ex ← getFieldD j "exhaust" []
-    let deck ← getFieldD j "deck" []
-    let rel ← getFieldD j "relics" []
-    let pot ← getFieldD j "potions" []
-    let arrows ← getFieldD j "arrows" []
-    let unlockedEpochIds ← getFieldOpt j "unlockedEpochIds"
-    .ok { playerId := pid, creatureId := cid, characterEntry := ch
-        , energy := eng, baseMaxEnergy := bme, stars := strs, turnNumber := tn
-        , hand := hd, draw := dr, discard := ds, exhaust := ex, deck, relics := rel, potions := pot, arrows, unlockedEpochIds }
-
 structure WireRng where
   counter : Nat := 0
   s0      : String := ""
@@ -691,6 +631,70 @@ instance : FromJson WireRng where
     let s3 ← getFieldD j "s3" ""
     let sd ← getFieldOpt j "seed"
     .ok { counter := cnt, s0 := s0, s1 := s1, s2 := s2, s3 := s3, seed := sd }
+
+structure WirePlayer where
+  playerId       : Nat
+  creatureId     : Nat
+  characterEntry : String := "IRONCLAD"
+  energy         : Nat := 3
+  baseMaxEnergy  : Nat := 3
+  stars          : Nat := 0
+  turnNumber     : Nat := 1
+  hand           : List WireCard := []
+  draw           : List WireCard := []
+  discard        : List WireCard := []
+  exhaust        : List WireCard := []
+  deck           : List WireCard := []
+  relics         : List WireRelic := []
+  potions          : List WirePotion := []
+  arrows           : List WireArrowSlot := []
+  unlockedEpochIds : Option (List String) := none
+  nonCombatGenerationRng : Option WireRng := none
+  deriving Repr, DecidableEq, Inhabited
+
+instance : ToJson WirePlayer where
+  toJson p := Json.mkObj (
+    [ ("playerId", toJson p.playerId)
+    , ("creatureId", toJson p.creatureId)
+    , ("characterEntry", toJson p.characterEntry)
+    , ("energy", toJson p.energy)
+    , ("baseMaxEnergy", toJson p.baseMaxEnergy)
+    , ("stars", toJson p.stars)
+    , ("turnNumber", toJson p.turnNumber)
+    , ("hand", toJson p.hand)
+    , ("draw", toJson p.draw)
+    , ("discard", toJson p.discard)
+    , ("exhaust", toJson p.exhaust)
+    , ("relics", toJson p.relics)
+    , ("potions", toJson p.potions) ] ++
+    (if p.deck.isEmpty then [] else [("deck", toJson p.deck)]) ++
+    (if p.arrows.isEmpty then [] else [("arrows", toJson p.arrows)]) ++
+    (p.unlockedEpochIds.elim [] fun ids => [("unlockedEpochIds", toJson ids)]) ++
+    (p.nonCombatGenerationRng.elim [] fun rng => [("nonCombatGenerationRng", toJson rng)]))
+
+instance : FromJson WirePlayer where
+  fromJson? j := do
+    let pid ← getFieldReq j "playerId"
+    let cid ← getFieldReq j "creatureId"
+    let ch ← getFieldD j "characterEntry" "IRONCLAD"
+    let eng ← getFieldD j "energy" 3
+    let bme ← getFieldD j "baseMaxEnergy" 3
+    let strs ← getFieldD j "stars" 0
+    let tn ← getFieldD j "turnNumber" 1
+    let hd ← getFieldD j "hand" []
+    let dr ← getFieldD j "draw" []
+    let ds ← getFieldD j "discard" []
+    let ex ← getFieldD j "exhaust" []
+    let deck ← getFieldD j "deck" []
+    let rel ← getFieldD j "relics" []
+    let pot ← getFieldD j "potions" []
+    let arrows ← getFieldD j "arrows" []
+    let unlockedEpochIds ← getFieldOpt j "unlockedEpochIds"
+    let nonCombatGenerationRng ← getFieldOpt j "nonCombatGenerationRng"
+    .ok { playerId := pid, creatureId := cid, characterEntry := ch
+        , energy := eng, baseMaxEnergy := bme, stars := strs, turnNumber := tn
+        , hand := hd, draw := dr, discard := ds, exhaust := ex, deck, relics := rel, potions := pot
+        , arrows, unlockedEpochIds, nonCombatGenerationRng }
 
 structure WireCombatSnapshot where
   combatId       : Nat := 1

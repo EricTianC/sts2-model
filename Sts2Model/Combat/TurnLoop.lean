@@ -451,15 +451,28 @@ def endPlayerTurnPhaseTwo (cs : CombatState) (reg : BehaviorRegistry)
         { pr with combatState := pr.combatState.map cleanupTurnCosts }) cs
     let (cs1, outcome) := runAfterSideTurnEnd cs1 reg .player (cs.players.map (·.creatureId)) modSubscribers
     if !cs1.isInProgress then return (cs1, outcome)
-    let extraTurnPlayers := cs1.players.filter fun p => (shouldTakeExtraTurn cs1 reg p modSubscribers).1
-    if !extraTurnPlayers.isEmpty then
+    let extraTurnEntries := cs1.players.filterMap fun p =>
+      let (take, src?) := shouldTakeExtraTurn cs1 reg p modSubscribers
+      if take then some (p, src?) else none
+    if !extraTurnEntries.isEmpty then
+      let extraTurnPlayers := extraTurnEntries.map Prod.fst
       let csExtra := extraTurnPlayers.foldl (fun acc p =>
         acc.updatePlayer p.playerId fun pr =>
           match pr.combatState with
           | none => pr
           | some st => { pr with combatState := some { st with turnNumber := st.turnNumber + 1 } }) cs1
-      return (prepareSideTurn { csExtra with currentSide := .player, turnReady := [] }
-        reg .player modSubscribers (some (extraTurnPlayers.map (·.creatureId))), .ongoing)
+      let csSwitched := { csExtra with currentSide := .player, turnReady := [] }
+      let csAfterExtra := extraTurnEntries.foldl (fun acc (p, src?) =>
+        match src? with
+        | none => acc
+        | some ref =>
+            if containsListener acc ref then
+              let livePlayer := (acc.findPlayer p.playerId).getD p
+              let effects := (reg ref.modelId).afterTakingExtraTurn (resolveListenerCtx acc ref) livePlayer
+              executeHookEffects acc reg effects modSubscribers
+            else acc) csSwitched
+      return (prepareSideTurn csAfterExtra reg .player modSubscribers
+        (some (extraTurnPlayers.map (·.creatureId))), .ongoing)
     else
       let csEnemy := { setPhaseForAllPlayers cs1 .none with
         currentSide := .enemy

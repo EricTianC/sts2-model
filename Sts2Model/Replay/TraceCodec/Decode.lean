@@ -290,34 +290,6 @@ private def decodeArrowSlot (w : WireArrowSlot) : Except String ArrowSlot := do
     | _ => .error s!"unknown arrow status: {w.status}"
   return { status, destroyAfterImpaled := w.destroyAfterImpaled }
 
-def decodePlayer (w : WirePlayer) : Except String Player := do
-  let hd ← w.hand.mapM decodeCard
-  let dr ← w.draw.mapM decodeCard
-  let ds ← w.discard.mapM decodeCard
-  let ex ← w.exhaust.mapM decodeCard
-  let deck ← w.deck.mapM decodeCard
-  let arrows ← w.arrows.mapM decodeArrowSlot
-  let rels ← w.relics.mapM decodeRelic
-  let pots := w.potions.map decodePotion
-  -- Legacy v1 starts with an empty queue; the native character still supplies its base capacity.
-  let baseOrbSlots := if w.characterEntry == "DEFECT" then 3 else 0
-  .ok { playerId := w.playerId
-      , creatureId := w.creatureId
-      , characterId := ModelId.mkCharacter w.characterEntry
-      , deck
-      , relics := rels
-      , potions := pots
-      , baseOrbSlots
-      , unlockedEpochIds := w.unlockedEpochIds
-      , combatState := some
-          { turnNumber := w.turnNumber
-          , energy := w.energy
-          , baseMaxEnergy := w.baseMaxEnergy
-          , stars := w.stars
-          , arrows := arrows
-          , orbQueue := { capacity := baseOrbSlots }
-          , piles := { hand := hd, draw := dr, discard := ds, exhaust := ex } } }
-
 def decodeRng (w : WireRng) : Except String Rng :=
   if w.s0 == "" && w.s1 == "" && w.s2 == "" && w.s3 == "" then
     match w.seed with
@@ -331,6 +303,36 @@ def decodeRng (w : WireRng) : Except String Rng :=
     let s2 ← parseUInt64Str w.s2
     let s3 ← parseUInt64Str w.s3
     .ok { counter := w.counter, state := { s0 := s0, s1 := s1, s2 := s2, s3 := s3 } }
+
+def decodePlayer (w : WirePlayer) : Except String Player := do
+  let hd ← w.hand.mapM decodeCard
+  let dr ← w.draw.mapM decodeCard
+  let ds ← w.discard.mapM decodeCard
+  let ex ← w.exhaust.mapM decodeCard
+  let deck ← w.deck.mapM decodeCard
+  let arrows ← w.arrows.mapM decodeArrowSlot
+  let rels ← w.relics.mapM decodeRelic
+  let pots := w.potions.map decodePotion
+  let nonCombatGenerationRng ← w.nonCombatGenerationRng.mapM decodeRng
+  -- Legacy v1 starts with an empty queue; the native character still supplies its base capacity.
+  let baseOrbSlots := if w.characterEntry == "DEFECT" then 3 else 0
+  .ok { playerId := w.playerId
+      , creatureId := w.creatureId
+      , characterId := ModelId.mkCharacter w.characterEntry
+      , deck
+      , relics := rels
+      , potions := pots
+      , baseOrbSlots
+      , unlockedEpochIds := w.unlockedEpochIds
+      , nonCombatGenerationRng
+      , combatState := some
+          { turnNumber := w.turnNumber
+          , energy := w.energy
+          , baseMaxEnergy := w.baseMaxEnergy
+          , stars := w.stars
+          , arrows := arrows
+          , orbQueue := { capacity := baseOrbSlots }
+          , piles := { hand := hd, draw := dr, discard := ds, exhaust := ex } } }
 
 /-- A combat card can link to a teammate's original deck card after being transferred. -/
 def validateCombatDeckVersions (players : List Player) : Except String Unit := do

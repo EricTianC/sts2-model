@@ -773,13 +773,15 @@ private def evalTier2Effects (fields : List String) : String := formatDiffResult
             (checkWinCondition (checkAllPlayersDead cs1) (vanillaEffectEnv.behaviorReg cs1) []).1
     else if kind == "POTION" then
       if let some prog := vanillaEffectEnv.potionEffect (ModelId.mkPotion entry) then
-        let target := match prog.targetType with
-          | .anyEnemy => some 200
-          | .anyPlayer | .self => some 101
-          | _ => none
-        let (cs1, _, _, _) := runEffectM vanillaEffectEnv cs0 (some 1) 101 target none 0 [] prog.effect
-          (if prog.powerFromTarget then target else none)
-        (checkWinCondition (checkAllPlayersDead cs1) (vanillaEffectEnv.behaviorReg cs1) []).1
+        if prog.usage == PotionUsage.automatic then cs0
+        else
+          let target := match prog.targetType with
+            | .anyEnemy => some 200
+            | .anyPlayer | .self => some 101
+            | _ => none
+          let (cs1, _, _, _) := runEffectM vanillaEffectEnv cs0 (some 1) 101 target none 0 [] prog.effect
+            (if prog.powerFromTarget then target else none)
+          (checkWinCondition (checkAllPlayersDead cs1) (vanillaEffectEnv.behaviorReg cs1) []).1
       else cs0
     else cs0
   let csFinal ← if kind != "MONSTER" then pure csFinal else

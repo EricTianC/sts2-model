@@ -263,6 +263,10 @@ def vanillaCombatCardPool (lookupDef : String → Option CardDef) (kind : Combat
           if unlockedChars.length > 1 then unlockedChars.filter (· != owner.characterId.entry)
           else unlockedChars
         pools.flatMap fun ch => getUnlockedPoolCards owner isMultiplayer (characterCardPoolByEntry ch)
+    | .allCharacters =>
+        let unlockedChars := characterCardPoolOrder.filter fun ch =>
+          (characterUnlockEpoch ch).all (isEpochRevealed owner)
+        unlockedChars.flatMap fun ch => getUnlockedPoolCards owner isMultiplayer (characterCardPoolByEntry ch)
   let filtered := raw.filter fun entry =>
     matchesPoolFilter lookupDef filter entry &&
       !cannotBeGeneratedInCombatSet.contains entry &&
@@ -343,6 +347,14 @@ def vanillaCombatPotionPool (owner : Player) : List (String × PotionRarity) :=
     | none => []
   let sharedPots := sharedPotionPoolEntries.filterMap fun (entry, rarity, reqEpoch, canGen) =>
     if canGen && reqEpoch.all (isEpochRevealed owner) then some (entry, rarity) else none
+  charPots ++ sharedPots
+
+def vanillaOutOfCombatPotionPool (owner : Player) : List (String × PotionRarity) :=
+  let charPots := match characterPotionPoolByEntry owner.characterId.entry with
+    | some (reqEpoch, pots) => if isEpochRevealed owner reqEpoch then pots else []
+    | none => []
+  let sharedPots := sharedPotionPoolEntries.filterMap fun (entry, rarity, reqEpoch, _) =>
+    if reqEpoch.all (isEpochRevealed owner) then some (entry, rarity) else none
   charPots ++ sharedPots
 
 end Sts2Model.Content

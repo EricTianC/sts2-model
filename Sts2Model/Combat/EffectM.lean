@@ -36,6 +36,7 @@ inductive EffectTarget where
   | allAllies
   | livingTeammatePlayers
   | firstLivingPlayer
+  | allNonPetCreatures
   | player (pid : PlayerId)
   | creature (cid : CreatureId)
   deriving Repr, DecidableEq, Inhabited
@@ -179,9 +180,10 @@ inductive CardChoiceFilter where
   | colorless
   | inIds (ids : List CardInstanceId)
   | playableSkill
+  | costsEnergyOrStars
   deriving Repr, DecidableEq
 
-def CardChoiceFilter.matches (reg : BehaviorRegistry) (upgradeSpec : CardUpgradeLookup)
+def CardChoiceFilter.matches (cs : CombatState) (reg : BehaviorRegistry) (upgradeSpec : CardUpgradeLookup)
     (filter : CardChoiceFilter) (card : CardInstance) : Bool :=
   match filter with
   | .all => true
@@ -198,6 +200,14 @@ def CardChoiceFilter.matches (reg : BehaviorRegistry) (upgradeSpec : CardUpgrade
   | .colorless => (reg card.modelId).isColorlessCard
   | .inIds ids => ids.contains card.instanceId
   | .playableSkill => card.cardType == .skill && !card.hasKeyword .unplayable
+  | .costsEnergyOrStars =>
+      let localCosts :=
+        card.energyCost.getWithModifiers card.isCanonical { includeLocal := true, includeGlobal := false } > 0 ||
+          card.currentStarCost > 0
+      let pcs? := (cs.findPlayer card.ownerId).bind (·.combatState)
+      let globalEnergy := !card.energyCost.costsX && effectiveEnergyCost cs reg card > 0
+      let globalStars := !card.hasStarCostX && pcs?.any (fun pcs => effectiveStarCost cs reg pcs card > 0)
+      localCosts || globalEnergy || globalStars
 
 inductive RandomCardEffect where
   | exhaust
@@ -208,6 +218,7 @@ inductive CombatCardPoolKind where
   | character
   | colorless
   | otherCharacters
+  | allCharacters
   deriving Repr, DecidableEq
 
 inductive CombatCardPoolFilter where
@@ -269,7 +280,7 @@ def CardChoiceAction.candidates (reg : BehaviorRegistry) (upgradeSpec : CardUpgr
       | .storeInPower .. => (.hand, .all)
       | .chooseOfferedCard .. => (.hand, .all)
     let cards := ((cs.findPlayer pid).bind (·.combatState)).elim [] (·.piles.getPile pile)
-    cards.filterMap fun card => if filter.matches reg upgradeSpec card then some card.instanceId else none
+    cards.filterMap fun card => if filter.matches cs reg upgradeSpec card then some card.instanceId else none
 
 /-- Deterministic retrieval snapshots; neither branch counts as a draw. -/
 inductive HandReturn where
@@ -378,6 +389,8 @@ def resolveEffectTargets (cs : CombatState) (actorCid : CreatureId)
           match cs.allies.find? (·.isAlive) with
           | some c => ([c.id], cs)
           | none => ([], cs)
+  | .allNonPetCreatures =>
+      ((cs.allCreatures.filter fun c => c.isAlive && c.petOwnerId.isNone).map (·.id), cs)
   | .player pid =>
       match cs.findPlayer pid with
       | some p => ([p.creatureId], cs)
@@ -528,7 +541,8 @@ def discardOrExhaustCurseCards (cs : CombatState) (behaviorReg : CombatState →
 
 def applyCardChoice (cs : CombatState) (behaviorReg : CombatState → BehaviorRegistry)
     (upgradeSpec : CardUpgradeLookup) (pid : PlayerId) (action : CardChoiceAction)
-    (ids : List CardInstanceId) : Except String (CombatState × List CombatHistoryEntryEx) :=
+    (ids : List CardInstanceId) (creator : Option PlayerId := none) :
+    Except String (CombatState × List CombatHistoryEntryEx) :=
   let reg := behaviorReg cs
   match action with
   | .upgradeHand => do
@@ -630,8 +644,9 @@ def applyCardChoice (cs : CombatState) (behaviorReg : CombatState → BehaviorRe
           | none => .ok (cs, [])
           | some card =>
               let card' := if freeThisTurn then card.setToFreeThisTurn else card
-              let next := finishGeneratedCard behaviorReg cs card' (some pid) .hand .bottom
-              .ok (next, [.cardGenerated cs.roundNumber cs.currentSide pid card'.instanceId (some pid)])
+              let creatorPid := creator.getD pid
+              let next := finishGeneratedCard behaviorReg cs card' (some creatorPid) .hand .bottom
+              .ok (next, [.cardGenerated cs.roundNumber cs.currentSide pid card'.instanceId (some creatorPid)])
 
 -- ============================================================================
 -- EffectM Resumption Monad
@@ -651,13 +666,18 @@ structure EffectCtx where
   combatCardPool   : CombatCardPoolKind → Player → Bool → CombatCardPoolFilter → List String :=
     fun _ _ _ _ => []
   combatPotionPool : Player → List (String × PotionRarity) := fun _ => []
+  outOfCombatPotionPool : Player → List (String × PotionRarity) := fun _ => []
   actorPid         : Option PlayerId := none
+  creatorPid       : Option PlayerId := none
   actorCid     : CreatureId := 0
   chosenTarget : Option CreatureId := none
   cardSource   : Option CardInstance := none
   cardPlay     : Option CardPlay := none
   powerApplier : Option CreatureId := none
   stepIdx      : Nat := 0
+
+def EffectCtx.effectiveCreator (ctx : EffectCtx) : Option PlayerId :=
+  ctx.creatorPid.orElse (fun _ => ctx.actorPid)
 
 structure EffectState where
   combat       : CombatState
@@ -1164,6 +1184,20 @@ def healMaxHpPercent (tgt : EffectTarget) (percent : Dec) : EffectM Unit := do
     tids.foldl (fun s tid => s.updateCreature tid fun c =>
       c.healInternal (Dec.mul (Dec.ofNat c.maxHp) scale)) cs
 
+def healMaxHpPercentMin (tgt : EffectTarget) (percent minHeal : Dec) : EffectM Unit := do
+  let tids ← resolveTargets tgt
+  let scale := Dec.ofScaled percent.mantissa (percent.scale + 2)
+  modifyCombat fun cs =>
+    tids.foldl (fun s tid => s.updateCreature tid fun c =>
+      c.healInternal (Dec.max minHeal (Dec.mul (Dec.ofNat c.maxHp) scale))) cs
+
+def tripleChosenBlockUnpowered : EffectM Unit := do
+  let ctx ← getCtx
+  let cs ← getCombat
+  let b := (ctx.chosenTarget.bind cs.findCreature).elim 0 (·.block)
+  if b > 0 then
+    gainBlock .chosenTarget (Dec.ofNat (b * 2)) BlockProps.nonCardUnpowered
+
 def gainMaxHp (tgt : EffectTarget) (amt : Dec) : EffectM Unit := do
   let tids ← resolveTargets tgt
   modifyCombat fun cs => tids.foldl (fun s tid => Sts2Model.Command.gainMaxHp s tid amt) cs
@@ -1432,6 +1466,25 @@ def moveFromCombatPile (origin dest : PileType) (filter : CardChoiceFilter := .a
     (top : Bool := false) : EffectM Unit := do
   let some pid := (← getCtx).actorPid | return ()
   let _ ← awaitChoice pid (.moveFromPile origin dest filter top) 1 1
+
+def moveFromCombatPileFreeThisTurn (origin dest : PileType) (filter : CardChoiceFilter := .all)
+    (top : Bool := false) : EffectM Unit := do
+  let some pid := (← getCtx).actorPid | return ()
+  let chosen ← awaitChoice pid (.moveFromPile origin dest filter top) 1 1
+  if let some cid := chosen.head? then
+    modifyCombat fun cs => cs.updatePlayer pid fun p =>
+      { p with combatState := p.combatState.map fun pcs =>
+          { pcs with piles := pcs.piles.mapCards fun c =>
+              if c.instanceId == cid then c.setToFreeThisTurn else c } }
+
+def chooseHandFreeThisCombat : EffectM Unit := do
+  let some pid := (← getCtx).actorPid | return ()
+  let chosen ← awaitChoice pid (.pickFromHand .costsEnergyOrStars) 1 1
+  if let some cid := chosen.head? then
+    modifyCombat fun cs => cs.updatePlayer pid fun p =>
+      { p with combatState := p.combatState.map fun pcs =>
+          { pcs with piles := pcs.piles.mapCards fun c =>
+              if c.instanceId == cid then c.setToFreeThisCombat else c } }
 
 def returnChosenDiscardToHand (maximum : Nat) (optional : Bool := false) : EffectM Unit := do
   let some pid := (← getCtx).actorPid | return ()
@@ -1733,13 +1786,27 @@ def discardAllHandAndDraw (drawCount : Nat) : EffectM Unit := do
     let _ ← draw drawCount
     autoPlayCards sly .slyDiscard false
 
+def discardChosenHandAndDraw : EffectM Unit := do
+  let ctx ← getCtx
+  let some pid := ctx.actorPid | return ()
+  let chosen ← awaitChoice pid (.pickFromHand .all) 0 999999999
+  if chosen.isEmpty then return ()
+  let cs ← getCombat
+  let cards := selectedHandCards cs pid chosen
+  if cards.isEmpty then return ()
+  let (next, hist, sly) := execDiscard cs ctx.behaviorReg cards
+  setCombat next
+  emitHistory hist
+  let _ ← draw cards.length
+  autoPlayCards sly .slyDiscard false
+
 def rebootHand (drawCount : Nat) : EffectM Unit := do
   let ctx ← getCtx
   let some pid := ctx.actorPid | return ()
   let cs ← getCombat
   let reg := ctx.behaviorReg cs
   if !cs.isInProgress || cs.isEnding || isCombatEnding cs reg ||
-      !(cs.findCreature ctx.actorCid).any Creature.isAlive then
+      !((cs.findPlayer pid).bind (fun p => cs.findCreature p.creatureId)).any Creature.isAlive then
     return ()
   let sourceId := ctx.cardSource.map (·.instanceId)
   let moved := cs.updatePlayer pid fun p =>
@@ -1864,9 +1931,9 @@ def randomCardEffect (pile : PileType) (filter : CardChoiceFilter) (effect : Ran
   let reg := ctx.behaviorReg cs
   let eligible := match filter with
     | .all => cards
-    | _ => cards.filter (filter.matches reg ctx.upgradeSpec)
+    | _ => cards.filter (filter.matches cs reg ctx.upgradeSpec)
   let candidates := prefer.elim eligible fun preference =>
-    let preferred := eligible.filter (preference.matches reg ctx.upgradeSpec)
+    let preferred := eligible.filter (preference.matches cs reg ctx.upgradeSpec)
     if preferred.isEmpty then eligible else preferred
   let (sampled, chosen) ← match sampleCombatCard cs candidates with
     | .error e => throw e
@@ -1933,7 +2000,7 @@ def addGeneratedCard (entry : String) (pile : PileType) (count : Nat := 1)
   let cs ← getCombat
   if !cs.isInProgress || !pile.isCombatPile then return ()
   let pids := ctx.actorPid.elim (cs.players.map (·.playerId)) (fun pid => [pid])
-  let (next, hist) := generateCardBatch ctx cs ctx.actorPid pids entry pile pos count upgraded
+  let (next, hist) := generateCardBatch ctx cs ctx.effectiveCreator pids entry pile pos count upgraded
   setCombat next
   emitHistory hist
 
@@ -1942,7 +2009,7 @@ def addGeneratedCardFor (owner : PlayerId) (entry : String) (pile : PileType) (c
   let ctx ← getCtx
   let cs ← getCombat
   if !cs.isInProgress || !pile.isCombatPile then return ()
-  let (next, hist) := generateCardBatch ctx cs ctx.actorPid [owner] entry pile pos count upgraded
+  let (next, hist) := generateCardBatch ctx cs ctx.effectiveCreator [owner] entry pile pos count upgraded
   setCombat next
   emitHistory hist
 
@@ -1963,8 +2030,8 @@ def addGeneratedCardsToPlayers (entry : String)
               let reg := ctx.behaviorReg state
               if !state.isInProgress || state.isEnding || isCombatEnding state reg then break
               if let some card := ctx.cardFactory entry pid state.nextInstanceId then
-                history := history.push (.cardGenerated state.roundNumber state.currentSide pid card.instanceId ctx.actorPid)
-                state := finishGeneratedCard ctx.behaviorReg state.allocInstanceId.2 card ctx.actorPid pile pos
+                history := history.push (.cardGenerated state.roundNumber state.currentSide pid card.instanceId ctx.effectiveCreator)
+                state := finishGeneratedCard ctx.behaviorReg state.allocInstanceId.2 card ctx.effectiveCreator pile pos
     return .done () { st with combat := state, history := st.history ++ history.toList }
 
 def addGeneratedCardPlacements (entry : String)
@@ -1979,8 +2046,8 @@ def addGeneratedCardPlacements (entry : String)
     if !s.isInProgress || !pile.isCombatPile then (s, id + 1, hs)
     else
       let card := { template with instanceId := id }
-      let h := CombatHistoryEntryEx.cardGenerated s.roundNumber s.currentSide pid id ctx.actorPid
-      (finishGeneratedCard ctx.behaviorReg s card ctx.actorPid pile pos, id + 1, h :: hs))
+      let h := CombatHistoryEntryEx.cardGenerated s.roundNumber s.currentSide pid id ctx.effectiveCreator
+      (finishGeneratedCard ctx.behaviorReg s card ctx.effectiveCreator pile pos, id + 1, h :: hs))
     (allocated, first, [])
   setCombat next
   emitHistory revHist.reverse
@@ -1991,7 +2058,7 @@ def createShivsFor (targetPid : PlayerId) (count : Nat)
   let ctx ← getCtx
   let cs ← getCombat
   if count == 0 || !cs.isInProgress || cs.isEnding || isCombatEnding cs (ctx.behaviorReg cs) then return ()
-  let (next, hist) := generateCardBatch ctx cs ctx.actorPid [targetPid] "SHIV" .hand .bottom count false
+  let (next, hist) := generateCardBatch ctx cs ctx.effectiveCreator [targetPid] "SHIV" .hand .bottom count false
   if (!upgradeAfterInsertion && enchantAfterInsertion.isNone) || hist.isEmpty ||
       next.isEnding || isCombatEnding next (ctx.behaviorReg next) then
     setCombat next
@@ -2337,6 +2404,10 @@ def distinctOrbKindCount : EffectM Nat := fun ctx st =>
     (pcs.orbQueue.orbs.map (·.kind)).eraseDups.length
   .done n st
 
+def getOrbCapacity : EffectM Nat := fun ctx st =>
+  let cap := ((ctx.actorPid.bind st.combat.findPlayer).bind (·.combatState)).elim 0 (·.orbQueue.capacity)
+  .done cap st
+
 def triggerHittableEnemyDoomKill : EffectM Unit := do
   let ctx ← getCtx
   let cs ← getCombat
@@ -2578,9 +2649,50 @@ def generatePoolCards (pool : CombatCardPoolKind) (filter : CombatCardPoolFilter
   if !allocated.isInProgress || !pile.isCombatPile then
     setCombat allocated
   else
+    let creator := if ownerPid == actorPid then ctx.effectiveCreator else some actorPid
     let (next, revHist) := created.foldl (fun (s, hs) card =>
-      let h := CombatHistoryEntryEx.cardGenerated s.roundNumber s.currentSide ownerPid card.instanceId (some actorPid)
-      (finishGeneratedCard ctx.behaviorReg s card (some actorPid) pile pos, h :: hs)) (allocated, [])
+      let h := CombatHistoryEntryEx.cardGenerated s.roundNumber s.currentSide ownerPid card.instanceId creator
+      (finishGeneratedCard ctx.behaviorReg s card creator pile pos, h :: hs)) (allocated, [])
+    setCombat next
+    emitHistory revHist.reverse
+
+def generatePoolCardGroups (groups : List (CombatCardPoolKind × CombatCardPoolFilter × Nat))
+    (upgrade : Bool := false) (costMod : GeneratedCardCostMod := .none)
+    (pile : PileType := .hand) (pos : CardPilePosition := .bottom) : EffectM Unit := do
+  let ctx ← getCtx
+  let some actorPid := ctx.actorPid | return ()
+  let cs ← getCombat
+  let some ownerPlayer := cs.findPlayer actorPid | return ()
+  let some genRng := cs.combatCardGenerationRng | fail "missing combatCardGenerationRng"
+  let isMp := cs.players.length > 1
+  let mut rng := genRng
+  let mut pickedAll : List String := []
+  for (pool, filter, count) in groups do
+    let entries := ctx.combatCardPool pool ownerPlayer isMp filter
+    let (picked, nextRng) := Rng.takeRandom entries count rng
+    rng := nextRng
+    pickedAll := pickedAll ++ picked
+  let mut allocated := { cs with combatCardGenerationRng := some rng }
+  let mut created : List CardInstance := []
+  for entry in pickedAll do
+    match ctx.cardFactory entry actorPid allocated.nextInstanceId with
+    | none => fail s!"unmodeled generated card: {entry}"
+    | some base =>
+        let upgraded ←
+          if upgrade then
+            match upgradeCardWith ctx.upgradeSpec base with
+            | .ok c => pure c
+            | .error e => fail e
+          else pure base
+        created := created ++ [applyGeneratedCostMod costMod upgraded]
+        allocated := allocated.allocInstanceId.2
+  if !allocated.isInProgress || !pile.isCombatPile then
+    setCombat allocated
+  else
+    let creator := ctx.effectiveCreator
+    let (next, revHist) := created.foldl (fun (s, hs) card =>
+      let h := CombatHistoryEntryEx.cardGenerated s.roundNumber s.currentSide actorPid card.instanceId creator
+      (finishGeneratedCard ctx.behaviorReg s card creator pile pos, h :: hs)) (allocated, [])
     setCombat next
     emitHistory revHist.reverse
 
@@ -2643,6 +2755,33 @@ def generateRandomPotionInCombat : EffectM Unit := do
         let cs1 := { cs with combatPotionGenerationRng := some nextRng }
         let (cs2, _) := procurePotion cs1 ctx.behaviorReg pid { modelId := ModelId.mkPotion entry }
         setCombat cs2
+
+def fillOpenPotionSlotsOutOfCombat : EffectM Unit := do
+  let ctx ← getCtx
+  let some pid := ctx.actorPid | return ()
+  let cs0 ← getCombat
+  let some initialPlayer := cs0.findPlayer pid | return ()
+  for _ in [:initialPlayer.potions.length] do
+    let cs ← getCombat
+    let some player := cs.findPlayer pid | break
+    if !player.potions.any Option.isNone then break
+    let some ncgRng := player.nonCombatGenerationRng | fail "missing nonCombatGenerationRng"
+    let (sample, afterRarity) := ncgRng.nextFloat32
+    let rarity : PotionRarity :=
+      if sample ≤ (0.1 : Float32) then .rare
+      else if sample ≤ (0.35 : Float32) then .uncommon
+      else .common
+    let choices := (ctx.outOfCombatPotionPool player).filter (·.2 == rarity)
+    if choices.isEmpty then
+      fail s!"missing out-of-combat potion candidates for {repr rarity}"
+    let (idx, nextRng) := afterRarity.nextInt choices.length
+    match choices[idx]? with
+    | none => fail s!"missing out-of-combat potion candidate at {idx}"
+    | some (entry, _) =>
+        let cs1 := cs.updatePlayer pid fun p => { p with nonCombatGenerationRng := some nextRng }
+        let (cs2, ok) := procurePotion cs1 ctx.behaviorReg pid { modelId := ModelId.mkPotion entry }
+        setCombat cs2
+        if !ok then break
 
 /-- Execute an `EffectM Unit` synchronously for potions, monster moves, and direct tests.
     Automatic card choices run inline; non-automatic choices stop cleanly. -/

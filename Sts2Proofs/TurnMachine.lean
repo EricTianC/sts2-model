@@ -804,6 +804,69 @@ private theorem killRemainingSecondaries_preserves_orbCapacities (cs : CombatSta
           rfl
     · rfl
 
+private theorem applyPreventDeathEffect_preserves_orbCapacities (cs : CombatState) (reg : BehaviorRegistry)
+    (targetId : CreatureId) (eff : PreventDeathEffect) (subs : List (ModId × ModelId)) :
+    playerOrbCapacities (applyPreventDeathEffect cs reg targetId eff subs) = playerOrbCapacities cs := by
+  cases eff with
+  | consumePotionAndHealMaxHpPercent pid slotIdx potionId percent minHeal =>
+      unfold applyPreventDeathEffect
+      dsimp only
+      have hBase : ∀ s : CombatState,
+          playerOrbCapacities (s.updatePlayer pid fun p =>
+            { p with potions := p.potions.zipIdx.map fun (opt, idx) => if idx == slotIdx then none else opt }) =
+          playerOrbCapacities s := fun s => updatePlayer_preserves_orbCapacities s pid _ (fun _ => ⟨rfl, rfl⟩)
+      split
+      · rw [orbCapacities_of_players (updateCreature_preserves_players _ _ _), hBase]
+      · calc
+          _ = playerOrbCapacities ((cs.updatePlayer pid fun p =>
+                { p with potions := p.potions.zipIdx.map fun (opt, idx) => if idx == slotIdx then none else opt }).updateCreature targetId _) := by
+              apply foldl_preserves_orbCapacities
+              intro state ref
+              split
+              · apply foldl_preserves_orbCapacities
+                intro s subEff
+                cases subEff with
+                | applyPowerById tid pId amt pType allowNeg applier skipNew stackType =>
+                    dsimp only
+                    split
+                    · unfold Option.elim
+                      split
+                      · try rw [orbCapacities_of_players (updateCreature_preserves_players _ _ _)]
+                        exact applyPower_preserves_orbCapacities _ _ _ _ _ _ _
+                      · try rw [orbCapacities_of_players (updateCreature_preserves_players _ _ _)]
+                        exact applyPower_preserves_orbCapacities _ _ _ _ _ _ _
+                    · exact applyPower_preserves_orbCapacities _ _ _ _ _ _ _
+                | heal => rfl
+                | _ => rfl
+              · rfl
+          _ = playerOrbCapacities cs := by
+              rw [orbCapacities_of_players (updateCreature_preserves_players _ _ _), hBase]
+
+private theorem tryPreventDeath_preserves_orbCapacities (fuel : Nat) (cs : CombatState) (reg : BehaviorRegistry)
+    (targetId : CreatureId) (force : Bool) (subs : List (ModId × ModelId)) :
+    playerOrbCapacities (tryPreventDeath fuel cs reg targetId force subs).1 = playerOrbCapacities cs := by
+  induction fuel generalizing cs with
+  | zero => rfl
+  | succ k ih =>
+      unfold tryPreventDeath
+      split
+      · rfl
+      · split
+        · rfl
+        · dsimp only
+          split
+          · rfl
+          · split
+            · rfl
+            · split
+              · rfl
+              · split
+                · rfl
+                · split
+                  · exact applyPreventDeathEffect_preserves_orbCapacities _ _ _ _ _
+                  · rw [ih]
+                    exact applyPreventDeathEffect_preserves_orbCapacities _ _ _ _ _
+
 private theorem settleDamageResults_preserves_orbCapacities (hit : CombatState × List DamageResult)
     (reg : BehaviorRegistry) (dealerId : Option CreatureId) (cardSource : Option CardInstance)
     (subs : List (ModId × ModelId)) (afterHpLost : CombatState → CreatureId → Nat → CombatState)
@@ -818,11 +881,15 @@ private theorem settleDamageResults_preserves_orbCapacities (hit : CombatState �
   rw [foldl_preserves_orbCapacities _ (fun s r => by
     split
     · split
-      · rw [killRemainingSecondaries_preserves_orbCapacities _ _ _ _ _ h,
-          finalizeDamageDeath_preserves_orbCapacities,
-          dispatchConfirmedDeath_preserves_orbCapacities]
-      · rw [finalizeDamageDeath_preserves_orbCapacities,
-          dispatchConfirmedDeath_preserves_orbCapacities]
+      · exact tryPreventDeath_preserves_orbCapacities _ _ _ _ _ _
+      · split
+        · rw [killRemainingSecondaries_preserves_orbCapacities _ _ _ _ _ h,
+            finalizeDamageDeath_preserves_orbCapacities,
+            dispatchConfirmedDeath_preserves_orbCapacities,
+            tryPreventDeath_preserves_orbCapacities]
+        · rw [finalizeDamageDeath_preserves_orbCapacities,
+            dispatchConfirmedDeath_preserves_orbCapacities,
+            tryPreventDeath_preserves_orbCapacities]
     · rfl)]
   apply foldl_preserves_orbCapacities
   intro s r

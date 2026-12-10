@@ -493,6 +493,62 @@ def killRemainingSecondaries (cs : CombatState) (reg : BehaviorRegistry)
               removePowers reacted current (shouldRemovePowerOnDeath reg current)
       | none => s) cs
 
+def applyPreventDeathEffect (cs : CombatState) (reg : BehaviorRegistry) (targetId : CreatureId)
+    (eff : PreventDeathEffect) (subs : List (ModId × ModelId) := []) : CombatState :=
+  match eff with
+  | .consumePotionAndHealMaxHpPercent pid slotIdx potionId percent minHeal =>
+      let consumed := cs.updatePlayer pid fun p =>
+        { p with potions := p.potions.zipIdx.map fun (opt, idx) => if idx == slotIdx then none else opt }
+      let scale := Dec.ofScaled percent.mantissa (percent.scale + 2)
+      let healed := consumed.updateCreature targetId fun c =>
+        c.healInternal (Dec.max minHeal (Dec.mul (Dec.ofNat c.maxHp) scale))
+      if !(healed.findCreature targetId).any Creature.isAlive then healed
+      else
+        let potion : PotionInstance := { modelId := potionId }
+        let refs := snapshotRunListeners { players := healed.players } (some healed) [] subs
+        refs.foldl (fun state ref =>
+          if containsRunDeckListener state ref || containsListener state ref then
+            let effects := (reg ref.modelId).afterPotionUsed (resolveListenerCtx state ref)
+              state pid potion (some targetId)
+            effects.foldl (fun s subEff =>
+              match subEff with
+              | .applyPowerById tid pId amt pType allowNeg applier skipNew stackType =>
+                  let tmpl : PowerInstance :=
+                    { instanceId := 0, modelId := pId, ownerId := tid, powerType := pType, stackType, allowNegative := allowNeg }
+                  let (next, applied) := applyPower s reg tmpl tid (Dec.ofInt amt) applier subs
+                  if skipNew && !(s.findCreature tid).any (·.hasPower pId) then
+                    applied.elim next fun power =>
+                      next.updateCreature tid fun c =>
+                        { c with powers := c.powers.map fun p =>
+                            if p.instanceId == power.instanceId then { p with skipNextDurationTick := true } else p }
+                  else next
+              | .heal cid amount => heal s cid amount
+              | _ => s) state
+          else state) healed
+
+def tryPreventDeath (fuel : Nat) (cs : CombatState) (reg : BehaviorRegistry) (targetId : CreatureId)
+    (force : Bool) (subs : List (ModId × ModelId) := []) : CombatState × Bool :=
+  match fuel with
+  | 0 => (cs, true)
+  | k + 1 =>
+      match cs.findCreature targetId with
+      | none => (cs, false)
+      | some c =>
+          if force || c.maxHp == 0 then (cs, true)
+          else
+            let (allowDie, preventer?) := shouldDie cs reg c subs
+            if allowDie then (cs, true)
+            else match preventer? with
+              | none => (cs, false)
+              | some ref =>
+                  if !containsListener cs ref then (cs, false)
+                  else match (reg ref.modelId).afterPreventingDeath (resolveListenerCtx cs ref) cs c with
+                    | none => (cs, false)
+                    | some eff =>
+                        let cs' := applyPreventDeathEffect cs reg targetId eff subs
+                        if (cs'.findCreature targetId).any Creature.isAlive then (cs', false)
+                        else tryPreventDeath k cs' reg targetId force subs
+
 /-- Resolve post-hit hooks in source order before cleaning up dead pets. -/
 def settleDamageResults (hit : CombatState × List DamageResult) (reg : BehaviorRegistry)
     (dealerId : Option CreatureId) (source : Option CardInstance)
@@ -507,10 +563,13 @@ def settleDamageResults (hit : CombatState × List DamageResult) (reg : Behavior
     dispatchDamageReceived next reg r dealerId source modSubscribers onDamageEnemies) hit.1
   let afterDeath := hit.2.foldl (fun state result =>
     if result.wasTargetKilled then
-      let released := dispatchConfirmedDeath state reg result.receiverId source modSubscribers
-      let primaryDied := (released.findCreature result.receiverId).any (fun c => c.isDead && c.isPrimaryEnemy)
-      let finalized := finalizeDamageDeath released reg result
-      if primaryDied then killRemainingSecondaries finalized reg source modSubscribers afterHpLost else finalized
+      let (checked, allowDie) := tryPreventDeath 10 state reg result.receiverId false modSubscribers
+      if !allowDie then checked
+      else
+        let released := dispatchConfirmedDeath checked reg result.receiverId source modSubscribers
+        let primaryDied := (released.findCreature result.receiverId).any (fun c => c.isDead && c.isPrimaryEnemy)
+        let finalized := finalizeDamageDeath released reg result
+        if primaryDied then killRemainingSecondaries finalized reg source modSubscribers afterHpLost else finalized
     else state) givenAndReceived
   (afterDeath, hit.2)
 
@@ -622,6 +681,19 @@ def loseBlock (cs : CombatState) (reg : BehaviorRegistry) (targetId : CreatureId
 def setMaxHp (cs : CombatState) (targetId : CreatureId) (amount : Dec) : CombatState :=
   cs.updateCreature targetId (fun c => c.setMaxHpInternal amount)
 
+private def confirmDeathCleanup (cs : CombatState) (reg : BehaviorRegistry) (targetId : CreatureId)
+    (wasPrimary : Bool) (modSubscribers : List (ModId × ModelId)) : CombatState × Bool :=
+  let reacted := dispatchConfirmedDeath cs reg targetId none modSubscribers
+  let detached := (reacted.findCreature targetId).elim reacted fun current =>
+    removePowers reacted current (shouldRemovePowerOnDeath reg current)
+  let finalized := detached.updateCreature targetId fun current =>
+    { current with isHittableFlag := current.isHittableFlag && current.petOwnerId.isNone }
+  let closed := if wasPrimary then
+      killRemainingSecondaries finalized reg none modSubscribers
+        (fun s receiver lost => dispatchHpLost s reg receiver lost modSubscribers)
+    else finalized
+  (closed, true)
+
 /-- Ref: `CreatureCmd.Kill`. Respects `Hook.ShouldDie` unless `force = true`. -/
 def kill (cs : CombatState) (reg : BehaviorRegistry) (targetId : CreatureId)
     (force : Bool := false) (modSubscribers : List (ModId × ModelId) := []) :
@@ -629,20 +701,26 @@ def kill (cs : CombatState) (reg : BehaviorRegistry) (targetId : CreatureId)
   match cs.findCreature targetId with
   | none => (cs, false)
   | some c =>
-      let allowDie := force || (shouldDie cs reg c modSubscribers).1
-      if !allowDie then (cs, false)
+      let (allowDie, preventer?) :=
+        if force || c.maxHp == 0 then (true, none) else shouldDie cs reg c modSubscribers
+      let preventEff? :=
+        if allowDie then none
+        else preventer?.bind fun ref =>
+          if containsListener cs ref then
+            (reg ref.modelId).afterPreventingDeath (resolveListenerCtx cs ref) cs c
+          else none
+      if !allowDie && preventEff?.isNone then (cs, false)
       else
-        let noHp := cs.updateCreature targetId fun c => { c with currentHp := 0 }
-        let reacted := dispatchConfirmedDeath (dispatchHpLost noHp reg targetId c.currentHp modSubscribers)
-          reg targetId none modSubscribers
-        let detached := (reacted.findCreature targetId).elim reacted fun current =>
-          removePowers reacted current (shouldRemovePowerOnDeath reg current)
-        let finalized := detached.updateCreature targetId fun current =>
-          { current with isHittableFlag := current.isHittableFlag && current.petOwnerId.isNone }
-        let closed := if c.isPrimaryEnemy then
-            killRemainingSecondaries finalized reg none modSubscribers
-              (fun s receiver lost => dispatchHpLost s reg receiver lost modSubscribers)
-          else finalized
-        (closed, true)
+        let noHp := cs.updateCreature targetId fun cr => { cr with currentHp := 0 }
+        let lost := dispatchHpLost noHp reg targetId c.currentHp modSubscribers
+        match preventEff? with
+        | none => confirmDeathCleanup lost reg targetId c.isPrimaryEnemy modSubscribers
+        | some eff =>
+            let prevented := applyPreventDeathEffect lost reg targetId eff modSubscribers
+            if (prevented.findCreature targetId).any Creature.isAlive then (prevented, false)
+            else
+              let (checked, allow2) := tryPreventDeath 9 prevented reg targetId false modSubscribers
+              if !allow2 then (checked, false)
+              else confirmDeathCleanup checked reg targetId c.isPrimaryEnemy modSubscribers
 
 end Sts2Model.Command

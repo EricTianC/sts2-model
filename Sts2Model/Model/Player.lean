@@ -8,6 +8,7 @@
 import Sts2Model.Core.Dec
 import Sts2Model.Core.Ids
 import Sts2Model.Core.Enums
+import Sts2Model.Core.Rng
 import Sts2Model.Model.InternalData
 import Sts2Model.Model.Card
 import Sts2Model.Model.Orb
@@ -107,6 +108,7 @@ structure Player where
   baseArrowSlots   : Nat := if characterId.entry == "FOOL" then 1 else 0
   gold             : Nat := 0
   unlockedEpochIds : Option (List String) := none
+  nonCombatGenerationRng : Option Rng := none
   combatState      : Option PlayerCombatState := none
   deriving Repr, DecidableEq, Inhabited
 

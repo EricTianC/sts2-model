@@ -708,13 +708,13 @@ def tl_26_reptile_trinket_tracks_the_potion_owner : Bool := Id.run do
 def tl_27_unmodeled_potion_halts_without_consuming : Bool := Id.run do
   let some combat := sampleCoopInit.combat | return false
   let combat := combat.updatePlayer 1 fun p =>
-    { p with potions := [some { modelId := ModelId.mkPotion "POWER_POTION" }] }
+    { p with potions := [some { modelId := ModelId.mkPotion "UNMODELED_TEST_POTION" }] }
   let init := { sampleCoopInit with combat := some combat }
   let use : TimelineEvent :=
     { seqIdx := 0, actIndex := 0, floor := 1, roundNumber := 1, actorPlayerId := 1
     , kind := .combat { eventType := .gameAction, playerId := some 1, payload := some (.usePotion 0 none) } }
   let failed := replayStep vanillaEffectEnv init use
-  return failed.actionError == some "step 0: unmodeled potion: POWER_POTION" &&
+  return failed.actionError == some "step 0: unmodeled potion: UNMODELED_TEST_POTION" &&
     failed.combat == some combat && failed.combatHistory.isEmpty &&
     replayStep vanillaEffectEnv failed (mkSamplePlayEv 1 1 sampleBashCard.instanceId 200) == failed
 

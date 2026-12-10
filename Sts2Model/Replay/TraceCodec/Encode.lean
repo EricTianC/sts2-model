@@ -183,6 +183,13 @@ private def encodeArrowSlot (slot : ArrowSlot) : WireArrowSlot :=
     | .destroyed => "destroyed"
   { status, destroyAfterImpaled := slot.destroyAfterImpaled }
 
+def encodeRng (r : Rng) : WireRng :=
+  { counter := r.counter
+  , s0 := uInt64ToStr r.state.s0
+  , s1 := uInt64ToStr r.state.s1
+  , s2 := uInt64ToStr r.state.s2
+  , s3 := uInt64ToStr r.state.s3 }
+
 def encodePlayer (p : Player) : WirePlayer :=
   let (eng, bme, strs, tn, hd, dr, ds, ex) :=
     match p.combatState with
@@ -208,14 +215,8 @@ def encodePlayer (p : Player) : WirePlayer :=
   , relics := p.relics.map encodeRelic
   , potions := p.potions.map encodePotion
   , arrows := p.combatState.elim [] (fun pcs => pcs.arrows.map encodeArrowSlot)
-  , unlockedEpochIds := p.unlockedEpochIds }
-
-def encodeRng (r : Rng) : WireRng :=
-  { counter := r.counter
-  , s0 := uInt64ToStr r.state.s0
-  , s1 := uInt64ToStr r.state.s1
-  , s2 := uInt64ToStr r.state.s2
-  , s3 := uInt64ToStr r.state.s3 }
+  , unlockedEpochIds := p.unlockedEpochIds
+  , nonCombatGenerationRng := p.nonCombatGenerationRng.map encodeRng }
 
 def encodeCombatSnapshot (cs : CombatState) : WireCombatSnapshot :=
   { combatId := cs.combatId
