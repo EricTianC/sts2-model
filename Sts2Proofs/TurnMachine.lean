@@ -1605,4 +1605,29 @@ theorem blessedAntler_ignores_other_player (ctx : ListenerCtx) (cs : CombatState
       blessedAntlerBehavior.beforeHandDraw ctx cs player = [] := by
   simp [blessedAntlerBehavior, openingHandGeneration, other]
 
+theorem crackedCore_turn2_noop (ctx : ListenerCtx) (cs : CombatState)
+    (side : CombatSide) (participants : List CreatureId) (pcs : PlayerCombatState)
+    (found : (ctx.playerId.bind cs.findPlayer).bind (·.combatState) = some pcs)
+    (late : 1 < pcs.turnNumber) :
+    crackedCoreBehavior.beforeSideTurnStart ctx cs side participants = [] := by
+  cases ho : ctx.ownerId with
+  | none => simp [crackedCoreBehavior, ho]
+  | some _ =>
+      cases hp : ctx.playerId with
+      | none => simp [crackedCoreBehavior, ho, hp]
+      | some _ =>
+          simp only [hp, Option.bind_some] at found
+          simp [crackedCoreBehavior, ho, hp, found, Nat.not_le.mpr late]
+
+theorem divineRight_afterCombatRoomEntered (ctx : ListenerCtx) (cs : CombatState) (pid : PlayerId)
+    (hPid : ctx.playerId = some pid) :
+    divineRightBehavior.afterCombatRoomEntered ctx cs = [.gainStars pid 3] := by
+  simp [divineRightBehavior, hPid]
+
+theorem songBow_afterCombatRoomEntered (ctx : ListenerCtx) (cs : CombatState) (oid : CreatureId)
+    (hOwner : ctx.ownerId = some oid) :
+    songBowBehavior.afterCombatRoomEntered ctx cs =
+      [.applyPowerById oid (ModelId.mkPower "AIM_POWER") 6 .buff false (some oid)] := by
+  simp [songBowBehavior, combatRoomPowerRelic, hOwner]
+
 end Sts2Proofs

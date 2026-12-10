@@ -251,4 +251,30 @@ theorem nodup_of_tag_partition (all : List (Nat × String))
       have hpeq := mem_snd_eq_of_nodup all hNodup hm1 hm2 hEq.symm
       exact hne ((beq_iff_eq.mp ht1).symm.trans ((congrArg Prod.fst hpeq).trans (beq_iff_eq.mp ht2)))
 
+private def insertStr (x : String) : List String → List String
+  | [] => [x]
+  | y :: ys => if decide (x ≤ y) then x :: y :: ys else y :: insertStr x ys
+
+/-- Structural insertion sort on `List String` for linear-time kernel `Nodup` checks. -/
+def sortStr : List String → List String
+  | [] => []
+  | x :: xs => insertStr x (sortStr xs)
+
+private theorem insertStr_perm (x : String) : ∀ ys, (insertStr x ys).Perm (x :: ys)
+  | [] => List.Perm.refl _
+  | y :: ys => by
+      unfold insertStr
+      split
+      · exact List.Perm.refl _
+      · exact (List.Perm.cons y (insertStr_perm x ys)).trans (List.Perm.swap x y ys)
+
+private theorem sortStr_perm : ∀ xs, (sortStr xs).Perm xs
+  | [] => List.Perm.refl _
+  | x :: xs => (insertStr_perm x (sortStr xs)).trans (List.Perm.cons x (sortStr_perm xs))
+
+/-- Kernel-friendly `Nodup` proof via structural insertion sort and `isStrictlySorted`. -/
+theorem nodup_of_sortStr (xs : List String)
+    (h : isStrictlySorted (sortStr xs) = true) : xs.Nodup :=
+  (isStrictlySorted_implies_nodup _ h).perm (sortStr_perm xs)
+
 end Sts2Model.Core

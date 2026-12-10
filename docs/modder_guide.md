@@ -23,7 +23,7 @@ sts2_ideal/
 │   ├── Catalog/      # 静态目录 Relics (316) / Powers (304) / TemporaryPowers (22) 与 Verify.lean
 │   └── Content/      # Cards/ (717 CardDef)、Powers/、Relics/、Potions/、Monsters/、Characters/、Encounters/、Registry
 ├── Sts2Proofs/       # 10 个独立形式化证明模块（全项目零 sorry / zero axiom / zero native_decide）
-├── Sts2Tests/        # 独立测试套 (`lake test`)：205 项单元/见证测试 + 2,460 条黄金回归向量 (`Data/*.tsv`)
+├── Sts2Tests/        # 独立测试套 (`lake test`)：211 项单元/见证测试 + 2,460 条黄金回归向量 (`Data/*.tsv`)
 ├── Sts2Sim/          # 极简可执行 CLI (`lake exe sts2sim`)
 ├── scripts/          # `decompile_reference.py` 与原生存档只读审计测试 (`test_*_audit.py`)
 ├── tools/            # `Sts2VersionAudit/` (Roslyn 版本行为索引/diff) 与 `Sts2StateRecorderMod/`
@@ -46,7 +46,7 @@ sts2_ideal/
 lake build
 lake build sts2test
 
-# 2. 一键运行全量 205 项单元/见证测试 + 2,460 条黄金回归向量
+# 2. 一键运行全量 211 项单元/见证测试 + 2,460 条黄金回归向量
 lake test
 
 # 3. 审计全量 717 卡牌行为覆盖及导出/验证 Trace
@@ -215,9 +215,9 @@ Confused 只在拥有者实际抽到牌时随机修改该牌的本场费用。Sn
 
 普通 A0 遭遇也可用 `Expedition.standardRewardPools`：传入保持原顺序、已经按解锁和资格筛选的**完整**卡牌与药水候选池，交给胜利转移滚出金币、药水和三张牌。不要同时传已填充奖励，也不要只传已建模的候选。末幕首领不会抽取默认奖励；精英、逃跑后的金币比例、奖励替换、教学以及改变池或奖励的未建模遗物不在范围内。
 
-单人猎手可用 [`silentRewardPools`](../Sts2Model/Content/Characters/Silent.lean) 从已揭示的 `SilentRewardUnlocks` 构建候选池（基于 [SharedPools.lean](../Sts2Model/Content/Characters/SharedPools.lean) 与 `CharacterTemplate`）。卡牌按原版顺序应用 Epoch 与多人资格，药水先职业池、后共享池。可选的精确卡牌模板只用于领取：缺构造或效果的牌仍占有原版抽选位置，报价保留原 ID 和升级结果；选中时才拒绝，不重抽。
+全部 6 名原版角色均可使用通用的 [`CharacterPoolData`](../Sts2Model/Content/Characters/SharedPools.lean) 与 `Expedition.initializeCharacterNativePools` / 各角色专属入口（如 [`silentRewardPools`](../Sts2Model/Content/Characters/Silent.lean)、`Expedition.initializeIroncladNativePools` 等，见 [Characters/Verify.lean](../Sts2Model/Content/Characters/Verify.lean)）从已揭示的 Epoch 档案构建候选池。卡牌按原版顺序应用 Epoch 与多人资格，药水先职业池、后共享池。可选的精确卡牌模板只用于领取：缺构造或效果的牌仍占有原版抽选位置，报价保留原 ID 和升级结果；选中时才拒绝，不重抽。
 
-单人 A0 猎手可在进第一间房前用 `Expedition.initializeSilentNativePools` 初始化普通奖励和个人、共享遗物袋（通用入口为 `Expedition.initializeNativeRunPools`）。提供已揭示 Epoch 后，调用 `Expedition.step .stockCharacterMerchant` 生成报价；地图、古神选项仍可由调用者提供。其他单人 A0 场景可用 `.stockNativeMerchant pools` 传入有序候选与遗物资格。报价只推进玩家 Shops 流；购买按已报价的槽扣费。变价遗物和补货不在此范围。
+单人 A0 角色可在进第一间房前用 `Expedition.initializeCharacterNativePools`（或对应 `initializeSilentNativePools` 等）初始化普通奖励和个人、共享遗物袋（底层通用入口为 `Expedition.initializeNativeRunPools`）。提供已揭示 Epoch 后，调用 `Expedition.step .stockCharacterMerchant` 生成报价；地图、古神选项仍可由调用者提供。其他单人 A0 场景可用 `.stockNativeMerchant pools` 传入有序候选与遗物资格。报价只推进玩家 Shops 流；购买按已报价的槽扣费。变价遗物和补货不在此范围。
 
 用 [`Expedition.startVantomBoss`](../Sts2Model/Content/Encounters/Acts.lean) 启动已进入的一幕 A0 首领房。可以传填好的首领奖励，或启用原版抽取并传空奖励。敌人生命消耗 Niche 流，开局和行动走共用战斗状态机。击败首领只进入战后奖励和换幕，不是整局胜利。
 

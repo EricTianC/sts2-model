@@ -10,7 +10,7 @@ open Sts2Model.Core
 open Sts2Model.Model
 open Sts2Model.Hook
 
-private def combatRoomPowerRelic (power : ModelId) (allowNegative : Bool := false) (amount : Int := 1) : HookBehavior :=
+def combatRoomPowerRelic (power : ModelId) (allowNegative : Bool := false) (amount : Int := 1) : HookBehavior :=
   { afterCombatRoomEntered := fun ctx _ =>
       ctx.ownerId.elim [] fun owner => [.applyPowerById owner power amount .buff allowNegative (some owner)] }
 
@@ -101,6 +101,21 @@ private def phylacteryUnboundBehavior : HookBehavior :=
           if participants.contains owner then [.summonOsty pid (Dec.ofInt 2)] else []
       | _, _ => [] }
 
+def crackedCoreBehavior : HookBehavior :=
+  { beforeSideTurnStart := fun ctx cs _ participants =>
+      match ctx.ownerId, ctx.playerId, (ctx.playerId.bind cs.findPlayer).bind (·.combatState) with
+      | some owner, some pid, some pcs =>
+          if participants.contains owner && pcs.turnNumber ≤ 1 then [.channelOrb pid .lightning 1]
+          else []
+      | _, _, _ => [] }
+
+def divineRightBehavior : HookBehavior :=
+  { afterCombatRoomEntered := fun ctx _ =>
+      ctx.playerId.elim [] fun pid => [.gainStars pid 3] }
+
+def songBowBehavior : HookBehavior :=
+  combatRoomPowerRelic (ModelId.mkPower "AIM_POWER") (amount := 6)
+
 def openingRelicEntries : List (String × (CombatState → HookBehavior)) :=
   [ ("VAJRA", fun _ => combatRoomPowerRelic (ModelId.mkPower "STRENGTH_POWER") true)
   , ("ODDLY_SMOOTH_STONE", fun _ => combatRoomPowerRelic (ModelId.mkPower "DEXTERITY_POWER") true)
@@ -134,6 +149,9 @@ def openingRelicEntries : List (String × (CombatState → HookBehavior)) :=
       [.gainBlock p.creatureId (Dec.ofNat 7) BlockProps.nonCardUnpowered]))
   , ("LANTERN", fun _ => openingRelicEffect (fun pid => .gainEnergy pid 1))
   , ("RUNIC_CAPACITOR", fun _ => openingRelicEffect (fun pid => .addOrbSlots pid 3))
+  , ("CRACKED_CORE", fun _ => crackedCoreBehavior)
+  , ("DIVINE_RIGHT", fun _ => divineRightBehavior)
+  , ("SONG_BOW", fun _ => songBowBehavior)
   , ("INFUSED_CORE", fun _ => infusedCoreBehavior)
   , ("BOUND_PHYLACTERY", fun _ => boundPhylacteryBehavior)
   , ("PHYLACTERY_UNBOUND", fun _ => phylacteryUnboundBehavior)

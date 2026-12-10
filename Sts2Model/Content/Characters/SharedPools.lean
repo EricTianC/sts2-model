@@ -282,6 +282,8 @@ structure CharacterTemplate (Unlocks : Type) where
   label               : String
   startingHp          : Nat
   startingGold        : Nat
+  baseOrbSlots        : Nat := 0
+  baseArrowSlots      : Nat := 0
   startingRelics      : List ModelId
   startingDeckEntries : List String
   poolSpec            : Unlocks → Except String CharacterPoolSpec
@@ -297,4 +299,182 @@ def CharacterTemplate.instantiateStarterDeck {Unlocks : Type} (tpl : CharacterTe
         pure ({ card with isCanonical := false } :: tail, finalId)
   go tpl.startingDeckEntries firstId
 
+/-- Instantiate the persistent starter `Player` with deck, starter relics, empty potion slots, and slot capacities. -/
+def CharacterTemplate.mkStarterPlayer {Unlocks : Type} (tpl : CharacterTemplate Unlocks)
+    (env : EffectEnv) (pid : PlayerId := 1) (cid : CreatureId := 101) (firstCardId : CardInstanceId := 1) :
+    Option (Player × CardInstanceId) := do
+  let (deck, nextId) ← tpl.instantiateStarterDeck env pid firstCardId
+  let player : Player :=
+    { playerId := pid
+      creatureId := cid
+      characterId := tpl.characterId
+      deck := deck
+      relics := tpl.startingRelics.map fun mid => { modelId := mid, rarity := .starter }
+      potions := [none, none, none]
+      baseOrbSlots := tpl.baseOrbSlots
+      baseArrowSlots := tpl.baseArrowSlots
+      gold := tpl.startingGold }
+  pure (player, nextId)
+
+/-- Revealed epochs relevant to character + shared relic grab bags (`Epoch3` / `Epoch6`). -/
+structure CharacterRelicUnlocks where
+  relic1 : Bool := false
+  relic2 : Bool := false
+  relic3 : Bool := false
+  relic4 : Bool := false
+  relic5 : Bool := false
+  char3  : Bool := false
+  char6  : Bool := false
+  deriving Repr, DecidableEq
+
+def CharacterRelicUnlocks.includes (u : CharacterRelicUnlocks) : Nat → Bool
+  | 0 => true
+  | 1 => u.relic1
+  | 2 => u.relic2
+  | 4 => u.relic3
+  | 8 => u.relic4
+  | 16 => u.relic5
+  | 32 => u.char3
+  | 64 => u.char6
+  | _ => false
+
+/-- Revealed epochs relevant to single-player character reward & potion pools (`Epoch2/4/5/7` + `Potion1/2`). -/
+structure CharacterRewardUnlocks where
+  char2   : Bool := false
+  char4   : Bool := false
+  char5   : Bool := false
+  char7   : Bool := false
+  potion1 : Bool := false
+  potion2 : Bool := false
+  deriving Repr, DecidableEq
+
+def CharacterRewardUnlocks.includes (u : CharacterRewardUnlocks) : Nat → Bool
+  | 0 => true
+  | 1 => u.char2
+  | 2 => u.char4
+  | 4 => u.char5
+  | 8 => u.char7
+  | 16 => u.potion1
+  | 32 => u.potion2
+  | _ => false
+
+/-- Combined account epoch unlocks for any playable character's ordinary run pools. -/
+structure CharacterNativeUnlocks where
+  rewards   : CharacterRewardUnlocks := {}
+  colorless : ColorlessShopUnlocks := {}
+  relics    : CharacterRelicUnlocks := {}
+  deriving Repr, DecidableEq
+
+/-- Startup relic grab bags initialized via `UpFront` RNG before map generation. -/
+structure CharacterStartupBags where
+  shared   : RelicGrabBag
+  personal : RelicGrabBag
+  upfront  : Rng
+  deriving Repr, DecidableEq
+
+/-- Complete static out-of-combat pool & starter specification for a playable character. -/
+structure CharacterPoolData where
+  characterId         : ModelId
+  label               : String
+  startingHp          : Nat
+  startingGold        : Nat
+  baseOrbSlots        : Nat := 0
+  baseArrowSlots      : Nat := 0
+  startingRelics      : List ModelId
+  startingDeckEntries : List String
+  relicPoolRows       : List RelicPoolRow
+  rewardCardRows      : List (String × CardType × CardRarity × Nat × Bool)
+  classPotionRows     : List (String × String × Nat)
+  deriving Repr, DecidableEq
+
+def CharacterPoolData.rewardPotionRows (d : CharacterPoolData) : List (String × String × Nat) :=
+  d.classPotionRows ++ sharedRewardPotionRows
+
+private def filterUnlockedRelics (u : CharacterRelicUnlocks) (pool : List RelicPoolRow) : List RelicPoolRow :=
+  pool.filter fun (_, _, epoch, _, _) => u.includes epoch
+
+def CharacterPoolData.unlockedRelics (d : CharacterPoolData) (u : CharacterRelicUnlocks) :
+    List RelicPoolRow × List RelicPoolRow :=
+  (filterUnlockedRelics u sharedRelicPoolRows, filterUnlockedRelics u d.relicPoolRows)
+
+def CharacterPoolData.initializeRelicBags (d : CharacterPoolData) (u : CharacterRelicUnlocks) (upfront : Rng) :
+    Except String CharacterStartupBags := do
+  let (shared, character) := d.unlockedRelics u
+  let ids := fun rows : List RelicPoolRow => rows.map fun (id, rarity, _, _, _) => (rarity, ModelId.mkRelic id)
+  let (sharedBag, upfront) ← RelicGrabBag.fromOrderedStartupPool (ids shared) upfront
+  let personal := (ids (shared ++ character)).filter (fun (rarity, _) => RelicGrabBag.isPersonalRarity rarity)
+  let (personalBag, upfront) ← RelicGrabBag.fromOrderedStartupPool personal upfront
+  return { shared := sharedBag, personal := personalBag, upfront }
+
+def CharacterPoolData.orderedCards (d : CharacterPoolData) (unlocks : CharacterRewardUnlocks)
+    (templates : List CardInstance := []) : List (RewardCardCandidate × CardType) :=
+  (soloEpochCardRows d.rewardCardRows unlocks.includes).map fun (entry, kind, rarity) =>
+    let id := ModelId.mkCard entry
+    let template := templates.find? (·.modelId == id)
+    (⟨id, rarity, template⟩, kind)
+
+def CharacterPoolData.rewardPotions (d : CharacterPoolData) (unlocks : CharacterRewardUnlocks) :
+    Except String (List RewardPotionCandidate) := do
+  let eligible := d.rewardPotionRows.filter fun (_, _, epoch) => unlocks.includes epoch
+  eligible.mapM fun (entry, raw, _) => do
+    let rarity ← match raw with
+      | "common" => pure PotionRewardRarity.common
+      | "uncommon" => pure .uncommon
+      | "rare" => pure .rare
+      | _ => throw s!"invalid canonical potion rarity for {entry}"
+    return ({ modelId := ModelId.mkPotion entry, rarity } : RewardPotionCandidate)
+
+def CharacterPoolData.rewardPools (d : CharacterPoolData) (unlocks : CharacterRewardUnlocks)
+    (templates : List CardInstance := []) : Except String StandardCombatRewardPools := do
+  return { cards := (d.orderedCards unlocks templates).map Prod.fst, potions := ← d.rewardPotions unlocks }
+
+def CharacterPoolData.merchantRelicRules (d : CharacterPoolData) (u : CharacterRelicUnlocks) (totalFloors : Nat) :
+    List MerchantRelicRule :=
+  let (shared, character) := d.unlockedRelics u
+  (shared ++ character).filterMap
+    fun (id, rarity, _, inShop, lateBanned) =>
+      (nativeMerchantRelicPrice rarity).map fun price =>
+        ⟨ModelId.mkRelic id, price, !(lateBanned && totalFloors ≥ 41), inShop⟩
+
+def CharacterPoolData.merchantPools (d : CharacterPoolData) (u : CharacterNativeUnlocks) (totalFloors : Nat) :
+    Except String StandardMerchantPools := do
+  let potions ← d.rewardPotions u.rewards
+  return {
+    colored := (d.orderedCards u.rewards).map fun (candidate, kind) => ⟨candidate, kind⟩
+    colorless := colorlessShopCards u.colorless
+    potions
+    relicRules := d.merchantRelicRules u.relics totalFloors }
+
+def CharacterPoolData.poolSpec (d : CharacterPoolData) (u : CharacterNativeUnlocks) :
+    Except String CharacterPoolSpec := do
+  let potions ← d.rewardPotions u.rewards
+  let (shared, character) := d.unlockedRelics u.relics
+  let toNativeRow := fun (id, rarity, _, inShop, lateBanned) => ({ id, rarity, inShop, lateBanned } : NativeRelicRow)
+  return {
+    characterId := d.characterId
+    label := d.label
+    coloredCards := (d.orderedCards u.rewards).map fun (candidate, kind) => ⟨candidate, kind⟩
+    colorlessCards := colorlessShopCards u.colorless
+    potions
+    sharedRelics := shared.map toNativeRow
+    classRelics := character.map toNativeRow }
+
+def CharacterPoolData.toTemplate (d : CharacterPoolData) : CharacterTemplate CharacterNativeUnlocks :=
+  { characterId := d.characterId
+    label := d.label
+    startingHp := d.startingHp
+    startingGold := d.startingGold
+    baseOrbSlots := d.baseOrbSlots
+    baseArrowSlots := d.baseArrowSlots
+    startingRelics := d.startingRelics
+    startingDeckEntries := d.startingDeckEntries
+    poolSpec := d.poolSpec }
+
 end Sts2Model.Content
+
+/-- Initialize ordinary native run pools & relic grab bags for any playable character's `CharacterPoolData`. -/
+def Sts2Model.Run.Expedition.initializeCharacterNativePools (s : Sts2Model.Run.Expedition)
+    (d : Sts2Model.Content.CharacterPoolData) (unlocks : Sts2Model.Content.CharacterNativeUnlocks) :
+    Except String Sts2Model.Run.Expedition := do
+  let spec ← d.poolSpec unlocks
+  s.initializeNativeRunPools spec

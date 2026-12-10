@@ -12,7 +12,7 @@
 |---|---|---|
 | `Sts2Model` | `lean_lib` | 核心规则引擎 + 局外状态机 + 原版静态/行为内容库（零 `Sts2Proofs` / `Sts2Tests` / `Sts2Sim` / `contrib/` 导入） |
 | `Sts2Proofs` | `lean_lib` | 10 个独立形式化证明模块（单向依赖 `Sts2Model`，不参与运行时体积） |
-| `Sts2Tests` / `sts2test` | `lean_lib` / `testDriver` | `lake test` 一键执行 205 项 Lean 单元/见证测试 + 5 域 2,460 条黄金回归向量（`Sts2Tests/Data/*.tsv`） |
+| `Sts2Tests` / `sts2test` | `lean_lib` / `testDriver` | `lake test` 一键执行 211 项 Lean 单元/见证测试 + 5 域 2,460 条黄金回归向量（`Sts2Tests/Data/*.tsv`） |
 | `Sts2Sim` / `sts2sim` | `lean_lib` / `lean_exe` | 极简 CLI：卡牌程序覆盖审计、样例 Trace 导出与 `--inspect --verify`、只读原生 `.run`/`.save` 审计 |
 
 严格无环依赖顺序如下：
@@ -72,7 +72,7 @@ flowchart TD
 
 4. **`HashMap` O(1) `Registry` 与字符/遭遇模板**（[Sts2Model/Content/Registry.lean](../Sts2Model/Content/Registry.lean)、[Sts2Model/Content/Characters/SharedPools.lean](../Sts2Model/Content/Characters/SharedPools.lean)）
    - `vanillaBehaviorRegistry` 与 `vanillaEffectEnv` 通过编译期证明 `Nodup`、运行期 `Std.HashMap` 实现 O(1) 查表。
-   - [SharedPools.lean](../Sts2Model/Content/Characters/SharedPools.lean) 与 [Silent.lean](../Sts2Model/Content/Characters/Silent.lean) 提供 `CharacterTemplate` 范式，[Ancients.lean](../Sts2Model/Content/Encounters/Ancients.lean) 与 [Acts.lean](../Sts2Model/Content/Encounters/Acts.lean) 使用通用 `AncientSpec` 与遭遇构造原语。
+   - [SharedPools.lean](../Sts2Model/Content/Characters/SharedPools.lean) 与 [Verify.lean](../Sts2Model/Content/Characters/Verify.lean) 提供通用 `CharacterTemplate` / `CharacterPoolData` 范式，已全量覆盖 6 名角色（Ironclad / Silent / Defect / Necrobinder / Regent / Fool）；[Ancients.lean](../Sts2Model/Content/Encounters/Ancients.lean) 与 [Acts.lean](../Sts2Model/Content/Encounters/Acts.lean) 使用通用 `AncientSpec` 与遭遇构造原语。
 
 ---
 
@@ -80,7 +80,7 @@ flowchart TD
 
 - **补齐/新增卡牌行为**：当前已达 `707 / 717`（全角色池与 Colorless 100%，余 10 张 Quest / KnowledgeDemon 边界卡，详见 [交接与续做路线图](./handoff.md)）。编辑对应卡池文件（如 `Sts2Model/Content/Cards/Ironclad.lean`）中对应 `CardDef` 的 `onPlay`（如需自定义卡牌钩子则同步挂入 [Content/Cards/Hooks.lean](../Sts2Model/Content/Cards/Hooks.lean)），无需修改任何引擎文件。
 - **新增遗物 / 能力 / 药水 / 怪物**：在 `Sts2Model/Content/{Relics,Powers,Potions,Monsters}/` 对应文件中添加实现，并在 [Content/Registry.lean](../Sts2Model/Content/Registry.lean)（或对应 `Verify.lean`）完成注册；全量 `Nodup` 由内核分块 `isStrictlySorted` + `decide` 自动验证。
-- **新增可玩角色 / 古神 / 遭遇**：仿照 [Content/Characters/Silent.lean](../Sts2Model/Content/Characters/Silent.lean) 实例化 `CharacterTemplate` 与 `CharacterPoolSpec`，或仿照 [Content/Encounters/Ancients.lean](../Sts2Model/Content/Encounters/Ancients.lean) 编写 `AncientSpec`。
+- **新增可玩角色 / 古神 / 遭遇**：6 名原版可玩角色已全量建模；新增扩展角色可仿照 [Content/Characters/SharedPools.lean](../Sts2Model/Content/Characters/SharedPools.lean) 定义 `CharacterPoolData` 并经 `toTemplate` 派生，古神/事件仿照 [Content/Encounters/Ancients.lean](../Sts2Model/Content/Encounters/Ancients.lean) 编写 `AncientSpec`。
 - **原版游戏版本更新雷达**：使用 [scripts/decompile_reference.py](../scripts/decompile_reference.py) 反编译新版 `sts2.dll` 后，运行：
   ```bash
   dotnet build tools/Sts2VersionAudit/Sts2VersionAudit.csproj --nologo

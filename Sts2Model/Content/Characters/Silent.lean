@@ -258,6 +258,17 @@ def silentCharacterPoolSpec (u : SilentNativeUnlocks) : Except String CharacterP
     sharedRelics := shared.map toNativeRow
     classRelics := character.map toNativeRow }
 
+def silentPoolData : CharacterPoolData :=
+  { characterId := silentCharacterId
+    label := "Silent"
+    startingHp := silentStartingHp
+    startingGold := silentStartingGold
+    startingRelics := silentStartingRelics
+    startingDeckEntries := silentStartingDeckEntries
+    relicPoolRows := silentRelicPoolRows
+    rewardCardRows := silentRewardCardRows
+    classPotionRows := silentClassPotionRows }
+
 def silentTemplate : CharacterTemplate SilentNativeUnlocks :=
   { characterId := silentCharacterId
     label := "Silent"

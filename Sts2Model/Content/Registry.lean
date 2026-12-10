@@ -29,33 +29,10 @@ def powerEntries : List (String × (CombatState → HookBehavior)) :=
 def relicEntries : List (String × (CombatState → HookBehavior)) :=
   openingRelicEntries ++ combatRelicEntries ++ cardFlowRelicEntries
 
-private def insertStr (x : String) : List String → List String
-  | [] => [x]
-  | y :: ys => if decide (x ≤ y) then x :: y :: ys else y :: insertStr x ys
-
-private def sortStr : List String → List String
-  | [] => []
-  | x :: xs => insertStr x (sortStr xs)
-
-private theorem insertStr_perm (x : String) : ∀ ys, (insertStr x ys).Perm (x :: ys)
-  | [] => List.Perm.refl _
-  | y :: ys => by
-      unfold insertStr
-      split
-      · exact List.Perm.refl _
-      · exact (List.Perm.cons y (insertStr_perm x ys)).trans (List.Perm.swap x y ys)
-
-private theorem sortStr_perm : ∀ xs, (sortStr xs).Perm xs
-  | [] => List.Perm.refl _
-  | x :: xs => (insertStr_perm x (sortStr xs)).trans (List.Perm.cons x (sortStr_perm xs))
-
-private theorem nodup_of_sortStr (xs : List String)
-    (h : isStrictlySorted (sortStr xs) = true) : xs.Nodup :=
-  (isStrictlySorted_implies_nodup _ h).perm (sortStr_perm xs)
-
 theorem powerEntries_nodup : (powerEntries.map Prod.fst).Nodup :=
   nodup_of_sortStr _ (by decide)
-theorem relicEntries_nodup : (relicEntries.map Prod.fst).Nodup := by decide
+theorem relicEntries_nodup : (relicEntries.map Prod.fst).Nodup :=
+  nodup_of_sortStr _ (by decide)
 theorem cardHookEntries_nodup : (cardHookEntries.map Prod.fst).Nodup := by decide
 theorem enchantmentEntries_nodup : (enchantmentEntries.map Prod.fst).Nodup := by decide
 theorem monsterHookEntries_nodup : (monsterHookEntries.map Prod.fst).Nodup := by decide

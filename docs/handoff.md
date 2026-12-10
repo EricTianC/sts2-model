@@ -14,18 +14,19 @@
 2. **猎手（Silent）全路径打通**：Silent 全部卡牌与三幕 A0 通关局外主线（奖励池、商店报价、遗物袋、Pael / Nonupeipe 古神、Architect 终局）打通，[SilentVictoryFixture.lean](../Sts2Tests/Fixtures/SilentVictoryFixture.lean) 在 `lake test` 中稳定通过。
 3. **Direction 4 Waves 1–4**：补齐跨角色共享战斗原语、RNG 选牌/球/附魔/消耗、能力驱动与自动出牌、全角色战斗生成池（卡牌/药水）与 `MAD_SCIENCE`，可执行 `CardDef` 覆盖提升至 **`707 / 717`**。
 4. **Direction A（药水 100% 完备）**：补齐全部剩余 27 瓶药水实现 **`68 / 68`（100%）** 覆盖，新增 `PotionUsage`、`afterPreventingDeath`（`FAIRY_IN_A_BOTTLE` 自动防死）、`afterTakingExtraTurn` + `EXTRA_TURN_POWER`（`AMBERGRIS`）、可暂停/恢复药水选牌管线 `execUsePotionResumable` 及局外药水生成池/流（`ENTROPIC_BREW` + `nonCombatGenerationRng`）。
+5. **Track C 收官（全 6 名可玩角色与初始遗物 100%）**：通用化 `CharacterPoolData` / `CharacterNativeUnlocks`，补齐 3 个缺失初始遗物（`CRACKED_CORE` / `DIVINE_RIGHT` / `SONG_BOW`）与 `Ironclad` / `Defect` / `Necrobinder` / `Regent` / `Fool` 全部起始配置、Epoch 解锁、遗物袋、奖励池与商店池，实现 **`6 / 6` 角色**与 **`6 / 6` 初始遗物**全覆盖及端到端 `Expedition` 验证。
 
 | 维度 | 静态目录 / 参考总数 | 当前已建模可执行数 | 入口文件 / 审计方式 |
 |---|---:|---:|---|
 | **Cards (`CardDef`)** | **717 / 717** | **707 / 717**（含 28 显式空 `OnPlay`；6 大角色池 + Colorless 100%） | `lake exe sts2sim --audit-card-programs` / [Cards/Verify.lean](../Sts2Model/Content/Cards/Verify.lean) |
 | **Powers** | **304**（[Catalog/Verify.lean](../Sts2Model/Catalog/Verify.lean)） | **154 / 304**（`132` `powerEntries` 含 `EXTRA_TURN_POWER` + `22` [Temporary.lean](../Sts2Model/Content/Powers/Temporary.lean)） | [Content/Registry.lean](../Sts2Model/Content/Registry.lean) / `Content/Powers/*` |
-| **Relics** | **316**（[Catalog/Verify.lean](../Sts2Model/Catalog/Verify.lean)） | **95** 战斗钩子（`relicEntries`）+ [Acquisition.lean](../Sts2Model/Run/Acquisition.lean) 局外拾取/修饰 | [Content/Registry.lean](../Sts2Model/Content/Registry.lean) / `Content/Relics/*` |
+| **Relics** | **316**（[Catalog/Verify.lean](../Sts2Model/Catalog/Verify.lean)） | **98** 战斗钩子（`relicEntries`，6/6 初始遗物 100%）+ [Acquisition.lean](../Sts2Model/Run/Acquisition.lean) 局外拾取/修饰 | [Content/Registry.lean](../Sts2Model/Content/Registry.lean) / `Content/Relics/*` |
 | **Card / Ench / Monster / Potion Hooks** | — | `46` 卡牌钩子 · `6` 钩子附魔 · `1` 怪物钩子（`AEONGLASS`）· `1` 药水钩子（`FAIRY_IN_A_BOTTLE`） | [Cards/Hooks.lean](../Sts2Model/Content/Cards/Hooks.lean) · [Enchantments.lean](../Sts2Model/Content/Enchantments.lean) · [Monsters/Hooks.lean](../Sts2Model/Content/Monsters/Hooks.lean) · [Potions/Hooks.lean](../Sts2Model/Content/Potions/Hooks.lean) |
 | **Potions** | **68**（[model_behavior_inventory.json](./model_behavior_inventory.json)） | **68 / 68 (100%)** `PotionDef`（`50` 通用 + `18` 角色，`allPotionDefs_length = 68`） | [Potions/Verify.lean](../Sts2Model/Content/Potions/Verify.lean) |
 | **Monsters** | **122**（[model_behavior_inventory.json](./model_behavior_inventory.json)） | **28 / 122** `MonsterDef`（`allMonsterDefs_length = 28`） | [Monsters/Verify.lean](../Sts2Model/Content/Monsters/Verify.lean) |
-| **Characters & Pools** | 6 角色 | **1 / 6** 局外 `CharacterTemplate`（Silent）；**6 / 6** 战斗生成池 | [Silent.lean](../Sts2Model/Content/Characters/Silent.lean) · [CombatPools.lean](../Sts2Model/Content/CombatPools.lean) |
+| **Characters & Pools** | 6 角色 | **6 / 6 (100%)** 局外 `CharacterTemplate` / `CharacterPoolData`；**6 / 6** 战斗生成池 | [Characters/Verify.lean](../Sts2Model/Content/Characters/Verify.lean) · [CombatPools.lean](../Sts2Model/Content/CombatPools.lean) |
 | **Encounters & Ancients** | — | **2** 古神（`PAEL` / `NONUPEIPE`）· **7** 幕 1–3 遭遇构造 | [Ancients.lean](../Sts2Model/Content/Encounters/Ancients.lean) · [Acts.lean](../Sts2Model/Content/Encounters/Acts.lean) |
-| **Hooks / Proofs / Tests** | **154** 钩子 | **10** 证明模块 · **205** 单元/见证 · **5 域 19 族 2,460** 黄金向量 | [Sts2Proofs.lean](../Sts2Proofs.lean) · [Sts2Tests.lean](../Sts2Tests.lean) · [Corpus.lean](../Sts2Tests/Corpus.lean) |
+| **Hooks / Proofs / Tests** | **154** 钩子 | **10** 证明模块 · **211** 单元/见证 · **5 域 19 族 2,460** 黄金向量 | [Sts2Proofs.lean](../Sts2Proofs.lean) · [Sts2Tests.lean](../Sts2Tests.lean) · [Corpus.lean](../Sts2Tests/Corpus.lean) |
 
 **717 张卡牌分池现状**（`707 / 717`）：
 - `Ironclad` `90/90` · `Silent` `91/91` · `Defect` `91/91` · `Necrobinder` `91/91` · `Regent` `91/91` · `Fool` `90/90` · `Colorless` `66/66`
@@ -39,16 +40,15 @@
 - **药水（68/68 已完成 100%）**：[Common.lean](../Sts2Model/Content/Potions/Common.lean)（50）与 [Character.lean](../Sts2Model/Content/Potions/Character.lean)（18）已全量覆盖并经 [Potions/Verify.lean](../Sts2Model/Content/Potions/Verify.lean) 纯内核 `Nodup` 核证；`FAIRY_IN_A_BOTTLE` 钩子位于 [Potions/Hooks.lean](../Sts2Model/Content/Potions/Hooks.lean)。
 - **怪物与遭遇**：参考 `reference/sts2/MegaCrit.Sts2.Core.Models.Monsters/*.cs` 与 `Encounters/*.cs`，在 [Act1.lean](../Sts2Model/Content/Monsters/Act1.lean)、[Act2.lean](../Sts2Model/Content/Monsters/Act2.lean)、[Act3.lean](../Sts2Model/Content/Monsters/Act3.lean)、[Generic.lean](../Sts2Model/Content/Monsters/Generic.lean) 新增 `MonsterDef`（如需战斗内被动监听则同步挂入 [Monsters/Hooks.lean](../Sts2Model/Content/Monsters/Hooks.lean)），更新 [Monsters/Verify.lean](../Sts2Model/Content/Monsters/Verify.lean) 计数与 `allMonsterDefs_wellFormed`，并在 [Acts.lean](../Sts2Model/Content/Encounters/Acts.lean) 增加对应遭遇装配入口。
 
-### Track B — 补齐剩余遗物（316 中已注册 95 战斗钩子）与能力（304 中已实现 154）
+### Track B — 补齐剩余遗物（316 中已注册 98 战斗钩子）与能力（304 中已实现 154）
 - **能力（Powers）**：多数未实现能力对应尚未建模的怪物或遗物机制，按 `Content/Powers/{Core,Combat,Character}.lean` 分类补全并注册入 `powerEntries`。
   - **重要技巧**：`powerEntries` 长度已超 130，直接 `by decide` 会触发 Lean 内核 `maxRecDepth`；务必继续沿用 [Content/Registry.lean](../Sts2Model/Content/Registry.lean) 中的 `nodup_of_sortStr _ (by decide)`（纯内核结构递归排序 + `Perm` 归约，勿用 `native_decide` 或 `List.mergeSort`）。
-- **遗物（Relics）**：战斗遗物钩子放在 `Content/Relics/{Opening,Combat,CardFlow}.lean`（当 `relicEntries` 继续增长超过直检阈值时同样可迁移到 `nodup_of_sortStr`）；局外拾取、宝箱、商店或奖励修饰放在 [Run/Acquisition.lean](../Sts2Model/Run/Acquisition.lean) 与 [Run/Rewards.lean](../Sts2Model/Run/Rewards.lean)。
+- **遗物（Relics）**：战斗遗物钩子放在 `Content/Relics/{Opening,Combat,CardFlow}.lean`（`relicEntries_nodup` 已使用 `nodup_of_sortStr`）；局外拾取、宝箱、商店或奖励修饰放在 [Run/Acquisition.lean](../Sts2Model/Run/Acquisition.lean) 与 [Run/Rewards.lean](../Sts2Model/Run/Rewards.lean)。
   - **已知有意守卫**：[Run/Expedition.lean](../Sts2Model/Run/Expedition.lean) 对未建模局外遗物钩子（如 `SOZU`、`BELT_BUCKLE`）做了显式拒收守卫，并在 [OvergrowthFixture.lean](../Sts2Tests/Fixtures/OvergrowthFixture.lean) 有回归断言；若补全这两个遗物，须同步清理守卫并更新对应测试夹具。
 
-### Track C — 补齐其余 5 名角色局外模板与更多古神/事件
-- 6 个角色的**战斗内卡牌/药水生成池**（`CombatPools.lean`）已全部 100% 就绪。
-- 下一步可直接仿照 [SharedPools.lean](../Sts2Model/Content/Characters/SharedPools.lean) 与 [Silent.lean](../Sts2Model/Content/Characters/Silent.lean) 的 `CharacterTemplate` / `CharacterPoolSpec` 范式，为 `Ironclad`、`Defect`、`Necrobinder`、`Regent`、`Fool` 补全起始牌组、初始遗物、Epoch 解锁列表、原生奖励池与商人报价池。
-- 新古神（Neow、Orobas 等）与事件（Events）按 [Ancients.lean](../Sts2Model/Content/Encounters/Ancients.lean) 的 `AncientSpec` 模式继续外置到 `Sts2Model/Content/Encounters/`，切勿写进 `Sts2Model/Run/`。
+### Track C — 更多古神与事件（全 6 名角色局外模板已 6/6 完成 100%）
+- 6 个角色的**战斗内生成池**（[CombatPools.lean](../Sts2Model/Content/CombatPools.lean)）与**局外角色模板 / 解锁 / 遗物袋 / 商店报价池**（[Ironclad.lean](../Sts2Model/Content/Characters/Ironclad.lean)、[Silent.lean](../Sts2Model/Content/Characters/Silent.lean)、[Defect.lean](../Sts2Model/Content/Characters/Defect.lean)、[Necrobinder.lean](../Sts2Model/Content/Characters/Necrobinder.lean)、[Regent.lean](../Sts2Model/Content/Characters/Regent.lean)、[Fool.lean](../Sts2Model/Content/Characters/Fool.lean)，经 [Verify.lean](../Sts2Model/Content/Characters/Verify.lean) 内核核证）已全部 100% 就绪。
+- 后续扩展更多古神（Neow、Orobas 等）与事件（Events）时，按 [Ancients.lean](../Sts2Model/Content/Encounters/Ancients.lean) 的 `AncientSpec` 模式继续外置到 `Sts2Model/Content/Encounters/`，切勿写进 `Sts2Model/Run/`。
 
 ### Track D — 最后 10 张严格边界卡牌（`707 → 717`）
 目前仅剩 10 张故意保留 `onPlay := none` 的卡牌，严禁在未建模对应子系统时将其伪标为 `inheritsEmptyOnPlay := true`：
@@ -82,7 +82,7 @@
 lake build
 lake build sts2test
 
-# 2. 运行 205 项单元/见证测试 + 5 域 2,460 条黄金回归向量
+# 2. 运行 211 项单元/见证测试 + 5 域 2,460 条黄金回归向量
 lake test
 
 # 3. 核验零 sorry / axiom / native_decide（不应有实际代码命中）

@@ -249,7 +249,8 @@ private def validateStandardRewards (s : Expedition) (p : Player) (e : Expeditio
     throw "unmodeled standard combat reward context"
   unless e.rewards.isEmpty && e.defaultBossRewards.isEmpty do
     throw "native reward generation cannot mix with resolved rewards"
-  let supported := ["RING_OF_THE_SNAKE", "GOLDEN_PEARL", "PAELS_CLAW", "PAELS_BLOOD",
+  let supported := ["BURNING_BLOOD", "CRACKED_CORE", "BOUND_PHYLACTERY", "DIVINE_RIGHT",
+    "SONG_BOW", "RING_OF_THE_SNAKE", "GOLDEN_PEARL", "PAELS_CLAW", "PAELS_BLOOD",
     "BLESSED_ANTLER", "DIAMOND_DIADEM", "BEAUTIFUL_BRACELET", "WHITE_BEAST_STATUE"]
   if let some relic := p.relics.find? (fun r => !r.isMelted && !supported.contains r.modelId.entry) then
     throw s!"unmodeled native reward relic: {relic.modelId.entry}"
@@ -498,7 +499,8 @@ private def standardRoomPlayer (s : Expedition) (room : RoomType) : Except Strin
   let p ← s.singlePlayer
   checkStandardRun s
   unless p.relics.all (fun r => r.isMelted ||
-      ["RING_OF_THE_SNAKE", "GOLDEN_PEARL", "PAELS_CLAW", "PAELS_BLOOD",
+      ["BURNING_BLOOD", "CRACKED_CORE", "BOUND_PHYLACTERY", "DIVINE_RIGHT", "SONG_BOW",
+       "RING_OF_THE_SNAKE", "GOLDEN_PEARL", "PAELS_CLAW", "PAELS_BLOOD",
        "BLESSED_ANTLER", "DIAMOND_DIADEM", "BEAUTIFUL_BRACELET", "GLITTER", "WHITE_BEAST_STATUE"].contains r.modelId.entry) do
     throw "unsupported relic or modifier for this room action"
   return p

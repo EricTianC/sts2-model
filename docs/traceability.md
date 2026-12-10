@@ -491,6 +491,9 @@ Lean 的暂停态同时保存外层剩余程序和内层选择；例如 `Survivo
 | `letter_opener_uses_direct_unpowered_damage` | 场景核验：技能触发可格挡直接伤害，攻击牌不触发，不新增攻击记录 |
 | `noDraw_allows_hand_draw` | `NoDrawPower.ShouldDraw` 不阻止起手抽牌 |
 | `ascensionVal_eval_monotone_when_asc_ge_base` | 进阶值不低于基础值时，`eval` 随等级单调不减 |
+| `crackedCore_turn2_noop` | `CRACKED_CORE` 在持有者第 2 回合起不再额外充入 Lightning 球 |
+| `divineRight_afterCombatRoomEntered` | `DIVINE_RIGHT` 在进入战斗房时为持有者授予 3 点星辰 |
+| `songBow_afterCombatRoomEntered` | `SONG_BOW` 在进入战斗房时对持有者施加 6 层 `AIM_POWER` |
 
 ### 2.6 PRNG 与多人确定性 — [Sts2Proofs/Determinism.lean](../Sts2Proofs/Determinism.lean)
 
@@ -576,6 +579,8 @@ Lean 的暂停态同时保存外层剩余程序和内层选择；例如 `Survivo
   分池计数（`ironcladCards_length = 90`、`silentCards_length = 91`、`defectCards_length = 91`、`necrobinderCards_length = 91`、`regentCards_length = 91`、`foolCards_length = 90`、`colorlessCards_length = 66`、`tokensCards_length = 39`、`specialCards_length = 68`）、`allCardDefs_length` (`= 717`) 与 `allCardDefs_nodup`。
 - [Sts2Model/Content/Potions/Verify.lean](../Sts2Model/Content/Potions/Verify.lean) · [Potions/Hooks.lean](../Sts2Model/Content/Potions/Hooks.lean) · [Monsters/Verify.lean](../Sts2Model/Content/Monsters/Verify.lean):
   `allPotionDefs_length` (`= 68`)、`allPotionDefs_nodup`、`potionHookEntries_nodup`、`allMonsterDefs_length` (`= 28`)、`allMonsterDefs_nodup`、`allMonsterDefs_wellFormed`。
+- [Sts2Model/Content/Characters/Verify.lean](../Sts2Model/Content/Characters/Verify.lean):
+  `allCharacterPoolData_length` (`= 6`)、`allCharacterPoolData_nodup`、`ironcladPotionPool_nativeOrder`、`silentPotionPool_nativeOrder`、`defectPotionPool_nativeOrder`、`necrobinderPotionPool_nativeOrder`、`regentPotionPool_nativeOrder`、`foolPotionPool_nativeOrder` 及 6 个角色的 `RewardCardRows_nodup` / `allCharacterRelicPools_valid` / `allCharacterClassPotions_valid`。
 - [contrib/examples/ModTemplates.lean](../contrib/examples/ModTemplates.lean) / [ReplayAnalyzerExample.lean](../contrib/examples/ReplayAnalyzerExample.lean)（归档示例）:
   `modBloodthirst_unpowered_safe`、`modAegisWard_caps_at_five`、`late_vulnerable_counterfactual_witness` 等。
 
@@ -598,7 +603,7 @@ Lean 的暂停态同时保存外层剩余程序和内层选择；例如 `Survivo
 
 ## 4. 黄金回归向量库与关键语义边界（`lake test`）
 
-早期研发阶段曾通过独立 `.NET 9` 预言机与 Lean 4 逐行差分验证全部语义边界；v0.2.0 重构已将原 **19 族 2,460 条**经原版 C# 源码预期与 12 组 SHA-256 摘要 lock 的高价值验证向量直接收编为纯 Lean 黄金语料（[Sts2Tests/Data/*.tsv](../Sts2Tests/Data/core.tsv)），配合 205 项 Lean 单元与见证测试由 `lake test` 一键本地回归：
+早期研发阶段曾通过独立 `.NET 9` 预言机与 Lean 4 逐行差分验证全部语义边界；v0.2.0 重构已将原 **19 族 2,460 条**经原版 C# 源码预期与 12 组 SHA-256 摘要 lock 的高价值验证向量直接收编为纯 Lean 黄金语料（[Sts2Tests/Data/*.tsv](../Sts2Tests/Data/core.tsv)），配合 211 项 Lean 单元与见证测试由 `lake test` 一键本地回归：
 
 | 回归域 | 黄金语料 | 族与向量数 | 覆盖要点 |
 |---|---|---|---|
@@ -606,8 +611,8 @@ Lean 的暂停态同时保存外层剩余程序和内层选择；例如 `Survivo
 | `combat` | [combat.tsv](../Sts2Tests/Data/combat.tsv) | **1,049**（`DMG_PIPE` 100 · `BLK_PIPE` 60 · `CREATURE_DMG` 100 · `POWER_STACK` 80 · `CARD_COST` 80 · `TURN_LIFECYCLE` 144 · `HAND_DRAW` 71 · `ATTACK_TRACE` 39 · `ARROW_TRACE` 375） | 伤防/穿甲/Osty 溢伤、Artifact、`Hook.cs:1626` 早返回、Fool 箭槽与全回合遗物/能力反应 |
 | `cards` | [cards.tsv](../Sts2Tests/Data/cards.tsv) | **833**（`TIER2_EFFECTS` 85 · `TIER2_CARD` 748） | 卡牌、全量 68 药水与怪物 `EffectM` 执行、付费归堆、Sly 弃牌嵌套续体与缺程序严格拒绝 |
 | `replay` | [replay.tsv](../Sts2Tests/Data/replay.tsv) | **151**（`TIMELINE_SEEK` 60 · `TRACE_JSON` 91） | 多人协战回放、关键帧 `seek`、FNV-1a 校验和与 `schemaVersion = 1` TraceCodec 编解码 |
-| `run` | [run.tsv](../Sts2Tests/Data/run.tsv) | **117**（`EXPEDITION` 117） | 普通房间、跨战永久牌与命名流、猎手奖励/商店报价、药水满槽与遗物获得 |
-| **合计** | `Sts2Tests/Data/*.tsv` | **2,460** | **外加 205 项 `Sts2Tests` 单元/见证/通关测试（含 `sample_trace_export_verify` 与 `PotionTests` 7 项套组）** |
+| `run` | [run.tsv](../Sts2Tests/Data/run.tsv) | **117**（`EXPEDITION` 117） | 普通房间、跨战永久牌与命名流、全 6 角色奖励/商店报价/遗物袋、药水满槽与遗物获得 |
+| **合计** | `Sts2Tests/Data/*.tsv` | **2,460** | **外加 211 项 `Sts2Tests` 单元/见证/通关测试（含 `sample_trace_export_verify`、`PotionTests` 7 项与 `CharacterTests` 6 项套组）** |
 
 全量 68 药水溯源要点：`FAIRY_IN_A_BOTTLE` 标为 `PotionUsage.automatic`，通过 `afterPreventingDeath` 按精确槽位移除自身并按 `max(30% MaxHp, 1)` 治疗及触发 `AfterPotionUsed`（`force = true` 必杀绕过）；`AMBERGRIS` 通过 `EXTRA_TURN_POWER` 的 `shouldTakeExtraTurn` 与 `afterTakingExtraTurn`（递减层数）兑现额外回合；`ENTROPIC_BREW` 遍历空余药水栏按 `vanillaOutOfCombatPotionPool` 与每玩家 `nonCombatGenerationRng` 生成并遵守 `Sozu`；选牌/选牌堆/生成选一药水（`ATTACK_POTION`、`SKILL_POTION`、`POWER_POTION`、`COLORLESS_POTION`、`ASHWATER`、`DROPLET_OF_PRECOGNITION`、`GAMBLERS_BREW`、`LIQUID_MEMORIES`、`TOUCH_OF_INSANITY`）及 `DISTILLED_CHAOS` 统一经 `execUsePotionResumable` 与 `awaitChoice` 暂停恢复。
 

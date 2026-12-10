@@ -95,7 +95,13 @@ import Sts2Model.Run.Rooms
 import Sts2Model.Run.Expedition
 
 import Sts2Model.Content.Characters.SharedPools
+import Sts2Model.Content.Characters.Ironclad
 import Sts2Model.Content.Characters.Silent
+import Sts2Model.Content.Characters.Defect
+import Sts2Model.Content.Characters.Necrobinder
+import Sts2Model.Content.Characters.Regent
+import Sts2Model.Content.Characters.Fool
+import Sts2Model.Content.Characters.Verify
 import Sts2Model.Content.Encounters.Ancients
 import Sts2Model.Content.Encounters.Acts
 
