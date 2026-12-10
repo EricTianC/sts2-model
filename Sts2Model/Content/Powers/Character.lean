@@ -156,7 +156,7 @@ private def yahBehavior : HookBehavior :=
       | _ => [] }
 
 private def aimBehavior : HookBehavior :=
-  { modifyDamageAdditive := fun ctx _ _ props dealer source =>
+  { modifyDamageAdditive := fun ctx _ _ props dealer source _ =>
       if props.isPoweredAttack && props.fromArrow && dealer.any (fun c => ctx.ownerId == some c.id) &&
           matchesAttackSource ctx source then
         Dec.ofInt (if source.any (fun c => c.modelId == ModelId.mkCard "HEAVY_SHOT") then 2 * ctx.amount else ctx.amount)
@@ -252,7 +252,7 @@ private def phantomBladesBehavior (cs : CombatState) : HookBehavior :=
           (state.findPlayer card.ownerId).any (fun p => ctx.ownerId == some p.creatureId) then
         [.retain]
       else []
-  , modifyDamageAdditive := fun ctx _ _ props dealer cardSource =>
+  , modifyDamageAdditive := fun ctx _ _ props dealer cardSource _ =>
       if !props.isPoweredAttack || !cardSource.any (·.hasTag .shiv) ||
           !dealer.any (fun d => ctx.ownerId == some d.id) then
         Dec.zero
@@ -370,6 +370,46 @@ def hangBehavior : HookBehavior :=
           else Dec.one
       | none => Dec.one }
 
+private def ennuiBehavior : HookBehavior :=
+  { modifyHandDraw := addPowerAmountForOwner
+  , beforeHandDraw := fun ctx _ player =>
+      if ctx.ownerId != some player.creatureId then []
+      else
+        let sadness := ctx.internalData.getNatD InternalKey.ennuiSadnessAmount 0
+        if sadness > 0 then [.generateBatch [("SADNESS", sadness)] .hand .bottom false] else [] }
+
+private def tarotCardEntries : List String :=
+  [ "JUDGEMENT", "THE_FOOL", "THE_HIGH_PRIESTESS", "THE_EMPEROR", "THE_EMPRESS"
+  , "THE_HANGED_MAN", "THE_HIEROPHANT", "THE_CHARIOT", "JUSTICE", "THE_MAGICIAN"
+  , "THE_MOON", "THE_TOWER", "STRENGTH", "DEATH", "TEMPERANCE", "THE_DEVIL"
+  , "THE_HERMIT", "THE_LOVERS", "THE_STAR", "THE_SUN", "THE_WORLD", "WHEEL_OF_FORTUNE" ]
+
+private def mythicFormBehavior : HookBehavior :=
+  { beforeHandDraw := fun ctx _ player =>
+      if ctx.ownerId == some player.creatureId && ctx.amount > 0 then
+        let upgraded := ctx.internalData.getNatD InternalKey.mythicFormUpgraded 0
+        [.generateRandomFromList tarotCardEntries ctx.amount.toNat upgraded .hand .bottom]
+      else [] }
+
+private def showOffBehavior : HookBehavior :=
+  { afterDeath := fun ctx cs dead _ fatalEligible =>
+      match ctx.ref with
+      | .power owner iid _ =>
+          if !fatalEligible then []
+          else match cs.findCreature owner, ctx.internalData.getNat? InternalKey.showOffCardId with
+            | some ownerCreature, some cid =>
+                if ownerCreature.side != dead.side then
+                  match ownerCreature.playerId with
+                  | some pid =>
+                      [ .increaseCardDataNatAndRemovePower pid cid
+                          (ctx.internalData.getNat? InternalKey.showOffDeckVersionId)
+                          InternalKey.showOffIncreasedAim ctx.amount.toNat owner iid ]
+                  | none => []
+                else []
+            | _, _ => []
+      | _ => []
+  , afterSideTurnEnd := fun ctx _ _ participants => removeAtOwnerTurnEnd ctx participants }
+
 def characterPowerEntries : List (String × (CombatState → HookBehavior)) :=
   [ ("DIE_FOR_YOU_POWER", dieForYouBehavior)
   , ("SIC_EM_POWER", fun _ => sicEmBehavior)
@@ -406,6 +446,9 @@ def characterPowerEntries : List (String × (CombatState → HookBehavior)) :=
   , ("LOST_LUTE_POWER", fun _ => lostLuteBehavior)
   , ("VIOLENT_CHORD_POWER", fun _ => violentChordBehavior)
   , ("LULLABY_POWER", fun _ => lullabyBehavior)
+  , ("ENNUI_POWER", fun _ => ennuiBehavior)
+  , ("MYTHIC_FORM_POWER", fun _ => mythicFormBehavior)
+  , ("SHOW_OFF_POWER", fun _ => showOffBehavior)
   ]
 
 end Sts2Model.Content

@@ -361,6 +361,11 @@ private def startEncounter (env : EffectEnv) (s : Expedition) (e : ExpeditionEnc
       combatCardSelectionRng := some rs.rngSet.combatCardSelection
       combatOrbsRng := some rs.rngSet.combatOrbs }
   let (opened, outcome) ← beginCombat cs rs env.behaviorReg (runMonsterRoomEntry env)
+  let (opened, outcome) ←
+    if outcome == .ongoing && opened.isInProgress then
+      let (csPre, _, _, _) ← runAutoPrePlayPhase env opened p.playerId
+      pure (checkWinCondition (checkAllPlayersDead csPre) (env.behaviorReg csPre))
+    else pure (opened, outcome)
   acceptCombat env.upgradeSpec { s with encounter := some e.id, rewards, resumeParent := e.resumeParent } opened outcome
 
 def legalTarget (cs : CombatState) (p : Player) (kind : TargetType) (target : Option CreatureId) : Bool :=

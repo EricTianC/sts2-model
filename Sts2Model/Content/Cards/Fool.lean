@@ -309,7 +309,11 @@ def foolCardsChunk1 : List CardDef := [
   , baseCost := 1
   , cardType := .power
   , rarity := .rare
-  , targetType := .self },
+  , targetType := .self
+  , onPlay := some (effSpec fun up =>
+      EffectM.applyPowerAndPatch .self (mkGenPower "ENNUI_POWER" .buff .counter .none false)
+        (Dec.ofInt (if up then 3 else 2)) fun p =>
+          [(InternalKey.ennuiSadnessAmount, some (.nat (p.internalData.getNatD InternalKey.ennuiSadnessAmount 0 + 1)))]) },
   { id := "ENRAPTURE"
   , className := "Enrapture"
   , baseCost := 1
@@ -573,7 +577,12 @@ def foolCardsChunk2 : List CardDef := [
   , baseCost := 3
   , cardType := .power
   , rarity := .rare
-  , targetType := .self },
+  , targetType := .self
+  , onPlay := some (effSpec fun up =>
+      EffectM.applyPowerAndPatch .self (mkGenPower "MYTHIC_FORM_POWER" .buff .counter .none false)
+        (Dec.ofInt 1) fun p =>
+          if up then [(InternalKey.mythicFormUpgraded, some (.nat (p.internalData.getNatD InternalKey.mythicFormUpgraded 0 + 1)))]
+          else []) },
   { id := "NAIL"
   , className := "Nail"
   , baseCost := 2
@@ -734,7 +743,8 @@ def foolCardsChunk2 : List CardDef := [
   , rarity := .rare
   , targetType := .self
   , keywords := [.exhaust]
-  , upgradeOps := none },
+  , upgradeOps := some []
+  , onPlay := some (effSpec fun up => EffectM.playShowOff (if up then 3 else 2)) },
   { id := "SIMPLETON"
   , className := "Simpleton"
   , baseCost := 2

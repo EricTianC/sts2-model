@@ -622,13 +622,20 @@ def colorlessCardsChunk2 : List CardDef := [
   , cardType := .attack
   , rarity := .uncommon
   , targetType := .anyEnemy
-  , baseDamage := Dec.ofInt 10 },
+  , baseDamage := Dec.ofInt 10
+  , onPlay := some (effSpec fun up => do
+      EffectM.attackWithSourceDamage
+      EffectM.addCombatDamageToSource (Dec.ofNat (if up then 15 else 10)) false)
+  , hooks := some (fun _ => theBallBehavior) },
   { id := "THE_BOMB"
   , className := "TheBomb"
   , baseCost := 2
   , cardType := .skill
   , rarity := .uncommon
-  , targetType := .self },
+  , targetType := .self
+  , onPlay := some (effSpec fun up =>
+      EffectM.applyPowerAndPatch .self (mkGenPower "THE_BOMB_POWER" .buff .counter .instanced false)
+        (Dec.ofInt 3) fun _ => [(InternalKey.theBombDamage, some (.int (if up then 50 else 40)))]) },
   { id := "THE_GAMBIT"
   , className := "TheGambit"
   , baseCost := 0

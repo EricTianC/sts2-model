@@ -32,7 +32,7 @@
 4. **零警告与零错误**：
    - `lake clean && lake build`、`lake build sts2test` 与 `dotnet build tools/Sts2VersionAudit/Sts2VersionAudit.csproj --nologo` 均须达到 **0 errors / 0 warnings**。
 5. **轻量零外依测试与审计栈**：
-   - `lake test` 直接执行全量 190 项 Lean 单元/见证测试及 `Sts2Tests/Data/*.tsv` 中的 5 域 2,459 条黄金回归向量。
+   - `lake test` 直接执行全量 194 项 Lean 单元/见证测试及 `Sts2Tests/Data/*.tsv` 中的 5 域 2,459 条黄金回归向量。
    - `.NET 9` 版本审计工具 `tools/Sts2VersionAudit` 仅使用 SDK 内置 Roslyn，零第三方 NuGet 包；自动化脚本 `scripts/` 一律通过 `uv run python ...` 运行，仅使用 Python 标准库。
 6. **回归失败绝不放宽断言**：
    - 当 `lake test` 中的任何单元测试或黄金向量出现不一致时，**必须立即核对 `reference/sts2/` 原版 C# 实现**并修复真实语义偏差，严禁修改断言阈值、重新导出覆盖错误黄金值或跳过用例。
@@ -55,10 +55,10 @@
 | `Sts2Model/Replay/` | 关键帧 Seek / `forkTimeline` 与 64 位 FNV-1a (`Timeline`)、模块化外部 Trace JSON 线协议 (`TraceCodec/{Wire,Encode,Decode,Verify}`) |
 | `Sts2Model/Run/` | 7 个通用局外引擎模块：`Map`、`Odds`、`Rewards`、`Merchant`、`Acquisition`、`Rooms`、`Expedition` |
 | `Sts2Model/Catalog/` | 静态目录 `Relics` (316) / `Powers` (304) / `TemporaryPowers` (22) 与 `Verify.lean` |
-| `Sts2Model/Content/` | 统一 `CardDef` (717 全量，673/717 可执行 `onPlay`)、Powers、Relics、Potions (41)、Monsters (28)、Characters (`SharedPools`, `Silent`)、Encounters (`Ancients`, `Acts`) 与 `HashMap` O(1) `Registry` (`vanillaEffectEnv` / `instantiateCard`) |
+| `Sts2Model/Content/` | 统一 `CardDef` (717 全量，688/717 可执行 `onPlay`)、Powers、Relics、Potions (41)、Monsters (28)、Characters (`SharedPools`, `Silent`)、Encounters (`Ancients`, `Acts`) 与 `HashMap` O(1) `Registry` (`vanillaEffectEnv` / `instantiateCard`) |
 | `Sts2Model.lean` | 核心库伞形导出模块；新增 `Sts2Model/**/*.lean` 后必须同步在此 `import` |
 | `Sts2Proofs/` | 10 个独立形式化证明模块：`DamagePipeline`、`HookSafety`、`CardPiles`、`PowerSystem`、`TurnMachine`、`Determinism`、`Mechanics`、`MapTopology`、`ReplayTimeline`、`RoomInvariants` |
-| `Sts2Tests/` | 独立测试套 (`lake test`)：5 域入口 (`Core`/`Combat`/`Cards`/`Replay`/`Run`)、`Corpus`、190 项单元/见证测试与 `Data/*.tsv`（2,459 条黄金回归向量） |
+| `Sts2Tests/` | 独立测试套 (`lake test`)：5 域入口 (`Core`/`Combat`/`Cards`/`Replay`/`Run`)、`Corpus`、194 项单元/见证测试与 `Data/*.tsv`（2,459 条黄金回归向量） |
 | `Sts2Sim/` | 极简可执行 CLI (`lake exe sts2sim`)：`--audit-card-programs`、`--export-sample-trace`、`--inspect`、`--audit-run-history`、`--audit-act-map` |
 | `tools/` | `Sts2VersionAudit/`（轻量化 Roslyn 行为索引与 `--diff` 版本审计器）与 `Sts2StateRecorderMod/`（游戏内实机状态录制 Mod） |
 | `scripts/` | `decompile_reference.py`（本地 `sts2.dll` 反编译校验导出）、`test_run_history_audit.py`、`test_act_map_audit.py` |
@@ -94,7 +94,7 @@
 lake build
 lake build sts2test
 
-# 2. 一键运行 190 项 Lean 单元/见证测试 + 5 域 2,459 条黄金回归向量
+# 2. 一键运行 194 项 Lean 单元/见证测试 + 5 域 2,459 条黄金回归向量
 lake test
 
 # 3. 检查非注释 sorry / axiom / native_decide（仅应匹配文档说明，无真实代码命中）

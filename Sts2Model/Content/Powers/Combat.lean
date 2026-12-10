@@ -14,7 +14,7 @@ def matchesAttackSource (ctx : ListenerCtx) (source : Option CardInstance) : Boo
   source.all fun card => (ctx.internalData.getOptOptNat InternalKey.boundAttackSource).all (· == some card.instanceId)
 
 private def vigorBehavior : HookBehavior :=
-  { modifyDamageAdditive := fun ctx _ _ props dealer source =>
+  { modifyDamageAdditive := fun ctx _ _ props dealer source _ =>
       if props.isPoweredAttack && dealer.any (fun c => ctx.ownerId == some c.id) &&
           matchesAttackSource ctx source then Dec.ofInt ctx.amount else Dec.zero }
 
@@ -477,6 +477,160 @@ private def witheringPresenceBehavior : HookBehavior :=
           else [.run (.updatePowerData owner id [(InternalKey.playsUntilTrigger, some (.nat (left - 1)))])]
       | _, _, _ => [] }
 
+private def crimsonMantleBehavior : HookBehavior :=
+  { afterPlayerTurnStart := fun ctx _ player => pure <|
+      if ctx.ownerId != some player.creatureId then []
+      else
+        let selfDmg := ctx.internalData.getNatD InternalKey.crimsonMantleSelfDamage 0
+        [ .dealDamage (some player.creatureId) player.creatureId (Dec.ofNat selfDmg) DamageProps.nonCardHpLoss
+        , .gainBlock player.creatureId (Dec.ofInt ctx.amount) BlockProps.nonCardUnpowered ] }
+
+private def infernoBehavior : HookBehavior :=
+  { afterPlayerTurnStart := fun ctx _ player => pure <|
+      if ctx.ownerId != some player.creatureId then []
+      else
+        let selfDmg := ctx.internalData.getNatD InternalKey.infernoSelfDamage 0
+        [.dealDamage (some player.creatureId) player.creatureId (Dec.ofNat selfDmg) DamageProps.nonCardHpLoss]
+  , afterDamageReceived := fun ctx cs result _ _ =>
+      if ctx.ownerId != some result.receiverId || result.unblockedDamage == 0 then []
+      else if (cs.findCreature result.receiverId).any (·.side == cs.currentSide) then
+        [.damageEnemies result.receiverId (Dec.ofInt ctx.amount) DamageProps.nonCardUnpowered]
+      else [] }
+
+private def theBombBehavior : HookBehavior :=
+  { beforeSideTurnEnd := fun ctx _ _ participants =>
+      match ctx.ref with
+      | .power owner iid _ =>
+          if !participants.contains owner then []
+          else if ctx.amount > 1 then [.modifyPowerAmount owner iid (-1)]
+          else
+            let dmg := ctx.internalData.getIntD InternalKey.theBombDamage 40
+            [.damageEnemies owner (Dec.ofInt dmg) DamageProps.nonCardUnpowered, .removePower owner iid]
+      | _ => [] }
+
+private def toricToughnessBehavior : HookBehavior :=
+  { afterBlockCleared := fun ctx _ creature =>
+      match ctx.ref with
+      | .power owner iid _ =>
+          if owner == creature.id then
+            let blk := ctx.internalData.getIntD InternalKey.toricToughnessBlock 0
+            [.gainBlock owner (Dec.ofInt blk) BlockProps.nonCardUnpowered, .modifyPowerAmount owner iid (-1)]
+          else []
+      | _ => [] }
+
+private def monologueBehavior : HookBehavior :=
+  { captureBeforeCardPlayed := fun ctx cs card =>
+      if (cs.findPlayer card.ownerId).any (fun p => ctx.ownerId == some p.creatureId) then
+        some (ctx.internalData.getIntD InternalKey.monologueStrengthPerCard 1)
+      else none
+  , afterCardPlayed := fun ctx cs card play =>
+      match ctx.ref with
+      | .power owner iid _ =>
+          if !(cs.findPlayer card.ownerId).any (fun p => p.creatureId == owner) then []
+          else match play.capturedPowerAmounts.find? (·.1 == iid) with
+            | none => []
+            | some (_, val) =>
+                let perCard := ctx.internalData.getIntD InternalKey.monologueStrengthPerCard 1
+                let totalApplied := ctx.internalData.getIntD InternalKey.monologueStrengthApplied 0 + perCard
+                [ .applyPowerById owner (ModelId.mkPower "STRENGTH_POWER") val .buff true (some owner)
+                , .updatePowerData owner iid [(InternalKey.monologueStrengthApplied, some (.int totalApplied))] ]
+      | _ => []
+  , afterSideTurnEnd := fun ctx _ _ participants =>
+      match ctx.ref with
+      | .power owner iid _ =>
+          if !participants.contains owner then []
+          else
+            let applied := ctx.internalData.getIntD InternalKey.monologueStrengthApplied 0
+            [.removePower owner iid] ++ (if applied == 0 then [] else
+              [.applyPowerById owner (ModelId.mkPower "STRENGTH_POWER") (-applied) .buff true (some owner)])
+      | _ => [] }
+
+private def voidFormApplies (cs : CombatState) (ctx : ListenerCtx) (card : CardInstance) : Bool :=
+  ctx.amount > 0 &&
+  (ctx.internalData.getNatD InternalKey.voidFormCardsPlayed 0 < ctx.amount.toNat) &&
+  (cs.findPlayer card.ownerId).any fun p =>
+    ctx.ownerId == some p.creatureId && p.combatState.any fun pcs =>
+      pcs.piles.hand.any (·.instanceId == card.instanceId) ||
+        pcs.piles.play.any (·.instanceId == card.instanceId)
+
+private def voidFormBehavior (cs : CombatState) : HookBehavior :=
+  { initPowerData := fun _ _ d => d.set InternalKey.voidFormCardsPlayed (.nat 999999999)
+  , onModifyPowerData := fun p _ => p.internalData.set InternalKey.voidFormCardsPlayed (.nat 999999999)
+  , modifyEnergyCostInCombatLate := fun ctx card amount =>
+      if voidFormApplies cs ctx card then Dec.zero else amount
+  , modifyStarCost := fun ctx card amount =>
+      if voidFormApplies cs ctx card then Dec.zero else amount
+  , afterCardPlayed := fun ctx state card play =>
+      match ctx.ref with
+      | .power owner iid _ =>
+          if (state.findPlayer card.ownerId).any (fun p => p.creatureId == owner) &&
+              !play.isAutoPlay && play.playIndex + 1 == play.playCount then
+            let n := ctx.internalData.getNatD InternalKey.voidFormCardsPlayed 0 + 1
+            [.updatePowerData owner iid [(InternalKey.voidFormCardsPlayed, some (.nat n))]]
+          else []
+      | _ => []
+  , beforeSideTurnStart := fun ctx _ _ participants =>
+      match ctx.ref with
+      | .power owner iid _ =>
+          if participants.contains owner then
+            [.updatePowerData owner iid [(InternalKey.voidFormCardsPlayed, none)]]
+          else []
+      | _ => [] }
+
+private def oneForAllBehavior (cs : CombatState) : HookBehavior :=
+  { modifyDamageAdditive := fun ctx _ _ props _ cardSource cardPlay =>
+      if !props.isPoweredAttack then Dec.zero
+      else match cardSource with
+        | none => Dec.zero
+        | some card =>
+            if !(cs.findPlayer card.ownerId).any (fun p => ctx.ownerId == some p.creatureId) then Dec.zero
+            else if card.energyCost.costsX then Dec.zero
+            else
+              let zeroCost := match cardPlay with
+                | some play =>
+                    if !play.isAutoPlay then play.energySpent == 0
+                    else play.energyValue.getD 0 == 0
+                | none => card.energyCost.getWithModifiers card.isCanonical CostModifiers.localOnly == 0
+              if zeroCost then Dec.ofInt ctx.amount else Dec.zero }
+
+private def imitationLearningBehavior : HookBehavior :=
+  { beforeCardPlayed := fun ctx _ card play =>
+      match ctx.ref with
+      | .power owner iid _ =>
+          if card.cardType == .power && play.playIndex == 0 &&
+              ctx.internalData.getNat? InternalKey.imitationTargetPlayer == some card.ownerId then
+            let ids := ctx.internalData.getNatListD InternalKey.imitationPendingCardIds []
+            [.updatePowerData owner iid [(InternalKey.imitationPendingCardIds, some (.natList (ids ++ [card.instanceId])))]]
+          else []
+      | _ => []
+  , afterCardPlayedAutoPlay := fun ctx cs card _ => do
+      match ctx.ref with
+      | .power owner iid _ =>
+          let pending := ctx.internalData.getNatListD InternalKey.imitationPendingCardIds []
+          if !pending.contains card.instanceId then return .none
+          else match (cs.findCreature owner).bind (·.playerId) with
+            | none => return .none
+            | some ownerPid => return .cloneForOwner owner iid ownerPid card InternalKey.imitationPendingCardIds
+      | _ => return .none }
+
+private def mayhemBehavior : HookBehavior :=
+  { afterAutoPrePlay := fun ctx _ player =>
+      if ctx.ownerId == some player.creatureId && ctx.amount > 0 then
+        [.autoPlayDrawTop player.playerId ctx.amount.toNat]
+      else [] }
+
+private def stampedeBehavior : HookBehavior :=
+  { afterAutoPostPlay := fun ctx _ player =>
+      if ctx.ownerId == some player.creatureId && ctx.amount > 0 then
+        [.autoPlayRandomHandAttack player.playerId ctx.amount.toNat]
+      else [] }
+
+private def simpletonBehavior : HookBehavior :=
+  { afterAutoPostPlay := fun ctx _ player =>
+      if ctx.ownerId == some player.creatureId && ctx.amount > 0 then
+        [.autoPlayLowestCostHand player.playerId ctx.amount.toNat]
+      else [] }
+
 def combatPowerEntries : List (String × (CombatState → HookBehavior)) :=
   [ ("VIGOR_POWER", fun _ => vigorBehavior)
   , ("GIGANTIFICATION_POWER", gigantificationBehavior)
@@ -537,6 +691,17 @@ def combatPowerEntries : List (String × (CombatState → HookBehavior)) :=
   , ("CACOPHONY_POWER", fun _ => cacophonyBehavior)
   , ("PANACHE_POWER", fun _ => panacheBehavior)
   , ("WITHERING_PRESENCE_POWER", fun _ => witheringPresenceBehavior)
+  , ("CRIMSON_MANTLE_POWER", fun _ => crimsonMantleBehavior)
+  , ("INFERNO_POWER", fun _ => infernoBehavior)
+  , ("THE_BOMB_POWER", fun _ => theBombBehavior)
+  , ("TORIC_TOUGHNESS_POWER", fun _ => toricToughnessBehavior)
+  , ("MONOLOGUE_POWER", fun _ => monologueBehavior)
+  , ("VOID_FORM_POWER", voidFormBehavior)
+  , ("ONE_FOR_ALL_POWER", oneForAllBehavior)
+  , ("IMITATION_LEARNING_POWER", fun _ => imitationLearningBehavior)
+  , ("MAYHEM_POWER", fun _ => mayhemBehavior)
+  , ("STAMPEDE_POWER", fun _ => stampedeBehavior)
+  , ("SIMPLETON_POWER", fun _ => simpletonBehavior)
   ]
 
 end Sts2Model.Content

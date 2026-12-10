@@ -24,14 +24,14 @@ def poisonEnemyEffects (cs : CombatState) (giver : CreatureId) (amount : Int) : 
 
 def strengthBehavior : HookBehavior :=
   { HookBehavior.neutral with
-    modifyDamageAdditive := fun ctx _ _ props dealer _ =>
+    modifyDamageAdditive := fun ctx _ _ props dealer _ _ =>
       match dealer, ctx.ownerId with
       | some d, some oid =>
           if d.id == oid && props.isPoweredAttack then Dec.ofInt ctx.amount else Dec.zero
       | _, _ => Dec.zero }
 
 private def accuracyBehavior : HookBehavior :=
-  { modifyDamageAdditive := fun ctx _ _ props dealer card =>
+  { modifyDamageAdditive := fun ctx _ _ props dealer card _ =>
       if props.isPoweredAttack && dealer.any (fun d => ctx.ownerId == some d.id) &&
           card.any (·.hasTag .shiv) then Dec.ofInt ctx.amount else Dec.zero }
 

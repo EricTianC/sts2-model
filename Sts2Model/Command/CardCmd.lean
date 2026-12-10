@@ -438,9 +438,10 @@ def effectiveEnergyCost (cs : CombatState) (reg : BehaviorRegistry) (card : Card
     (modifyEnergyCostInCombat cs reg card (Dec.ofInt localAmt) modSubscribers).truncate
 
 /-- Evaluate effective star cost of `card`. Ref: `CardModel.GetStarCostWithModifiers`. -/
-def effectiveStarCost (pcs : PlayerCombatState) (card : CardInstance) : Int :=
+def effectiveStarCost (cs : CombatState) (reg : BehaviorRegistry) (pcs : PlayerCombatState)
+    (card : CardInstance) (modSubscribers : List (ModId × ModelId) := []) : Int :=
   if card.hasStarCostX then (pcs.stars : Int)
-  else card.currentStarCost
+  else (modifyStarCost cs reg card (Dec.ofInt card.currentStarCost) modSubscribers).truncate
 
 /-- Full `CardModel.CanPlay` check. Ref: `CardModel.cs` lines 1887-1917. -/
 def canPlay (cs : CombatState) (reg : BehaviorRegistry) (pid : PlayerId)
@@ -457,7 +458,7 @@ def canPlay (cs : CombatState) (reg : BehaviorRegistry) (pid : PlayerId)
           let eCost : Int :=
             if card.energyCost.costsX then (pcs.energy : Int)
             else effectiveEnergyCost cs reg card modSubscribers
-          let sCost : Int := effectiveStarCost pcs card
+          let sCost : Int := effectiveStarCost cs reg pcs card modSubscribers
           let excessWithStars := shouldPayExcessEnergyCostWithStars cs reg player modSubscribers
           let (_, _, resReason) := pcs.checkResourcesFor eCost sCost excessWithStars
           let noLivingAllies :=
@@ -488,7 +489,7 @@ def spendResources (cs : CombatState) (reg : BehaviorRegistry) (pid : PlayerId)
           let eCost : Int :=
             if card.energyCost.costsX then (pcs.energy : Int)
             else effectiveEnergyCost cs reg card modSubscribers
-          let sCost : Int := effectiveStarCost pcs card
+          let sCost : Int := effectiveStarCost cs reg pcs card modSubscribers
           let excessWithStars := shouldPayExcessEnergyCostWithStars cs reg player modSubscribers
           let (eReq, sReq, _) := pcs.checkResourcesFor eCost sCost excessWithStars
           let eSpent := min pcs.energy eReq
@@ -523,12 +524,12 @@ def cloneDeckForCombat (player : Player) (baseInstanceId : Nat := 10000) : Playe
 def resolveCardPlayResultLocation (cs : CombatState) (reg : BehaviorRegistry) (player : Player)
     (card : CardInstance) (play : CardPlay) (subs : List (ModId × ModelId) := []) :
     CombatState × CardPlay :=
-  let initial := (reg card.modelId).getCardPlayResultLocation cs { play with resultPile := card.defaultResultPile }
-  let (final, modifiers) := (snapshotCombatListeners cs subs).foldl (fun (current, changed) ref =>
-    let location := (reg ref.modelId).modifyCardPlayResultLocation (resolveListenerCtx cs ref) player card current
+  let (cs0, initial) := (reg card.modelId).getCardPlayResultLocation cs { play with resultPile := card.defaultResultPile }
+  let (final, modifiers) := (snapshotCombatListeners cs0 subs).foldl (fun (current, changed) ref =>
+    let location := (reg ref.modelId).modifyCardPlayResultLocation (resolveListenerCtx cs0 ref) player card current
     if location == (current.resultPile, current.resultPosition) then (current, changed)
     else ({ current with resultPile := location.1, resultPosition := location.2 }, ref :: changed)) (initial, [])
-  let next := runSnapshotHooks modifiers.reverse cs fun s ref =>
+  let next := runSnapshotHooks modifiers.reverse cs0 fun s ref =>
     executeHookEffects s reg ((reg ref.modelId).afterModifyingCardPlayResultLocation (resolveListenerCtx s ref)) subs
   (next, final)
 
@@ -543,6 +544,29 @@ def movePlayedCard (cs : CombatState) (reg : BehaviorRegistry) (play : CardPlay)
       { p with combatState := some { pcs with piles.play := pcs.piles.play.map fun c =>
           if c.instanceId == play.cardId then c.afterCardPlayedCleanup else c } }
     return (next, none)
+  if let some destPid := play.resultPlayer then
+    if destPid != play.playerId && play.resultPile != .none then
+      if let some destPlayer := cs.findPlayer destPid then
+        if (cs.findCreature destPlayer.creatureId).any Creature.isAlive then
+          if let some destPcs := destPlayer.combatState then
+            let (removed, rest) := removeCardById play.cardId pcs.piles.play
+            if let some card := removed then
+              let s1 := cs.updatePlayer play.playerId fun p =>
+                { p with combatState := some { pcs with piles := { pcs.piles with play := rest } } }
+              let card' := { card.afterCardPlayedCleanup with ownerId := destPid }
+              let dest := if play.resultPile == .hand && destPcs.piles.hand.length ≥ PlayerPiles.maxCardsInHand
+                then .discard else play.resultPile
+              let (s2, destPiles) :=
+                if !dest.isCombatPile then (s1, destPcs.piles)
+                else
+                  let cards := destPcs.piles.getPile dest
+                  if play.resultPosition == .random then
+                    let (index, rng) := (s1.shuffleRng.getD s1.rng).nextInt (cards.length + 1)
+                    let s2 := if s1.shuffleRng.isSome then { s1 with shuffleRng := some rng } else { s1 with rng }
+                    (s2, destPcs.piles.setPile dest (cards.insertIdx index card'))
+                  else
+                    (s1, destPcs.piles.setPile dest (insertIntoPileList play.resultPosition card' cards))
+              return (s2.updatePlayer destPid fun p => { p with combatState := some { destPcs with piles := destPiles } }, none)
   if play.resultPile == .exhaust then
     unless pcs.piles.play.any (·.instanceId == play.cardId) do return (cs, none)
     let (next, exhausted) := exhaustCard cs reg play.playerId play.cardId false subs

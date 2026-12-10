@@ -169,7 +169,9 @@ private def modifyPowerAmountCore (cs : CombatState) (reg : BehaviorRegistry)
             let deltaInt :=
               if isFixedSingle pow then 0 else offset2.truncate
             let newAmount := PowerInstance.clampAmount (pow.amount + deltaInt)
-            let updatedPow := withPowerAmount pow newAmount
+            let updatedPow :=
+              { withPowerAmount pow newAmount with
+                internalData := (reg pow.modelId).onModifyPowerData pow newAmount }
             let linked := stackLinkedStat (linked pow) deltaInt offset2 newAmount
             let cs2 := setLivePowerAmount cs1 target updatedPow
             let recorded := cs2.recordHistory (.powerReceived cs2.turnStamp pow.modelId targetId applierId offset2)

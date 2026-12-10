@@ -92,7 +92,9 @@ def regentCardsChunk0 : List CardDef := [
   , targetType := .anyEnemy
   , keywords := [.exhaust]
   , baseDamage := Dec.ofInt 18
-  , upgradeOps := some [.damage (Dec.ofInt 6)] },
+  , upgradeOps := some [.damage (Dec.ofInt 6)]
+  , onPlay := some (simpleAttack .chosenTarget 18 24)
+  , hooks := some (fun _ => bombardmentBehavior) },
   { id := "BULWARK"
   , className := "Bulwark"
   , baseCost := 2
@@ -548,7 +550,9 @@ def regentCardsChunk1 : List CardDef := [
   , targetType := .self
   , baseBlock := Dec.ofInt 10
   , gainsBlock := true
-  , upgradeOps := some [.block (Dec.ofInt 3)] },
+  , upgradeOps := some [.block (Dec.ofInt 3)]
+  , onPlay := some (simpleBlock 10 13)
+  , hooks := some (fun _ => iAmInvincibleBehavior) },
   { id := "KINGLY_KICK"
   , className := "KinglyKick"
   , baseCost := 4
@@ -659,7 +663,9 @@ def regentCardsChunk2 : List CardDef := [
   , cardType := .skill
   , rarity := .uncommon
   , targetType := .self
-  , upgradeOps := some [.addKeyword .retain] },
+  , upgradeOps := some [.addKeyword .retain]
+  , onPlay := some (constSpec (EffectM.applyPowerAndPatch .self (mkGenPower "MONOLOGUE_POWER" .buff .none .instanced false)
+      (Dec.ofInt 1) fun _ => [(InternalKey.monologueStrengthPerCard, some (.int 1))])) },
   { id := "NEUTRON_AEGIS"
   , className := "NeutronAegis"
   , baseCost := 1
@@ -1035,7 +1041,10 @@ def regentCardsChunk3 : List CardDef := [
   , rarity := .rare
   , targetType := .self
   , keywords := [.ethereal]
-  , upgradeOps := some [.removeKeyword .ethereal] },
+  , upgradeOps := some [.removeKeyword .ethereal]
+  , onPlay := some (constSpec (do
+      EffectM.applyPower .self (mkGenPower "VOID_FORM_POWER" .buff .counter .none false) (Dec.ofInt 2)
+      EffectM.endActorTurn false)) },
   { id := "WROUGHT_IN_WAR"
   , className := "WroughtInWar"
   , baseCost := 1

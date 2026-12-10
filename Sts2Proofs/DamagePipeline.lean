@@ -164,7 +164,7 @@ theorem native_damage_enchantments_respect_phases :
 theorem unpowered_ignores_powered_damage_modifiers (cs : CombatState) (ctx : ListenerCtx)
     (target dealer : Option Creature) (dmg : Dec) (props : ValueProp) (card : Option CardInstance)
     (hUnpowered : props.unpowered = true) :
-    strengthBehavior.modifyDamageAdditive ctx target dmg props dealer card = Dec.zero ∧
+    strengthBehavior.modifyDamageAdditive ctx target dmg props dealer card none = Dec.zero ∧
     (vulnerableBehavior cs).modifyDamageMultiplicative ctx target dmg props dealer card = Dec.one ∧
     (weakBehavior cs).modifyDamageMultiplicative ctx target dmg props dealer card = Dec.one := by
   have hp : props.isPoweredAttack = false := by
@@ -417,7 +417,7 @@ theorem vulnerable_damage_strictly_gt_for_ge_two (n : Nat) (hn : 2 ≤ n) :
 theorem accuracy_ignores_unpowered (cs : CombatState) (ctx : ListenerCtx)
     (target dealer : Option Creature) (amount : Dec) (card : Option CardInstance) :
     (vanillaBehaviorRegistry cs (ModelId.mkPower "ACCURACY_POWER")).modifyDamageAdditive
-      ctx target amount DamageProps.cardUnpowered dealer card = Dec.zero := rfl
+      ctx target amount DamageProps.cardUnpowered dealer card none = Dec.zero := rfl
 
 theorem thumbscrew_preserves_single_hit (cs : CombatState) (ctx : ListenerCtx) (card : Option CardInstance) :
     (vanillaBehaviorRegistry cs (ModelId.mkRelic "THUMBSCREW")).modifyAttackHitCount ctx card 1 = 1 := rfl

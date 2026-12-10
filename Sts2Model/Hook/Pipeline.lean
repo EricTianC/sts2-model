@@ -30,10 +30,11 @@ def modifyAttackHitCount (cs : CombatState) (reg : BehaviorRegistry) (source : O
 /-- Apply additive phase over a list of `HookBehavior` + `ListenerCtx`. -/
 def runDamageAdditive (listeners : List ListenerCtx) (reg : BehaviorRegistry)
     (target : Option Creature) (startDmg : Dec) (props : ValueProp)
-    (dealer : Option Creature) (cardSource : Option CardInstance) :
+    (dealer : Option Creature) (cardSource : Option CardInstance)
+    (cardPlay : Option CardPlay := none) :
     Dec × List ListenerRef :=
   listeners.foldl (fun (acc, mods) ctx =>
-    let delta := (reg ctx.ref.modelId).modifyDamageAdditive ctx target acc props dealer cardSource
+    let delta := (reg ctx.ref.modelId).modifyDamageAdditive ctx target acc props dealer cardSource cardPlay
     let acc' := Dec.add acc delta
     let mods' := if !(Dec.eqVal delta Dec.zero) then mods ++ [ctx.ref] else mods
     (acc', mods')) (startDmg, [])
@@ -81,7 +82,8 @@ def runDamageCap (listeners : List ListenerCtx) (reg : BehaviorRegistry)
     Ref: `Hook.ModifyDamage` & `Hook.ModifyDamageInternal`. -/
 def modifyDamageWithListeners (listeners : List ListenerCtx) (reg : BehaviorRegistry)
     (target : Option Creature) (dealer : Option Creature) (damage : Dec) (props : ValueProp)
-    (cardSource : Option CardInstance) (hookType : ModifyDamageHookType := ModifyDamageHookType.all) :
+    (cardSource : Option CardInstance) (hookType : ModifyDamageHookType := ModifyDamageHookType.all)
+    (cardPlay : Option CardPlay := none) :
     Dec × List ListenerRef :=
   let afterEnch :=
     match cardSource.bind (·.enchantment) with
@@ -91,7 +93,7 @@ def modifyDamageWithListeners (listeners : List ListenerCtx) (reg : BehaviorRegi
         if hookType.multiplicative then Dec.mul d1 (ench.damageFactor props) else d1
   let (afterAdd, mods1) :=
     if hookType.additive then
-      runDamageAdditive listeners reg target afterEnch props dealer cardSource
+      runDamageAdditive listeners reg target afterEnch props dealer cardSource cardPlay
     else (afterEnch, [])
   let (afterMul, mods2) :=
     if hookType.multiplicative then
@@ -110,10 +112,10 @@ def modifyDamageWithListeners (listeners : List ListenerCtx) (reg : BehaviorRegi
 def modifyDamage (cs : CombatState) (reg : BehaviorRegistry)
     (target : Option Creature) (dealer : Option Creature) (damage : Dec) (props : ValueProp)
     (cardSource : Option CardInstance) (hookType : ModifyDamageHookType := ModifyDamageHookType.all)
-    (modSubscribers : List (ModId × ModelId) := []) :
+    (modSubscribers : List (ModId × ModelId) := []) (cardPlay : Option CardPlay := none) :
     Dec × List ListenerRef :=
   let listeners := (snapshotCombatListeners cs modSubscribers).map (resolveListenerCtx cs)
-  modifyDamageWithListeners listeners reg target dealer damage props cardSource hookType
+  modifyDamageWithListeners listeners reg target dealer damage props cardSource hookType cardPlay
 
 /-- Pure list-based `ModifyBlock` pipeline (Enchantment -> Additive -> Multiplicative -> maxZero).
     Ref: `Hook.ModifyBlock`. -/
@@ -211,6 +213,15 @@ def modifyEnergyCostInCombat (cs : CombatState) (reg : BehaviorRegistry)
     let listeners := (snapshotCombatListeners cs modSubscribers).map (resolveListenerCtx cs)
     let c1 := listeners.foldl (fun acc ctx => (reg ctx.ref.modelId).modifyEnergyCostInCombat ctx card acc) originalCost
     listeners.foldl (fun acc ctx => (reg ctx.ref.modelId).modifyEnergyCostInCombatLate ctx card acc) c1
+
+/-- Ref: `Hook.ModifyStarCost`. -/
+def modifyStarCost (cs : CombatState) (reg : BehaviorRegistry)
+    (card : CardInstance) (originalCost : Dec)
+    (modSubscribers : List (ModId × ModelId) := []) : Dec :=
+  if originalCost < Dec.zero then originalCost
+  else
+    let listeners := (snapshotCombatListeners cs modSubscribers).map (resolveListenerCtx cs)
+    listeners.foldl (fun acc ctx => (reg ctx.ref.modelId).modifyStarCost ctx card acc) originalCost
 
 /-- `Hook.ModifyXValue`: fold all listeners over a captured energy or star value in order.
     The captured and resolved X values are nonnegative for vanilla card plays. -/

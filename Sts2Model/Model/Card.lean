@@ -217,6 +217,7 @@ structure CardPlay where
   cardId      : CardInstanceId
   playerId    : PlayerId
   targetId    : Option CreatureId := none
+  resultPlayer : Option PlayerId := none
   resultPile  : PileType := .discard
   resultPosition : CardPilePosition := .bottom
   energySpent : Nat := 0

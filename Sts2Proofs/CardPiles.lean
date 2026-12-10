@@ -367,7 +367,7 @@ theorem canPlay_implies_sufficient_resources (cs : CombatState) (reg : BehaviorR
     let eCost : Int :=
       if card.energyCost.costsX then (pcs.energy : Int)
       else effectiveEnergyCost cs reg card modSubscribers
-    let sCost : Int := effectiveStarCost pcs card
+    let sCost : Int := effectiveStarCost cs reg pcs card modSubscribers
     let excessWithStars := shouldPayExcessEnergyCostWithStars cs reg player modSubscribers
     let (eReq, sReq, _) := pcs.checkResourcesFor eCost sCost excessWithStars
     eReq ≤ pcs.energy ∧ sReq ≤ pcs.stars := by
@@ -468,10 +468,10 @@ theorem isSlyAfterTurnCleanup (card : CardInstance) :
 /-- A ready arrow can change only the default discard result, not an exhaust or removal. -/
 theorem trickShot_preserves_nonDiscard (cs : CombatState) (play : CardPlay)
     (h : play.resultPile ≠ .discard) :
-    (vanillaBehaviorRegistry cs (ModelId.mkCard "TRICK_SHOT")).getCardPlayResultLocation cs play = play := by
+    (vanillaBehaviorRegistry cs (ModelId.mkCard "TRICK_SHOT")).getCardPlayResultLocation cs play = (cs, play) := by
   change (if play.resultPile == .discard &&
     ((cs.findPlayer play.playerId).bind (·.combatState)).any (·.arrows.any ArrowSlot.isAvailable)
-    then { play with resultPile := .hand } else play) = play
+    then (cs, { play with resultPile := .hand }) else (cs, play)) = (cs, play)
   simp [h]
 
 end Sts2Proofs

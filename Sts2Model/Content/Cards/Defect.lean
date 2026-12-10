@@ -610,7 +610,10 @@ def defectCardsChunk1 : List CardDef := [
   , cardType := .skill
   , rarity := .rare
   , targetType := .anyAlly
-  , keywords := [.exhaust] },
+  , keywords := [.exhaust]
+  , onPlay := some (effSpec fun up =>
+      EffectM.applyTargetedInstancedPower (mkGenPower "IMITATION_LEARNING_POWER" .buff .counter .instanced false)
+        InternalKey.imitationTargetPlayer (Dec.ofInt (if up then 3 else 2))) },
   { id := "ITERATION"
   , className := "Iteration"
   , baseCost := 1
@@ -752,7 +755,10 @@ def defectCardsChunk2 : List CardDef := [
   , baseCost := 1
   , cardType := .power
   , rarity := .rare
-  , targetType := .allAllies },
+  , targetType := .allAllies
+  , onPlay := some (effSpec fun up =>
+      EffectM.applyPower .livingTeammatePlayers (mkGenPower "ONE_FOR_ALL_POWER" .buff .counter .none false)
+        (Dec.ofInt (if up then 4 else 3))) },
   { id := "OVERCLOCK"
   , className := "Overclock"
   , baseCost := 0

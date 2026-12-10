@@ -155,7 +155,7 @@ private def parryingShieldBehavior : HookBehavior :=
       | none => [] }
 
 private def strikeDummyBehavior (damage : Dec) : HookBehavior :=
-  { modifyDamageAdditive := fun ctx _ _ props dealer source =>
+  { modifyDamageAdditive := fun ctx _ _ props dealer source _ =>
       if props.isPoweredAttack && source.any (fun card => card.hasTag .strike &&
           (ctx.playerId == some card.ownerId || dealer.any (fun d => ctx.ownerId == some d.id))) then
         damage

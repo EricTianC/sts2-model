@@ -209,51 +209,65 @@ private def afterEnergyReset (cs : CombatState) (reg : BehaviorRegistry) (pid : 
   runPhase (runPhase cs HookBehavior.afterEnergyReset) HookBehavior.afterEnergyResetLate
 
 private def runBeforeHandDraw (cs : CombatState) (reg : BehaviorRegistry)
-    (pid : PlayerId) (mods : List (ModId × ModelId)) : CombatState :=
-  if !cs.isInProgress || cs.isEnding || isCombatEnding cs reg mods then cs
-  else runSnapshotHooks (snapshotCombatListeners cs mods) cs fun state ref =>
-    match state.findPlayer pid with
-    | none => state
-    | some player =>
+    (pid : PlayerId) (mods : List (ModId × ModelId)) : Except String CombatState := do
+  if !cs.isInProgress || cs.isEnding || isCombatEnding cs reg mods then return cs
+  let mut state := cs
+  for ref in snapshotCombatListeners cs mods do
+    if containsListener state ref then
+      if let some player := state.findPlayer pid then
         let effects := (reg ref.modelId).beforeHandDraw (resolveListenerCtx state ref) state player
-        effects.foldl (init := state) fun acc effect =>
+        for effect in effects do
           match effect with
           | .generate model count pile pos =>
-              count.fold (fun _ _ s =>
+              state := count.fold (fun _ _ s =>
                 if !s.isInProgress then s
                 else match makeCardFromReg reg model pid s.nextInstanceId with
                   | none => s
-                  | some card => finishGeneratedCard (fun _ => reg) s.allocInstanceId.2 card (some pid) pile pos) acc
-          | .generateBatch models pile pos requireOngoing => Id.run do
-              if !acc.isInProgress || (requireOngoing && isCombatEnding acc reg mods) then return acc
-              let mut s := acc
-              let mut cards := #[]
-              -- Native batches construct all cards before the first generation listener.
-              for (model, count) in models do
-                for _ in [:count] do
-                  if let some card := makeCardFromReg reg model pid s.nextInstanceId then
-                    cards := cards.push card
-                    s := s.allocInstanceId.2
-              return cards.foldl (fun current card =>
-                finishGeneratedCard (fun _ => reg) current card (some pid) pile pos) s
+                  | some card => finishGeneratedCard (fun _ => reg) s.allocInstanceId.2 card (some pid) pile pos) state
+          | .generateBatch models pile pos requireOngoing =>
+              if state.isInProgress && !(requireOngoing && isCombatEnding state reg mods) then
+                let mut s := state
+                let mut cards := #[]
+                -- Native batches construct all cards before the first generation listener.
+                for (model, count) in models do
+                  for _ in [:count] do
+                    if let some card := makeCardFromReg reg model pid s.nextInstanceId then
+                      cards := cards.push card
+                      s := s.allocInstanceId.2
+                state := cards.foldl (fun current card =>
+                  finishGeneratedCard (fun _ => reg) current card (some pid) pile pos) s
+          | .generateRandomFromList entries count upgradedCount pile pos =>
+              if state.isInProgress && !entries.isEmpty then
+                for i in [:count] do
+                  if state.isInProgress then
+                    let some rng := state.combatCardSelectionRng | throw "missing combat card selection RNG"
+                    let (idx, nextRng) := rng.nextInt entries.length
+                    let withRng := { state with combatCardSelectionRng := some nextRng }
+                    if let some entry := entries[idx]? then
+                      if let some raw := makeCardFromReg reg entry pid withRng.nextInstanceId then
+                        let card ← if i < upgradedCount then upgradeCardWith (upgradeSpecFromReg reg) raw else pure raw
+                        state := finishGeneratedCard (fun _ => reg) withRng.allocInstanceId.2 card (some pid) pile pos mods
+                      else state := withRng
+                    else state := withRng
           | .cloneStoredCard template count pile pos =>
-              count.fold (fun _ _ s =>
+              state := count.fold (fun _ _ s =>
                 if !s.isInProgress then s
                 else
                   let (clone, allocated) := allocCombatCardClone s template
-                  finishGeneratedCard (fun _ => reg) allocated clone (some pid) pile pos mods true) acc
+                  finishGeneratedCard (fun _ => reg) allocated clone (some pid) pile pos mods true) state
           | .moveCardToHand targetPid cid =>
-              if !acc.isInProgress || acc.isEnding || isCombatEnding acc reg mods then acc
-              else acc.updatePlayer targetPid fun p =>
-                if !(acc.findCreature p.creatureId).any Creature.isAlive then p
-                else { p with combatState := p.combatState.map fun pcs =>
-                  match pcs.piles.findPileOf cid with
-                  | none | some .hand => pcs
-                  | some _ =>
-                      let dest := if pcs.piles.hand.length ≥ PlayerPiles.maxCardsInHand then .discard else .hand
-                      { pcs with piles := (moveCard pcs.piles cid dest .bottom).1 } }
+              if state.isInProgress && !state.isEnding && !isCombatEnding state reg mods then
+                state := state.updatePlayer targetPid fun p =>
+                  if !(state.findCreature p.creatureId).any Creature.isAlive then p
+                  else { p with combatState := p.combatState.map fun pcs =>
+                    match pcs.piles.findPileOf cid with
+                    | none | some .hand => pcs
+                    | some _ =>
+                        let dest := if pcs.piles.hand.length ≥ PlayerPiles.maxCardsInHand then .discard else .hand
+                        { pcs with piles := (moveCard pcs.piles cid dest .bottom).1 } }
           | .removePower ownerId instId =>
-              removePowerCommand acc reg ownerId (·.instanceId == instId) mods
+              state := removePowerCommand state reg ownerId (·.instanceId == instId) mods
+  return state
 
 /-- Reset energy, modify and draw the opening hand, then move to `AutoPrePlay`/`Play`.
     Ref: `CombatManager.SetupPlayerTurn` and `CardPileCmd.DrawInternal`. -/
@@ -270,7 +284,7 @@ def setupPlayerTurn (cs : CombatState) (reg : BehaviorRegistry) (pid : PlayerId)
   let cs2 := cs1.updatePlayer pid fun p =>
     { p with combatState := p.combatState.map fun st => { st with energy, playedTagsThisTurn := [] } }
   let energized := afterEnergyReset cs2 reg pid modSubscribers
-  let prepared := runBeforeHandDraw energized reg pid modSubscribers
+  let prepared ← runBeforeHandDraw energized reg pid modSubscribers
   let some player := prepared.findPlayer pid | return prepared
   let (requested, mods) := modifyHandDraw prepared reg player (Dec.ofNat baseDraw) modSubscribers
   let cs3 := afterModifyingHandDraw prepared reg mods modSubscribers

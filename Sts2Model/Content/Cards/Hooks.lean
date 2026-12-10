@@ -30,15 +30,16 @@ def powerScaledCardTarget (powerEntry : String) : HookBehavior :=
       if !card.isCanonical && owner.any (·.hasPower power) then .allEnemies else .anyEnemy }
 
 def returnFromDefaultDiscard (pile : PileType) (position : CardPilePosition) : HookBehavior :=
-  { getCardPlayResultLocation := fun _ play =>
-      if play.resultPile == .discard then { play with resultPile := pile, resultPosition := position } else play }
+  { getCardPlayResultLocation := fun cs play =>
+      if play.resultPile == .discard then (cs, { play with resultPile := pile, resultPosition := position })
+      else (cs, play) }
 
 def trickShotBehavior : HookBehavior :=
   { getCardPlayResultLocation := fun cs play =>
       if play.resultPile == .discard &&
           ((cs.findPlayer play.playerId).bind (·.combatState)).any (·.arrows.any ArrowSlot.isAvailable) then
-        { play with resultPile := .hand }
-      else play }
+        (cs, { play with resultPile := .hand })
+      else (cs, play) }
 
 def voidCardBehavior : HookBehavior :=
   { afterCardDrawn := fun ctx _ card _ =>
@@ -223,7 +224,7 @@ def rocketPunchBehavior : HookBehavior :=
       | _, _ => [] }
 
 def melancholyBehavior : HookBehavior :=
-  { afterDeath := fun ctx cs _ wasRemovalPrevented =>
+  { afterDeath := fun ctx cs _ wasRemovalPrevented _ =>
       match ctx.ref with
       | .card pid cid _ =>
           if wasRemovalPrevented then []
@@ -333,6 +334,51 @@ def regretBehavior : HookBehavior :=
           [ .dealDamage (some p.creatureId) p.creatureId (Dec.ofNat amt) DamageProps.cardHpLoss
           , .patchCardData card.ownerId card.instanceId [(InternalKey.regretHandCount, none)] ] }
 
+def bombardmentBehavior : HookBehavior :=
+  { afterAutoPrePlayEarly := fun ctx _ player =>
+      match ctx.ref with
+      | .card pid cid _ =>
+          if pid == player.playerId && player.combatState.any (fun pcs => pcs.piles.exhaust.any (·.instanceId == cid)) then
+            [.autoPlayCard pid cid]
+          else []
+      | _ => [] }
+
+def howlFromBeyondBehavior : HookBehavior :=
+  { afterAutoPostPlay := fun ctx _ player =>
+      match ctx.ref with
+      | .card pid cid _ =>
+          if pid == player.playerId && player.combatState.any (fun pcs => pcs.piles.exhaust.any (·.instanceId == cid)) then
+            [.autoPlayCard pid cid]
+          else []
+      | _ => [] }
+
+def iAmInvincibleBehavior : HookBehavior :=
+  { afterAutoPostPlay := fun ctx _ player =>
+      match ctx.ref with
+      | .card pid cid _ =>
+          if pid == player.playerId &&
+              player.combatState.any (fun pcs => pcs.piles.draw.head?.any (·.instanceId == cid)) then
+            [.autoPlayDrawTop pid 1]
+          else []
+      | _ => [] }
+
+def theBallBehavior : HookBehavior :=
+  { getCardPlayResultLocation := fun cs play =>
+      let ownerSide := (cs.findPlayer play.playerId).bind (fun p => cs.findCreature p.creatureId) |>.map (·.side) |>.getD .player
+      let allies := (cs.getTeammatesOf ownerSide).filterMap fun c =>
+        if c.isAlive && c.isPlayer && c.playerId != some play.playerId then c.playerId else none
+      if allies.isEmpty then (cs, play)
+      else
+        let (idx, rng') := cs.rng.nextInt allies.length
+        match allies[idx]? with
+        | none => (cs, play)
+        | some targetPid =>
+            let play' :=
+              if play.resultPile == .discard then
+                { play with resultPlayer := some targetPid, resultPile := .draw, resultPosition := .random }
+              else { play with resultPlayer := some targetPid }
+            ({ cs with rng := rng' }, play') }
+
 def cardHookEntries : List (String × (CombatState → HookBehavior)) :=
   [ ("CODA", mkMelodyDiscountBehavior .distinct)
   , ("CHO_LIMBS", mkMelodyDiscountBehavior .wahOrKi)
@@ -375,6 +421,10 @@ def cardHookEntries : List (String × (CombatState → HookBehavior)) :=
   , ("ENTHRALLED", fun _ => enthralledBehavior)
   , ("NORMALITY", fun _ => normalityBehavior)
   , ("REGRET", fun _ => regretBehavior)
+  , ("BOMBARDMENT", fun _ => bombardmentBehavior)
+  , ("HOWL_FROM_BEYOND", fun _ => howlFromBeyondBehavior)
+  , ("I_AM_INVINCIBLE", fun _ => iAmInvincibleBehavior)
+  , ("THE_BALL", fun _ => theBallBehavior)
   ]
 
 end Sts2Model.Content

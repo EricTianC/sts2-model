@@ -594,8 +594,10 @@ private theorem releaseArrowsOnDeath_preserves_orbCapacities (cs : CombatState) 
 
 private theorem dispatchDamageReceived_preserves_orbCapacities (cs : CombatState) (reg : BehaviorRegistry)
     (result : DamageResult) (dealerId : Option CreatureId) (cardSource : Option CardInstance)
-    (subs : List (ModId × ModelId)) :
-    playerOrbCapacities (dispatchDamageReceived cs reg result dealerId cardSource subs) = playerOrbCapacities cs := by
+    (subs : List (ModId × ModelId))
+    (onDamageEnemies : CombatState → CreatureId → Dec → ValueProp → CombatState := fun s _ _ _ => s)
+    (hDmg : ∀ s d a p, playerOrbCapacities (onDamageEnemies s d a p) = playerOrbCapacities s) :
+    playerOrbCapacities (dispatchDamageReceived cs reg result dealerId cardSource subs onDamageEnemies) = playerOrbCapacities cs := by
   unfold dispatchDamageReceived
   split
   · rfl
@@ -616,6 +618,7 @@ private theorem dispatchDamageReceived_preserves_orbCapacities (cs : CombatState
         intro p
         exact ⟨rfl, rfl⟩
       | healReceiver => rfl
+      | damageEnemies => exact hDmg _ _ _ _
     · rfl
 
 /-- The remaining allowance bounds each after-Osty computation, before any batch receipts are settled. -/
@@ -728,15 +731,28 @@ private theorem dispatchConfirmedDeath_preserves_orbCapacities (cs : CombatState
         if !dead.isDead then afterShrink
         else
           let wasRemovalPrevented := !shouldCreatureBeRemovedFromCombatAfterDeath afterShrink reg dead subs
+          let fatalEligible := shouldOwnerDeathTriggerFatal afterShrink reg dead
           runSnapshotHooks (snapshotCombatListeners afterShrink subs) afterShrink fun state ref =>
-            let effects := (reg ref.modelId).afterDeath (resolveListenerCtx state ref) state dead wasRemovalPrevented
+            let effects := (reg ref.modelId).afterDeath (resolveListenerCtx state ref) state dead wasRemovalPrevented fatalEligible
             effects.foldl (fun s eff =>
               match eff with
               | .modifyCardEnergyCost pid cid modifier =>
                   s.updatePlayer pid fun p =>
                     { p with combatState := p.combatState.map fun pcs =>
                         { pcs with piles := pcs.piles.mapCards fun c =>
-                            if c.instanceId == cid then { c with energyCost := c.energyCost.addModifier modifier } else c } }) state) =
+                            if c.instanceId == cid then { c with energyCost := c.energyCost.addModifier modifier } else c } }
+              | .increaseCardDataNatAndRemovePower pid cid deckVer key delta powerOwner powerId =>
+                  let bump (c : CardInstance) : CardInstance :=
+                    { c with internalData := c.internalData.set key (.nat (c.internalData.getNatD key 0 + delta)) }
+                  let updated := s.updatePlayer pid fun p =>
+                    { p with
+                      combatState := p.combatState.map fun pcs =>
+                        { pcs with piles := pcs.piles.mapCards fun c =>
+                            if c.instanceId == cid then bump c else c }
+                      deck := match deckVer with
+                        | none => p.deck
+                        | some did => p.deck.map fun c => if c.instanceId == did then bump c else c }
+                  removePower updated powerOwner powerId) state) =
     playerOrbCapacities cs
   cases afterShrink.findCreature target with
   | none => exact hAfterShrink
@@ -755,6 +771,11 @@ private theorem dispatchConfirmedDeath_preserves_orbCapacities (cs : CombatState
               intro st eff
               cases eff with
               | modifyCardEnergyCost pid cid modifier =>
+                  apply updatePlayer_preserves_orbCapacities
+                  intro p
+                  cases p.combatState <;> simp
+              | increaseCardDataNatAndRemovePower pid cid deckVer key delta powerOwner powerId =>
+                  rw [removePower_preserves_orbCapacities]
                   apply updatePlayer_preserves_orbCapacities
                   intro p
                   cases p.combatState <;> simp
@@ -786,8 +807,10 @@ private theorem killRemainingSecondaries_preserves_orbCapacities (cs : CombatSta
 private theorem settleDamageResults_preserves_orbCapacities (hit : CombatState × List DamageResult)
     (reg : BehaviorRegistry) (dealerId : Option CreatureId) (cardSource : Option CardInstance)
     (subs : List (ModId × ModelId)) (afterHpLost : CombatState → CreatureId → Nat → CombatState)
-    (h : ∀ s receiver lost, playerOrbCapacities (afterHpLost s receiver lost) = playerOrbCapacities s) :
-    playerOrbCapacities (settleDamageResults hit reg dealerId cardSource subs afterHpLost).1 =
+    (h : ∀ s receiver lost, playerOrbCapacities (afterHpLost s receiver lost) = playerOrbCapacities s)
+    (onDamageEnemies : CombatState → CreatureId → Dec → ValueProp → CombatState)
+    (hDmg : ∀ s d a p, playerOrbCapacities (onDamageEnemies s d a p) = playerOrbCapacities s) :
+    playerOrbCapacities (settleDamageResults hit reg dealerId cardSource subs afterHpLost onDamageEnemies).1 =
       playerOrbCapacities hit.1 := by
   rcases hit with ⟨cs, results⟩
   unfold settleDamageResults
@@ -803,18 +826,18 @@ private theorem settleDamageResults_preserves_orbCapacities (hit : CombatState �
     · rfl)]
   apply foldl_preserves_orbCapacities
   intro s r
-  rw [dispatchDamageReceived_preserves_orbCapacities,
+  rw [dispatchDamageReceived_preserves_orbCapacities _ _ _ _ _ _ _ hDmg,
     dispatchDamageGiven_preserves_orbCapacities, h]
   split
   · exact dispatchBlockBroken_preserves_orbCapacities _ _ _ _ _
   · rfl
 
-private theorem dealHpLossReactionDamage_preserves_orbCapacities (cs : CombatState) (reg : BehaviorRegistry)
-    (dealer : CreatureId) (amount : Dec) (subs : List (ModId × ModelId)) :
-    playerOrbCapacities (dealHpLossReactionDamage cs reg dealer amount subs) = playerOrbCapacities cs := by
+private theorem dealReactionDamageToEnemies_preserves_orbCapacities (cs : CombatState) (reg : BehaviorRegistry)
+    (dealer : CreatureId) (amount : Dec) (props : ValueProp) (subs : List (ModId × ModelId)) :
+    playerOrbCapacities (dealReactionDamageToEnemies cs reg dealer amount props subs) = playerOrbCapacities cs := by
   have preserve : ∀ (targets : List Creature) (acc : CombatState × List DamageResult),
       playerOrbCapacities (targets.foldl (fun (s, rs) target =>
-        let (hit, results) := resolveDamageHit s reg target.id amount DamageProps.nonCardHpLoss
+        let (hit, results) := resolveDamageHit s reg target.id amount props
           (some dealer) none .all subs (fun _ _ _ => none) true
         (hit, results.reverseAux rs)) acc).1 = playerOrbCapacities acc.1 := by
     intro targets
@@ -823,13 +846,19 @@ private theorem dealHpLossReactionDamage_preserves_orbCapacities (cs : CombatSta
     | cons target _ ih =>
         intro acc
         rw [List.foldl_cons, ih]
-        exact resolveDamageHit_preserves_orbCapacities acc.1 reg target.id amount DamageProps.nonCardHpLoss
+        exact resolveDamageHit_preserves_orbCapacities acc.1 reg target.id amount props
           (some dealer) none .all subs (fun _ _ _ => none) (fun _ _ _ => rfl) true
-  unfold dealHpLossReactionDamage
+  unfold dealReactionDamageToEnemies
   split
   · rfl
-  · rw [settleDamageResults_preserves_orbCapacities _ _ _ _ _ _ (fun _ _ _ => rfl)]
+  · rw [settleDamageResults_preserves_orbCapacities _ _ _ _ _ _ (fun _ _ _ => rfl)
+        (fun s _ _ _ => s) (fun _ _ _ _ => rfl)]
     exact preserve _ (cs, [])
+
+private theorem dealHpLossReactionDamage_preserves_orbCapacities (cs : CombatState) (reg : BehaviorRegistry)
+    (dealer : CreatureId) (amount : Dec) (subs : List (ModId × ModelId)) :
+    playerOrbCapacities (dealHpLossReactionDamage cs reg dealer amount subs) = playerOrbCapacities cs :=
+  dealReactionDamageToEnemies_preserves_orbCapacities cs reg dealer amount DamageProps.nonCardHpLoss subs
 
 theorem dispatchHpLost_preserves_orbCapacities (cs : CombatState) (reg : BehaviorRegistry)
     (target : CreatureId) (lost : Nat) (subs : List (ModId × ModelId)) :
@@ -853,6 +882,8 @@ private theorem finishDamage_preserves_orbCapacities (hit : CombatState × List 
     playerOrbCapacities (finishDamage hit reg dealerId cardSource subs).1 = playerOrbCapacities hit.1 :=
   settleDamageResults_preserves_orbCapacities hit reg dealerId cardSource subs _
     (fun s receiver lost => dispatchHpLost_preserves_orbCapacities s reg receiver lost subs)
+    (fun s dealer amt props => dealReactionDamageToEnemies s reg dealer amt props subs)
+    (fun s dealer amt props => dealReactionDamageToEnemies_preserves_orbCapacities s reg dealer amt props subs)
 
 private theorem damageSingleTargetCore_preserves_orbCapacities (cs : CombatState) (reg : BehaviorRegistry)
     (tid : CreatureId) (amt : Dec) (props : ValueProp) (dealerId : Option CreatureId)

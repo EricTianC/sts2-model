@@ -255,8 +255,32 @@ private def runOrdinaryAfterPlay (env : EffectEnv) (play : CardPlay) (source : C
       let hook := (env.behaviorReg next ref.modelId).afterCardPlayedAutoPlayTop
       let count ← hook (resolveListenerCtx next ref) next (next.cardAtPlayFinish play source) play
       let (reserved, cards) ← reserveAutoPlays env next play.playerId count
-      if cards.isEmpty then runOrdinaryAfterPlay env play source reserved tail
-      else return (reserved, some (cards, tail))
+      if !cards.isEmpty then return (reserved, some (cards, tail))
+      let ap ← (env.behaviorReg reserved ref.modelId).afterCardPlayedAutoPlay (resolveListenerCtx reserved ref) reserved
+        (reserved.cardAtPlayFinish play source) play
+      match ap with
+      | .none => runOrdinaryAfterPlay env play source reserved tail
+      | .drawTop n =>
+          let (res2, cs2) ← reserveAutoPlays env reserved play.playerId n
+          if cs2.isEmpty then runOrdinaryAfterPlay env play source res2 tail
+          else return (res2, some (cs2, tail))
+      | .cloneForOwner powerOwner powerId recipient template pendingKey =>
+          let updated := match (reserved.findCreature powerOwner).bind (fun c => c.powers.find? (·.instanceId == powerId)) with
+            | none => reserved
+            | some pow =>
+                let ids := pow.internalData.getNatListD pendingKey []
+                let restIds := ids.erase template.instanceId
+                reserved.patchPowerData powerOwner powerId [(pendingKey, some (.natList restIds))]
+          let (rawClone, allocated) := allocCombatCardClone updated template
+          let clone := { rawClone with ownerId := recipient }
+          let afterDec :=
+            if (shouldPlay allocated (env.behaviorReg allocated) clone .default).1 then
+              modifyPowerCommand allocated (env.behaviorReg allocated) powerOwner powerId (Dec.ofInt (-1)) none []
+            else allocated
+          let withClone := afterDec.updatePlayer recipient fun p =>
+            { p with combatState := p.combatState.map fun pcs =>
+                { pcs with piles := { pcs.piles with play := pcs.piles.play ++ [clone] } } }
+          return (withClone, some ([clone], tail))
 
 private def applyChoiceTask (env : EffectEnv) (pid : PlayerId) (action : CardChoiceAction)
     (ids : List CardInstanceId) (rest : List CardTask) (r : HeadlessCardResult) :
@@ -335,7 +359,7 @@ private def prepareAutoPlay (env : EffectEnv) (r : HeadlessCardResult) (candidat
   | .error e => return (none, { r with error := some e })
   | .ok spec =>
       let play : CardPlay := { cardId := card.instanceId, playerId := pid, targetId := picked, isAutoPlay := true }
-      let capture := fun (c : CardInstance) => c.capturePayments pcs.energy (effectiveStarCost pcs card).toNat
+      let capture := fun (c : CardInstance) => c.capturePayments pcs.energy (effectiveStarCost cs reg pcs card).toNat
       let (prepared, play, source) := enterCardPlay env cs player card play capture
       return (some (.startSegment play source (some spec)), { r with combat := prepared })
 
@@ -563,6 +587,123 @@ def execUsePotionHeadless (env : EffectEnv) (cs : CombatState) (pid : PlayerId)
             (csChecked, true, hist, attrs, stream', outcome)
         | _ => (cs, false, [], [], choiceStream, .ongoing)
 
+def runAutoPhaseAction (env : EffectEnv) (cs : CombatState) (stepIdx : Nat) (stream : ChoiceStream)
+    (act : AutoPhaseAction) :
+    Except String (CombatState × List CombatHistoryEntryEx × List DamageAttribution × ChoiceStream) := do
+  let runBatch (s : CombatState) (strm : ChoiceStream) (cards : List CardInstance) :
+      Except String (CombatState × List CombatHistoryEntryEx × List DamageAttribution × ChoiceStream) := do
+    if cards.isEmpty then return (s, [], [], strm)
+    let res := runCardTasks env (cards.head!.ownerId) stepIdx false cardWorkLimit
+      [.autoPlay cards .default false none false] { combat := s, accepted := true, stream := strm }
+    if let some err := res.error then throw err
+    if let some _ := res.pending then throw "unexpected pending choice in auto phase"
+    return (res.combat, res.history, res.attributions, res.stream)
+  match act with
+  | .autoPlayCard pid cid =>
+      let card? := ((cs.findPlayer pid).bind (·.combatState)).bind (·.piles.findCard cid)
+      match card? with
+      | none => return (cs, [], [], stream)
+      | some card => runBatch cs stream [card]
+  | .autoPlayDrawTop pid count =>
+      let reg := env.behaviorReg cs
+      if count == 0 || !cs.isInProgress || cs.isEnding || isCombatEnding cs reg then
+        return (cs, [], [], stream)
+      let (reserved, cards) ← reserveDrawTopForAutoPlay cs reg pid count none
+      runBatch reserved stream cards
+  | .autoPlayRandomHandAttack pid count =>
+      let mut s := cs
+      let mut hist : List CombatHistoryEntryEx := []
+      let mut attrs : List DamageAttribution := []
+      let mut strm := stream
+      for _ in [:count] do
+        let reg := env.behaviorReg s
+        if s.isInProgress && !s.isEnding && !isCombatEnding s reg then
+          if let some player := s.findPlayer pid then
+            if (s.findCreature player.creatureId).any Creature.isAlive then
+              let hand := (player.combatState.map (·.piles.hand)).getD []
+              let candidates := hand.filter fun c => c.cardType == .attack && !c.hasKeyword .unplayable
+              let (nextS, picked?) ← sampleCombatCard s candidates
+              s := nextS
+              if let some card := picked? then
+                let (s1, h1, a1, strm1) ← runBatch s strm [card]
+                s := s1; hist := hist ++ h1; attrs := attrs ++ a1; strm := strm1
+      return (s, hist, attrs, strm)
+  | .autoPlayLowestCostHand pid count =>
+      let mut s := cs
+      let mut hist : List CombatHistoryEntryEx := []
+      let mut attrs : List DamageAttribution := []
+      let mut strm := stream
+      for _ in [:count] do
+        let reg := env.behaviorReg s
+        if s.isInProgress && !s.isEnding && !isCombatEnding s reg then
+          if let some player := s.findPlayer pid then
+            if (s.findCreature player.creatureId).any Creature.isAlive then
+              let hand := (player.combatState.map (·.piles.hand)).getD []
+              let playable := hand.filter fun c => !c.hasKeyword .unplayable
+              let costKey (c : CardInstance) : Int :=
+                if c.energyCost.costsX then 999999999 else c.energyCost.getResolved c.isCanonical
+              let minCost? := playable.foldl (fun best c =>
+                let k := costKey c
+                some (best.elim k (min · k))) none
+              let candidates := match minCost? with
+                | none => []
+                | some minK => playable.filter fun c => costKey c == minK
+              let (nextS, picked?) ← sampleCombatCard s candidates
+              s := nextS
+              if let some card := picked? then
+                let (s1, h1, a1, strm1) ← runBatch s strm [card]
+                s := s1; hist := hist ++ h1; attrs := attrs ++ a1; strm := strm1
+      return (s, hist, attrs, strm)
+
+private def runAutoPhasePass (env : EffectEnv) (cs : CombatState) (pid : PlayerId)
+    (stepIdx : Nat) (stream : ChoiceStream)
+    (hook : HookBehavior → ListenerCtx → CombatState → Player → List AutoPhaseAction) :
+    Except String (CombatState × List CombatHistoryEntryEx × List DamageAttribution × ChoiceStream) := do
+  let mut s := cs
+  let mut hist : List CombatHistoryEntryEx := []
+  let mut attrs : List DamageAttribution := []
+  let mut strm := stream
+  for ref in snapshotCombatListeners cs do
+    if containsListener s ref then
+      let reg := env.behaviorReg s
+      if !s.isInProgress || s.isEnding || isCombatEnding s reg then
+        pure ()
+      else if let some player := s.findPlayer pid then
+        let actions := hook (reg ref.modelId) (resolveListenerCtx s ref) s player
+        for act in actions do
+          let (s1, h1, a1, strm1) ← runAutoPhaseAction env s stepIdx strm act
+          s := s1; hist := hist ++ h1; attrs := attrs ++ a1; strm := strm1
+  return (s, hist, attrs, strm)
+
+def runAutoPrePlayPhase (env : EffectEnv) (cs : CombatState) (pid : PlayerId)
+    (stepIdx : Nat := 0) (stream : ChoiceStream := []) :
+    Except String (CombatState × List CombatHistoryEntryEx × List DamageAttribution × ChoiceStream) := do
+  let reg := env.behaviorReg cs
+  if !cs.isInProgress || cs.isEnding || isCombatEnding cs reg then
+    return (cs, [], [], stream)
+  let s0 := setPlayerPhase cs pid .autoPrePlay
+  let (s1, h1, a1, strm1) ← runAutoPhasePass env s0 pid stepIdx stream HookBehavior.afterAutoPrePlayEarly
+  let (s2, h2, a2, strm2) ← runAutoPhasePass env s1 pid stepIdx strm1 HookBehavior.afterAutoPrePlay
+  let s3 := if s2.isInProgress then setPlayerPhase s2 pid .play else s2
+  return (s3, h1 ++ h2, a1 ++ a2, strm2)
+
+def runAutoPostPlayPhase (env : EffectEnv) (cs : CombatState)
+    (stepIdx : Nat := 0) (stream : ChoiceStream := []) :
+    Except String (CombatState × List CombatHistoryEntryEx × List DamageAttribution × ChoiceStream) := do
+  let mut s := cs
+  let mut hist : List CombatHistoryEntryEx := []
+  let mut attrs : List DamageAttribution := []
+  let mut strm := stream
+  for p in cs.players do
+    let reg := env.behaviorReg s
+    if s.isInProgress && !s.isEnding && !isCombatEnding s reg &&
+        (s.findCreature p.creatureId).any Creature.isAlive then
+      let s0 := setPlayerPhase s p.playerId .autoPostPlay
+      let (s1, h1, a1, strm1) ← runAutoPhasePass env s0 p.playerId stepIdx strm HookBehavior.afterAutoPostPlay
+      let s2 := if s1.isInProgress then setPlayerPhase s1 p.playerId .«end» else s1
+      s := s2; hist := hist ++ h1; attrs := attrs ++ a1; strm := strm1
+  return (s, hist, attrs, strm)
+
 /-- End player turn, roll and execute every living enemy's AI move via `MonsterStateMachine`,
     check win/loss, and begin the next player round if still in progress. -/
 def execEnemyTurnHeadless (env : EffectEnv) (cs : CombatState) (stepIdx : Nat := 0)
@@ -570,13 +711,19 @@ def execEnemyTurnHeadless (env : EffectEnv) (cs : CombatState) (stepIdx : Nat :=
     Except String (CombatState × List CombatHistoryEntryEx × List DamageAttribution × ChoiceStream × CombatOutcome) := do
   if !cs.isInProgress then return (cs, [], [], choiceStream, .ongoing)
   else
-    let reg := env.behaviorReg cs
-    let (csSide, outcome) ← runSideTurnEndLifecycle cs reg .player []
+    let (csPost, postHist, postAttrs, postStream) ←
+      if cs.currentSide == .player then runAutoPostPlayPhase env cs stepIdx choiceStream
+      else pure (cs, [], [], choiceStream)
+    let (csPostChecked, postOutcome) := checkWinCondition (checkAllPlayersDead csPost) (env.behaviorReg csPost)
+    if !csPostChecked.isInProgress then
+      return (csPostChecked, postHist, postAttrs, postStream, postOutcome)
+    let reg := env.behaviorReg csPostChecked
+    let (csSide, outcome) ← runSideTurnEndLifecycle csPostChecked reg .player []
     if !csSide.isInProgress || csSide.currentSide != .enemy then
-      return (csSide, [], [], choiceStream, outcome)
+      return (csSide, postHist, postAttrs, postStream, outcome)
     else
         let (csEnemyStart, outcome) := runSideTurnStartLifecycle csSide (env.behaviorReg csSide) .enemy []
-        if !csEnemyStart.isInProgress then return (csEnemyStart, [], [], choiceStream, outcome)
+        if !csEnemyStart.isInProgress then return (csEnemyStart, postHist, postAttrs, postStream, outcome)
         else
           let livingEnemyIds := (csEnemyStart.enemies.filter (·.isAlive)).map (·.id)
           let (csAfterMonsters, mHist, mAttrs, stream', moveOutcome) ←
@@ -634,7 +781,7 @@ def execEnemyTurnHeadless (env : EffectEnv) (cs : CombatState) (stepIdx : Nat :=
                               let (checked, outcome) :=
                                 checkWinCondition (checkAllPlayersDead sMoved) (env.behaviorReg sMoved)
                               return (checked, hAcc ++ [moveEntry] ++ moveHist, aAcc ++ moveAttrs, strm', outcome))
-            (csEnemyStart, [], [], choiceStream, .ongoing)
+            (csEnemyStart, postHist, postAttrs, postStream, .ongoing)
           let (csChecked, outcome) := if moveOutcome != .ongoing then (csAfterMonsters, moveOutcome)
             else checkWinCondition (checkAllPlayersDead csAfterMonsters) (env.behaviorReg csAfterMonsters)
           if outcome != .ongoing || !csChecked.isInProgress then
@@ -648,6 +795,17 @@ def execEnemyTurnHeadless (env : EffectEnv) (cs : CombatState) (stepIdx : Nat :=
               let csReadyPlayers ← csNextRound.players.foldlM (fun acc p =>
                 setupPlayerTurn acc (env.behaviorReg acc) p.playerId 5 []) csNextRound
               let (csPlayerStart, outcome) := runSideTurnStartLifecycle csReadyPlayers (env.behaviorReg csReadyPlayers) .player []
-              return (csPlayerStart, mHist, mAttrs, stream', outcome)
+              if outcome != .ongoing || !csPlayerStart.isInProgress then
+                return (csPlayerStart, mHist, mAttrs, stream', outcome)
+              else
+                let (csPre, preHist, preAttrs, finalStream) ← csPlayerStart.players.foldlM
+                  (fun (s, hAcc, aAcc, strm) p => do
+                    if s.isInProgress && (s.findCreature p.creatureId).any Creature.isAlive then
+                      let (s1, h1, a1, strm1) ← runAutoPrePlayPhase env s p.playerId stepIdx strm
+                      return (s1, hAcc ++ h1, aAcc ++ a1, strm1)
+                    else return (s, hAcc, aAcc, strm))
+                  (csPlayerStart, mHist, mAttrs, stream')
+                let (csFinal, finalOutcome) := checkWinCondition (checkAllPlayersDead csPre) (env.behaviorReg csPre)
+                return (csFinal, preHist, preAttrs, finalStream, finalOutcome)
 
 end Sts2Model.Combat

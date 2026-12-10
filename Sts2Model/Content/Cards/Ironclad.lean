@@ -283,7 +283,11 @@ def ironcladCardsChunk0 : List CardDef := [
   , baseCost := 1
   , cardType := .power
   , rarity := .rare
-  , targetType := .self },
+  , targetType := .self
+  , onPlay := some (effSpec fun up =>
+      EffectM.applyPowerAndPatch .self (mkGenPower "CRIMSON_MANTLE_POWER" .buff .counter .none false)
+        (Dec.ofInt (if up then 10 else 7)) fun p =>
+          [(InternalKey.crimsonMantleSelfDamage, some (.nat (p.internalData.getNatD InternalKey.crimsonMantleSelfDamage 0 + 1)))]) },
   { id := "CRUELTY"
   , className := "Cruelty"
   , baseCost := 1
@@ -524,7 +528,9 @@ def ironcladCardsChunk1 : List CardDef := [
   , rarity := .uncommon
   , targetType := .allEnemies
   , baseDamage := Dec.ofInt 18
-  , upgradeOps := some [.damage (Dec.ofInt 6)] },
+  , upgradeOps := some [.damage (Dec.ofInt 6)]
+  , onPlay := some (simpleAttack .allEnemies 18 24)
+  , hooks := some (fun _ => howlFromBeyondBehavior) },
   { id := "IMPERVIOUS"
   , className := "Impervious"
   , baseCost := 2
@@ -551,7 +557,11 @@ def ironcladCardsChunk1 : List CardDef := [
   , baseCost := 1
   , cardType := .power
   , rarity := .uncommon
-  , targetType := .self },
+  , targetType := .self
+  , onPlay := some (effSpec fun up =>
+      EffectM.applyPowerAndPatch .self (mkGenPower "INFERNO_POWER" .buff .counter .none false)
+        (Dec.ofInt (if up then 9 else 6)) fun p =>
+          [(InternalKey.infernoSelfDamage, some (.nat (p.internalData.getNatD InternalKey.infernoSelfDamage 0 + 1)))]) },
   { id := "INFLAME"
   , className := "Inflame"
   , baseCost := 1

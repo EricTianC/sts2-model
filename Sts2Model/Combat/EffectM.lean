@@ -365,10 +365,11 @@ def dealerHasPaperPhrog (cs : CombatState) (dealer : Creature) : Bool :=
 
 def describeDamageHit (cs csAfter : CombatState) (reg : BehaviorRegistry) (stepIdx : Nat)
     (dealerCid : Option CreatureId) (target : Creature) (amount : Dec) (props : ValueProp)
-    (cardSource : Option CardInstance) (hookType : ModifyDamageHookType) (results : List DamageResult) :
+    (cardSource : Option CardInstance) (hookType : ModifyDamageHookType) (results : List DamageResult)
+    (cardPlay : Option CardPlay := none) :
     List CombatHistoryEntryEx × DamageAttribution :=
   let dealer := dealerCid.bind cs.findCreature
-  let (modified, _) := modifyDamage cs reg (some target) dealer amount props cardSource hookType
+  let (modified, _) := modifyDamage cs reg (some target) dealer amount props cardSource hookType [] cardPlay
   let attr : DamageAttribution :=
     { round := cs.roundNumber
     , stepIdx
@@ -395,7 +396,7 @@ def describeDamageHit (cs csAfter : CombatState) (reg : BehaviorRegistry) (stepI
 def execSingleHitWithAttribution (behaviorReg : CombatState → BehaviorRegistry) (cs : CombatState)
     (stepIdx : Nat) (dealerCid : Option CreatureId) (tid : CreatureId) (amount : Dec) (props : ValueProp)
     (cardSource : Option CardInstance) (inCommittedBatch : Bool := false)
-    (hookType : ModifyDamageHookType := .all) :
+    (hookType : ModifyDamageHookType := .all) (cardPlay : Option CardPlay := none) :
     CombatState × List DamageResult × List CombatHistoryEntryEx × List DamageAttribution :=
   match cs.findCreature tid with
   | none => (cs, [], [], [])
@@ -405,10 +406,10 @@ def execSingleHitWithAttribution (behaviorReg : CombatState → BehaviorRegistry
         let reg := behaviorReg cs
         let (csAfter, results) :=
           if inCommittedBatch then
-            damageHitWithBeforeReceived cs reg tid amount props dealerCid cardSource hookType [] true
-          else damageSingleTarget cs reg tid amount props dealerCid cardSource hookType
+            damageHitWithBeforeReceived cs reg tid amount props dealerCid cardSource hookType [] true cardPlay
+          else damageSingleTarget cs reg tid amount props dealerCid cardSource hookType [] cardPlay
         let (hist, attr) := describeDamageHit cs csAfter reg stepIdx dealerCid target amount props
-          cardSource hookType results
+          cardSource hookType results cardPlay
         (csAfter, results, hist, [attr])
 
 /-- Test eligibility as each teammate is reached; earlier callbacks can change it. -/
@@ -843,7 +844,8 @@ private def resolveDamageOp (behaviorReg : CombatState → BehaviorRegistry) (cs
     (actorCid : CreatureId) (chosenTarget : Option CreatureId) (cardSource : Option CardInstance)
     (stepIdx : Nat) (tgt : EffectTarget) (amt : Dec) (hits : Nat) (props : ValueProp)
     (isAttackCommand : Bool) (hookType : ModifyDamageHookType := .all)
-    (fixedTargets : Option (List CreatureId) := none) (collectResults : Bool := false) :
+    (fixedTargets : Option (List CreatureId) := none) (collectResults : Bool := false)
+    (cardPlay : Option CardPlay := none) :
     ExecutedDamage := Id.run do
   let reg := behaviorReg cs
   if isAttackCommand && !AttackCommand.canExecute cs reg (some actorCid) then
@@ -894,7 +896,7 @@ private def resolveDamageOp (behaviorReg : CombatState → BehaviorRegistry) (cs
           | [tid] =>
               let (s, rs, hs, attrs) :=
                 execSingleHitWithAttribution behaviorReg started stepIdx (some actorCid) tid amt props cardSource
-                  (hookType := hookType)
+                  (hookType := hookType) (cardPlay := cardPlay)
               if isAttackCommand && rs.isEmpty then (s, accRes, accHist, accAttrs)
               else hitLoop k s (if keepResults then rs :: accRes else accRes)
                 (hs.reverseAux accHist) (attrs.reverseAux accAttrs)
@@ -903,7 +905,7 @@ private def resolveDamageOp (behaviorReg : CombatState → BehaviorRegistry) (cs
               let (s, revBatch, hs, ats) := ids.foldl
                 (fun (s, rs, hs, ats) tid =>
                   let (next, rr, hh, aa) :=
-                    execSingleHitWithAttribution behaviorReg s stepIdx (some actorCid) tid amt props cardSource committed hookType
+                    execSingleHitWithAttribution behaviorReg s stepIdx (some actorCid) tid amt props cardSource committed hookType cardPlay
                   (next, rr.reverseAux rs, hh.reverseAux hs, aa.reverseAux ats))
                 (started, [], accHist, accAttrs)
               let batch := revBatch.reverse
@@ -926,9 +928,10 @@ private def resolveDamageOp (behaviorReg : CombatState → BehaviorRegistry) (cs
 
 private def resolveReceiptSplash (behaviorReg : CombatState → BehaviorRegistry) (cs : CombatState)
     (actor target : CreatureId) (source : Option CardInstance) (stepIdx : Nat)
-    (amount : Dec) (props : ValueProp) (removeAfterPrimary : List ModelId := []) : ExecutedDamage :=
+    (amount : Dec) (props : ValueProp) (removeAfterPrimary : List ModelId := [])
+    (cardPlay : Option CardPlay := none) : ExecutedDamage :=
   let primary := resolveDamageOp behaviorReg cs actor none source stepIdx (.creature target) amount 1
-    props false (collectResults := true)
+    props false (collectResults := true) (cardPlay := cardPlay)
   let drained := removeAfterPrimary.foldl (fun state id =>
     Sts2Model.Command.removePowerByModel state actor id) primary.combat
   let state := { primary with combat := drained }
@@ -941,14 +944,15 @@ private def resolveReceiptSplash (behaviorReg : CombatState → BehaviorRegistry
       if targets.isEmpty then state else
         let amount := Dec.ofNat (receipt.totalDamage + receipt.overkillDamage)
         let splash := resolveDamageOp behaviorReg drained actor none source stepIdx (.creature target) amount 1
-          DamageProps.card false .capOnly (some targets) (collectResults := true)
+          DamageProps.card false .capOnly (some targets) (collectResults := true) (cardPlay := cardPlay)
         { combat := splash.combat
         , history := primary.history ++ splash.history
         , attributions := primary.attributions ++ splash.attributions
         , receiptGroups := primary.receiptGroups ++ splash.receiptGroups }
 
 private def resolveKillWaves (behaviorReg : CombatState → BehaviorRegistry) (cs : CombatState)
-    (actor : CreatureId) (source : Option CardInstance) (stepIdx : Nat) (amount : Dec) : ExecutedDamage := Id.run do
+    (actor : CreatureId) (source : Option CardInstance) (stepIdx : Nat) (amount : Dec)
+    (cardPlay : Option CardPlay := none) : ExecutedDamage := Id.run do
   let mut state := cs
   let mut pending := 1
   let mut groups := []
@@ -959,7 +963,7 @@ private def resolveKillWaves (behaviorReg : CombatState → BehaviorRegistry) (c
     let targets := state.hittableEnemies.map (·.id)
     if targets.isEmpty then break
     let wave := resolveDamageOp behaviorReg state actor none source stepIdx .allEnemies amount 1
-      DamageProps.card false (fixedTargets := some targets) (collectResults := true)
+      DamageProps.card false (fixedTargets := some targets) (collectResults := true) (cardPlay := cardPlay)
     state := wave.combat
     pending := pending - 1 + wave.results.countP (·.wasTargetKilled)
     groups := wave.receiptGroups.reverseAux groups
@@ -980,14 +984,14 @@ def attackWithResults (tgt : EffectTarget) (amt : Dec) (hits : Nat := 1)
     (props : ValueProp := DamageProps.card) : EffectM (Option (List DamageResult)) :=
   fun ctx st =>
     let res := resolveDamageOp ctx.behaviorReg st.combat ctx.actorCid ctx.chosenTarget ctx.cardSource
-      ctx.stepIdx tgt amt hits props true
+      ctx.stepIdx tgt amt hits props true (cardPlay := ctx.cardPlay)
     recordExecutedDamage res ctx st
 
 def dealDamage (tgt : EffectTarget) (amt : Dec) (hits : Nat := 1)
     (props : ValueProp := DamageProps.card) (isAttackCommand : Bool := false) : EffectM Unit :=
   fun ctx st =>
     let res := resolveDamageOp ctx.behaviorReg st.combat ctx.actorCid ctx.chosenTarget ctx.cardSource
-      ctx.stepIdx tgt amt hits props isAttackCommand
+      ctx.stepIdx tgt amt hits props isAttackCommand (cardPlay := ctx.cardPlay)
     .done ()
       { st with
         combat := res.combat
@@ -1039,6 +1043,7 @@ def attackWithReceiptSplash (amount : Dec) : EffectM Unit := fun ctx st =>
     let (started, claims) := AttackCommand.begin st.combat ctx.actorCid DamageProps.card ctx.cardSource
     let result : ExecutedDamage := ctx.chosenTarget.elim ({ combat := started } : ExecutedDamage) fun id =>
       resolveReceiptSplash ctx.behaviorReg started ctx.actorCid id ctx.cardSource ctx.stepIdx amount DamageProps.card
+        (cardPlay := ctx.cardPlay)
     let done := AttackCommand.dispatchAfterAttack result.combat (ctx.behaviorReg result.combat)
       ⟨ctx.actorCid, DamageProps.card, ctx.cardSource, some .enemy, result.receiptGroups⟩ [] claims
     .done ()
@@ -1052,7 +1057,7 @@ def attackWithKillWaves (amount : Dec) : EffectM Unit := fun ctx st =>
   if !AttackCommand.canExecute st.combat reg (some ctx.actorCid) then .done () st
   else
     let (started, claims) := AttackCommand.begin st.combat ctx.actorCid DamageProps.card ctx.cardSource
-    let result := resolveKillWaves ctx.behaviorReg started ctx.actorCid ctx.cardSource ctx.stepIdx amount
+    let result := resolveKillWaves ctx.behaviorReg started ctx.actorCid ctx.cardSource ctx.stepIdx amount ctx.cardPlay
     let done := AttackCommand.dispatchAfterAttack result.combat (ctx.behaviorReg result.combat)
       ⟨ctx.actorCid, DamageProps.card, ctx.cardSource, some .enemy, result.receiptGroups⟩ [] claims
     .done ()
@@ -1296,6 +1301,61 @@ def gainBlockThenReapplyPower (amount : Dec) (power : PowerInstance) : EffectM U
   gainBlock .self amount
   if captured > 0 then
     applyPower .self power (Dec.ofInt captured)
+
+def applyPowerAndPatch (tgt : EffectTarget) (template : PowerInstance) (amt : Dec)
+    (patch : PowerInstance → List (String × Option InternalVal)) : EffectM Unit :=
+  fun ctx st =>
+    let (tids, cs0) := resolveEffectTargets st.combat ctx.actorCid ctx.chosenTarget tgt
+    let applier := some (ctx.powerApplier.getD ctx.actorCid)
+    let (csFinal, revHist) := tids.foldl (fun (s, hAcc) tid =>
+      let (s', appliedOpt) := Sts2Model.Command.applyPower s (ctx.behaviorReg s) template tid amt applier []
+      match appliedOpt with
+      | some p =>
+          let patched := s'.patchPowerData p.ownerId p.instanceId (patch p)
+          let h := CombatHistoryEntryEx.powerReceived s.roundNumber s.currentSide template.modelId
+            tid applier amt.truncate
+          (patched, h :: hAcc)
+      | none => (s', hAcc)) (cs0, [])
+    .done () { st with combat := csFinal, history := st.history ++ revHist.reverse }
+
+def applyTargetedInstancedPower (template : PowerInstance) (targetPlayerKey : String)
+    (amt : Dec) : EffectM Unit := do
+  let ctx ← getCtx
+  let cs ← getCombat
+  let some targetCid := ctx.chosenTarget | return ()
+  let some targetCreature := cs.findCreature targetCid | return ()
+  let some targetPid := targetCreature.playerId | return ()
+  let some actor := cs.findCreature ctx.actorCid | return ()
+  match actor.powers.find? (fun p =>
+      p.modelId == template.modelId && p.internalData.getNat? targetPlayerKey == some targetPid) with
+  | some existing =>
+      let reg := ctx.behaviorReg cs
+      let (next, newAmt) := Sts2Model.Command.modifyPowerAmount cs reg ctx.actorCid existing.instanceId
+        amt (some ctx.actorCid) []
+      setCombat next
+      if newAmt != 0 then
+        emitHistory [CombatHistoryEntryEx.powerReceived cs.roundNumber cs.currentSide template.modelId
+          ctx.actorCid (some ctx.actorCid) amt.truncate]
+  | none =>
+      applyPowerAndPatch .self template amt fun _ => [(targetPlayerKey, some (.nat targetPid))]
+
+def playShowOff (powerAmt : Nat) : EffectM Unit := do
+  let some source := (← getCtx).cardSource | return ()
+  let aimAmt := 5 + source.internalData.getNatD InternalKey.showOffIncreasedAim 0
+  let aimTmpl : PowerInstance :=
+    { instanceId := 0, modelId := ModelId.mkPower "AIM_POWER", ownerId := 0
+    , powerType := .buff, stackType := .counter, allowNegative := false, amount := 1 }
+  let showOffTmpl : PowerInstance :=
+    { instanceId := 0, modelId := ModelId.mkPower "SHOW_OFF_POWER", ownerId := 0
+    , powerType := .buff, stackType := .counter, instanceType := .instanced, allowNegative := false, amount := 1 }
+  applyPower .self aimTmpl (Dec.ofNat aimAmt)
+  applyPowerAndPatch .self showOffTmpl (Dec.ofNat powerAmt) fun _ =>
+    [ (InternalKey.showOffCardId, some (.nat source.instanceId))
+    , (InternalKey.showOffDeckVersionId, source.deckVersionId.map .nat) ]
+
+def endActorTurn (canBackOut : Bool := false) : EffectM Unit := do
+  let some pid := (← getCtx).actorPid | return ()
+  modifyCombat fun cs => setReadyToEndTurn cs pid canBackOut
 
 -- ============================================================================
 -- Card Draw, Choices, Auto-Play, & Pile Manipulation
@@ -2348,6 +2408,7 @@ def shootArrow (tgt : EffectTarget) (damage : Dec)
     | .command _ | .commandFromFlorescence =>
         resolveDamageOp ctx.behaviorReg started ctx.actorCid ctx.chosenTarget ctx.cardSource ctx.stepIdx
           (.creature target) damage hitCount { DamageProps.card with fromArrow := true } true
+          (cardPlay := ctx.cardPlay)
     | .receiptSplash remove =>
         resolveReceiptSplash ctx.behaviorReg started ctx.actorCid target ctx.cardSource ctx.stepIdx
           damage { DamageProps.card with fromArrow := true } remove

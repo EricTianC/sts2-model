@@ -664,7 +664,11 @@ def specialCardsChunk2 : List CardDef := [
   , targetType := .self
   , baseBlock := Dec.ofInt 5
   , gainsBlock := true
-  , upgradeOps := some [.block (Dec.ofInt 2)] },
+  , upgradeOps := some [.block (Dec.ofInt 2)]
+  , onPlay := some (effSpec fun up => do
+      let blk ← EffectM.gainBlockVal .self (Dec.ofInt (if up then 7 else 5))
+      EffectM.applyPowerAndPatch .self (mkGenPower "TORIC_TOUGHNESS_POWER" .buff .counter .instanced false)
+        (Dec.ofInt 2) fun _ => [(InternalKey.toricToughnessBlock, some (.int blk.truncate))]) },
   { id := "TOXIC"
   , className := "Toxic"
   , baseCost := 1
