@@ -1,0 +1,104 @@
+# `sts2_ideal` 开发者交接与续做路线图
+
+本文档汇总当前仓库已完成的里程碑、精确行为覆盖快照、剩余可接力工作拆解（Tracks A–E）、不可违背的工程红线与标准验收命令，方便人类或 AI 贡献者直接接手推进。
+
+- 原版规则真相源：本地反编译 C# 参考源码 `reference/sts2/`，基线锁定 **STS2 `v0.113.1` (`d09d48e5`)**（不可提交，详见 [README.md](../README.md#从本机安装重建-c-参考源码)）。
+- 架构与核心抽象说明：见 [architecture.md](./architecture.md)；原版源码逐项溯源见 [traceability.md](./traceability.md)；Mod 建模指南见 [modder_guide.md](./modder_guide.md)。
+
+---
+
+## 1. 当前进度快照（Verified Baseline）
+
+已完成里程碑：
+1. **五阶段架构重构**：四库单向分层（`Sts2Model` / `Sts2Proofs` / `Sts2Tests` / `Sts2Sim`）、Engine 与 Content 彻底分离、`EffectM` 一等续体单子、统一 `CardDef` + `InternalData` + `HashMap` O(1) `Registry`、`Run/` 收敛为 7 个通用模块、全量 2,459 条黄金回归向量纯 Lean 化。
+2. **猎手（Silent）全路径打通**：Silent 全部卡牌与三幕 A0 通关局外主线（奖励池、商店报价、遗物袋、Pael / Nonupeipe 古神、Architect 终局）打通，[SilentVictoryFixture.lean](../Sts2Tests/Fixtures/SilentVictoryFixture.lean) 在 `lake test` 中稳定通过。
+3. **Direction 4 Waves 1–4**：补齐跨角色共享战斗原语、RNG 选牌/球/附魔/消耗、能力驱动与自动出牌、全角色战斗生成池（卡牌/药水）与 `MAD_SCIENCE`，可执行 `CardDef` 覆盖提升至 **`707 / 717`**。
+
+| 维度 | 静态目录 / 参考总数 | 当前已建模可执行数 | 入口文件 / 审计方式 |
+|---|---:|---:|---|
+| **Cards (`CardDef`)** | **717 / 717** | **707 / 717**（含 28 显式空 `OnPlay`；6 大角色池 + Colorless 100%） | `lake exe sts2sim --audit-card-programs` / [Cards/Verify.lean](../Sts2Model/Content/Cards/Verify.lean) |
+| **Powers** | **304**（[Catalog/Verify.lean](../Sts2Model/Catalog/Verify.lean)） | **153 / 304**（`131` `powerEntries` + `22` [Temporary.lean](../Sts2Model/Content/Powers/Temporary.lean)） | [Content/Registry.lean](../Sts2Model/Content/Registry.lean) / `Content/Powers/*` |
+| **Relics** | **316**（[Catalog/Verify.lean](../Sts2Model/Catalog/Verify.lean)） | **95** 战斗钩子（`relicEntries`）+ [Acquisition.lean](../Sts2Model/Run/Acquisition.lean) 局外拾取/修饰 | [Content/Registry.lean](../Sts2Model/Content/Registry.lean) / `Content/Relics/*` |
+| **Card / Ench / Monster Hooks** | — | `46` 卡牌钩子 · `6` 钩子附魔 · `1` 怪物钩子（`AEONGLASS`） | [Cards/Hooks.lean](../Sts2Model/Content/Cards/Hooks.lean) · [Enchantments.lean](../Sts2Model/Content/Enchantments.lean) · [Monsters/Hooks.lean](../Sts2Model/Content/Monsters/Hooks.lean) |
+| **Potions** | **68**（[model_behavior_inventory.json](./model_behavior_inventory.json)） | **41 / 68** `PotionDef`（`allPotionDefs_length = 41`） | [Potions/Verify.lean](../Sts2Model/Content/Potions/Verify.lean) |
+| **Monsters** | **122**（[model_behavior_inventory.json](./model_behavior_inventory.json)） | **28 / 122** `MonsterDef`（`allMonsterDefs_length = 28`） | [Monsters/Verify.lean](../Sts2Model/Content/Monsters/Verify.lean) |
+| **Characters & Pools** | 6 角色 | **1 / 6** 局外 `CharacterTemplate`（Silent）；**6 / 6** 战斗生成池 | [Silent.lean](../Sts2Model/Content/Characters/Silent.lean) · [CombatPools.lean](../Sts2Model/Content/CombatPools.lean) |
+| **Encounters & Ancients** | — | **2** 古神（`PAEL` / `NONUPEIPE`）· **7** 幕 1–3 遭遇构造 | [Ancients.lean](../Sts2Model/Content/Encounters/Ancients.lean) · [Acts.lean](../Sts2Model/Content/Encounters/Acts.lean) |
+| **Hooks / Proofs / Tests** | **154** 钩子 | **10** 证明模块 · **198** 单元/见证 · **5 域 19 族 2,459** 黄金向量 | [Sts2Proofs.lean](../Sts2Proofs.lean) · [Sts2Tests.lean](../Sts2Tests.lean) · [Corpus.lean](../Sts2Tests/Corpus.lean) |
+
+**717 张卡牌分池现状**（`707 / 717`）：
+- `Ironclad` `90/90` · `Silent` `91/91` · `Defect` `91/91` · `Necrobinder` `91/91` · `Regent` `91/91` · `Fool` `90/90` · `Colorless` `66/66`
+- `Tokens` `34/39` · `Special` `63/68`
+
+---
+
+## 2. 接力工作拆解（Tracks A–E）
+
+### Track A — 补齐剩余药水（27/68）与怪物/遭遇（94/122）
+- **药水**：参考 `reference/sts2/MegaCrit.Sts2.Core.Models.Potions/*.cs`，在 [Common.lean](../Sts2Model/Content/Potions/Common.lean) / [Character.lean](../Sts2Model/Content/Potions/Character.lean) 补全剩余 27 瓶 `PotionDef`，并更新 [Potions/Verify.lean](../Sts2Model/Content/Potions/Verify.lean) 中的长度定理与 `isStrictlySorted` / `allPotionDefs_nodup`（按严格字典序插入）。注意若药水涉及战斗随机或手牌选择，复用 `CombatStep.choose*` 与既有 RNG 流（见 [CombatPools.lean](../Sts2Model/Content/CombatPools.lean) / [CardExec.lean](../Sts2Model/Combat/CardExec.lean)）。
+- **怪物与遭遇**：参考 `reference/sts2/MegaCrit.Sts2.Core.Models.Monsters/*.cs` 与 `Encounters/*.cs`，在 [Act1.lean](../Sts2Model/Content/Monsters/Act1.lean)、[Act2.lean](../Sts2Model/Content/Monsters/Act2.lean)、[Act3.lean](../Sts2Model/Content/Monsters/Act3.lean)、[Generic.lean](../Sts2Model/Content/Monsters/Generic.lean) 新增 `MonsterDef`（如需战斗内被动监听则同步挂入 [Monsters/Hooks.lean](../Sts2Model/Content/Monsters/Hooks.lean)），更新 [Monsters/Verify.lean](../Sts2Model/Content/Monsters/Verify.lean) 计数与 `allMonsterDefs_wellFormed`，并在 [Acts.lean](../Sts2Model/Content/Encounters/Acts.lean) 增加对应遭遇装配入口。
+
+### Track B — 补齐剩余遗物（316 中已注册 95 战斗钩子）与能力（304 中已实现 153）
+- **能力（Powers）**：多数未实现能力对应尚未建模的怪物或遗物机制，按 `Content/Powers/{Core,Combat,Character}.lean` 分类补全并注册入 `powerEntries`。
+  - **重要技巧**：`powerEntries` 长度已超 130，直接 `by decide` 会触发 Lean 内核 `maxRecDepth`；务必继续沿用 [Content/Registry.lean](../Sts2Model/Content/Registry.lean) 中的 `nodup_of_sortStr _ (by decide)`（纯内核结构递归排序 + `Perm` 归约，勿用 `native_decide` 或 `List.mergeSort`）。
+- **遗物（Relics）**：战斗遗物钩子放在 `Content/Relics/{Opening,Combat,CardFlow}.lean`（当 `relicEntries` 继续增长超过直检阈值时同样可迁移到 `nodup_of_sortStr`）；局外拾取、宝箱、商店或奖励修饰放在 [Run/Acquisition.lean](../Sts2Model/Run/Acquisition.lean) 与 [Run/Rewards.lean](../Sts2Model/Run/Rewards.lean)。
+  - **已知有意守卫**：[Run/Expedition.lean](../Sts2Model/Run/Expedition.lean) 对未建模局外遗物钩子（如 `SOZU`、`BELT_BUCKLE`）做了显式拒收守卫，并在 [OvergrowthFixture.lean](../Sts2Tests/Fixtures/OvergrowthFixture.lean) 有回归断言；若补全这两个遗物，须同步清理守卫并更新对应测试夹具。
+
+### Track C — 补齐其余 5 名角色局外模板与更多古神/事件
+- 6 个角色的**战斗内卡牌/药水生成池**（`CombatPools.lean`）已全部 100% 就绪。
+- 下一步可直接仿照 [SharedPools.lean](../Sts2Model/Content/Characters/SharedPools.lean) 与 [Silent.lean](../Sts2Model/Content/Characters/Silent.lean) 的 `CharacterTemplate` / `CharacterPoolSpec` 范式，为 `Ironclad`、`Defect`、`Necrobinder`、`Regent`、`Fool` 补全起始牌组、初始遗物、Epoch 解锁列表、原生奖励池与商人报价池。
+- 新古神（Neow、Orobas 等）与事件（Events）按 [Ancients.lean](../Sts2Model/Content/Encounters/Ancients.lean) 的 `AncientSpec` 模式继续外置到 `Sts2Model/Content/Encounters/`，切勿写进 `Sts2Model/Run/`。
+
+### Track D — 最后 10 张严格边界卡牌（`707 → 717`）
+目前仅剩 10 张故意保留 `onPlay := none` 的卡牌，严禁在未建模对应子系统时将其伪标为 `inheritsEmptyOnPlay := true`：
+1. **5 张局外/任务特殊牌（[Cards/Special.lean](../Sts2Model/Content/Cards/Special.lean)）**：
+   - `BYRDONIS_EGG`、`DOWSING`、`GUILTY`、`LANTERN_KEY`、`SPOILS_MAP`
+   - 依赖尚未建模的 Quest / 孵蛋 / 事件遗物外围规则。
+2. **5 张 Knowledge Demon 专属状态牌（[Cards/Tokens.lean](../Sts2Model/Content/Cards/Tokens.lean)）**：
+   - `AMNESIA`、`DISINTEGRATION`、`MIND_ROT`、`SLOTH`、`WASTE_AWAY`
+   - 依赖 Knowledge Demon 遭遇及对应专属交互子系统；需配合 Track A 先完成对应怪物/能力逻辑后再统一接线。
+
+### Track E — 形式化证明补充与游戏版本追赶
+- **证明补充**：为新增引擎原语、状态转换不变量或队列/回放约束在 `Sts2Proofs/` 补齐定理，并用 `#print axioms` 核验仅依赖标准公理。
+- **游戏版本更新**：当 STS2 发布新补丁时，先用 [scripts/decompile_reference.py](../scripts/decompile_reference.py) 重建新 `reference/sts2/`，再用 `tools/Sts2VersionAudit` 执行 `--inventory` 与 `--diff` 精准定位变动类与钩子签名。
+
+---
+
+## 3. 接手必守工程红线与避坑清单
+
+1. **四库单向分层隔离**：`Sts2Model/{Core,Model,Hook,Command,Mechanics,Multiplayer,Combat,Replay,Run}/` **严禁** `import Sts2Model.Content.*`；`Replay/` **严禁**导入 `Run/`；`Run/` 不硬编码具体角色或古神；新增内容文件须同步在 [Sts2Model.lean](../Sts2Model.lean)（或测试/证明伞形文件）导出。
+2. **可信核（TCB）底线**：纯 Lean `v4.36.0`（`Std`），零 `Mathlib`，零 `sorry` / `axiom` / `native_decide`，零构建警告；`fnv1aString` 保持纯内核可归约。
+3. **严格隔离 RNG 流**：战斗与局外严格区分 `combatCardGenerationRng`、`combatPotionGenerationRng`、`combatEnergyCostsRng`、`combatCardSelectionRng`、`shuffle`、`combatTargets` 等独立流，缺流严格返回错误，绝不回退或复用其他流。
+4. **回归失败不退让**：若 `lake test` 单元/见证或黄金向量失败，必须回到 `reference/sts2/` 核对原版 C# 行为并修复真实语义偏差，严禁篡改 `Sts2Tests/Data/*.tsv` 黄金预期或放宽断言。
+5. **保密与忽略边界**：`reference/`、`sts2.zip`、`.lake/`、`.agent_works/` 与 `.NET` `bin/`/`obj/` 均为本地目录，**严禁提交到 Git**。
+
+---
+
+## 4. 接手标准验收命令
+
+```bash
+# 1. 全量编译（须 0 errors / 0 warnings）
+lake build
+lake build sts2test
+
+# 2. 运行 198 项单元/见证测试 + 5 域 2,459 条黄金回归向量
+lake test
+
+# 3. 核验零 sorry / axiom / native_decide（不应有实际代码命中）
+rg -n '(\baxiom\b|\bnative_decide\b|by\s+sorry|:=\s*sorry)' Sts2Model Sts2Proofs Sts2Tests Sts2Sim
+
+# 4. 核验核心引擎未反向导入 Content
+rg -n 'import Sts2Model\.Content' Sts2Model/Core Sts2Model/Model Sts2Model/Hook Sts2Model/Command Sts2Model/Mechanics Sts2Model/Multiplayer Sts2Model/Combat Sts2Model/Replay Sts2Model/Run
+
+# 5. 审计 717 张卡牌 OnPlay 覆盖并导出/校验外部 JSON Trace
+lake exe sts2sim --audit-card-programs
+mkdir -p .agent_works
+lake exe sts2sim --export-sample-trace .agent_works/sample_trace.json
+lake exe sts2sim --inspect .agent_works/sample_trace.json --verify --viewer 2 --seek 2
+
+# 6. 原生存档只读审计回归 & Roslyn 版本行为审计（可选，依赖本地 reference/sts2/）
+uv run python scripts/test_run_history_audit.py
+uv run python scripts/test_act_map_audit.py
+dotnet build tools/Sts2VersionAudit/Sts2VersionAudit.csproj --nologo
+dotnet run --no-build --project tools/Sts2VersionAudit/Sts2VersionAudit.csproj -- --diff docs/model_behavior_inventory.json docs/model_behavior_inventory.json
+```

@@ -573,7 +573,7 @@ Lean 的暂停态同时保存外层剩余程序和内层选择；例如 `Survivo
 - [Sts2Model/Content/Cards/Verify.lean](../Sts2Model/Content/Cards/Verify.lean):
   分池计数（`ironcladCards_length = 90`、`silentCards_length = 91`、`defectCards_length = 91`、`necrobinderCards_length = 91`、`regentCards_length = 91`、`foolCards_length = 90`、`colorlessCards_length = 66`、`tokensCards_length = 39`、`specialCards_length = 68`）、`allCardDefs_length` (`= 717`) 与 `allCardDefs_nodup`。
 - [Sts2Model/Content/Potions/Verify.lean](../Sts2Model/Content/Potions/Verify.lean) · [Monsters/Verify.lean](../Sts2Model/Content/Monsters/Verify.lean):
-  `allPotionDefs_length` (`= 40`)、`allPotionDefs_nodup`、`allMonsterDefs_length` (`= 28`)、`allMonsterDefs_nodup`、`allMonsterDefs_wellFormed`。
+  `allPotionDefs_length` (`= 41`)、`allPotionDefs_nodup`、`allMonsterDefs_length` (`= 28`)、`allMonsterDefs_nodup`、`allMonsterDefs_wellFormed`。
 - [contrib/examples/ModTemplates.lean](../contrib/examples/ModTemplates.lean) / [ReplayAnalyzerExample.lean](../contrib/examples/ReplayAnalyzerExample.lean)（归档示例）:
   `modBloodthirst_unpowered_safe`、`modAegisWard_caps_at_five`、`late_vulnerable_counterfactual_witness` 等。
 
@@ -596,16 +596,16 @@ Lean 的暂停态同时保存外层剩余程序和内层选择；例如 `Survivo
 
 ## 4. 黄金回归向量库与关键语义边界（`lake test`）
 
-早期研发阶段曾通过独立 `.NET 9` 预言机与 Lean 4 逐行差分验证全部语义边界；v0.2.0 重构已将原 **19 族 2,456 条**经原版 C# 源码预期与 12 组 SHA-256 摘要 lock 的高价值验证向量直接收编为纯 Lean 黄金语料（[Sts2Tests/Data/*.tsv](../Sts2Tests/Data/core.tsv)），配合 164 项 Lean 单元与见证测试由 `lake test` 一键本地回归：
+早期研发阶段曾通过独立 `.NET 9` 预言机与 Lean 4 逐行差分验证全部语义边界；v0.2.0 重构已将原 **19 族 2,459 条**经原版 C# 源码预期与 12 组 SHA-256 摘要 lock 的高价值验证向量直接收编为纯 Lean 黄金语料（[Sts2Tests/Data/*.tsv](../Sts2Tests/Data/core.tsv)），配合 198 项 Lean 单元与见证测试由 `lake test` 一键本地回归：
 
 | 回归域 | 黄金语料 | 族与向量数 | 覆盖要点 |
 |---|---|---|---|
 | `core` | [core.tsv](../Sts2Tests/Data/core.tsv) | **310**（`RNG_SEQ` 60 · `RNG_SHUFFLE` 65 · `RARITY_ODDS` 80 · `MOD_SORT` 45 · `QUEUE_SET` 60） | `SplitMix64` / `Xoshiro256**` bit-exact、IEEE-754 `Float32` 赔率、Ordinal 排序与并发 `ActionQueueSet` |
 | `combat` | [combat.tsv](../Sts2Tests/Data/combat.tsv) | **1,049**（`DMG_PIPE` 100 · `BLK_PIPE` 60 · `CREATURE_DMG` 100 · `POWER_STACK` 80 · `CARD_COST` 80 · `TURN_LIFECYCLE` 144 · `HAND_DRAW` 71 · `ATTACK_TRACE` 39 · `ARROW_TRACE` 375） | 伤防/穿甲/Osty 溢伤、Artifact、`Hook.cs:1626` 早返回、Fool 箭槽与全回合遗物/能力反应 |
-| `cards` | [cards.tsv](../Sts2Tests/Data/cards.tsv) | **829**（`TIER2_EFFECTS` 82 · `TIER2_CARD` 747） | 卡牌、药水与怪物 `EffectM` 执行、付费归堆、Sly 弃牌嵌套续体与缺程序严格拒绝 |
+| `cards` | [cards.tsv](../Sts2Tests/Data/cards.tsv) | **832**（`TIER2_EFFECTS` 84 · `TIER2_CARD` 748） | 卡牌、药水与怪物 `EffectM` 执行、付费归堆、Sly 弃牌嵌套续体与缺程序严格拒绝 |
 | `replay` | [replay.tsv](../Sts2Tests/Data/replay.tsv) | **151**（`TIMELINE_SEEK` 60 · `TRACE_JSON` 91） | 多人协战回放、关键帧 `seek`、FNV-1a 校验和与 `schemaVersion = 1` TraceCodec 编解码 |
 | `run` | [run.tsv](../Sts2Tests/Data/run.tsv) | **117**（`EXPEDITION` 117） | 普通房间、跨战永久牌与命名流、猎手奖励/商店报价、药水满槽与遗物获得 |
-| **合计** | `Sts2Tests/Data/*.tsv` | **2,456** | **外加 164 项 `Sts2Tests` 单元/见证/通关测试（含 `sample_trace_export_verify`）** |
+| **合计** | `Sts2Tests/Data/*.tsv` | **2,459** | **外加 198 项 `Sts2Tests` 单元/见证/通关测试（含 `sample_trace_export_verify`）** |
 
 原生文件验收与战斗观测：v0.107.1 的 48 点胜局由 `sts2sim --audit-run-history` 与 `uv run python scripts/test_run_history_audit.py` 核对；schema 16 保存地图由 `sts2sim --audit-act-map` 与 `uv run python scripts/test_act_map_audit.py` 核对；[contrib/observed_combat/](../contrib/observed_combat/check_observed_survivor.py) 归档离线录制检视工具。
 

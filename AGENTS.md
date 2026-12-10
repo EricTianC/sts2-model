@@ -63,7 +63,7 @@
 | `tools/` | `Sts2VersionAudit/`（轻量化 Roslyn 行为索引与 `--diff` 版本审计器）与 `Sts2StateRecorderMod/`（游戏内实机状态录制 Mod） |
 | `scripts/` | `decompile_reference.py`（本地 `sts2.dll` 反编译校验导出）、`test_run_history_audit.py`、`test_act_map_audit.py` |
 | `contrib/` | 归档外围工具与下游示例（`timeline_viewer`、`silent_rl`、`observed_combat`、`examples`），不参与默认核心构建 |
-| `docs/` | [架构指南](docs/architecture.md)、[行为覆盖现状](docs/card_extraction_status.md)、[Mod 指南](docs/modder_guide.md)、[源码与定理溯源](docs/traceability.md)与[行为清单](docs/model_behavior_inventory.json) |
+| `docs/` | [架构指南](docs/architecture.md)、[交接与续做路线图](docs/handoff.md)、[行为覆盖现状](docs/card_extraction_status.md)、[Mod 指南](docs/modder_guide.md)、[源码与定理溯源](docs/traceability.md)与[行为清单](docs/model_behavior_inventory.json) |
 
 ---
 

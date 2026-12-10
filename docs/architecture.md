@@ -28,7 +28,7 @@ flowchart TD
     Combat["Combat (EffectM · CardExec · GameAction · MonsterAI · TurnLoop)"]
     Replay["Replay (Timeline · TraceCodec/{Wire,Encode,Decode,Verify})"]
     Run["Run (Map · Odds · Rewards · Merchant · Acquisition · Rooms · Expedition)"]
-    Content["Content (Cards/* · Powers/* · Relics/* · Potions/* · Monsters/* · Characters/* · Encounters/* · Registry)"]
+    Content["Content (Cards/* · Powers/* · Relics/* · Potions/* · Monsters/* · Characters/* · Encounters/* · CombatPools · Registry)"]
     Proofs["Sts2Proofs (10 个独立证明模块)"]
     Tests["Sts2Tests (5 域单元/见证 + 2,459 黄金向量)"]
     CLI["Sts2Sim (sts2sim 极简 CLI)"]
@@ -78,7 +78,7 @@ flowchart TD
 
 ## 3. 扩展新内容与版本追赶流程
 
-- **新增卡牌行为 / 补齐剩余 128 张牌**：编辑对应卡池文件（如 `Sts2Model/Content/Cards/Ironclad.lean`）中对应 `CardDef` 的 `onPlay`（如需自定义卡牌钩子则同步挂入 [Content/Cards/Hooks.lean](../Sts2Model/Content/Cards/Hooks.lean)），无需修改任何引擎文件。
+- **补齐/新增卡牌行为**：当前已达 `707 / 717`（全角色池与 Colorless 100%，余 10 张 Quest / KnowledgeDemon 边界卡，详见 [交接与续做路线图](./handoff.md)）。编辑对应卡池文件（如 `Sts2Model/Content/Cards/Ironclad.lean`）中对应 `CardDef` 的 `onPlay`（如需自定义卡牌钩子则同步挂入 [Content/Cards/Hooks.lean](../Sts2Model/Content/Cards/Hooks.lean)），无需修改任何引擎文件。
 - **新增遗物 / 能力 / 药水 / 怪物**：在 `Sts2Model/Content/{Relics,Powers,Potions,Monsters}/` 对应文件中添加实现，并在 [Content/Registry.lean](../Sts2Model/Content/Registry.lean)（或对应 `Verify.lean`）完成注册；全量 `Nodup` 由内核分块 `isStrictlySorted` + `decide` 自动验证。
 - **新增可玩角色 / 古神 / 遭遇**：仿照 [Content/Characters/Silent.lean](../Sts2Model/Content/Characters/Silent.lean) 实例化 `CharacterTemplate` 与 `CharacterPoolSpec`，或仿照 [Content/Encounters/Ancients.lean](../Sts2Model/Content/Encounters/Ancients.lean) 编写 `AncientSpec`。
 - **原版游戏版本更新雷达**：使用 [scripts/decompile_reference.py](../scripts/decompile_reference.py) 反编译新版 `sts2.dll` 后，运行：
