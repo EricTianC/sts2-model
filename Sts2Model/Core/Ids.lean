@@ -108,6 +108,10 @@ def mkCharacter (entry : String) : ModelId := ⟨"CHARACTER", entry⟩
 def mkModifier (entry : String) : ModelId := ⟨"MODIFIER", entry⟩
 def mkBadge (entry : String) : ModelId := ⟨"BADGE", entry⟩
 def mkDominion (entry : String) : ModelId := ⟨"DOMINION", entry⟩
+def mkAct (entry : String) : ModelId := ⟨"ACT", entry⟩
+def mkEvent (entry : String) : ModelId := ⟨"EVENT", entry⟩
+def mkAncientEvent (entry : String) : ModelId := ⟨"ANCIENT_EVENT", entry⟩
+def mkEncounter (entry : String) : ModelId := ⟨"ENCOUNTER", entry⟩
 
 def toString (m : ModelId) : String :=
   m.category ++ "." ++ m.entry

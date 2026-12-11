@@ -21,6 +21,7 @@
 9. **Stage 1 Wave 1C（最后 18 件共享遗物收官，共享池 `118 / 118` = 100%）**：补齐 `HookEffect.gainMaxHp`、`HookBehavior.{modifyGoldGained, afterGoldGained}` 与 `gainPlayerGoldWithHooks`（战斗内 `Fatal` 金币联动），扩展通用 `RunRelicBehavior`（`DeckEnchantment.royallyApproved`、`DeckSelection.shuffledRange`、`onDeckCardAdded`、问号房黑名单、自定义药水/选卡奖励、奇偶战斗计数与营火 `Lift`/`Dig`/多选项保留），实现最后 18 件共享遗物 `AMETHYST_AUBERGINE`、`BOOK_OF_FIVE_RINGS`、`BOWLER_HAT`、`CAULDRON`、`DINGY_RUG`、`DOLLYS_MIRROR`、`DRAGON_FRUIT`、`GIRYA`、`JUZU_BRACELET`、`LASTING_CANDY`、`LUCKY_FYSH`、`MINIATURE_TENT`、`ORRERY`、`ROYAL_STAMP`、`SHOVEL`、`TINY_MAILBOX`、`WAR_PAINT`、`WHETSTONE`（`151` 战斗钩子 + `69` 局外 `runRelicEntries`），经 `allSharedRelics_modeled` 纯内核核证并由 [SharedRelicWave1CTests.lean](../Sts2Tests/SharedRelicWave1CTests.lean) 18 组行为测试覆盖。
 10. **Stage 2 Wave 2A（Overgrowth 6 项怪物能力 + 10 个普通/召唤怪物，怪物 `38 / 122`、能力 `161 / 304`）**：在核心层零 `Content` 导入下扩展 `MoveRepeatType` + `RandomBranchTarget` 动态分支选择、[Hook/Behavior.lean](../Sts2Model/Hook/Behavior.lean) 与 [CreatureCmd.lean](../Sts2Model/Command/CreatureCmd.lean) 复活/生怪/按宿主清理别能力原语（对齐 `wasRemovalPrevented` 与 `shouldOtherPowerBeRemovedOnDeath`），补齐 6 项 Overgrowth 能力（`TERRITORIAL_POWER`、`SLOW_POWER`、`RINGING_POWER`、`PLOW_POWER`、`INFESTED_POWER`、`ILLUSION_POWER`，`139` `powerEntries`）与 10 个 Overgrowth 普通/召唤怪物（`CROSSBOW_RUBY_RAIDER`、`FLYCONID`、`INKLET`、`LEAF_SLIME_M`、`LEAF_SLIME_S`、`MAWLER`、`SNAPPING_JAXFRUIT`、`TRACKER_RUBY_RAIDER`、`TWIG_SLIME_M`、`WRIGGLER`，`act1MonsterDefs` 增至 `24`），补齐 6 项形式化证明并由 [OvergrowthWave2ATests.lean](../Sts2Tests/OvergrowthWave2ATests.lean) 16 组行为测试覆盖。
 11. **Stage 2 Wave 2B（Overgrowth 剩余 9 个普通/精英/Boss 怪物收官，Overgrowth `29 / 29` = 100%、总怪物 `47 / 122`）**：补齐 `CombatState`/`RunState` 的 `isDread` 独立标志、`EffectM.{isDreadMode, actorHasPower, spawnMonster}`、`SpawnMonsterSpec.shouldDisappearFromDoom`、`enterMonsterReviveState` 防连续复活死循环、`MINION_POWER` 自动挂 `ownerIsSecondaryEnemy`、`prepareEncounterEnemies` 槽位命名及 `CEREMONIAL_BEAST` Dread `RITUAL_POWER` 联动，完整实现 `BYGONE_EFFIGY`、`BYRDONIS`、`CEREMONIAL_BEAST`、`CUBEX_CONSTRUCT`、`EYE_WITH_TEETH`、`FOGMOG`、`KIN_FOLLOWER`、`KIN_PRIEST`、`PHROG_PARASITE` 并升级 `VANTOM` 的 Dread 与 `shouldDisappearFromDoom` 行为；经 `allOvergrowthMonsters_modeled` 纯内核核证 29/29 Overgrowth 全表，补齐 4 项 `Sts2Proofs` 定理并由 [OvergrowthWave2BTests.lean](../Sts2Tests/OvergrowthWave2BTests.lean) 14 组行为测试覆盖。
+12. **Stage 2 Wave 2C（Overgrowth 全 22 遭遇与通用幕抽签引擎收官，Stage 2 Overgrowth `100%` 达成）**：在 `Core` 新增 `EncounterTag` (16 枚举)、`ModelId.{mkAct,mkEvent,mkAncientEvent,mkEncounter}`、纯内核 UTF-8 + `xxh64String`、`Rng.nextItem` 与 `Rng.forEncounter`；在 [Run/Rooms.lean](../Sts2Model/Run/Rooms.lean) 零 `Content` 依赖实现通用 `GrabBag`、`EncounterSpec`、`ActUnlockContext`、`ActRosterSpec`、`ActRoomSet`、`swapToOrCreateAtIndex`、`addWithoutRepeatingTags`、`generateActRooms`（含标签去重、多人/Blitz 房间数、首局教学序、Boss 发现序、Epoch 门控与 A10 Double Boss）及 `prepareSpawnEntries`；在 [Content/Encounters/Overgrowth.lean](../Sts2Model/Content/Encounters/Overgrowth.lean) 实现全部 22 个 Overgrowth 遭遇（`4` Weak + `12` Regular + `3` Elite + `3` Boss，含随机变体与 Dread 缩放）及 `Expedition.startOvergrowthEncounter`；经 `overgrowthEncounters_nodup`、`overgrowthEncounterCounts`、`allOvergrowthEncounterMonsters_modeled`、`xxh64String_matches_native_rng_streams`（16 个原生 RNG 流全核证）与 `RoomInvariants` 7 项新定理纯内核证明，并由 [OvergrowthWave2CTests.lean](../Sts2Tests/OvergrowthWave2CTests.lean) 16 组行为测试全覆盖。
 
 | 维度 | 静态目录 / 参考总数 | 当前已建模可执行数 | 入口文件 / 审计方式 |
 |---|---:|---:|---|
@@ -31,8 +32,8 @@
 | **Potions** | **68**（[model_behavior_inventory.json](./model_behavior_inventory.json)） | **68 / 68 (100%)** `PotionDef`（`50` 通用 + `18` 角色，`allPotionDefs_length = 68`） | [Potions/Verify.lean](../Sts2Model/Content/Potions/Verify.lean) |
 | **Monsters** | **122**（[model_behavior_inventory.json](./model_behavior_inventory.json)） | **47 / 122** `MonsterDef`（`allMonsterDefs_length = 47`，Act 1 Overgrowth **29 / 29 = 100%**，`allOvergrowthMonsters_modeled` 内核核证） | [Monsters/Verify.lean](../Sts2Model/Content/Monsters/Verify.lean) |
 | **Characters & Pools** | 6 角色 | **6 / 6 (100%)** 局外 `CharacterTemplate` / `CharacterPoolData`；**6 / 6** 战斗生成池 | [Characters/Verify.lean](../Sts2Model/Content/Characters/Verify.lean) · [CombatPools.lean](../Sts2Model/Content/CombatPools.lean) |
-| **Encounters & Ancients** | — | **2** 古神（`PAEL` / `NONUPEIPE`）· **7** 幕 1–3 遭遇构造 | [Ancients.lean](../Sts2Model/Content/Encounters/Ancients.lean) · [Acts.lean](../Sts2Model/Content/Encounters/Acts.lean) |
-| **Hooks / Proofs / Tests** | **154** 钩子 | **10** 证明模块 · **324** 单元/见证 · **5 域 19 族 2,460** 黄金向量 | [Sts2Proofs.lean](../Sts2Proofs.lean) · [Sts2Tests.lean](../Sts2Tests.lean) · [Corpus.lean](../Sts2Tests/Corpus.lean) |
+| **Encounters & Ancients** | Act 1 Overgrowth **22** 遭遇 | **22 / 22 (100%)** Overgrowth 遭遇 + `overgrowthActSpec` 幕抽签 · **2** 古神（`PAEL` / `NONUPEIPE`）· **7** 幕 1–3 遭遇构造 | [Overgrowth.lean](../Sts2Model/Content/Encounters/Overgrowth.lean) · [Ancients.lean](../Sts2Model/Content/Encounters/Ancients.lean) · [Acts.lean](../Sts2Model/Content/Encounters/Acts.lean) |
+| **Hooks / Proofs / Tests** | **154** 钩子 | **10** 证明模块 · **340** 单元/见证 · **5 域 19 族 2,460** 黄金向量 | [Sts2Proofs.lean](../Sts2Proofs.lean) · [Sts2Tests.lean](../Sts2Tests.lean) · [Corpus.lean](../Sts2Tests/Corpus.lean) |
 
 **717 张卡牌分池现状**（`707 / 717`）：
 - `Ironclad` `90/90` · `Silent` `91/91` · `Defect` `91/91` · `Necrobinder` `91/91` · `Regent` `91/91` · `Fool` `90/90` · `Colorless` `66/66`
@@ -42,9 +43,9 @@
 
 ## 2. 接力工作拆解（Tracks A–E）
 
-### Track A — 补齐怪物与遭遇（75/122；Act 1 Overgrowth 29/29 与药水 68/68 均已完成 100%）
+### Track A — 补齐后续幕怪物与遭遇（剩余 75/122；Act 1 Overgrowth 29/29 怪物 + 22/22 遭遇与药水 68/68 均已完成 100%）
 - **药水（68/68 已完成 100%）**：[Common.lean](../Sts2Model/Content/Potions/Common.lean)（50）与 [Character.lean](../Sts2Model/Content/Potions/Character.lean)（18）已全量覆盖并经 [Potions/Verify.lean](../Sts2Model/Content/Potions/Verify.lean) 纯内核 `Nodup` 核证；`FAIRY_IN_A_BOTTLE` 钩子位于 [Potions/Hooks.lean](../Sts2Model/Content/Potions/Hooks.lean)。
-- **怪物与遭遇**：参考 `reference/sts2/MegaCrit.Sts2.Core.Models.Monsters/*.cs` 与 `Encounters/*.cs`，[Act1.lean](../Sts2Model/Content/Monsters/Act1.lean) 已 100% 完备 Overgrowth 全部 `29` 个普通/召唤/精英/Boss 怪物（经 `allOvergrowthMonsters_modeled` 内核核证），下一步 Wave 2C 在 [Acts.lean](../Sts2Model/Content/Encounters/Acts.lean) 补齐 Overgrowth 22 遭遇装配与幕抽签，并在 [Act2.lean](../Sts2Model/Content/Monsters/Act2.lean)、[Act3.lean](../Sts2Model/Content/Monsters/Act3.lean)、[Generic.lean](../Sts2Model/Content/Monsters/Generic.lean) 继续补齐后续幕怪物。
+- **怪物与遭遇**：参考 `reference/sts2/MegaCrit.Sts2.Core.Models.Monsters/*.cs` 与 `Encounters/*.cs`，Act 1 Overgrowth 全部 `29` 个怪物（[Act1.lean](../Sts2Model/Content/Monsters/Act1.lean)）与全部 `22` 个遭遇及幕抽签（[Overgrowth.lean](../Sts2Model/Content/Encounters/Overgrowth.lean)）已 100% 收官；下一步 Stage 3 可沿用 `ActRosterSpec` / `generateActRooms` 通用引擎推进 Act 2（Hive）与 Act 3（Glory）怪物/遭遇建模（[Act2.lean](../Sts2Model/Content/Monsters/Act2.lean)、[Act3.lean](../Sts2Model/Content/Monsters/Act3.lean)、[Generic.lean](../Sts2Model/Content/Monsters/Generic.lean)）。
 
 ### Track B — 补齐剩余事件/古神遗物（316 中已注册 151 战斗钩子 + 69 局外 `runRelicEntries`，48/48 职业遗物 100%，118/118 共享池 100%）与能力（304 中已实现 161）
 - **能力（Powers）**：多数未实现能力对应尚未建模的怪物或事件/古神遗物机制，按 `Content/Powers/{Core,Combat,Character}.lean` 分类补全并注册入 `powerEntries`。
@@ -88,7 +89,7 @@
 lake build
 lake build sts2test
 
-# 2. 运行 324 项单元/见证测试 + 5 域 2,460 条黄金回归向量
+# 2. 运行 340 项单元/见证测试 + 5 域 2,460 条黄金回归向量
 lake test
 
 # 3. 核验零 sorry / axiom / native_decide（不应有实际代码命中）

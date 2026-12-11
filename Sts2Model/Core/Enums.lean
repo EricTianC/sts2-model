@@ -412,4 +412,24 @@ def eval (v : AscensionVal) (asc : Nat) : Int :=
 
 end AscensionVal
 
+/-- Encounter grouping tags preventing back-to-back similar rooms (`EncounterTag.cs`). -/
+inductive EncounterTag where
+  | none
+  | burrower
+  | chomper
+  | nibbit
+  | shrinker
+  | slimes
+  | thieves
+  | workers
+  | crawler
+  | mushroom
+  | knights
+  | scrolls
+  | seapunk
+  | slugs
+  | exoskeletons
+  | jaxfruit
+  deriving Repr, DecidableEq, Inhabited
+
 end Sts2Model.Core

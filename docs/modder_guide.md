@@ -23,7 +23,7 @@ sts2_ideal/
 │   ├── Catalog/      # 静态目录 Relics (316) / Powers (304) / TemporaryPowers (22) 与 Verify.lean
 │   └── Content/      # Cards/ (717 CardDef)、Powers/、Relics/、Potions/、Monsters/、Characters/、Encounters/、Registry
 ├── Sts2Proofs/       # 10 个独立形式化证明模块（全项目零 sorry / zero axiom / zero native_decide）
-├── Sts2Tests/        # 独立测试套 (`lake test`)：324 项单元/见证测试 + 2,460 条黄金回归向量 (`Data/*.tsv`)
+├── Sts2Tests/        # 独立测试套 (`lake test`)：340 项单元/见证测试 + 2,460 条黄金回归向量 (`Data/*.tsv`)
 ├── Sts2Sim/          # 极简可执行 CLI (`lake exe sts2sim`)
 ├── scripts/          # `decompile_reference.py` 与原生存档只读审计测试 (`test_*_audit.py`)
 ├── tools/            # `Sts2VersionAudit/` (Roslyn 版本行为索引/diff) 与 `Sts2StateRecorderMod/`
@@ -46,7 +46,7 @@ sts2_ideal/
 lake build
 lake build sts2test
 
-# 2. 一键运行全量 324 项单元/见证测试 + 2,460 条黄金回归向量
+# 2. 一键运行全量 340 项单元/见证测试 + 2,460 条黄金回归向量
 lake test
 
 # 3. 审计全量 717 卡牌行为覆盖及导出/验证 Trace
@@ -219,7 +219,7 @@ Confused 只在拥有者实际抽到牌时随机修改该牌的本场费用。Sn
 
 单人 A0 角色可在进第一间房前用 `Expedition.initializeCharacterNativePools`（或对应 `initializeSilentNativePools` 等）初始化普通奖励和个人、共享遗物袋（底层通用入口为 `Expedition.initializeNativeRunPools`）。提供已揭示 Epoch 后，调用 `Expedition.step .stockCharacterMerchant` 生成报价；地图、古神选项仍可由调用者提供。其他单人 A0 场景可用 `.stockNativeMerchant pools` 传入有序候选与遗物资格。报价只推进玩家 Shops 流；购买按已报价的槽扣费。变价遗物和补货不在此范围。
 
-用 [`Expedition.startVantomBoss`](../Sts2Model/Content/Encounters/Acts.lean) 启动已进入的一幕 A0 首领房。可以传填好的首领奖励，或启用原版抽取并传空奖励。敌人生命消耗 Niche 流，开局和行动走共用战斗状态机。击败首领只进入战后奖励和换幕，不是整局胜利。
+用 [`Expedition.startVantomBoss`](../Sts2Model/Content/Encounters/Acts.lean) 启动已进入的一幕 A0 首领房。对于 Act 1 Overgrowth 的全部 22 个遭遇（含弱/普通/精英/Boss 与 Dread 变体），现可直接通过通用 [`generateActRooms`](../Sts2Model/Run/Rooms.lean) + [`overgrowthActSpec`](../Sts2Model/Content/Encounters/Overgrowth.lean) 生成整幕 `ActRoomSet`（按原版 `GrabBag` 标签去重、首局教学序、Boss 发现序、Epoch 门控与 A10 Double Boss），再用 [`Expedition.startOvergrowthEncounter`](../Sts2Model/Content/Encounters/Overgrowth.lean) 按 `Rng.forEncounter`（bit-exact XXH64 种子）与 `prepareSpawnEntries` 一键进入战斗（行为回归见 [OvergrowthWave2CTests.lean](../Sts2Tests/OvergrowthWave2CTests.lean)）。
 
 一幕 Overgrowth 的 `Expedition.startFuzzyWurmCrawlerWeak` 同样接受已进入的普通房和已解析奖励。按 Niche 流抽取单只敌人的生命（A8 改区间）；先 Acid Goop、后 Inhale 加 7 力量、再两次 Acid Goop，之后重复。酸液基础伤害独立按 A9 缩放。
 

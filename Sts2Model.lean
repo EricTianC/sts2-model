@@ -106,6 +106,7 @@ import Sts2Model.Content.Characters.Fool
 import Sts2Model.Content.Characters.Verify
 import Sts2Model.Content.Encounters.Ancients
 import Sts2Model.Content.Encounters.Acts
+import Sts2Model.Content.Encounters.Overgrowth
 
 import Sts2Model.Catalog.Verify
 

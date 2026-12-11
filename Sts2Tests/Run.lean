@@ -2,6 +2,7 @@ import Sts2Tests.ExpeditionTests
 import Sts2Tests.CharacterTests
 import Sts2Tests.SharedRelicWave1BTests
 import Sts2Tests.SharedRelicWave1CTests
+import Sts2Tests.OvergrowthWave2CTests
 import Sts2Tests.WitnessTests
 import Sts2Tests.Corpus
 
@@ -12,6 +13,7 @@ def unitTests : List (String × Bool) :=
     Sts2Tests.CharacterTests.allCharacterTests ++
     Sts2Tests.SharedRelicWave1BTests.allWave1BTests ++
     Sts2Tests.SharedRelicWave1CTests.allWave1CTests ++
+    Sts2Tests.OvergrowthWave2CTests.allWave2CTests ++
     Sts2Tests.WitnessTests.nativeMerchantWitnesses ++
     Sts2Tests.WitnessTests.nativeRewardWitnesses ++
     Sts2Tests.WitnessTests.runRelicWitnesses ++

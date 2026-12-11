@@ -296,7 +296,123 @@ def takeRandom {α : Type} (xs : List α) (count : Nat) (rng : Rng) : List α ×
   let (shuffled, rng') := unstableShuffle xs rng
   (shuffled.take count, rng')
 
+/-- Pick a uniform item matching `Rng.NextItem` (`Rng.cs:300-310`).
+    Calls `nextInt xs.length` even for singletons so counter progression matches C#. -/
+def nextItem {α : Type} (xs : List α) (r : Rng) : Option α × Rng :=
+  match xs with
+  | [] => (none, r)
+  | _ :: _ =>
+      let (idx, r') := r.nextInt xs.length
+      (xs[idx]?, r')
+
 end Rng
+
+-- ============================================================================
+-- Pure-Kernel XXH64 (`StringHelper.GetDeterministicHashCode`, seed 0)
+-- ============================================================================
+
+def xxhPrime1 : UInt64 := 0x9E3779B185EBCA87
+def xxhPrime2 : UInt64 := 0xC2B2AE3D27D4EB4F
+def xxhPrime3 : UInt64 := 0x165667B19E3779F9
+def xxhPrime4 : UInt64 := 0x85EBCA77C2B2AE63
+def xxhPrime5 : UInt64 := 0x27D4EB2F165667C5
+
+/-- Kernel-reducible UTF-8 scalar encoder avoiding `@[extern]` `String.toUTF8`. -/
+def utf8EncodeChar (c : Char) : List UInt8 :=
+  let n := c.toNat
+  if n < 0x80 then
+    [UInt8.ofNat n]
+  else if n < 0x800 then
+    [UInt8.ofNat (0xC0 ||| (n >>> 6)), UInt8.ofNat (0x80 ||| (n &&& 0x3F))]
+  else if n < 0x10000 then
+    [UInt8.ofNat (0xE0 ||| (n >>> 12)), UInt8.ofNat (0x80 ||| ((n >>> 6) &&& 0x3F)),
+     UInt8.ofNat (0x80 ||| (n &&& 0x3F))]
+  else
+    [UInt8.ofNat (0xF0 ||| (n >>> 18)), UInt8.ofNat (0x80 ||| ((n >>> 12) &&& 0x3F)),
+     UInt8.ofNat (0x80 ||| ((n >>> 6) &&& 0x3F)), UInt8.ofNat (0x80 ||| (n &&& 0x3F))]
+
+def utf8BytesOfString (s : String) : List UInt8 :=
+  s.toList.flatMap utf8EncodeChar
+
+private def readLE32 (b0 b1 b2 b3 : UInt8) : UInt64 :=
+  b0.toUInt64 ||| (b1.toUInt64 <<< 8) ||| (b2.toUInt64 <<< 16) ||| (b3.toUInt64 <<< 24)
+
+private def readLE64 (b0 b1 b2 b3 b4 b5 b6 b7 : UInt8) : UInt64 :=
+  b0.toUInt64 ||| (b1.toUInt64 <<< 8) ||| (b2.toUInt64 <<< 16) ||| (b3.toUInt64 <<< 24) |||
+  (b4.toUInt64 <<< 32) ||| (b5.toUInt64 <<< 40) ||| (b6.toUInt64 <<< 48) ||| (b7.toUInt64 <<< 56)
+
+private def xxhRound (acc input : UInt64) : UInt64 :=
+  rotl64 (acc + input * xxhPrime2) 31 * xxhPrime1
+
+private def xxhMergeRound (acc val : UInt64) : UInt64 :=
+  let val' := xxhRound 0 val
+  (acc ^^^ val') * xxhPrime1 + xxhPrime4
+
+private def xxh64Stripes (v1 v2 v3 v4 : UInt64) :
+    List UInt8 → UInt64 × UInt64 × UInt64 × UInt64 × List UInt8
+  | a0 :: a1 :: a2 :: a3 :: a4 :: a5 :: a6 :: a7 ::
+    b0 :: b1 :: b2 :: b3 :: b4 :: b5 :: b6 :: b7 ::
+    c0 :: c1 :: c2 :: c3 :: c4 :: c5 :: c6 :: c7 ::
+    d0 :: d1 :: d2 :: d3 :: d4 :: d5 :: d6 :: d7 :: rest =>
+      let v1' := xxhRound v1 (readLE64 a0 a1 a2 a3 a4 a5 a6 a7)
+      let v2' := xxhRound v2 (readLE64 b0 b1 b2 b3 b4 b5 b6 b7)
+      let v3' := xxhRound v3 (readLE64 c0 c1 c2 c3 c4 c5 c6 c7)
+      let v4' := xxhRound v4 (readLE64 d0 d1 d2 d3 d4 d5 d6 d7)
+      xxh64Stripes v1' v2' v3' v4' rest
+  | rem => (v1, v2, v3, v4, rem)
+
+private def xxh64Chunks8 (h : UInt64) : List UInt8 → UInt64 × List UInt8
+  | b0 :: b1 :: b2 :: b3 :: b4 :: b5 :: b6 :: b7 :: rest =>
+      let k1 := xxhRound 0 (readLE64 b0 b1 b2 b3 b4 b5 b6 b7)
+      let h' := rotl64 (h ^^^ k1) 27 * xxhPrime1 + xxhPrime4
+      xxh64Chunks8 h' rest
+  | rem => (h, rem)
+
+private def xxh64Chunk4 (h : UInt64) : List UInt8 → UInt64 × List UInt8
+  | b0 :: b1 :: b2 :: b3 :: rest =>
+      let k1 := readLE32 b0 b1 b2 b3 * xxhPrime1
+      let h' := rotl64 (h ^^^ k1) 23 * xxhPrime2 + xxhPrime3
+      (h', rest)
+  | rem => (h, rem)
+
+private def xxh64Tail1 (h : UInt64) : List UInt8 → UInt64
+  | [] => h
+  | b :: rest =>
+      let h' := rotl64 (h ^^^ (b.toUInt64 * xxhPrime5)) 11 * xxhPrime1
+      xxh64Tail1 h' rest
+
+private def xxh64Avalanche (h : UInt64) : UInt64 :=
+  let h1 := (h ^^^ (h >>> 33)) * xxhPrime2
+  let h2 := (h1 ^^^ (h1 >>> 29)) * xxhPrime3
+  h2 ^^^ (h2 >>> 32)
+
+/-- Bit-exact `XxHash64.HashToUInt64(bytes, seed)` computable inside the Lean kernel. -/
+def xxh64Bytes (bs : List UInt8) (seed : UInt64 := 0) : UInt64 :=
+  let (h0, rem) :=
+    if bs.length ≥ 32 then
+      let (v1, v2, v3, v4, rem) :=
+        xxh64Stripes (seed + xxhPrime1 + xxhPrime2) (seed + xxhPrime2) seed (seed - xxhPrime1) bs
+      let h := rotl64 v1 1 + rotl64 v2 7 + rotl64 v3 12 + rotl64 v4 18
+      let h := xxhMergeRound h v1
+      let h := xxhMergeRound h v2
+      let h := xxhMergeRound h v3
+      let h := xxhMergeRound h v4
+      (h, rem)
+    else
+      (seed + xxhPrime5, bs)
+  let h1 := h0 + UInt64.ofNat bs.length
+  let (h2, rem2) := xxh64Chunks8 h1 rem
+  let (h3, rem3) := xxh64Chunk4 h2 rem2
+  let h4 := xxh64Tail1 h3 rem3
+  xxh64Avalanche h4
+
+/-- Exact match for C# `StringHelper.GetDeterministicHashCode(string)`. -/
+def xxh64String (s : String) (seed : UInt64 := 0) : UInt64 :=
+  xxh64Bytes (utf8BytesOfString s) seed
+
+/-- Encounter-local RNG seed matching `EncounterModel.GenerateMonstersWithSlots` (`EncounterModel.cs:264-265`). -/
+def Rng.forEncounter (runSeed : UInt64) (totalFloors : Nat) (encounterEntry : String) : Rng :=
+  Rng.ofSeed (runSeed + UInt64.ofNat totalFloors + xxh64String encounterEntry)
 
 /-- Per-run deterministic RNG streams. Ref: `Core.Runs/RunRngSet.cs`. -/
 structure RunRngSet where

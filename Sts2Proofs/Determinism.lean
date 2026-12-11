@@ -94,4 +94,41 @@ theorem actionQueue_append (cs : CombatState) (exec : ActionExecutorState)
   unfold executeActionQueue
   simp [List.foldl_append]
 
+/-- Kernel-verified bit-exact XXH64 (`seed = 0`) across all 16 native `RunRngSet` /
+    `PlayerRngSet` stream offsets (`RunRngSet.cs`, `PlayerRngSet.cs`). -/
+theorem xxh64String_matches_native_rng_streams :
+    xxh64String "up_front" = 0x1a8a7b60da243e80 ∧
+    xxh64String "shuffle" = 0x2ad1d778c87c9714 ∧
+    xxh64String "unknown_map_point" = 0x9800ef3164594356 ∧
+    xxh64String "combat_card_generation" = 0xa2a21eef44216b8e ∧
+    xxh64String "combat_potion_generation" = 0x9ea3163cfeb05ac2 ∧
+    xxh64String "combat_card_selection" = 0x54a326ec000e7a0a ∧
+    xxh64String "combat_energy_costs" = 0xb2aee0c22bb1887f ∧
+    xxh64String "combat_targets" = 0x5ff62452ac6b3ac2 ∧
+    xxh64String "monster_ai" = 0x5aceec82dac3a1a7 ∧
+    xxh64String "niche" = 0x1713d477d45afac5 ∧
+    xxh64String "combat_orbs" = 0x917d243addb36d52 ∧
+    xxh64String "treasure_room_relics" = 0x5e4180a0a992aed6 ∧
+    xxh64String "rewards" = 0x20f3bf5504146bb3 ∧
+    xxh64String "shops" = 0xda13890c3383cb6b ∧
+    xxh64String "transformations" = 0xb8623d6522d877f5 ∧
+    xxh64String "non_combat_generation" = 0xb19cddd49c062d88 := by decide
+
+theorem forEncounter_deterministic (s₁ s₂ : UInt64) (f₁ f₂ : Nat) (e₁ e₂ : String)
+    (hs : s₁ = s₂) (hf : f₁ = f₂) (he : e₁ = e₂) :
+    Rng.forEncounter s₁ f₁ e₁ = Rng.forEncounter s₂ f₂ e₂ := by
+  subst hs; subst hf; subst he; rfl
+
+theorem nextItem_nil {α : Type} (r : Rng) : Rng.nextItem ([] : List α) r = (none, r) := rfl
+
+theorem nextItem_nonempty {α : Type} (x : α) (xs : List α) (r : Rng) :
+    (Rng.nextItem (x :: xs) r).1.isSome = true ∧
+    (Rng.nextItem (x :: xs) r).2.counter = r.counter + 1 := by
+  unfold Rng.nextItem
+  dsimp only
+  have hlt : (r.nextInt (x :: xs).length).1 < (x :: xs).length :=
+    Rng.nextInt_lt r (by simp)
+  rw [List.getElem?_eq_getElem hlt]
+  exact ⟨rfl, rfl⟩
+
 end Sts2Proofs

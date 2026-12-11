@@ -231,4 +231,307 @@ structure AncientSpec where
   validOffers      : Player → List ModelId → Bool
   supportedPickups : List ModelId
 
+-- ============================================================================
+-- Encounter Spawning & Generic Act Room Drawing (`GrabBag`, `RoomSet`, `ActModel`)
+-- ============================================================================
+
+/-- Complete encounter spawn entry specifying opening move and slot name in native creation order. -/
+structure EncounterSpawnEntry where
+  entry       : String
+  minHp       : Nat
+  maxHp       : Nat
+  openingMove : Option String := none
+  slotName    : String := ""
+  deriving Repr, DecidableEq, Inhabited
+
+/-- Prepare combat enemy creatures from resolved `EncounterSpawnEntry` items. -/
+def prepareSpawnEntries (env : EffectEnv) (entries : List EncounterSpawnEntry) (rng : Rng)
+    (firstId : CreatureId) : Except String (List Creature × Rng) :=
+  prepareEncounterEnemies env
+    (entries.map fun e => ⟨e.entry, e.minHp, e.maxHp⟩)
+    rng
+    firstId
+    (fun i => (entries[i]?).bind (·.openingMove))
+    (fun i => (entries[i]?).map (·.slotName) |>.getD "")
+
+/-- Weighted random grab bag matching `MegaCrit.Sts2.Core.Helpers/GrabBag.cs`. -/
+structure GrabBag (α : Type) where
+  entries     : List (α × Float) := []
+  totalWeight : Float := 0.0
+  deriving Repr
+
+namespace GrabBag
+
+def empty {α : Type} : GrabBag α := {}
+
+def isEmpty {α : Type} (b : GrabBag α) : Bool := b.entries.isEmpty
+
+def add {α : Type} (b : GrabBag α) (item : α) (weight : Float := 1.0) : GrabBag α :=
+  { entries := b.entries ++ [(item, weight)], totalWeight := b.totalWeight + weight }
+
+def ofUniformList {α : Type} (xs : List α) : GrabBag α :=
+  xs.foldl (fun b x => b.add x 1.0) {}
+
+private def removeAt {α : Type} (b : GrabBag α) (idx : Nat) : GrabBag α :=
+  let weight := (b.entries[idx]?).map (·.2) |>.getD 0.0
+  { entries := b.entries.eraseIdx idx, totalWeight := b.totalWeight - weight }
+
+def scanWeightIdx {α : Type} (target : Float) :
+    List (α × Float) → Float → Nat → Option Nat
+  | [], _, _ => none
+  | (_, w) :: rest, acc, idx =>
+      let acc' := acc + w
+      if target < acc' then some idx else scanWeightIdx target rest acc' (idx + 1)
+
+def grabIndexOnce {α : Type} (b : GrabBag α) (rng : Rng) : Option Nat × Rng :=
+  let (d, rng') := rng.nextDouble
+  (scanWeightIdx (d * b.totalWeight) b.entries 0.0 0, rng')
+
+def grabIndexPred {α : Type} (b : GrabBag α) (rng : Rng) (p : α → Bool) :
+    Nat → Option Nat × Rng
+  | 0 => (none, rng)
+  | fuel + 1 =>
+      let (idx?, rng') := grabIndexOnce b rng
+      match idx? with
+      | some idx =>
+          if (b.entries[idx]?).any (fun e => p e.1) then (some idx, rng')
+          else grabIndexPred b rng' p fuel
+      | none => grabIndexPred b rng' p fuel
+
+/-- Draw and remove a weighted entry matching `pred` (when supplied), falling back cleanly
+    to `none` without consuming RNG if no entry satisfies `pred` (`GrabBag.cs:79-130`). -/
+def grabAndRemove {α : Type} (b : GrabBag α) (rng : Rng)
+    (pred : Option (α → Bool) := none) (fuel : Nat := 1024) :
+    Option α × GrabBag α × Rng :=
+  if b.entries.isEmpty then
+    (none, b, rng)
+  else
+    match pred with
+    | none =>
+        let (idx?, rng') := grabIndexOnce b rng
+        let idx := idx?.getD (b.entries.length - 1)
+        match b.entries[idx]? with
+        | some (item, _) => (some item, b.removeAt idx, rng')
+        | none => (none, b, rng')
+    | some p =>
+        if !b.entries.any (fun e => p e.1) then
+          (none, b, rng)
+        else
+          let (idx?, rng') := grabIndexPred b rng p fuel
+          match idx? with
+          | some idx =>
+              match b.entries[idx]? with
+              | some (item, _) => (some item, b.removeAt idx, rng')
+              | none => (none, b, rng')
+          | none => (none, b, rng')
+
+end GrabBag
+
+/-- Act-agnostic encounter metadata matching `EncounterModel.cs`. -/
+structure EncounterSpec where
+  id               : String
+  roomType         : RoomType
+  isWeak           : Bool := false
+  tags             : List EncounterTag := []
+  possibleMonsters : List String := []
+  deriving Repr, DecidableEq, Inhabited
+
+def EncounterSpec.sharesTagsWith (a b : EncounterSpec) : Bool :=
+  a.tags.any fun t => t != .none && b.tags.contains t
+
+/-- Unlock/progression state inputs to `ActModel.GenerateRooms` and discovery overrides. -/
+structure ActUnlockContext where
+  revealedEpochs      : List String := []
+  seenEncounters      : List String := []
+  numberOfRuns        : Nat := 1
+  sharedAncientSubset : List String := []
+  deriving Repr, DecidableEq, Inhabited
+
+/-- First-run tutorial placement overrides (`ApplyActDiscoveryOrderModifications`). -/
+structure FirstRunOrderOverrides where
+  normalEncounters : List (Nat × String) := []
+  events           : List (Nat × String) := []
+  eliteEncounters  : List (Nat × String) := []
+  deriving Repr, DecidableEq, Inhabited
+
+/-- Data-driven specification of an Act's encounters, events, ancients, and discovery rules. -/
+structure ActRosterSpec where
+  actId                  : String
+  actIndex               : Nat
+  numberOfWeakEncounters : Nat := 3
+  baseNumberOfRooms      : Nat := 15
+  encounters             : List EncounterSpec := []
+  bossDiscoveryOrder     : List String := []
+  actEvents              : List String := []
+  sharedEvents           : List String := []
+  eventEpochGates        : List (String × List String) := []
+  ancients               : List (String × Option String) := []
+  firstRunOverrides      : FirstRunOrderOverrides := {}
+  deriving Repr, DecidableEq, Inhabited
+
+namespace ActRosterSpec
+
+def weakEncounters (spec : ActRosterSpec) : List EncounterSpec :=
+  spec.encounters.filter fun e => e.roomType == .monster && e.isWeak
+
+def regularEncounters (spec : ActRosterSpec) : List EncounterSpec :=
+  spec.encounters.filter fun e => e.roomType == .monster && !e.isWeak
+
+def eliteEncounters (spec : ActRosterSpec) : List EncounterSpec :=
+  spec.encounters.filter fun e => e.roomType == .elite
+
+def bossEncounters (spec : ActRosterSpec) : List EncounterSpec :=
+  spec.encounters.filter fun e => e.roomType == .boss
+
+def isEventBlockedByEpoch (spec : ActRosterSpec) (unlock : ActUnlockContext) (evId : String) : Bool :=
+  spec.eventEpochGates.any fun (epochId, blockedIds) =>
+    !unlock.revealedEpochs.contains epochId && blockedIds.contains evId
+
+def unlockedEvents (spec : ActRosterSpec) (unlock : ActUnlockContext) : List String :=
+  (spec.actEvents ++ spec.sharedEvents).filter (!spec.isEventBlockedByEpoch unlock ·)
+
+def unlockedAncients (spec : ActRosterSpec) (unlock : ActUnlockContext) : List String :=
+  spec.ancients.filterMap fun (id, epochOpt) =>
+    match epochOpt with
+    | none => some id
+    | some ep => if unlock.revealedEpochs.contains ep then some id else none
+
+end ActRosterSpec
+
+/-- Generated per-act room queues matching `Core.Rooms/RoomSet.cs`. -/
+structure ActRoomSet where
+  events                 : List String := []
+  eventsVisited          : Nat := 0
+  normalEncounters       : List String := []
+  normalEncountersVisited : Nat := 0
+  eliteEncounters        : List String := []
+  eliteEncountersVisited : Nat := 0
+  boss                   : Option String := none
+  secondBoss             : Option String := none
+  bossEncountersVisited  : Nat := 0
+  ancient                : Option String := none
+  deriving Repr, DecidableEq, Inhabited
+
+namespace ActRoomSet
+
+def nextEvent? (rs : ActRoomSet) : Option String :=
+  if rs.events.isEmpty then none
+  else rs.events[rs.eventsVisited % rs.events.length]?
+
+def nextNormalEncounter? (rs : ActRoomSet) : Option String :=
+  if rs.normalEncounters.isEmpty then none
+  else rs.normalEncounters[rs.normalEncountersVisited % rs.normalEncounters.length]?
+
+def nextEliteEncounter? (rs : ActRoomSet) : Option String :=
+  if rs.eliteEncounters.isEmpty then none
+  else rs.eliteEncounters[rs.eliteEncountersVisited % rs.eliteEncounters.length]?
+
+def nextBossEncounter? (rs : ActRoomSet) : Option String :=
+  if rs.bossEncountersVisited != 0 && rs.secondBoss.isSome then rs.secondBoss else rs.boss
+
+def markVisited (rs : ActRoomSet) : RoomType → ActRoomSet
+  | .monster => { rs with normalEncountersVisited := rs.normalEncountersVisited + 1 }
+  | .elite   => { rs with eliteEncountersVisited := rs.eliteEncountersVisited + 1 }
+  | .boss    => { rs with bossEncountersVisited := rs.bossEncountersVisited + 1 }
+  | .event   => { rs with eventsVisited := rs.eventsVisited + 1 }
+  | _        => rs
+
+def pullNextEncounter (rs : ActRoomSet) (rt : RoomType) : Option String × ActRoomSet :=
+  match rt with
+  | .monster => (rs.nextNormalEncounter?, rs.markVisited .monster)
+  | .elite   => (rs.nextEliteEncounter?, rs.markVisited .elite)
+  | .boss    => (rs.nextBossEncounter?, rs.markVisited .boss)
+  | _        => (none, rs)
+
+end ActRoomSet
+
+/-- Swap an existing occurrence of `target` to `desiredIndex`, or overwrite `desiredIndex`
+    with `target` when absent (`RoomSet.SwapToOrCreateAtIndex`, `RoomSet.cs:177-192`). -/
+def swapToOrCreateAtIndex {α : Type} [BEq α] (xs : List α) (target : α) (desiredIndex : Nat) : List α :=
+  if hIdx : desiredIndex < xs.length then
+    match xs.findIdx? (· == target) with
+    | some pos =>
+        if hPos : pos < xs.length then
+          (xs.set desiredIndex xs[pos]).set pos xs[desiredIndex]
+        else
+          xs.set desiredIndex target
+    | none => xs.set desiredIndex target
+  else
+    xs
+
+/-- Draw one encounter avoiding shared tags or immediate repeats (`ActModel.AddWithoutRepeatingTags`). -/
+def addWithoutRepeatingTags (acc : List EncounterSpec) (bag : GrabBag EncounterSpec) (rng : Rng) :
+    List EncounterSpec × GrabBag EncounterSpec × Rng :=
+  let pred : EncounterSpec → Bool := fun e =>
+    match acc.getLast? with
+    | none => true
+    | some prev => !e.sharesTagsWith prev && e.id != prev.id
+  let (picked?, bag1, rng1) := bag.grabAndRemove rng (some pred)
+  match picked? with
+  | some e => (acc ++ [e], bag1, rng1)
+  | none =>
+      let (fallback?, bag2, rng2) := bag1.grabAndRemove rng1 none
+      match fallback? with
+      | some e => (acc ++ [e], bag2, rng2)
+      | none => (acc, bag2, rng2)
+
+/-- Draw `n` encounters from `pool`, refilling a uniform `GrabBag` whenever empty. -/
+def drawEncountersFromPool (pool : List EncounterSpec) :
+    Nat → List EncounterSpec → GrabBag EncounterSpec → Rng →
+      List EncounterSpec × GrabBag EncounterSpec × Rng
+  | 0, acc, bag, rng => (acc, bag, rng)
+  | n + 1, acc, bag, rng =>
+      let bag0 := if bag.isEmpty then GrabBag.ofUniformList pool else bag
+      let (acc1, bag1, rng1) := addWithoutRepeatingTags acc bag0 rng
+      drawEncountersFromPool pool n acc1 bag1 rng1
+
+/-- Apply boss discovery override and first-run tutorial order swaps (`ActModel.cs:430-441`). -/
+def applyDiscoveryOrderModifications (spec : ActRosterSpec) (unlock : ActUnlockContext)
+    (rooms : ActRoomSet) : ActRoomSet :=
+  let boss' :=
+    match spec.bossDiscoveryOrder.find? (fun b => !unlock.seenEncounters.contains b) with
+    | some b => some b
+    | none => rooms.boss
+  let roomsWithBoss := { rooms with boss := boss' }
+  if unlock.numberOfRuns == 0 then
+    let normal' := spec.firstRunOverrides.normalEncounters.foldl
+      (fun xs (idx, id) => swapToOrCreateAtIndex xs id idx) roomsWithBoss.normalEncounters
+    let events' := spec.firstRunOverrides.events.foldl
+      (fun xs (idx, id) => swapToOrCreateAtIndex xs id idx) roomsWithBoss.events
+    let elites' := spec.firstRunOverrides.eliteEncounters.foldl
+      (fun xs (idx, id) => swapToOrCreateAtIndex xs id idx) roomsWithBoss.eliteEncounters
+    { roomsWithBoss with normalEncounters := normal', events := events', eliteEncounters := elites' }
+  else
+    roomsWithBoss
+
+/-- Select a distinct second boss for Ascension 10+ Double Boss (`RunManager.SecondBoss`). -/
+def applyDoubleBoss (spec : ActRosterSpec) (rooms : ActRoomSet) (rng : Rng) :
+    ActRoomSet × Rng :=
+  let candidates := spec.bossEncounters.filter (fun e => some e.id != rooms.boss)
+  let (secondBossSpec?, rng') := Rng.nextItem candidates rng
+  ({ rooms with secondBoss := secondBossSpec?.map (·.id) }, rng')
+
+/-- Generate an act's `ActRoomSet` deterministically from `UpFront` RNG, following
+    `ActModel.GenerateRooms`, `ApplyDiscoveryOrderModifications`, and `RunManager.SecondBoss`. -/
+def generateActRooms (spec : ActRosterSpec) (unlock : ActUnlockContext) (rng : Rng)
+    (isMultiplayer : Bool := false) (isBlitz : Bool := false) (isDoubleBoss : Bool := false) :
+    ActRoomSet × Rng :=
+  let (events, rng1) := Rng.unstableShuffle (spec.unlockedEvents unlock) rng
+  let numWeak := if isBlitz then 1 else spec.numberOfWeakEncounters
+  let (afterWeak, _, rng2) := drawEncountersFromPool spec.weakEncounters numWeak [] .empty rng1
+  let totalNormal := spec.baseNumberOfRooms - (if isMultiplayer then 1 else 0)
+  let numRegular := totalNormal - numWeak
+  let (allNormal, _, rng3) := drawEncountersFromPool spec.regularEncounters numRegular afterWeak .empty rng2
+  let (allElites, _, rng4) := drawEncountersFromPool spec.eliteEncounters 15 [] .empty rng3
+  let (bossSpec?, rng5) := Rng.nextItem spec.bossEncounters rng4
+  let (ancient?, rng6) := Rng.nextItem (spec.unlockedAncients unlock ++ unlock.sharedAncientSubset) rng5
+  let baseRooms : ActRoomSet :=
+    { events
+    , normalEncounters := allNormal.map (·.id)
+    , eliteEncounters := allElites.map (·.id)
+    , boss := bossSpec?.map (·.id)
+    , ancient := ancient? }
+  let roomsAfterDiscovery := applyDiscoveryOrderModifications spec unlock baseRooms
+  if isDoubleBoss then applyDoubleBoss spec roomsAfterDiscovery rng6 else (roomsAfterDiscovery, rng6)
+
 end Sts2Model.Run

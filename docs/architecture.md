@@ -12,7 +12,7 @@
 |---|---|---|
 | `Sts2Model` | `lean_lib` | 核心规则引擎 + 局外状态机 + 原版静态/行为内容库（零 `Sts2Proofs` / `Sts2Tests` / `Sts2Sim` / `contrib/` 导入） |
 | `Sts2Proofs` | `lean_lib` | 10 个独立形式化证明模块（单向依赖 `Sts2Model`，不参与运行时体积） |
-| `Sts2Tests` / `sts2test` | `lean_lib` / `testDriver` | `lake test` 一键执行 324 项 Lean 单元/见证测试 + 5 域 2,460 条黄金回归向量（`Sts2Tests/Data/*.tsv`） |
+| `Sts2Tests` / `sts2test` | `lean_lib` / `testDriver` | `lake test` 一键执行 340 项 Lean 单元/见证测试 + 5 域 2,460 条黄金回归向量（`Sts2Tests/Data/*.tsv`） |
 | `Sts2Sim` / `sts2sim` | `lean_lib` / `lean_exe` | 极简 CLI：卡牌程序覆盖审计、样例 Trace 导出与 `--inspect --verify`、只读原生 `.run`/`.save` 审计 |
 
 严格无环依赖顺序如下：
@@ -51,7 +51,7 @@ flowchart TD
 
 关键隔离红线：
 - **Engine 与 Content 彻底分离**：`Core`、`Model`、`Hook`、`Command`、`Mechanics`、`Multiplayer`、`Combat`、`Replay`、`Run` 一律不得 `import Sts2Model.Content.*`；新增或修改单张卡/遗物/能力/角色仅重编 `Content/` 对应小文件与 `Registry.lean`。
-- **`Run` 与具体角色/幕解耦**：`Sts2Model/Run/` 仅含 7 个通用模块（[Map.lean](../Sts2Model/Run/Map.lean)、[Odds.lean](../Sts2Model/Run/Odds.lean)、[Rewards.lean](../Sts2Model/Run/Rewards.lean)、[Merchant.lean](../Sts2Model/Run/Merchant.lean)、[Acquisition.lean](../Sts2Model/Run/Acquisition.lean)、[Rooms.lean](../Sts2Model/Run/Rooms.lean)、[Expedition.lean](../Sts2Model/Run/Expedition.lean)），不含猎手、Pael 或 Nonupeipe 等特定内容。
+- **`Run` 与具体角色/幕解耦**：`Sts2Model/Run/` 仅含 7 个通用模块（[Map.lean](../Sts2Model/Run/Map.lean)、[Odds.lean](../Sts2Model/Run/Odds.lean)、[Rewards.lean](../Sts2Model/Run/Rewards.lean)、[Merchant.lean](../Sts2Model/Run/Merchant.lean)、[Acquisition.lean](../Sts2Model/Run/Acquisition.lean)、[Rooms.lean](../Sts2Model/Run/Rooms.lean) 含 `GrabBag` / `ActRosterSpec` / `ActRoomSet` / `generateActRooms` / `prepareSpawnEntries`、[Expedition.lean](../Sts2Model/Run/Expedition.lean)），不含猎手、Overgrowth、Pael 或 Nonupeipe 等特定内容。
 - **`Replay` 与 `Run` 解耦**：`Sts2Model/Replay/` 不依赖 `Sts2Model/Run/`。
 
 ---
@@ -72,7 +72,7 @@ flowchart TD
 
 4. **`HashMap` O(1) `Registry` 与字符/遭遇模板**（[Sts2Model/Content/Registry.lean](../Sts2Model/Content/Registry.lean)、[Sts2Model/Content/Characters/SharedPools.lean](../Sts2Model/Content/Characters/SharedPools.lean)）
    - `vanillaBehaviorRegistry` 与 `vanillaEffectEnv` 通过编译期证明 `Nodup`、运行期 `Std.HashMap` 实现 O(1) 查表。
-   - [SharedPools.lean](../Sts2Model/Content/Characters/SharedPools.lean) 与 [Verify.lean](../Sts2Model/Content/Characters/Verify.lean) 提供通用 `CharacterTemplate` / `CharacterPoolData` 范式，已全量覆盖 6 名角色（Ironclad / Silent / Defect / Necrobinder / Regent / Fool）；[Ancients.lean](../Sts2Model/Content/Encounters/Ancients.lean) 与 [Acts.lean](../Sts2Model/Content/Encounters/Acts.lean) 使用通用 `AncientSpec` 与遭遇构造原语。
+   - [SharedPools.lean](../Sts2Model/Content/Characters/SharedPools.lean) 与 [Verify.lean](../Sts2Model/Content/Characters/Verify.lean) 提供通用 `CharacterTemplate` / `CharacterPoolData` 范式，已全量覆盖 6 名角色（Ironclad / Silent / Defect / Necrobinder / Regent / Fool）；[Ancients.lean](../Sts2Model/Content/Encounters/Ancients.lean)、[Acts.lean](../Sts2Model/Content/Encounters/Acts.lean) 与 [Overgrowth.lean](../Sts2Model/Content/Encounters/Overgrowth.lean) 分别承载 `AncientSpec`、幕遭遇构造与 Act 1 Overgrowth 全量 22/22 遭遇及 `overgrowthActSpec` 抽签。
 
 ---
 

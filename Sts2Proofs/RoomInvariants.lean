@@ -221,4 +221,250 @@ theorem girya_lift_bounded_by_three (p : Player) (r : RelicInstance)
     simp [hActive, hRelics, hId, hGirya, hMelted, hNotLt, List.findIdx?, List.findIdx?.go] <;>
     rfl
 
+-- ============================================================================
+-- Act Room Drawing & Encounter Bag Invariants
+-- ============================================================================
+
+theorem swapToOrCreateAtIndex_length {α : Type} [BEq α]
+    (xs : List α) (target : α) (desiredIndex : Nat) :
+    (swapToOrCreateAtIndex xs target desiredIndex).length = xs.length := by
+  unfold swapToOrCreateAtIndex
+  split
+  · cases xs.findIdx? (· == target) with
+    | none => simp [List.length_set]
+    | some pos =>
+        dsimp only
+        split <;> simp [List.length_set]
+  · rfl
+
+theorem swapToOrCreateAtIndex_places_target {α : Type} [BEq α] [LawfulBEq α]
+    (xs : List α) (target : α) (desiredIndex : Nat) (hIdx : desiredIndex < xs.length) :
+    (swapToOrCreateAtIndex xs target desiredIndex)[desiredIndex]? = some target := by
+  unfold swapToOrCreateAtIndex
+  simp only [hIdx, ↓reduceDIte]
+  cases hFind : xs.findIdx? (· == target) with
+  | none =>
+      simp [hIdx]
+  | some pos =>
+      obtain ⟨hPos, hEqBool, _⟩ := List.findIdx?_eq_some_iff_getElem.mp hFind
+      have hTarget : xs[pos] = target := beq_iff_eq.mp hEqBool
+      dsimp only
+      simp only [hPos, ↓reduceDIte]
+      by_cases hSame : pos = desiredIndex
+      · subst hSame
+        simp [hPos, hTarget]
+      · simp [hIdx, hTarget, List.getElem_set_ne hSame]
+
+private theorem foldl_swap_length {α : Type} [BEq α]
+    (overrides : List (Nat × α)) (xs : List α) :
+    (overrides.foldl (fun acc (idx, t) => swapToOrCreateAtIndex acc t idx) xs).length = xs.length := by
+  induction overrides generalizing xs with
+  | nil => rfl
+  | cons hd tl ih =>
+      simp only [List.foldl_cons]
+      rw [ih, swapToOrCreateAtIndex_length]
+
+private theorem grabBag_foldl_add_length {α : Type}
+    (xs : List α) (b : GrabBag α) :
+    (xs.foldl (fun acc x => acc.add x 1.0) b).entries.length = b.entries.length + xs.length := by
+  induction xs generalizing b with
+  | nil => rfl
+  | cons x xs ih =>
+      simp only [List.foldl_cons]
+      rw [ih]
+      simp only [GrabBag.add, List.length_append, List.length_cons, List.length_nil]
+      omega
+
+theorem grabBag_ofUniformList_nonempty {α : Type} {xs : List α} (h : xs ≠ []) :
+    (GrabBag.ofUniformList xs).entries ≠ [] := by
+  have hLen := grabBag_foldl_add_length xs GrabBag.empty
+  change (GrabBag.ofUniformList xs).entries.length = 0 + xs.length at hLen
+  intro hEmpty
+  rw [hEmpty] at hLen
+  cases xs with
+  | nil => contradiction
+  | cons _ _ => simp at hLen
+
+private theorem scanWeightIdx_lt {α : Type} (target : Float) :
+    ∀ (xs : List (α × Float)) (acc : Float) (start idx : Nat),
+      GrabBag.scanWeightIdx target xs acc start = some idx →
+      idx < start + xs.length
+  | [], _, _, _, h => by simp [GrabBag.scanWeightIdx] at h
+  | (_, w) :: rest, acc, start, idx, h => by
+      unfold GrabBag.scanWeightIdx at h
+      dsimp only at h
+      split at h
+      · cases h; simp
+      · have ih := scanWeightIdx_lt target rest (acc + w) (start + 1) idx h
+        simp only [List.length_cons]; omega
+
+theorem grabAndRemove_unconditional_nonempty {α : Type}
+    (b : GrabBag α) (rng : Rng) (h : b.entries ≠ []) :
+    (b.grabAndRemove rng none).1.isSome = true := by
+  have hNotEmpty : b.entries.isEmpty = false := List.isEmpty_eq_false_iff.mpr h
+  have hPosLen : 0 < b.entries.length := by
+    cases hE : b.entries with
+    | nil => exact False.elim (h hE)
+    | cons _ _ => simp
+  unfold GrabBag.grabAndRemove
+  simp only [hNotEmpty, Bool.false_eq_true, ↓reduceIte]
+  dsimp only [GrabBag.grabIndexOnce]
+  cases hIdx : GrabBag.scanWeightIdx ((rng.nextDouble).1 * b.totalWeight) b.entries 0.0 0 with
+  | none =>
+      have hSub : b.entries.length - 1 < b.entries.length := Nat.sub_lt hPosLen (by decide)
+      dsimp only [Option.getD]
+      rw [List.getElem?_eq_getElem hSub]
+      rfl
+  | some idx =>
+      have hLt : idx < b.entries.length := by
+        have := scanWeightIdx_lt ((rng.nextDouble).1 * b.totalWeight) b.entries 0.0 0 idx hIdx
+        omega
+      dsimp only [Option.getD]
+      rw [List.getElem?_eq_getElem hLt]
+      rfl
+
+private theorem grabAndRemove_none_preserves_entries {α : Type}
+    (b b' : GrabBag α) (rng rng' : Rng) (pred : Option (α → Bool)) (fuel : Nat)
+    (h : b.grabAndRemove rng pred fuel = (none, b', rng')) :
+    b'.entries = b.entries := by
+  unfold GrabBag.grabAndRemove at h
+  split at h
+  · cases h; rfl
+  · cases pred with
+    | none =>
+        dsimp only at h
+        split at h <;> cases h <;> rfl
+    | some p =>
+        dsimp only at h
+        split at h
+        · cases h; rfl
+        · split at h
+          · split at h <;> cases h <;> rfl
+          · cases h; rfl
+
+theorem addWithoutRepeatingTags_nonempty_length
+    (acc : List EncounterSpec) (bag : GrabBag EncounterSpec) (rng : Rng)
+    (h : bag.entries ≠ []) :
+    (addWithoutRepeatingTags acc bag rng).1.length = acc.length + 1 := by
+  unfold addWithoutRepeatingTags
+  dsimp only
+  cases hPick : bag.grabAndRemove rng (some (fun e => match acc.getLast? with
+      | none => true
+      | some prev => !e.sharesTagsWith prev && e.id != prev.id)) with
+  | mk picked rest =>
+      cases rest with
+      | mk bag1 rng1 =>
+          cases picked with
+          | some e =>
+              simp only [List.length_append, List.length_cons, List.length_nil]
+          | none =>
+              have hBag1 : bag1.entries ≠ [] := by
+                rw [grabAndRemove_none_preserves_entries bag bag1 rng rng1 _ _ hPick]
+                exact h
+              have hSome := grabAndRemove_unconditional_nonempty bag1 rng1 hBag1
+              cases hFall : bag1.grabAndRemove rng1 none with
+              | mk fallback rest2 =>
+                  cases fallback with
+                  | none => simp [hFall] at hSome
+                  | some e => simp only [List.length_append, List.length_cons, List.length_nil]
+
+theorem drawEncountersFromPool_length (pool : List EncounterSpec) (hPool : pool ≠ []) :
+    ∀ (n : Nat) (acc : List EncounterSpec) (bag : GrabBag EncounterSpec) (rng : Rng),
+      (drawEncountersFromPool pool n acc bag rng).1.length = acc.length + n
+  | 0, acc, _, _ => rfl
+  | n + 1, acc, bag, rng => by
+      unfold drawEncountersFromPool
+      dsimp only
+      have hBag0 : (if bag.isEmpty then GrabBag.ofUniformList pool else bag).entries ≠ [] := by
+        split
+        · exact grabBag_ofUniformList_nonempty hPool
+        · rename_i hNE
+          intro hEmp
+          apply hNE
+          exact List.isEmpty_iff.mpr hEmp
+      rw [drawEncountersFromPool_length pool hPool n _ _ _]
+      rw [addWithoutRepeatingTags_nonempty_length _ _ _ hBag0]
+      omega
+
+private theorem applyDiscovery_normal_len (spec : ActRosterSpec) (unlock : ActUnlockContext) (r : ActRoomSet) :
+    (applyDiscoveryOrderModifications spec unlock r).normalEncounters.length = r.normalEncounters.length := by
+  unfold applyDiscoveryOrderModifications
+  dsimp only
+  by_cases hRun : unlock.numberOfRuns = 0
+  · simp [hRun, foldl_swap_length]
+  · simp [hRun]
+
+private theorem applyDiscovery_elite_len (spec : ActRosterSpec) (unlock : ActUnlockContext) (r : ActRoomSet) :
+    (applyDiscoveryOrderModifications spec unlock r).eliteEncounters.length = r.eliteEncounters.length := by
+  unfold applyDiscoveryOrderModifications
+  dsimp only
+  by_cases hRun : unlock.numberOfRuns = 0
+  · simp [hRun, foldl_swap_length]
+  · simp [hRun]
+
+private theorem applyDoubleBoss_normal_len (spec : ActRosterSpec) (r : ActRoomSet) (rng : Rng) :
+    (applyDoubleBoss spec r rng).1.normalEncounters.length = r.normalEncounters.length := rfl
+
+private theorem applyDoubleBoss_elite_len (spec : ActRosterSpec) (r : ActRoomSet) (rng : Rng) :
+    (applyDoubleBoss spec r rng).1.eliteEncounters.length = r.eliteEncounters.length := rfl
+
+theorem generateActRooms_lengths (spec : ActRosterSpec) (unlock : ActUnlockContext) (rng : Rng)
+    (isMultiplayer isBlitz isDoubleBoss : Bool)
+    (hWeak : spec.weakEncounters ≠ [])
+    (hReg : spec.regularEncounters ≠ [])
+    (hElite : spec.eliteEncounters ≠ [])
+    (hNumWeak : (if isBlitz then 1 else spec.numberOfWeakEncounters) ≤
+      spec.baseNumberOfRooms - (if isMultiplayer then 1 else 0)) :
+    (generateActRooms spec unlock rng isMultiplayer isBlitz isDoubleBoss).1.normalEncounters.length =
+      spec.baseNumberOfRooms - (if isMultiplayer then 1 else 0) ∧
+    (generateActRooms spec unlock rng isMultiplayer isBlitz isDoubleBoss).1.eliteEncounters.length = 15 := by
+  unfold generateActRooms
+  cases isDoubleBoss with
+  | false =>
+      simp only [Bool.false_eq_true, ↓reduceIte, applyDiscovery_normal_len, applyDiscovery_elite_len,
+        List.length_map, drawEncountersFromPool_length _ hReg, drawEncountersFromPool_length _ hWeak,
+        drawEncountersFromPool_length _ hElite, List.length_nil, Nat.zero_add]
+      exact ⟨by omega, trivial⟩
+  | true =>
+      simp only [↓reduceIte, applyDoubleBoss_normal_len, applyDoubleBoss_elite_len,
+        applyDiscovery_normal_len, applyDiscovery_elite_len, List.length_map,
+        drawEncountersFromPool_length _ hReg, drawEncountersFromPool_length _ hWeak,
+        drawEncountersFromPool_length _ hElite, List.length_nil, Nat.zero_add]
+      exact ⟨by omega, trivial⟩
+
+private theorem applyDoubleBoss_distinct (spec : ActRosterSpec) (r : ActRoomSet) (rng : Rng) (b : String)
+    (hBoss : r.boss = some b)
+    (hCand : spec.bossEncounters.filter (fun e => e.id != b) ≠ []) :
+    ∃ b2, (applyDoubleBoss spec r rng).1.secondBoss = some b2 ∧ b2 ≠ b := by
+  unfold applyDoubleBoss
+  have hFn : (fun e : EncounterSpec => (some e.id != some b)) = (fun e => (e.id != b)) := by
+    funext e
+    rfl
+  have hFilt : spec.bossEncounters.filter (fun e => some e.id != r.boss) =
+      spec.bossEncounters.filter (fun e => e.id != b) := by
+    rw [hBoss, hFn]
+  rw [hFilt]
+  cases hC : spec.bossEncounters.filter (fun e => e.id != b) with
+  | nil => exact False.elim (hCand hC)
+  | cons hd tl =>
+      have hLt : (rng.nextInt (hd :: tl).length).1 < (hd :: tl).length := Rng.nextInt_lt rng (by simp)
+      let picked := (hd :: tl)[(rng.nextInt (hd :: tl).length).1]
+      have hMem : picked ∈ spec.bossEncounters.filter (fun e => e.id != b) := by
+        rw [hC]
+        exact List.getElem_mem hLt
+      simp only [List.mem_filter, bne_iff_ne, ne_eq] at hMem
+      refine ⟨picked.id, ?_, hMem.2⟩
+      simp only [Rng.nextItem, Option.map_eq_some_iff]
+      exact ⟨picked, List.getElem?_eq_getElem hLt, rfl⟩
+
+theorem generateActRooms_doubleBoss_distinct
+    (spec : ActRosterSpec) (unlock : ActUnlockContext) (rng : Rng)
+    (isMultiplayer isBlitz : Bool) (b : String)
+    (hBoss : (generateActRooms spec unlock rng isMultiplayer isBlitz true).1.boss = some b)
+    (hCand : spec.bossEncounters.filter (fun e => e.id != b) ≠ []) :
+    ∃ b2, (generateActRooms spec unlock rng isMultiplayer isBlitz true).1.secondBoss = some b2 ∧ b2 ≠ b := by
+  unfold generateActRooms at hBoss ⊢
+  simp only [↓reduceIte] at hBoss ⊢
+  exact applyDoubleBoss_distinct spec _ _ b hBoss hCand
+
 end Sts2Proofs

@@ -351,6 +351,7 @@ Lean 的暂停态同时保存外层剩余程序和内层选择；例如 `Survivo
 | [MerchantStockRoll.lean](../Sts2Model/Run/Merchant.lean)、[MerchantCards.lean](../Sts2Model/Run/Merchant.lean) | `MerchantInventory.cs:22–35,125–165,192–205,238–246`、`MerchantCardEntry.cs:36–48,65–90,108–143`、`MerchantRelicEntry.cs:36–49`、`MerchantPotionEntry.cs:27–34,49–90`、`RelicGrabBag.cs:156–173,218–272`、`CardFactory.cs:37–79`、`CardRarityOdds.cs:96–125`、`Rng.cs:189–196` | 先两次遗物稀有度、后取袋并定价，再选药水并定价；最后五张有色、两张无色，折扣重新抽价后向下取半。仅推进 Shops，不改掉落补偿；完整报价保留未建模商品 |
 | [卡牌构造表](../Sts2Model/Content/Cards/Verify.lean)、[跨战夹具](../Sts2Tests/Fixtures/OvergrowthFixture.lean) | `Acrobatics.cs:14–34`、`CardSelectCmd.cs:653–679,721–734`、`Flechettes.cs:18–43`、`CalculatedVar.cs:62–70`、`Slice.cs:19–43`、`ExplosiveAmpoule.cs:18–36` | 原始掉落沿现有构造、升级、暂停恢复、动态多段及全体伤害路径领取并结算；领取或跳过不额外消耗 Rewards 流 |
 | [Sts2Model/Content/Encounters/Acts.lean](../Sts2Model/Content/Encounters/Acts.lean) | `CombatState.CreateCreature`、`Creature.SetUniqueMonsterHpValue`、`VantomBoss.cs:35–38`、`FuzzyWurmCrawlerWeak.cs:12–20`、`FuzzyWurmCrawler.cs:29–33,48–89`、`TunnelerWeak.cs:12–20` | 按遭遇生成顺序消耗 Niche 流；Overgrowth 弱遭遇的酸液、蓄力与独立进阶阈值使用共用行动解释器 |
+| [Sts2Model/Core/Rng.lean](../Sts2Model/Core/Rng.lean)、[Sts2Model/Run/Rooms.lean](../Sts2Model/Run/Rooms.lean)、[Sts2Model/Content/Encounters/Overgrowth.lean](../Sts2Model/Content/Encounters/Overgrowth.lean) | `StringHelper.cs:139–152`（`XxHash64`）、`EncounterTag.cs`、`GrabBag.cs`、`RoomSet.cs`、`ActModel.cs:339–456`、`Overgrowth.cs`、`EncounterModel.cs:255–282`、`RunManager.cs:819–839` 及 Overgrowth 全 22 遭遇 `.cs` | 纯内核 UTF-8 + XXH64 哈希与 `Rng.forEncounter`；通用 `GrabBag` / `ActRoomSet` / `generateActRooms`（含标签去重、多人/Blitz 房间数、首局教学 `SwapToOrCreateAtIndex`、Boss 发现序、Epoch 门控与 A10 Double Boss）；Overgrowth 22/22 全量遭遇（含 5 个随机变体、Inklets 中位旋风、Nibbits 前后槽、The Kin / Ceremonial Beast Dread 缩放）与 `Expedition.startOvergrowthEncounter` |
 | [Sts2Model/Content/Encounters/Acts.lean](../Sts2Model/Content/Encounters/Acts.lean)、[Sts2Model/Content/Registry.lean](../Sts2Model/Content/Registry.lean) | `NibbitsWeak.cs:18–22`、`NibbitsNormal.cs:13–29`、`Nibbit.cs:28–38,70–118`、`CombatState.cs:512–517` | 单只/前槽/后槽各自初始化同一行动循环；先后槽顺序建立同侧互异生命，不消耗 Monster AI；缺已解析招式时拒绝 |
 | [Sts2Model/Content/Encounters/Acts.lean](../Sts2Model/Content/Encounters/Acts.lean)、[Sts2Model/Command/PowerCmd.lean](../Sts2Model/Command/PowerCmd.lean)、[Sts2Model/Hook/ModHelper.lean](../Sts2Model/Hook/ModHelper.lean)、[Sts2Model/Command/CreatureCmd.lean](../Sts2Model/Command/CreatureCmd.lean) | `ShrinkerBeetleWeak.cs:10–20`、`ShrinkerBeetle.cs:21–67`、`BeetleJuice.cs:19–35`、`ShrinkPower.cs:25–41,80–107`、`PowerCmd.cs:110–161,169–203`、`CreatureCmd.cs:619–647` | 甲虫永久 `-1`、甲虫汁有限 `+4`；原施加者保留；有限层按所属侧减少；仅持有者的动力攻击乘 0.70；非玩家源死亡才解除 |
 | [Sts2Model/Content/Encounters/Ancients.lean](../Sts2Model/Content/Encounters/Ancients.lean) | `AncientEventModel.cs:165–185,259–266,299–357`、`Pael.cs:25–78,172–191` | 二幕 Pael 入场缺血治疗、Weary Traveler 截断、已解析三池与资格校验；Claw 与 Blood 共用局外获得入口 |
@@ -525,6 +526,8 @@ Lean 的暂停态同时保存外层剩余程序和内层选择；例如 `Survivo
 | `actionQueue_multiplayer_deterministic` | 多人同一动作队列在同状态与同种子下执行产生完全相同的终态与历史记录 |
 | `actionQueue_preserves_sync_invariants` | `ActionExecutor` 队列化处理保持序列与历史日志同步不变式 |
 | `actionQueue_nil` / `actionQueue_append` | 空队列恒等性与动作批次追加同态律（函子结合律） |
+| `xxh64String_matches_native_rng_streams` | 纯内核 `decide` 核证 `xxh64String` 与 `RunRngSet` (12) + `PlayerRngSet` (4) 共 16 个原生 seed-0 XXH64 偏移比特级完全一致 |
+| `forEncounter_deterministic` / `nextItem_nil` / `nextItem_nonempty` | 遭遇本地 RNG 种子确定性与 `Rng.nextItem` 空表不动/非空必返回 `some` 且递增 `counter` |
 
 ### 2.7 角色机制不变量 — [Sts2Proofs/Mechanics.lean](../Sts2Proofs/Mechanics.lean)
 
@@ -561,7 +564,7 @@ Lean 的暂停态同时保存外层剩余程序和内层选择；例如 `Survivo
 | `unknownMapPointOdds_never_rolls_negative` | 未知问号房随机采样永不落入当前赔率 `< 0` 的分支 |
 | `relicGrabBag_pullFromFront_decreases_count` | 从非空稀有度池头抽取遗物时该池及总计数严格减 1 |
 
-| 房间与商人/营火不变量 — [Sts2Proofs/RoomInvariants.lean](../Sts2Proofs/RoomInvariants.lean) | `merchantRemovalPrice_step`、`removeMerchantCard_used`、`removeMerchantCard_insufficientGold`、`restSiteBaseHeal_le_maxHp`、`smithRestSiteCard_keeps_ids`、`restSiteHealWithRelics_le_maxHp`、`membershipCard_and_courier_discount_stack`、`obtainRunRelicWithHp_gainMaxHp_bounds`、`juzuBracelet_blocks_monster_and_elite`、`bowlerHat_and_dragonFruit_gold_gain`、`miniatureTent_keeps_remaining_rest_options`、`girya_lift_bounded_by_three` |
+| 房间与商人/营火/幕抽签不变量 — [Sts2Proofs/RoomInvariants.lean](../Sts2Proofs/RoomInvariants.lean) | `merchantRemovalPrice_step`、`removeMerchantCard_used`、`removeMerchantCard_insufficientGold`、`restSiteBaseHeal_le_maxHp`、`smithRestSiteCard_keeps_ids`、`restSiteHealWithRelics_le_maxHp`、`membershipCard_and_courier_discount_stack`、`obtainRunRelicWithHp_gainMaxHp_bounds`、`juzuBracelet_blocks_monster_and_elite`、`bowlerHat_and_dragonFruit_gold_gain`、`miniatureTent_keeps_remaining_rest_options`、`girya_lift_bounded_by_three`、`swapToOrCreateAtIndex_length`、`swapToOrCreateAtIndex_places_target`、`grabBag_ofUniformList_nonempty`、`grabAndRemove_unconditional_nonempty`、`addWithoutRepeatingTags_nonempty_length`、`drawEncountersFromPool_length`、`generateActRooms_lengths`、`generateActRooms_doubleBoss_distinct` |
 
 ### 2.9 并发队列与通用关键帧时间线引擎 — [Sts2Proofs/ReplayTimeline.lean](../Sts2Proofs/ReplayTimeline.lean)
 
@@ -593,8 +596,8 @@ Lean 的暂停态同时保存外层剩余程序和内层选择；例如 `Survivo
   `allRelics_count` (`= 316`)、`allRelics_nodup`、`allPowers_count` (`= 304`)、`allPowers_nodup`。
 - [Sts2Model/Content/Cards/Verify.lean](../Sts2Model/Content/Cards/Verify.lean):
   分池计数（`ironcladCards_length = 90`、`silentCards_length = 91`、`defectCards_length = 91`、`necrobinderCards_length = 91`、`regentCards_length = 91`、`foolCards_length = 90`、`colorlessCards_length = 66`、`tokensCards_length = 39`、`specialCards_length = 68`）、`allCardDefs_length` (`= 717`) 与 `allCardDefs_nodup`。
-- [Sts2Model/Content/Potions/Verify.lean](../Sts2Model/Content/Potions/Verify.lean) · [Potions/Hooks.lean](../Sts2Model/Content/Potions/Hooks.lean) · [Monsters/Verify.lean](../Sts2Model/Content/Monsters/Verify.lean):
-  `allPotionDefs_length` (`= 68`)、`allPotionDefs_nodup`、`potionHookEntries_nodup`、`allMonsterDefs_length` (`= 47`)、`allMonsterDefs_nodup`、`allMonsterDefs_wellFormed`、`overgrowthRosterIds_length` (`= 29`)、`allOvergrowthMonsters_modeled`。
+- [Sts2Model/Content/Potions/Verify.lean](../Sts2Model/Content/Potions/Verify.lean) · [Potions/Hooks.lean](../Sts2Model/Content/Potions/Hooks.lean) · [Monsters/Verify.lean](../Sts2Model/Content/Monsters/Verify.lean) · [Encounters/Overgrowth.lean](../Sts2Model/Content/Encounters/Overgrowth.lean):
+  `allPotionDefs_length` (`= 68`)、`allPotionDefs_nodup`、`potionHookEntries_nodup`、`allMonsterDefs_length` (`= 47`)、`allMonsterDefs_nodup`、`allMonsterDefs_wellFormed`、`overgrowthRosterIds_length` (`= 29`)、`allOvergrowthMonsters_modeled`、`overgrowthEncounters_length` (`= 22`)、`overgrowthEncounters_nodup`、`overgrowthEncounterCounts` (`4/12/3/3`)、`allOvergrowthEncounterMonsters_modeled`。
 - [Sts2Model/Content/Characters/Verify.lean](../Sts2Model/Content/Characters/Verify.lean) · [Content/Registry.lean](../Sts2Model/Content/Registry.lean) · [Content/Relics/Run.lean](../Sts2Model/Content/Relics/Run.lean):
   `allCharacterPoolData_length` (`= 6`)、`allCharacterPoolData_nodup`、`ironcladPotionPool_nativeOrder`、`silentPotionPool_nativeOrder`、`defectPotionPool_nativeOrder`、`necrobinderPotionPool_nativeOrder`、`regentPotionPool_nativeOrder`、`foolPotionPool_nativeOrder`、6 个角色的 `RewardCardRows_nodup` / `allCharacterRelicPools_valid` / `allCharacterClassPotions_valid`，以及 `powerEntries_nodup`、`relicEntries_nodup`、`runRelicEntries_nodup`、`allCharacterStarterRelics_modeled`、`allCharacterClassRelics_modeled`、`allSharedRelics_modeled`。
 - [contrib/examples/ModTemplates.lean](../contrib/examples/ModTemplates.lean) / [ReplayAnalyzerExample.lean](../contrib/examples/ReplayAnalyzerExample.lean)（归档示例）:
@@ -619,7 +622,7 @@ Lean 的暂停态同时保存外层剩余程序和内层选择；例如 `Survivo
 
 ## 4. 黄金回归向量库与关键语义边界（`lake test`）
 
-早期研发阶段曾通过独立 `.NET 9` 预言机与 Lean 4 逐行差分验证全部语义边界；v0.2.0 重构已将原 **19 族 2,460 条**经原版 C# 源码预期与 12 组 SHA-256 摘要 lock 的高价值验证向量直接收编为纯 Lean 黄金语料（[Sts2Tests/Data/*.tsv](../Sts2Tests/Data/core.tsv)），配合 324 项 Lean 单元与见证测试由 `lake test` 一键本地回归：
+早期研发阶段曾通过独立 `.NET 9` 预言机与 Lean 4 逐行差分验证全部语义边界；v0.2.0 重构已将原 **19 族 2,460 条**经原版 C# 源码预期与 12 组 SHA-256 摘要 lock 的高价值验证向量直接收编为纯 Lean 黄金语料（[Sts2Tests/Data/*.tsv](../Sts2Tests/Data/core.tsv)），配合 340 项 Lean 单元与见证测试由 `lake test` 一键本地回归：
 
 | 回归域 | 黄金语料 | 族与向量数 | 覆盖要点 |
 |---|---|---|---|
@@ -628,7 +631,7 @@ Lean 的暂停态同时保存外层剩余程序和内层选择；例如 `Survivo
 | `cards` | [cards.tsv](../Sts2Tests/Data/cards.tsv) | **833**（`TIER2_EFFECTS` 85 · `TIER2_CARD` 748） | 卡牌、全量 68 药水与怪物 `EffectM` 执行、付费归堆、Sly 弃牌嵌套续体与缺程序严格拒绝 |
 | `replay` | [replay.tsv](../Sts2Tests/Data/replay.tsv) | **151**（`TIMELINE_SEEK` 60 · `TRACE_JSON` 91） | 多人协战回放、关键帧 `seek`、FNV-1a 校验和与 `schemaVersion = 1` TraceCodec 编解码 |
 | `run` | [run.tsv](../Sts2Tests/Data/run.tsv) | **117**（`EXPEDITION` 117） | 普通房间、跨战永久牌与命名流、全 6 角色奖励/商店报价/遗物袋、药水满槽与遗物获得 |
-| **合计** | `Sts2Tests/Data/*.tsv` | **2,460** | **外加 324 项 `Sts2Tests` 单元/见证/通关测试（含 `sample_trace_export_verify`、`PotionTests` 7 项、`CharacterTests` 6 项、`ClassRelicTests` 16 项、`SharedRelicWave1ATests` 24 项、`SharedRelicWave1BTests` 25 项、`SharedRelicWave1CTests` 18 项、`OvergrowthWave2ATests` 16 项与 `OvergrowthWave2BTests` 14 项套组）** |
+| **合计** | `Sts2Tests/Data/*.tsv` | **2,460** | **外加 340 项 `Sts2Tests` 单元/见证/通关测试（含 `sample_trace_export_verify`、`PotionTests` 7 项、`CharacterTests` 6 项、`ClassRelicTests` 16 项、`SharedRelicWave1ATests` 24 项、`SharedRelicWave1BTests` 25 项、`SharedRelicWave1CTests` 18 项、`OvergrowthWave2ATests` 16 项、`OvergrowthWave2BTests` 14 项与 `OvergrowthWave2CTests` 16 项套组）** |
 
 全量 68 药水溯源要点：`FAIRY_IN_A_BOTTLE` 标为 `PotionUsage.automatic`，通过 `afterPreventingDeath` 按精确槽位移除自身并按 `max(30% MaxHp, 1)` 治疗及触发 `AfterPotionUsed`（`force = true` 必杀绕过）；`AMBERGRIS` 通过 `EXTRA_TURN_POWER` 的 `shouldTakeExtraTurn` 与 `afterTakingExtraTurn`（递减层数）兑现额外回合；`ENTROPIC_BREW` 遍历空余药水栏按 `vanillaOutOfCombatPotionPool` 与每玩家 `nonCombatGenerationRng` 生成并遵守 `Sozu`；选牌/选牌堆/生成选一药水（`ATTACK_POTION`、`SKILL_POTION`、`POWER_POTION`、`COLORLESS_POTION`、`ASHWATER`、`DROPLET_OF_PRECOGNITION`、`GAMBLERS_BREW`、`LIQUID_MEMORIES`、`TOUCH_OF_INSANITY`）及 `DISTILLED_CHAOS` 统一经 `execUsePotionResumable` 与 `awaitChoice` 暂停恢复。
 
