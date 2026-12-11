@@ -239,6 +239,8 @@ structure CardPlay where
   capturedPowerAmounts : List (PowerInstanceId × Int) := []
   /-- Combat-local identity of this invocation, independent of the card instance. -/
   playId      : Option Nat := none
+  /-- Card type at the start of the recorded play segment. -/
+  kind        : CardType := .none
   deriving Repr, DecidableEq, Inhabited
 
 /-- Five combat card piles belonging to a `PlayerCombatState`.

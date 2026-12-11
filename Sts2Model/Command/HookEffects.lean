@@ -365,6 +365,8 @@ private def executeHookEffectOne (acc : CombatState) (reg : BehaviorRegistry) (e
   | .afflictCard pid cid aff =>
       modifyCardInPiles acc pid cid fun c =>
         if c.affliction.isNone then { c with affliction := some aff } else c
+  | .clearPlayerAffliction pid affId =>
+      clearPlayerAffliction acc pid affId
   | .removePowerById oid pid =>
       removePowerCommand acc reg oid (·.modelId == pid) modSubscribers
 

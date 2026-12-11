@@ -48,7 +48,7 @@ private def afterPowerAmountChanged (cs : CombatState) (owner : Creature)
     owner.playerId.elim cs fun pid => adjustBladeReplay cs pid delta (·.ownerId == pid)
   else cs
 
-private def clearPlayerAffliction (cs : CombatState) (pid : PlayerId) (affId : ModelId) : CombatState :=
+def clearPlayerAffliction (cs : CombatState) (pid : PlayerId) (affId : ModelId) : CombatState :=
   cs.updatePlayer pid fun p =>
     { p with combatState := p.combatState.map fun pcs =>
         { pcs with piles := pcs.piles.mapCards fun c =>

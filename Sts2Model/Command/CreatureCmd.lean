@@ -524,7 +524,13 @@ def dispatchConfirmedDeath (cs : CombatState) (reg : BehaviorRegistry) (target :
             | .enterReviveState oid pid revKey followUp =>
                 enterMonsterReviveState s oid pid revKey followUp
             | .spawnMonsters side specs =>
-                spawnEncounterMonsters s side specs) state
+                spawnEncounterMonsters s side specs
+            | .stunMonster tid followUp =>
+                let fallback := ((s.findCreature tid).bind (·.monster)).elim "" fun m =>
+                  m.stateLog.getLast?.getD m.currentMoveId
+                stunMonster s tid (followUp.getD fallback)
+            | .applyPower tid power amount applier =>
+                (applyPower s reg power tid amount applier subs).1) state
 
 /-- `CreatureCmd.Escape`: dislodge before removal, even for a dead applier.
     Escape clears powers without death reactions and detaches the still-living creature. -/

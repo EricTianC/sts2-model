@@ -557,6 +557,10 @@ structure WireCreature where
   monsterStunFollowUp : Option String := none
   monsterStunMoveId : Option String := none
   monsterEscalation : Option Nat := none
+  monsterMovesPerformed : Nat := 0
+  monsterSlotName : String := ""
+  monsterIntendsToAttack : Bool := false
+  monsterSpawnedThisTurn : Bool := false
   deriving Repr, DecidableEq, Inhabited
 
 instance : ToJson WireCreature where
@@ -577,6 +581,10 @@ instance : ToJson WireCreature where
     ++ (c.monsterStunFollowUp.toList.map fun mv => ("monsterStunFollowUp", toJson mv))
     ++ (c.monsterStunMoveId.toList.map fun mv => ("monsterStunMoveId", toJson mv))
     ++ (c.monsterEscalation.toList.map fun n => ("monsterEscalation", toJson n))
+    ++ (if c.monsterMovesPerformed == 0 then [] else [("monsterMovesPerformed", toJson c.monsterMovesPerformed)])
+    ++ (if c.monsterSlotName == "" then [] else [("monsterSlotName", toJson c.monsterSlotName)])
+    ++ (if c.monsterIntendsToAttack then [("monsterIntendsToAttack", toJson true)] else [])
+    ++ (if c.monsterSpawnedThisTurn then [("monsterSpawnedThisTurn", toJson true)] else [])
 
 instance : FromJson WireCreature where
   fromJson? j := do
@@ -596,11 +604,17 @@ instance : FromJson WireCreature where
     let recover ← getFieldOpt j "monsterStunFollowUp"
     let stunMove ← getFieldOpt j "monsterStunMoveId"
     let escalation ← getFieldOpt j "monsterEscalation"
+    let movesPerformed ← getFieldD j "monsterMovesPerformed" 0
+    let slotName ← getFieldD j "monsterSlotName" ""
+    let intendsToAttack ← getFieldD j "monsterIntendsToAttack" false
+    let spawnedThisTurn ← getFieldD j "monsterSpawnedThisTurn" false
     .ok { id := cid, modelEntry := ent, modelCategory := cat, side := sd, playerId := pid
         , currentHp := hp, maxHp := mhp, block := blk, powers := pows
         , petOwnerId := petOwner
         , monsterMoveId := mm, monsterStateLog := mlog
-        , monsterNextMoveId := next, monsterStunFollowUp := recover, monsterStunMoveId := stunMove, monsterEscalation := escalation }
+        , monsterNextMoveId := next, monsterStunFollowUp := recover, monsterStunMoveId := stunMove
+        , monsterEscalation := escalation, monsterMovesPerformed := movesPerformed, monsterSlotName := slotName
+        , monsterIntendsToAttack := intendsToAttack, monsterSpawnedThisTurn := spawnedThisTurn }
 
 structure WireArrowSlot where
   status : String

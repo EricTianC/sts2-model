@@ -270,6 +270,10 @@ def decodeCreature (w : WireCreature) : Except String Creature := do
       { modelId := mid, currentMoveId := mv, stateLog := w.monsterStateLog
         nextMoveId := w.monsterNextMoveId.getD "", stunFollowUp := w.monsterStunFollowUp
         stunMoveId := w.monsterStunMoveId
+        movesPerformed := w.monsterMovesPerformed
+        slotName := w.monsterSlotName
+        intendsToAttack := w.monsterIntendsToAttack
+        spawnedThisTurn := w.monsterSpawnedThisTurn
         escalation := w.monsterEscalation.getD 0 }
   .ok { id := w.id
       , modelId := mid

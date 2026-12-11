@@ -121,6 +121,7 @@ inductive HookEffect where
   | upgradeRandomDrawCards (player : PlayerId) (count : Nat)
   | gainMaxHp (target : CreatureId) (amount : Dec)
   | afflictCard (player : PlayerId) (card : CardInstanceId) (affliction : AfflictionInstance)
+  | clearPlayerAffliction (player : PlayerId) (afflictionId : ModelId)
   | removePowerById (ownerId : CreatureId) (powerId : ModelId)
   deriving Repr, DecidableEq
 
@@ -213,6 +214,9 @@ inductive AfterDeathEffect where
   | enterReviveState (ownerId : CreatureId) (powerId : PowerInstanceId)
       (revivingKey : String) (followUp : Option String := none)
   | spawnMonsters (side : CombatSide) (specs : List SpawnMonsterSpec)
+  | stunMonster (target : CreatureId) (followUp : Option String := none)
+  | applyPower (target : CreatureId) (power : PowerInstance) (amount : Dec)
+      (applier : Option CreatureId)
   deriving Repr, DecidableEq
 
 inductive PreventDeathEffect where
