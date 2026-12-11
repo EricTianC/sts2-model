@@ -295,4 +295,37 @@ theorem illusionPower_blocks_hitting_while_reviving (ctx : ListenerCtx) (c : Cre
 theorem infestedPower_stops_combat_from_ending (ctx : ListenerCtx) :
     infestedBehavior.shouldStopCombatFromEnding ctx = true := rfl
 
+/-- `PlowPower` on `CEREMONIAL_BEAST` triggers `stunAndStripStrength` with follow-up `"BEAST_CRY_MOVE"`
+    and applies `RITUAL_POWER` (`2`) iff `cs.isDread = true` (`PlowPower.cs:41-51`, `CeremonialBeast.cs:233-243`). -/
+theorem plowPower_ceremonialBeast_applies_ritual_iff_dread
+    (ctx : ListenerCtx) (cs : CombatState) (result : DamageResult)
+    (dealer : Option CreatureId) (src : Option CardInstance)
+    (owner : CreatureId) (instId : PowerInstanceId) (c : Creature)
+    (hRef : ctx.ref = .power owner instId (ModelId.mkPower "PLOW_POWER"))
+    (hRecv : result.receiverId = owner)
+    (hDmg : result.unblockedDamage > 0)
+    (hFind : cs.findCreature owner = some c)
+    (hAlive : c.isAlive = true)
+    (hHp : (c.currentHp : Int) ≤ ctx.amount)
+    (hModel : c.modelId = ModelId.mkMonster "CEREMONIAL_BEAST") :
+    plowBehavior.afterDamageReceived ctx cs result dealer src =
+      [.stunAndStripStrength instId (some "BEAST_CRY_MOVE")] ++
+        (if cs.isDread then [.applyBuff (ModelId.mkPower "RITUAL_POWER") (Dec.ofNat 2)] else []) := by
+  simp [plowBehavior, hRef, hRecv, hDmg, hFind, hAlive, hModel]
+  exact hHp
+
+/-- Installing a fresh `MINION_POWER` via `applyPower` always marks the applied instance
+    as `ownerIsSecondaryEnemy = true` (`MinionPower.cs:13`). -/
+theorem applyPower_minionPower_sets_secondary_enemy (cs : CombatState) (reg : BehaviorRegistry)
+    (template : PowerInstance) (targetId : CreatureId) (amount : Dec)
+    (applierId : Option CreatureId) (subs : List (ModId × ModelId))
+    (cardSource : Option CardInstance := none) (target : Creature) (p : PowerInstance)
+    (hModel : template.modelId = ModelId.mkPower "MINION_POWER")
+    (hFind : cs.findCreature targetId = some target)
+    (hFresh : findExistingInstanceForStacking template target applierId = none)
+    (hRes : (applyPower cs reg template targetId amount applierId subs cardSource).2 = some p) :
+    p.ownerIsSecondaryEnemy = true :=
+  applyPower_minionPower_sets_secondary_enemy_cmd cs reg template targetId amount applierId subs
+    cardSource target p hModel hFind hFresh hRes
+
 end Sts2Proofs

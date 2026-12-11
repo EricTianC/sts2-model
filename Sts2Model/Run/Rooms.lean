@@ -183,7 +183,8 @@ structure EncounterMember where
 /-- `CombatState.CreateCreature` uses Niche even for singleton HP ranges.
     `Creature.SetUniqueMonsterHpValue` samples the full range if all values are taken. -/
 def prepareEncounterEnemies (env : EffectEnv) (members : List EncounterMember) (rng : Rng)
-    (firstId : CreatureId) (openingMove : Nat → Option String := fun _ => none) :
+    (firstId : CreatureId) (openingMove : Nat → Option String := fun _ => none)
+    (slotName : Nat → String := fun _ => "") :
     Except String (List Creature × Rng) := do
   let mut stream := rng
   let mut rev := []
@@ -198,7 +199,11 @@ def prepareEncounterEnemies (env : EffectEnv) (members : List EncounterMember) (
     let (idx, next) := stream.nextInt candidates.length
     let some hp := candidates[idx]? | throw "empty enemy HP range"
     rev := { id := firstId + i, modelId, currentHp := hp, maxHp := hp, side := .enemy
-             monster := some { modelId, currentMoveId := initial } } :: rev
+             monster := some
+               { modelId
+               , currentMoveId := initial
+               , slotName := slotName i
+               , shouldDisappearFromDoom := bp.shouldDisappearFromDoom } } :: rev
     stream := next
   return (rev.reverse, stream)
 

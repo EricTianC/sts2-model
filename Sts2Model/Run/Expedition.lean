@@ -456,7 +456,8 @@ private def startEncounter (env : EffectEnv) (s : Expedition) (e : ExpeditionEnc
   let cs : CombatState :=
     { allies := [pc], enemies := e.enemies, players := [{ p with gold := rs.gold, nonCombatGenerationRng := ncg, combatState := some pCombat }]
       modifiers := rs.modifiers, badges := rs.badges, runModels := rs.runModels
-      dominion := rs.dominion, ascensionLevel := rs.ascensionLevel, totalFloors := rs.totalFloors, nextInstanceId := afterDeckId
+      dominion := rs.dominion, ascensionLevel := rs.ascensionLevel, isDread := rs.isDread
+      totalFloors := rs.totalFloors, nextInstanceId := afterDeckId
       rng := rs.rngSet.combatTargets, shuffleRng := some shuffle, monsterAiRng := some rs.rngSet.monsterAi
       combatEnergyCostsRng := some rs.rngSet.combatEnergyCosts
       combatCardSelectionRng := some rs.rngSet.combatCardSelection

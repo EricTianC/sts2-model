@@ -864,6 +864,9 @@ def getActorEscalation : EffectM Nat := fun ctx st =>
 def evalAscensionVal (av : AscensionVal) : EffectM Dec := fun _ st =>
   .done (Dec.ofInt (av.eval st.combat.ascensionLevel)) st
 
+def isDreadMode : EffectM Bool := fun _ st =>
+  .done st.combat.isDread st
+
 def getOsty : EffectM (Option Creature) := fun ctx st =>
   .done ((ctx.actorPid.bind (findOsty st.combat)).filter Creature.isAlive) st
 
@@ -871,6 +874,9 @@ def getAllHandIds : EffectM (List CardInstanceId) := fun ctx st =>
   let ids := ((ctx.actorPid.bind st.combat.findPlayer).bind (·.combatState)).elim []
     (fun pcs => pcs.piles.hand.map (·.instanceId))
   .done ids st
+
+def actorHasPower (power : ModelId) : EffectM Bool := fun ctx st =>
+  .done ((st.combat.findCreature ctx.actorCid).any (·.hasPower power)) st
 
 def targetHasPower (power : ModelId) : EffectM Bool := fun ctx st =>
   .done ((ctx.chosenTarget.bind st.combat.findCreature).any (·.hasPower power)) st
@@ -2622,6 +2628,24 @@ def cloneSourceToLivingAllyDiscards : EffectM Unit := do
 def escapeActor : EffectM Unit := do
   let ctx ← getCtx
   modifyCombat fun cs => escapeCreature cs (ctx.behaviorReg cs) ctx.actorCid
+
+def spawnMonster (spec : SpawnMonsterSpec) (afterAdded : EffectM Unit := pure ()) : EffectM Unit := do
+  let ctx ← getCtx
+  let cs ← getCombat
+  if !cs.isInProgress || cs.isEnding then return ()
+  let side := (cs.findCreature ctx.actorCid).elim .enemy (·.side)
+  let (cs', ids) := spawnEncounterMonstersWithIds cs side [spec]
+  setCombat cs'
+  for newCid in ids do
+    withCtx (fun c =>
+      { c with
+        actorPid := none
+        creatorPid := none
+        actorCid := newCid
+        chosenTarget := none
+        cardSource := none
+        cardPlay := none
+        powerApplier := none }) afterAdded
 
 def applyOpaque (delta : OpaqueStateDelta) : EffectM Unit :=
   modifyCombat (fun cs => applyOpaqueDelta cs delta)

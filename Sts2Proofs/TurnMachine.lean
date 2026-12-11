@@ -739,7 +739,7 @@ private theorem enterMonsterReviveState_preserves_orbCapacities (cs : CombatStat
 private theorem spawnEncounterMonsters_preserves_orbCapacities (cs : CombatState)
     (side : CombatSide) (specs : List SpawnMonsterSpec) :
     playerOrbCapacities (spawnEncounterMonsters cs side specs) = playerOrbCapacities cs := by
-  unfold spawnEncounterMonsters
+  unfold spawnEncounterMonsters spawnEncounterMonstersWithIds
   dsimp only
   cases side <;> rfl
 
@@ -2011,5 +2011,33 @@ theorem randomBranch_cooldown_excludes_recent (t : RandomBranchTarget) (stateLog
     t.activeWeight stateLog = 0 := by
   have hMem : t.stateId ∈ List.take t.cooldown stateLog.reverse := List.contains_iff_mem.mp hRecent
   simp [RandomBranchTarget.activeWeight, hPos, hMem]
+
+/-- Back-to-back kills while a revived monster already queues `"DISTRACT_MOVE"` keep `"DISTRACT_MOVE"`
+    as `stunFollowUp` rather than looping on `"REVIVE_MOVE"`. -/
+theorem enterMonsterReviveState_avoids_revive_loop (cs : CombatState)
+    (oid : CreatureId) (pid : PowerInstanceId) (revKey : String)
+    (c : Creature) (m : MonsterInfo)
+    (hMem : c ∈ cs.enemies) (hId : c.id = oid) (hMonster : c.monster = some m)
+    (hNext : m.nextMoveId = "DISTRACT_MOVE") :
+    ∃ c' ∈ (enterMonsterReviveState cs oid pid revKey none).enemies,
+      c'.id = oid ∧
+      c'.monster = some { m with nextMoveId := "REVIVE_MOVE", stunFollowUp := some "DISTRACT_MOVE", intendsToAttack := false } := by
+  unfold enterMonsterReviveState CombatState.patchPowerData CombatState.updateCreature
+  refine ⟨_, List.mem_map.mpr ⟨_, List.mem_map.mpr ⟨c, hMem, rfl⟩, rfl⟩, ?_, ?_⟩
+  · simp [hId]
+  · simp [hId, hMonster, hNext]
+
+/-- Dynamically spawned enemy monsters set `spawnedThisTurn = (cs.currentSide == .enemy)`
+    and preserve `spec.shouldDisappearFromDoom`. -/
+theorem spawnEncounterMonsters_sets_spawnedThisTurn_iff_same_side (cs : CombatState)
+    (spec : SpawnMonsterSpec) :
+    ∃ spawned ∈ (spawnEncounterMonstersWithIds cs .enemy [spec]).1.enemies,
+      spawned.modelId = spec.modelId ∧
+      ∃ m, spawned.monster = some m ∧
+        m.spawnedThisTurn = (cs.currentSide == .enemy) ∧
+        m.shouldDisappearFromDoom = spec.shouldDisappearFromDoom := by
+  unfold spawnEncounterMonstersWithIds
+  dsimp only [List.foldl_cons, List.foldl_nil, List.reverse_cons, List.reverse_nil, List.nil_append]
+  refine ⟨_, List.mem_append.mpr (Or.inr (List.mem_singleton.mpr rfl)), rfl, _, rfl, rfl, rfl⟩
 
 end Sts2Proofs

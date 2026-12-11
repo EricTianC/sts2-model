@@ -1,5 +1,5 @@
 /-
-  Kernel-verified Monster catalog & blueprint well-formedness proofs (38 monsters).
+  Kernel-verified Monster catalog & blueprint well-formedness proofs (47 monsters).
 -/
 import Sts2Model.Core.SortedList
 import Sts2Model.Content.Monsters.Act1
@@ -22,7 +22,7 @@ private theorem act2Monsters_sorted : isStrictlySorted (act2MonsterDefs.map (·.
 private theorem act3Monsters_sorted : isStrictlySorted (act3MonsterDefs.map (·.id)) = true := by decide
 private theorem genericMonsters_sorted : isStrictlySorted (genericMonsterDefs.map (·.id)) = true := by decide
 
-theorem allMonsterDefs_length : allMonsterDefs.length = 38 := by decide
+theorem allMonsterDefs_length : allMonsterDefs.length = 47 := by decide
 
 theorem allMonsterDefs_nodup : (allMonsterDefs.map (·.id)).Nodup := by
   have h := nodup_flatten_of_sortedDisjoint (monsterGroups.map (fun g => g.map (·.id)))
@@ -31,5 +31,41 @@ theorem allMonsterDefs_nodup : (allMonsterDefs.map (·.id)).Nodup := by
   simpa [allMonsterDefs, List.map_flatten] using h
 
 theorem allMonsterDefs_wellFormed : allMonsterDefs.all monsterDefWellFormed = true := by decide
+
+def overgrowthRosterIds : List String :=
+  [ "ASSASSIN_RUBY_RAIDER"
+  , "AXE_RUBY_RAIDER"
+  , "BRUTE_RUBY_RAIDER"
+  , "BYGONE_EFFIGY"
+  , "BYRDONIS"
+  , "CEREMONIAL_BEAST"
+  , "CROSSBOW_RUBY_RAIDER"
+  , "CUBEX_CONSTRUCT"
+  , "EYE_WITH_TEETH"
+  , "FLYCONID"
+  , "FOGMOG"
+  , "FUZZY_WURM_CRAWLER"
+  , "INKLET"
+  , "KIN_FOLLOWER"
+  , "KIN_PRIEST"
+  , "LEAF_SLIME_M"
+  , "LEAF_SLIME_S"
+  , "MAWLER"
+  , "NIBBIT"
+  , "PHROG_PARASITE"
+  , "SHRINKER_BEETLE"
+  , "SLITHERING_STRANGLER"
+  , "SNAPPING_JAXFRUIT"
+  , "TRACKER_RUBY_RAIDER"
+  , "TWIG_SLIME_M"
+  , "TWIG_SLIME_S"
+  , "VANTOM"
+  , "VINE_SHAMBLER"
+  , "WRIGGLER" ]
+
+theorem overgrowthRosterIds_length : overgrowthRosterIds.length = 29 := by decide
+
+theorem allOvergrowthMonsters_modeled :
+    overgrowthRosterIds.all (fun id => allMonsterDefs.any (·.id == id)) = true := by decide
 
 end Sts2Model.Content

@@ -39,10 +39,11 @@ structure MonsterMove where
 
 /-- Monster move state machine paired with `EffectM` moves and room-entry setup. -/
 structure MonsterBlueprint where
-  modelId          : ModelId
-  stateMachine     : MonsterStateMachine
-  moveEffects      : StateId → Option MonsterMove
-  afterAddedToRoom : EffectM Unit := pure ()
+  modelId                 : ModelId
+  stateMachine            : MonsterStateMachine
+  moveEffects             : StateId → Option MonsterMove
+  afterAddedToRoom        : EffectM Unit := pure ()
+  shouldDisappearFromDoom : Bool := true
 
 /-- Closed headless simulation environment (no UI / Godot runtime required). -/
 structure EffectEnv where
@@ -1152,6 +1153,7 @@ def beginCombatResumable (env : EffectEnv) (cs : CombatState) (rs : RunState)
     else cs.roomType
   let cs := { cs with
     roomType := roomType
+    isDread := cs.isDread || rs.isDread
     combatEnergyCostsRng := some (cs.combatEnergyCostsRng.getD rs.rngSet.combatEnergyCosts)
     combatCardSelectionRng := some (cs.combatCardSelectionRng.getD rs.rngSet.combatCardSelection)
     combatCardGenerationRng := some (cs.combatCardGenerationRng.getD rs.rngSet.combatCardGeneration) }

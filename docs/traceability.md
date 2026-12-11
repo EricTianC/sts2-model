@@ -466,6 +466,8 @@ Lean 的暂停态同时保存外层剩余程序和内层选择；例如 `Survivo
 | `slowPower_scales_powered_attack_only` | `SLOW_POWER` 仅对持有 `slowCardsPlayed` 的有动力攻击提供乘法增伤，无动力攻击与 0 次出牌均不缩放 |
 | `illusionPower_blocks_hitting_while_reviving` | `ILLUSION_POWER` 复活锁启用期间阻断对其施暴命中及常规死亡结算，直至复活态清除 |
 | `infestedPower_stops_combat_from_ending` | `INFESTED_POWER` 存活宿主存在时显式声明 `shouldStopCombatFromEnding` 阻止战斗提前结算胜利 |
+| `plowPower_ceremonialBeast_applies_ritual_iff_dread` | `CEREMONIAL_BEAST` 打破 `PLOW_POWER` 时清理力量并切换 `BEAST_CRY_MOVE`，且仅当 `cs.isDread` 为真时施加 2 层 `RITUAL_POWER` |
+| `applyPower_minionPower_sets_secondary_enemy` | 通过 `applyPower` 新安装 `MINION_POWER` 时强制设置 `ownerIsSecondaryEnemy = true`，保证首领战死后立即判定胜利 |
 
 ### 2.5 回合状态机与怪物 AI — [Sts2Proofs/TurnMachine.lean](../Sts2Proofs/TurnMachine.lean)
 
@@ -506,6 +508,8 @@ Lean 的暂停态同时保存外层剩余程序和内层选择；例如 `Survivo
 | `beltBuckle_dexterity_toggles_cleanly` / `stoneCalendar_triggers_turn7_only` | `BELT_BUCKLE` 按药水栏空满状态精确切换 `±2` 敏捷；`STONE_CALENDAR` 仅在第 7 回合末触发 52 点非牌无动力群伤 |
 | `girya_afterCombatRoomEntered_applies_lifts_strength` | `GIRYA` 按持久化举铁次数在进入战斗房时为持有者施加对应力量 |
 | `randomBranch_cannotRepeat_excludes_last` / `randomBranch_useOnlyOnce_excludes_seen` / `randomBranch_cooldown_excludes_recent` | `MonsterAI` 动态随机分支精确屏蔽 `cannotRepeat` 上一步、`useOnlyOnce` 历史已选节点与 `cooldown` 冷却窗口内节点 |
+| `enterMonsterReviveState_avoids_revive_loop` | 刚复活尚未出招即再次被击杀时，`enterMonsterReviveState` 保留有效后续意图而不锁死于 `"REVIVE_MOVE"` 循环 |
+| `spawnEncounterMonsters_sets_spawnedThisTurn_iff_same_side` | 战斗中动态生怪按 `cs.currentSide == .enemy` 设定 `spawnedThisTurn` 并透传 `shouldDisappearFromDoom` 标志 |
 
 ### 2.6 PRNG 与多人确定性 — [Sts2Proofs/Determinism.lean](../Sts2Proofs/Determinism.lean)
 
@@ -590,7 +594,7 @@ Lean 的暂停态同时保存外层剩余程序和内层选择；例如 `Survivo
 - [Sts2Model/Content/Cards/Verify.lean](../Sts2Model/Content/Cards/Verify.lean):
   分池计数（`ironcladCards_length = 90`、`silentCards_length = 91`、`defectCards_length = 91`、`necrobinderCards_length = 91`、`regentCards_length = 91`、`foolCards_length = 90`、`colorlessCards_length = 66`、`tokensCards_length = 39`、`specialCards_length = 68`）、`allCardDefs_length` (`= 717`) 与 `allCardDefs_nodup`。
 - [Sts2Model/Content/Potions/Verify.lean](../Sts2Model/Content/Potions/Verify.lean) · [Potions/Hooks.lean](../Sts2Model/Content/Potions/Hooks.lean) · [Monsters/Verify.lean](../Sts2Model/Content/Monsters/Verify.lean):
-  `allPotionDefs_length` (`= 68`)、`allPotionDefs_nodup`、`potionHookEntries_nodup`、`allMonsterDefs_length` (`= 38`)、`allMonsterDefs_nodup`、`allMonsterDefs_wellFormed`。
+  `allPotionDefs_length` (`= 68`)、`allPotionDefs_nodup`、`potionHookEntries_nodup`、`allMonsterDefs_length` (`= 47`)、`allMonsterDefs_nodup`、`allMonsterDefs_wellFormed`、`overgrowthRosterIds_length` (`= 29`)、`allOvergrowthMonsters_modeled`。
 - [Sts2Model/Content/Characters/Verify.lean](../Sts2Model/Content/Characters/Verify.lean) · [Content/Registry.lean](../Sts2Model/Content/Registry.lean) · [Content/Relics/Run.lean](../Sts2Model/Content/Relics/Run.lean):
   `allCharacterPoolData_length` (`= 6`)、`allCharacterPoolData_nodup`、`ironcladPotionPool_nativeOrder`、`silentPotionPool_nativeOrder`、`defectPotionPool_nativeOrder`、`necrobinderPotionPool_nativeOrder`、`regentPotionPool_nativeOrder`、`foolPotionPool_nativeOrder`、6 个角色的 `RewardCardRows_nodup` / `allCharacterRelicPools_valid` / `allCharacterClassPotions_valid`，以及 `powerEntries_nodup`、`relicEntries_nodup`、`runRelicEntries_nodup`、`allCharacterStarterRelics_modeled`、`allCharacterClassRelics_modeled`、`allSharedRelics_modeled`。
 - [contrib/examples/ModTemplates.lean](../contrib/examples/ModTemplates.lean) / [ReplayAnalyzerExample.lean](../contrib/examples/ReplayAnalyzerExample.lean)（归档示例）:
@@ -615,7 +619,7 @@ Lean 的暂停态同时保存外层剩余程序和内层选择；例如 `Survivo
 
 ## 4. 黄金回归向量库与关键语义边界（`lake test`）
 
-早期研发阶段曾通过独立 `.NET 9` 预言机与 Lean 4 逐行差分验证全部语义边界；v0.2.0 重构已将原 **19 族 2,460 条**经原版 C# 源码预期与 12 组 SHA-256 摘要 lock 的高价值验证向量直接收编为纯 Lean 黄金语料（[Sts2Tests/Data/*.tsv](../Sts2Tests/Data/core.tsv)），配合 310 项 Lean 单元与见证测试由 `lake test` 一键本地回归：
+早期研发阶段曾通过独立 `.NET 9` 预言机与 Lean 4 逐行差分验证全部语义边界；v0.2.0 重构已将原 **19 族 2,460 条**经原版 C# 源码预期与 12 组 SHA-256 摘要 lock 的高价值验证向量直接收编为纯 Lean 黄金语料（[Sts2Tests/Data/*.tsv](../Sts2Tests/Data/core.tsv)），配合 324 项 Lean 单元与见证测试由 `lake test` 一键本地回归：
 
 | 回归域 | 黄金语料 | 族与向量数 | 覆盖要点 |
 |---|---|---|---|
@@ -624,7 +628,7 @@ Lean 的暂停态同时保存外层剩余程序和内层选择；例如 `Survivo
 | `cards` | [cards.tsv](../Sts2Tests/Data/cards.tsv) | **833**（`TIER2_EFFECTS` 85 · `TIER2_CARD` 748） | 卡牌、全量 68 药水与怪物 `EffectM` 执行、付费归堆、Sly 弃牌嵌套续体与缺程序严格拒绝 |
 | `replay` | [replay.tsv](../Sts2Tests/Data/replay.tsv) | **151**（`TIMELINE_SEEK` 60 · `TRACE_JSON` 91） | 多人协战回放、关键帧 `seek`、FNV-1a 校验和与 `schemaVersion = 1` TraceCodec 编解码 |
 | `run` | [run.tsv](../Sts2Tests/Data/run.tsv) | **117**（`EXPEDITION` 117） | 普通房间、跨战永久牌与命名流、全 6 角色奖励/商店报价/遗物袋、药水满槽与遗物获得 |
-| **合计** | `Sts2Tests/Data/*.tsv` | **2,460** | **外加 310 项 `Sts2Tests` 单元/见证/通关测试（含 `sample_trace_export_verify`、`PotionTests` 7 项、`CharacterTests` 6 项、`ClassRelicTests` 16 项、`SharedRelicWave1ATests` 24 项、`SharedRelicWave1BTests` 25 项、`SharedRelicWave1CTests` 18 项与 `OvergrowthWave2ATests` 16 项套组）** |
+| **合计** | `Sts2Tests/Data/*.tsv` | **2,460** | **外加 324 项 `Sts2Tests` 单元/见证/通关测试（含 `sample_trace_export_verify`、`PotionTests` 7 项、`CharacterTests` 6 项、`ClassRelicTests` 16 项、`SharedRelicWave1ATests` 24 项、`SharedRelicWave1BTests` 25 项、`SharedRelicWave1CTests` 18 项、`OvergrowthWave2ATests` 16 项与 `OvergrowthWave2BTests` 14 项套组）** |
 
 全量 68 药水溯源要点：`FAIRY_IN_A_BOTTLE` 标为 `PotionUsage.automatic`，通过 `afterPreventingDeath` 按精确槽位移除自身并按 `max(30% MaxHp, 1)` 治疗及触发 `AfterPotionUsed`（`force = true` 必杀绕过）；`AMBERGRIS` 通过 `EXTRA_TURN_POWER` 的 `shouldTakeExtraTurn` 与 `afterTakingExtraTurn`（递减层数）兑现额外回合；`ENTROPIC_BREW` 遍历空余药水栏按 `vanillaOutOfCombatPotionPool` 与每玩家 `nonCombatGenerationRng` 生成并遵守 `Sozu`；选牌/选牌堆/生成选一药水（`ATTACK_POTION`、`SKILL_POTION`、`POWER_POTION`、`COLORLESS_POTION`、`ASHWATER`、`DROPLET_OF_PRECOGNITION`、`GAMBLERS_BREW`、`LIQUID_MEMORIES`、`TOUCH_OF_INSANITY`）及 `DISTILLED_CHAOS` 统一经 `execUsePotionResumable` 与 `awaitChoice` 暂停恢复。
 

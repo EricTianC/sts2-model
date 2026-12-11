@@ -420,15 +420,19 @@ def enterMonsterReviveState (cs : CombatState) (oid : CreatureId) (pid : PowerIn
   let patched := cs.patchPowerData oid pid [(revKey, some (.bool true))]
   patched.updateCreature oid fun c =>
     { c with monster := c.monster.map fun m =>
+        let defaultFollowUp :=
+          if !m.nextMoveId.isEmpty && m.nextMoveId != "REVIVE_MOVE" && m.nextMoveId != "STUNNED" then
+            m.nextMoveId
+          else m.stateLog.getLast?.getD m.currentMoveId
         { m with
           nextMoveId := "REVIVE_MOVE"
-          stunFollowUp := some (followUp.getD (m.stateLog.getLast?.getD m.currentMoveId))
+          stunFollowUp := some (followUp.getD defaultFollowUp)
           intendsToAttack := false } }
 
-def spawnEncounterMonsters (cs : CombatState) (side : CombatSide)
-    (specs : List SpawnMonsterSpec) : CombatState :=
+def spawnEncounterMonstersWithIds (cs : CombatState) (side : CombatSide)
+    (specs : List SpawnMonsterSpec) : CombatState × List CreatureId :=
   let startId := cs.allCreatures.foldl (fun n c => max n c.id) cs.nextInstanceId + 1
-  let (rev, nextId, rng') := specs.foldl (fun (acc, cid, rng) spec =>
+  let (rev, revIds, nextId, rng') := specs.foldl (fun (acc, ids, cid, rng) spec =>
     let (lo, hi) := if cs.ascensionLevel ≥ 8 then (spec.minHpAsc, spec.maxHpAsc) else (spec.minHpBase, spec.maxHpBase)
     let span := hi + 1 - lo
     let (hp, nextRng) := if span ≤ 1 then (lo, rng) else let (off, r) := rng.nextInt span; (lo + off, r)
@@ -439,13 +443,20 @@ def spawnEncounterMonsters (cs : CombatState) (side : CombatSide)
           { modelId := spec.modelId
           , currentMoveId := spec.initialMoveId
           , slotName := spec.slotName
-          , spawnedThisTurn := (cs.currentSide == side) } }
-    (c :: acc, cid + 1, nextRng)) ([], startId, cs.rng)
+          , spawnedThisTurn := (cs.currentSide == side)
+          , shouldDisappearFromDoom := spec.shouldDisappearFromDoom } }
+    (c :: acc, cid :: ids, cid + 1, nextRng)) ([], [], startId, cs.rng)
   let spawned := rev.reverse
-  match side with
-  | .enemy => { cs with enemies := cs.enemies ++ spawned, nextInstanceId := max cs.nextInstanceId nextId, rng := rng' }
-  | .player => { cs with allies := cs.allies ++ spawned, nextInstanceId := max cs.nextInstanceId nextId, rng := rng' }
-  | .none => cs
+  let spawnedIds := revIds.reverse
+  let cs' := match side with
+    | .enemy => { cs with enemies := cs.enemies ++ spawned, nextInstanceId := max cs.nextInstanceId nextId, rng := rng' }
+    | .player => { cs with allies := cs.allies ++ spawned, nextInstanceId := max cs.nextInstanceId nextId, rng := rng' }
+    | .none => cs
+  (cs', spawnedIds)
+
+def spawnEncounterMonsters (cs : CombatState) (side : CombatSide)
+    (specs : List SpawnMonsterSpec) : CombatState :=
+  (spawnEncounterMonstersWithIds cs side specs).1
 
 /-- Native `AfterDeath` for confirmed deaths, before clearing the dead creature's powers.
     Shrink follows the original applier through stacks and is not removed on a player's death. -/

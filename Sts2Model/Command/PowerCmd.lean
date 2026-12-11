@@ -294,6 +294,8 @@ private def applyPowerCore (cs : CombatState) (reg : BehaviorRegistry)
                   instanceId := newInstId
                 , ownerId := targetId
                 , applierId := applierId
+                , ownerIsSecondaryEnemy :=
+                    template.ownerIsSecondaryEnemy || template.modelId == ModelId.mkPower "MINION_POWER"
                 , internalData := (reg template.modelId).initPowerData cs1 target template.internalData
                 , skipNextDurationTick :=
                     (target.side == .player && cs1.currentSide == .enemy && template.powerType == .debuff) ||
@@ -658,5 +660,39 @@ theorem applyPower_preserves_orbCapacities (cs : CombatState) (reg : BehaviorReg
       playerOrbCapacities cs :=
   applyPowerCore_preserves_orbCapacities _ _ _ _ _ _ _ _ _
     (vanillaLinkedStat_preserves_orbCapacities _ _ _ _ _)
+
+private theorem installPower_ownerIsSecondaryEnemy (cs : CombatState) (reg : BehaviorRegistry)
+    (owner : Creature) (power : PowerInstance) (modified : Dec) (p : PowerInstance)
+    (hp : (installPower cs reg owner power modified).2 = some p) :
+    p.ownerIsSecondaryEnemy = power.ownerIsSecondaryEnemy := by
+  unfold installPower at hp
+  by_cases hRem : power.shouldRemoveDueToAmount = true
+  · simp [hRem] at hp
+  · simp [hRem] at hp
+    subst hp
+    rfl
+
+theorem applyPower_minionPower_sets_secondary_enemy_cmd (cs : CombatState) (reg : BehaviorRegistry)
+    (template : PowerInstance) (targetId : CreatureId) (amount : Dec)
+    (applierId : Option CreatureId) (subs : List (ModId × ModelId))
+    (cardSource : Option CardInstance := none) (target : Creature) (p : PowerInstance)
+    (hModel : template.modelId = ModelId.mkPower "MINION_POWER")
+    (hFind : cs.findCreature targetId = some target)
+    (hFresh : findExistingInstanceForStacking template target applierId = none)
+    (hRes : (applyPower cs reg template targetId amount applierId subs cardSource).2 = some p) :
+    p.ownerIsSecondaryEnemy = true := by
+  unfold applyPower applyPowerCore at hRes
+  split at hRes
+  · contradiction
+  · rw [hFind] at hRes
+    dsimp only at hRes
+    split at hRes
+    · contradiction
+    · rw [hFresh] at hRes
+      dsimp only at hRes
+      have hSec := installPower_ownerIsSecondaryEnemy _ _ _ _ _ _ hRes
+      dsimp only at hSec
+      rw [hModel, beq_self_eq_true, Bool.or_true] at hSec
+      exact hSec
 
 end Sts2Model.Command

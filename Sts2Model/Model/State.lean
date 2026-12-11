@@ -90,6 +90,7 @@ structure CombatState where
   nextInstanceId   : Nat := 1000
   turnReady        : List PlayerTurnReadyState := []
   ascensionLevel   : Nat := 0
+  isDread          : Bool := false
   extraCardRewards : List PlayerId := []
   /-- Independent run streams; legacy v1 traces may omit them. -/
   shuffleRng        : Option Rng := none
@@ -229,6 +230,7 @@ structure RunState where
   runSeed          : UInt64 := 0
   currentActIndex  : Nat := 0
   ascensionLevel   : Nat := 0
+  isDread          : Bool := false
   players          : List Player := []
   modifiers        : List ModelId := []
   badges           : List ModelId := []

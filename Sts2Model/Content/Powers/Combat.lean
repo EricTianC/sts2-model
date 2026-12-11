@@ -707,9 +707,10 @@ def plowBehavior : HookBehavior :=
       | .power owner instId _ =>
           if owner == result.receiverId && result.unblockedDamage > 0 &&
               (cs.findCreature owner).any (fun c => c.isAlive && Int.ofNat c.currentHp ≤ ctx.amount) then
-            let followUp := if (cs.findCreature owner).any (·.modelId == ModelId.mkMonster "CEREMONIAL_BEAST") then
-              some "BEAST_CRY_MOVE" else none
-            [.stunAndStripStrength instId followUp]
+            let isBeast := (cs.findCreature owner).any (·.modelId == ModelId.mkMonster "CEREMONIAL_BEAST")
+            let followUp := if isBeast then some "BEAST_CRY_MOVE" else none
+            [.stunAndStripStrength instId followUp] ++
+              (if isBeast && cs.isDread then [.applyBuff (ModelId.mkPower "RITUAL_POWER") (Dec.ofNat 2)] else [])
           else []
       | _ => [] }
 

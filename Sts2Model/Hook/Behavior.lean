@@ -194,7 +194,8 @@ structure SpawnMonsterSpec where
   minHpAsc      : Nat
   maxHpAsc      : Nat
   initialMoveId : String
-  slotName      : String := ""
+  slotName                : String := ""
+  shouldDisappearFromDoom : Bool := true
   deriving Repr, DecidableEq
 
 inductive AfterDeathEffect where

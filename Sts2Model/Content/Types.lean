@@ -72,12 +72,13 @@ structure MonsterNodeDef where
 
 /-- Unified monster definition combining AI state machine, moves, and room-entry setup. -/
 structure MonsterDef where
-  id               : String
-  initialStateId   : String
-  startEmpty       : Bool := false
-  nodes            : List MonsterNodeDef
-  moves            : List MonsterMove
-  afterAddedToRoom : EffectM Unit := pure ()
+  id                      : String
+  initialStateId          : String
+  startEmpty              : Bool := false
+  shouldDisappearFromDoom : Bool := true
+  nodes                   : List MonsterNodeDef
+  moves                   : List MonsterMove
+  afterAddedToRoom        : EffectM Unit := pure ()
 
 def MonsterDef.toBlueprint (m : MonsterDef) : MonsterBlueprint :=
   let initId := if m.startEmpty then "" else m.initialStateId
@@ -102,7 +103,8 @@ def MonsterDef.toBlueprint (m : MonsterDef) : MonsterBlueprint :=
                 else .move n.followUpId true n.mustPerformOnce
               some { id := n.id, kind := kind, shouldAppearInLogs := !n.isRandomBranch && !n.isConditionalBranch } }
   , moveEffects := fun mid => m.moves.find? (·.moveId == mid)
-  , afterAddedToRoom := m.afterAddedToRoom }
+  , afterAddedToRoom := m.afterAddedToRoom
+  , shouldDisappearFromDoom := m.shouldDisappearFromDoom }
 
 /-- Pure kernel-decidable structural well-formedness check for `MonsterDef`. -/
 def monsterDefWellFormed (m : MonsterDef) : Bool :=
@@ -185,6 +187,11 @@ def mkPlatingPower (amt : Int) (ownerId : CreatureId := 0) : PowerInstance :=
 def mkRitualPower (amt : Int) (ownerId : CreatureId := 0) : PowerInstance :=
   { instanceId := 0, modelId := ModelId.mkPower "RITUAL_POWER", ownerId := ownerId
   , powerType := .buff, stackType := .counter, allowNegative := false, amount := amt }
+
+def mkMinionPower (ownerId : CreatureId := 0) : PowerInstance :=
+  { instanceId := 0, modelId := ModelId.mkPower "MINION_POWER", ownerId := ownerId
+  , powerType := .buff, stackType := .single, allowNegative := false
+  , ownerIsSecondaryEnemy := true, amount := 1 }
 
 -- ============================================================================
 -- Concise EffectM Builders for Content Tables
