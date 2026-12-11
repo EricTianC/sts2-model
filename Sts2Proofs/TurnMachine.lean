@@ -628,6 +628,89 @@ theorem healWithHooks_preserves_orbCapacities (cs : CombatState) (reg : Behavior
     exact orbCapacities_of_players (updateCreature_preserves_players _ _ _)
   · exact orbCapacities_of_players (updateCreature_preserves_players _ _ _)
 
+private theorem drawCardBasicOne_preserves_orbCapacities (cs : CombatState) (reg : BehaviorRegistry)
+    (pid : PlayerId) (subs : List (ModId × ModelId)) :
+    playerOrbCapacities (drawCardBasicOne cs reg pid subs).1 = playerOrbCapacities cs := by
+  unfold drawCardBasicOne
+  split
+  · rfl
+  · cases (cs.findPlayer pid).bind (·.combatState) with
+    | none => rfl
+    | some pcs =>
+        dsimp only
+        split
+        · rfl
+        · let afterShuffle :=
+            if pcs.piles.draw.isEmpty && !pcs.piles.discard.isEmpty then
+              let rng0 := cs.shuffleRng.getD cs.rng
+              let (shuffled, rng1) := Rng.unstableShuffle pcs.piles.discard rng0
+              let updated := cs.updatePlayer pid fun p =>
+                { p with combatState := p.combatState.map fun st =>
+                    { st with piles := { st.piles with draw := shuffled, discard := [] } } }
+              if updated.shuffleRng.isSome then { updated with shuffleRng := some rng1 }
+              else { updated with rng := rng1 }
+            else cs
+          have hShuf : playerOrbCapacities afterShuffle = playerOrbCapacities cs := by
+            dsimp only [afterShuffle]
+            split
+            · have hUpd := updatePlayer_preserves_orbCapacities cs pid (fun p =>
+                { p with combatState := p.combatState.map fun st =>
+                    { st with piles := { st.piles with
+                        draw := (Rng.unstableShuffle pcs.piles.discard (cs.shuffleRng.getD cs.rng)).1
+                        discard := [] } } })
+                (fun p => by cases p.combatState <;> simp)
+              split <;> exact hUpd
+            · rfl
+          change playerOrbCapacities
+            (match (afterShuffle.findPlayer pid).bind (·.combatState) with
+            | none => (afterShuffle, false)
+            | some pcs2 =>
+                match pcs2.piles.draw with
+                | [] => (afterShuffle, false)
+                | top :: rest =>
+                    let moved := afterShuffle.updatePlayer pid fun p =>
+                      { p with combatState := p.combatState.map fun (st : PlayerCombatState) =>
+                          { st with piles := { st.piles with draw := rest, hand := st.piles.hand ++ [top] } } }
+                    (moved.recordHistory (.cardDrawn moved.turnStamp pid top.instanceId false), true)).1 =
+            playerOrbCapacities cs
+          cases (afterShuffle.findPlayer pid).bind (·.combatState) with
+          | none => exact hShuf
+          | some pcs2 =>
+              dsimp only
+              cases pcs2.piles.draw with
+              | nil => exact hShuf
+              | cons _ _ =>
+                  dsimp only
+                  rw [orbCapacities_of_players (recordHistory_preserves_players _ _), ← hShuf]
+                  apply updatePlayer_preserves_orbCapacities
+                  intro p
+                  cases p.combatState <;> simp
+
+private theorem drawCardsBasicLoop_preserves_orbCapacities (reg : BehaviorRegistry) (pid : PlayerId)
+    (subs : List (ModId × ModelId)) :
+    ∀ n cs, playerOrbCapacities (drawCardsBasicLoop reg pid subs n cs) = playerOrbCapacities cs
+  | 0, _ => rfl
+  | n + 1, cs => by
+      unfold drawCardsBasicLoop
+      dsimp only
+      split
+      · rw [drawCardsBasicLoop_preserves_orbCapacities, drawCardBasicOne_preserves_orbCapacities]
+      · exact drawCardBasicOne_preserves_orbCapacities _ _ _ _
+
+theorem drawCardsBasic_preserves_orbCapacities (cs : CombatState) (reg : BehaviorRegistry)
+    (pid : PlayerId) (count : Nat) (subs : List (ModId × ModelId)) :
+    playerOrbCapacities (drawCardsBasic cs reg pid count subs) = playerOrbCapacities cs := by
+  unfold drawCardsBasic
+  split
+  · rfl
+  · cases cs.findPlayer pid with
+    | none => rfl
+    | some _ =>
+        dsimp only
+        split
+        · rfl
+        · exact drawCardsBasicLoop_preserves_orbCapacities reg pid subs count cs
+
 private theorem dispatchDamageReceived_preserves_orbCapacities (cs : CombatState) (reg : BehaviorRegistry)
     (result : DamageResult) (dealerId : Option CreatureId) (cardSource : Option CardInstance)
     (subs : List (ModId × ModelId))
@@ -655,6 +738,8 @@ private theorem dispatchDamageReceived_preserves_orbCapacities (cs : CombatState
         exact ⟨rfl, rfl⟩
       | healReceiver => exact healWithHooks_preserves_orbCapacities _ _ _ _ _
       | damageEnemies => exact hDmg _ _ _ _
+      | updateRelicData => exact patchRelicData_preserves_orbCapacities _ _ _ _
+      | drawCards => exact drawCardsBasic_preserves_orbCapacities _ _ _ _ _
     · rfl
 
 /-- The remaining allowance bounds each after-Osty computation, before any batch receipts are settled. -/
@@ -788,7 +873,11 @@ private theorem dispatchConfirmedDeath_preserves_orbCapacities (cs : CombatState
                       deck := match deckVer with
                         | none => p.deck
                         | some did => p.deck.map fun c => if c.instanceId == did then bump c else c }
-                  removePower updated powerOwner powerId) state) =
+                  removePower updated powerOwner powerId
+              | .gainEnergy pid amount =>
+                  gainPlayerEnergy s reg pid (Dec.ofNat amount) subs
+              | .drawCards pid count =>
+                  resolveDraw none s reg pid count subs) state) =
     playerOrbCapacities cs
   cases afterShrink.findCreature target with
   | none => exact hAfterShrink
@@ -815,6 +904,10 @@ private theorem dispatchConfirmedDeath_preserves_orbCapacities (cs : CombatState
                   apply updatePlayer_preserves_orbCapacities
                   intro p
                   cases p.combatState <;> simp
+              | gainEnergy pid amount =>
+                  exact gainPlayerEnergy_preserves_orbCapacities _ _ _ _ _
+              | drawCards pid count =>
+                  exact drawCardsBasic_preserves_orbCapacities _ _ _ _ _
             · rfl
           _ = playerOrbCapacities cs := hAfterShrink
 
@@ -878,6 +971,10 @@ private theorem applyPreventDeathEffect_preserves_orbCapacities (cs : CombatStat
               · rfl
           _ = playerOrbCapacities cs := by
               rw [healWithHooks_preserves_orbCapacities, hBase]
+  | markRelicUsedAndHealMaxHpPercent pid relic usedKey percent minHeal =>
+      unfold applyPreventDeathEffect
+      dsimp only
+      rw [healWithHooks_preserves_orbCapacities, patchRelicData_preserves_orbCapacities]
 
 private theorem tryPreventDeath_preserves_orbCapacities (fuel : Nat) (cs : CombatState) (reg : BehaviorRegistry)
     (targetId : CreatureId) (force : Bool) (subs : List (ModId × ModelId)) :
@@ -1693,5 +1790,96 @@ theorem exerciseMat_turn2_noop (ctx : ListenerCtx) (cs : CombatState)
     exerciseMatBehavior.afterSideTurnStart ctx cs side participants = [] := by
   have hNotLe : ¬ pcs.turnNumber ≤ 1 := Nat.not_le.mpr late
   simp [exerciseMatBehavior, ownerSideStartRelic, hPlayer, hCombat, hNotLe]
+
+theorem lizardTail_prevents_death_once_only (ctx : ListenerCtx) (cs : CombatState) (c : Creature)
+    (pid : PlayerId) (hOwner : ctx.ownerId = some c.id) (hPid : ctx.playerId = some pid) :
+    (ctx.internalData.getBoolD InternalKey.lizardTailUsed false = false →
+      lizardTailBehavior.shouldDieLate ctx c = false ∧
+      lizardTailBehavior.afterPreventingDeath ctx cs c =
+        some (.markRelicUsedAndHealMaxHpPercent pid ctx.ref.modelId InternalKey.lizardTailUsed (Dec.ofNat 50) Dec.one)) ∧
+    (ctx.internalData.getBoolD InternalKey.lizardTailUsed false = true →
+      lizardTailBehavior.shouldDieLate ctx c = true ∧
+      lizardTailBehavior.afterPreventingDeath ctx cs c = none) := by
+  constructor
+  · intro hUnused
+    simp [lizardTailBehavior, hOwner, hPid, hUnused]
+  · intro hUsed
+    simp [lizardTailBehavior, hOwner, hUsed]
+
+theorem vambrace_doubles_first_block_card_only_and_requires_move (ctx : ListenerCtx) (target : Creature)
+    (blk : Dec) (card : CardInstance) (props : ValueProp) (hPid : ctx.playerId = some card.ownerId) :
+    (props.isCardOrMonsterMove = false →
+      vambraceBehavior.modifyBlockMultiplicative ctx target blk props (some card) = Dec.one) ∧
+    (ctx.internalData.getBoolD InternalKey.vambraceUsed false = true →
+      vambraceBehavior.modifyBlockMultiplicative ctx target blk props (some card) = Dec.one) ∧
+    (props.isCardOrMonsterMove = true →
+      ctx.internalData.getBoolD InternalKey.vambraceUsed false = false →
+      ctx.internalData.getNat? InternalKey.vambraceCardId = none →
+      vambraceBehavior.modifyBlockMultiplicative ctx target blk props (some card) = Dec.ofNat 2) := by
+  refine ⟨?_, ?_, ?_⟩
+  · intro hNoMove
+    simp [vambraceBehavior, hNoMove]
+  · intro hUsed
+    cases hMove : props.isCardOrMonsterMove <;> simp [vambraceBehavior, hMove, hUsed]
+  · intro hMove hUnused hNone
+    simp [vambraceBehavior, hMove, hPid, hUnused, hNone]
+
+theorem unsettlingLamp_doubles_matching_debuff_and_skips_linked_temp_stat
+    (ctx : ListenerCtx) (giver : Option Creature) (amt : Dec) (target : Creature) (card : CardInstance)
+    (hCard : ctx.internalData.getNat? InternalKey.unsettlingLampCardId = some card.instanceId)
+    (hNotFin : ctx.internalData.getBoolD InternalKey.unsettlingLampFinished false = false) :
+    (0 ≤ amt.truncate →
+     ctx.internalData.getStrListD InternalKey.unsettlingLampDoubledPowers [] = ["VULNERABLE_POWER"] →
+     unsettlingLampBehavior.modifyPowerAmountGivenMultiplicative ctx
+       { instanceId := 1, modelId := ModelId.mkPower "VULNERABLE_POWER", ownerId := target.id, powerType := .debuff }
+       giver amt target (some card) = Dec.ofNat 2) ∧
+    (amt.truncate < 0 →
+     ctx.internalData.getStrListD InternalKey.unsettlingLampDoubledPowers [] = ["PIERCING_WAIL_POWER"] →
+     unsettlingLampBehavior.modifyPowerAmountGivenMultiplicative ctx
+       { instanceId := 2, modelId := ModelId.mkPower "STRENGTH_POWER", ownerId := target.id, powerType := .buff, allowNegative := true }
+       giver amt target (some card) = Dec.one) := by
+  constructor
+  · intro hPos hList
+    have hNotNeg : ¬ amt.truncate < 0 := Int.not_lt.mpr hPos
+    have hTy : ({ instanceId := 1, modelId := ModelId.mkPower "VULNERABLE_POWER", ownerId := target.id, powerType := .debuff } : PowerInstance).getTypeForAmount amt.truncate = PowerType.debuff := by
+      simp [PowerInstance.getTypeForAmount, hNotNeg]
+    simp [unsettlingLampBehavior, hCard, hNotFin, hList, hTy, Sts2Model.Catalog.temporaryPowerLink]
+  · intro hNeg hList
+    simp [unsettlingLampBehavior, hCard, hNotFin, hList, PowerInstance.getTypeForAmount, hNeg,
+      Sts2Model.Catalog.temporaryPowerLink, ModelId.mkPower]
+
+theorem miniatureCannon_and_mysticLighter_require_powered_attack
+    (ctx : ListenerCtx) (target : Option Creature) (amt : Dec) (props : ValueProp)
+    (dealer : Option Creature) (cardSource : Option CardInstance) (play : Option CardPlay) :
+    (props.isPoweredAttack = false →
+      miniatureCannonBehavior.modifyDamageAdditive ctx target amt props dealer cardSource play = Dec.zero ∧
+      mysticLighterBehavior.modifyDamageAdditive ctx target amt props dealer cardSource play = Dec.zero) ∧
+    (∀ card, cardSource = some card → props.isPoweredAttack = true →
+      0 < card.upgradeLevel → ctx.playerId = some card.ownerId →
+      miniatureCannonBehavior.modifyDamageAdditive ctx target amt props dealer cardSource play = Dec.ofNat 3) ∧
+    (∀ card ench, cardSource = some card → card.enchantment = some ench →
+      props.isPoweredAttack = true → ctx.playerId = some card.ownerId →
+      mysticLighterBehavior.modifyDamageAdditive ctx target amt props dealer cardSource play = Dec.ofNat 9) := by
+  refine ⟨?_, ?_, ?_⟩
+  · intro hNoPow
+    simp [miniatureCannonBehavior, mysticLighterBehavior, hNoPow]
+  · intro card hSrc hPow hUpg hPid
+    subst hSrc
+    simp [miniatureCannonBehavior, hPow, hUpg, hPid]
+  · intro card ench hSrc hEnch hPow hPid
+    subst hSrc
+    simp [mysticLighterBehavior, hEnch, hPow, hPid]
+
+theorem unceasingTop_valid_phases_only (ctx : ListenerCtx) (cs : CombatState) (player : Player)
+    (pcs : PlayerCombatState) (hPid : ctx.playerId = some player.playerId) (hPcs : player.combatState = some pcs) :
+    (pcs.phase = .autoPrePlay ∨ pcs.phase = .play ∨ pcs.phase = .autoPostPlay →
+      unceasingTopBehavior.afterHandEmptied ctx cs player = [.draw player.playerId 1]) ∧
+    (pcs.phase = .none ∨ pcs.phase = .start ∨ pcs.phase = .«end» →
+      unceasingTopBehavior.afterHandEmptied ctx cs player = []) := by
+  constructor
+  · intro hOk
+    rcases hOk with h | h | h <;> simp [unceasingTopBehavior, hPid, hPcs, h]
+  · intro hBad
+    rcases hBad with h | h | h <;> simp [unceasingTopBehavior, hPid, hPcs, h]
 
 end Sts2Proofs

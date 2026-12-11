@@ -248,6 +248,11 @@ private def finishCardSeries (env : EffectEnv) (play : CardPlay)
           [.cardExhausted moved.roundNumber moved.currentSide play.playerId play.cardId] else [])
   let (checked, outcome) := if outermost then checkWinCondition (checkAllPlayersDead moved) (env.behaviorReg moved)
     else (moved, r.outcome)
+  let (checked, outcome) :=
+    if outermost && checked.isInProgress then
+      let emptyChecked := checkForEmptyHand checked (env.behaviorReg checked) play.playerId
+      checkWinCondition (checkAllPlayersDead emptyChecked) (env.behaviorReg emptyChecked)
+    else (checked, outcome)
   { r with combat := checked, outcome := outcome, history := r.history ++ post }
 
 private def prependAutoPlay (cards : List CardInstance) (type : AutoPlayType) (forceExhaust : Bool)
@@ -570,6 +575,11 @@ private def runCardTasks (env : EffectEnv) (actionOwner : PlayerId) (stepIdx : N
       let (csChecked, outcome) :=
         if rest.isEmpty then checkWinCondition (checkAllPlayersDead afterUse) (env.behaviorReg afterUse)
         else (afterUse, r.outcome)
+      let (csChecked, outcome) :=
+        if rest.isEmpty && csChecked.isInProgress then
+          let emptyChecked := checkForEmptyHand csChecked (env.behaviorReg csChecked) ownerPid
+          checkWinCondition (checkAllPlayersDead emptyChecked) (env.behaviorReg emptyChecked)
+        else (csChecked, outcome)
       runCardTasks env actionOwner stepIdx deferAutomatic n rest
         { r with combat := csChecked, history := r.history ++ extraHist, outcome := outcome }
 
@@ -787,7 +797,8 @@ def runAutoPrePlayPhase (env : EffectEnv) (cs : CombatState) (pid : PlayerId)
   let (s1, h1, a1, strm1) ← runAutoPhasePass env s0 pid stepIdx stream HookBehavior.afterAutoPrePlayEarly
   let (s2, h2, a2, strm2) ← runAutoPhasePass env s1 pid stepIdx strm1 HookBehavior.afterAutoPrePlay
   let s3 := if s2.isInProgress then setPlayerPhase s2 pid .play else s2
-  return (s3, h1 ++ h2, a1 ++ a2, strm2)
+  let s4 := if s3.isInProgress then checkForEmptyHand s3 (env.behaviorReg s3) pid else s3
+  return (s4, h1 ++ h2, a1 ++ a2, strm2)
 
 def runAutoPostPlayPhase (env : EffectEnv) (cs : CombatState)
     (stepIdx : Nat := 0) (stream : ChoiceStream := []) :

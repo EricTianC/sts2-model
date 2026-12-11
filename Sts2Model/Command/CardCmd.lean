@@ -391,7 +391,7 @@ def executeCardPileHookSteps (cs : CombatState) (reg : BehaviorRegistry) (steps 
                     { p with combatState := p.combatState.map fun st =>
                         { st with piles := (moveExistingCardToHand st.piles card.instanceId).1 } }) withRng
         | _, _ => s
-    | .generateDistinctFromList pid entries count pile pos =>
+    | .generateDistinctFromList pid entries count pile pos freeThisTurn =>
         if !s.isInProgress || s.isEnding || isCombatEnding s reg modSubscribers || entries.isEmpty || count == 0 then s
         else match s.combatCardGenerationRng with
         | none => s
@@ -401,10 +401,29 @@ def executeCardPileHookSteps (cs : CombatState) (reg : BehaviorRegistry) (steps 
             let mut cards : Array CardInstance := #[]
             for entry in picked do
               if let some card := makeCardFromReg reg entry pid allocated.nextInstanceId then
-                cards := cards.push card
+                cards := cards.push (if freeThisTurn then card.setToFreeThisTurn else card)
                 allocated := allocated.allocInstanceId.2
             return cards.foldl (fun current card =>
               finishGeneratedCard (fun _ => reg) current card (some pid) pile pos modSubscribers) allocated) cs
+
+/-- `CombatManager.CheckForEmptyHand`: dispatch `AfterHandEmptied` when `player`'s hand is empty. -/
+def checkForEmptyHand (cs : CombatState) (reg : BehaviorRegistry) (pid : PlayerId)
+    (modSubscribers : List (ModId × ModelId) := []) : CombatState :=
+  if !cs.isInProgress || cs.isEnding || isCombatEnding cs reg modSubscribers then cs
+  else match cs.findPlayer pid with
+    | none => cs
+    | some player =>
+        match player.combatState with
+        | none => cs
+        | some pcs =>
+            if !pcs.piles.hand.isEmpty then cs
+            else runSnapshotHooks (snapshotCombatListeners cs modSubscribers) cs fun s ref =>
+              match s.findPlayer pid with
+              | none => s
+              | some livePlayer =>
+                  executeCardPileHookSteps s reg
+                    ((reg ref.modelId).afterHandEmptied (resolveListenerCtx s ref) s livePlayer)
+                    modSubscribers
 
 /-- The `CardCmd.Discard` batch opens once, then moves and notifies for each instance
     in order. A mid-batch win suppresses later moves and new dispatches, not the

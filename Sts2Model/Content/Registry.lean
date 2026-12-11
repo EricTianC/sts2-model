@@ -126,13 +126,29 @@ private def poolRelicEntries : List (String × (CombatState → HookBehavior)) :
   [ ("BIG_HAT", fun _ => distinctPoolSideStartRelic (fun p mp => pool .character p mp (.hasKeyword .ethereal)) 2)
   , ("ORANGE_DOUGH", fun _ => distinctPoolSideStartRelic (fun p mp => pool .colorless p mp .all) 2)
   , ("OCARINA", fun _ => distinctPoolBeforeDrawRelic (fun p mp => pool .allCharacters p mp (.hasAnyTag [.wah, .cho, .ki])) 1)
+  , ("VEXING_PUZZLEBOX", fun _ =>
+      { afterPlayerTurnStartPile := fun ctx cs player =>
+          if ctx.playerId == some player.playerId && player.combatState.any (·.turnNumber == 1) then
+            let entries := pool .character player (cs.players.length > 1) .all
+            if entries.isEmpty then [] else [.generateDistinctFromList player.playerId entries 1 .hand .bottom true]
+          else [] })
   ]
 
 def relicEntries : List (String × (CombatState → HookBehavior)) :=
   openingRelicEntries ++ poolRelicEntries ++ combatRelicEntries ++ cardFlowRelicEntries
 
-theorem relicEntries_nodup : (relicEntries.map Prod.fst).Nodup :=
-  nodup_of_sortStr _ (by decide)
+theorem relicEntries_nodup : (relicEntries.map Prod.fst).Nodup := by
+  unfold relicEntries
+  rw [List.map_append, List.map_append, List.map_append, List.append_assoc, List.append_assoc]
+  have hOpen : (openingRelicEntries.map Prod.fst).Nodup := nodup_of_sortStr _ (by decide)
+  have hPool : (poolRelicEntries.map Prod.fst).Nodup := nodup_of_sortStr _ (by decide)
+  have hCombat : (combatRelicEntries.map Prod.fst).Nodup := nodup_of_sortStr _ (by decide)
+  have hCardFlow : (cardFlowRelicEntries.map Prod.fst).Nodup := nodup_of_sortStr _ (by decide)
+  have h34 : (combatRelicEntries.map Prod.fst ++ cardFlowRelicEntries.map Prod.fst).Nodup :=
+    nodup_append_of_check hCombat hCardFlow (by decide)
+  have h234 : (poolRelicEntries.map Prod.fst ++ (combatRelicEntries.map Prod.fst ++ cardFlowRelicEntries.map Prod.fst)).Nodup :=
+    nodup_append_of_check hPool h34 (by decide)
+  exact nodup_append_of_check hOpen h234 (by decide)
 
 theorem allCharacterStarterRelics_modeled :
     allCharacterPoolData.all (fun d => d.startingRelics.all (fun m => (relicEntries.map Prod.fst).contains m.entry)) = true := by

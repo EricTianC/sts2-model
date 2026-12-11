@@ -264,6 +264,96 @@ def conductorsBatonBehavior : HookBehavior :=
           else []
       | _, _ => [] }
 
+private def artOfWarBehavior : HookBehavior :=
+  let clearAll (ctx : ListenerCtx) : List HookEffect :=
+    ctx.playerId.elim [] fun pid =>
+      [.updateRelicData pid ctx.ref.modelId
+        [(InternalKey.artOfWarAttacksLastTurn, none), (InternalKey.artOfWarAttacksThisTurn, none)]]
+  { afterCombatEnd := fun ctx _ => clearAll ctx
+    afterCardPlayed := fun ctx cs card _ =>
+      if ctx.playerId == some card.ownerId && cs.isInProgress && card.cardType == .attack &&
+          !ctx.internalData.getBoolD InternalKey.artOfWarAttacksLastTurn false then
+        [.updateRelicData card.ownerId ctx.ref.modelId [(InternalKey.artOfWarAttacksThisTurn, some (.bool true))]]
+      else []
+    afterSideTurnEnd := fun ctx _ _ participants =>
+      if !ctx.ownerId.any participants.contains then []
+      else
+        let thisTurn := ctx.internalData.getBoolD InternalKey.artOfWarAttacksThisTurn false
+        ctx.playerId.elim [] fun pid =>
+          [.updateRelicData pid ctx.ref.modelId
+            [ (InternalKey.artOfWarAttacksLastTurn, if thisTurn then some (.bool true) else none)
+            , (InternalKey.artOfWarAttacksThisTurn, none) ]]
+    afterEnergyReset := fun ctx player =>
+      if ctx.playerId == some player.playerId && player.combatState.any (·.turnNumber > 1) then
+        let gain := if !ctx.internalData.getBoolD InternalKey.artOfWarAttacksLastTurn false then
+          [.gainEnergy player.playerId 1] else []
+        gain ++ clearAll ctx
+      else [] }
+
+private def mummifiedHandBehavior : HookBehavior :=
+  { afterCardPlayed := fun ctx cs card _ =>
+      if cs.isInProgress && ctx.playerId == some card.ownerId && card.cardType == .power then
+        [.makeRandomHandCardFreeThisTurn card.ownerId]
+      else [] }
+
+private def pendulumBehavior : HookBehavior :=
+  { beforeHandDraw := fun ctx _ player =>
+      if ctx.playerId == some player.playerId then
+        let next := (ctx.amount.toNat + 1) % 3
+        [.run (.setRelicCounter player.playerId ctx.ref.modelId next)]
+      else []
+    modifyHandDraw := fun ctx player count =>
+      if ctx.playerId == some player.playerId && ctx.amount == 0 then count.add Dec.one else count }
+
+private def rainbowRingBehavior : HookBehavior :=
+  let reset (ctx : ListenerCtx) : List HookEffect :=
+    ctx.playerId.elim [] fun pid =>
+      [.updateRelicData pid ctx.ref.modelId
+        [ (InternalKey.rainbowRingAttack, none)
+        , (InternalKey.rainbowRingSkill, none)
+        , (InternalKey.rainbowRingPower, none)
+        , (InternalKey.rainbowRingActivated, none) ]]
+  { beforeSideTurnStart := fun ctx _ _ participants =>
+      if ctx.ownerId.any participants.contains then reset ctx else []
+    afterCombatEnd := fun ctx _ => reset ctx
+    afterCardPlayed := fun ctx cs card _ =>
+      match ctx.ownerId, ctx.playerId with
+      | some owner, some pid =>
+          if cs.isInProgress && card.ownerId == pid &&
+              !ctx.internalData.getBoolD InternalKey.rainbowRingActivated false then
+            let atk := ctx.internalData.getBoolD InternalKey.rainbowRingAttack false || card.cardType == .attack
+            let skl := ctx.internalData.getBoolD InternalKey.rainbowRingSkill false || card.cardType == .skill
+            let pwr := ctx.internalData.getBoolD InternalKey.rainbowRingPower false || card.cardType == .power
+            if atk && skl && pwr then
+              [ .updateRelicData pid ctx.ref.modelId
+                  [ (InternalKey.rainbowRingAttack, some (.bool true))
+                  , (InternalKey.rainbowRingSkill, some (.bool true))
+                  , (InternalKey.rainbowRingPower, some (.bool true))
+                  , (InternalKey.rainbowRingActivated, some (.bool true)) ]
+              , .applyPowerById owner (ModelId.mkPower "STRENGTH_POWER") 1 .buff true (some owner)
+              , .applyPowerById owner (ModelId.mkPower "DEXTERITY_POWER") 1 .buff true (some owner) ]
+            else
+              let patches : List (String × Option InternalVal) :=
+                (if card.cardType == .attack then [(InternalKey.rainbowRingAttack, some (.bool true))] else []) ++
+                (if card.cardType == .skill then [(InternalKey.rainbowRingSkill, some (.bool true))] else []) ++
+                (if card.cardType == .power then [(InternalKey.rainbowRingPower, some (.bool true))] else [])
+              if patches.isEmpty then [] else [.updateRelicData pid ctx.ref.modelId patches]
+          else []
+      | _, _ => [] }
+
+def unceasingTopBehavior : HookBehavior :=
+  { afterHandEmptied := fun ctx _ player =>
+      if ctx.playerId == some player.playerId && player.combatState.any (fun pcs =>
+          pcs.phase == .autoPrePlay || pcs.phase == .play || pcs.phase == .autoPostPlay) then
+        [.draw player.playerId 1]
+      else [] }
+
+private def gamePieceBehavior : HookBehavior :=
+  { afterCardPlayedPile := fun ctx cs card _ =>
+      if cs.isInProgress && ctx.playerId == some card.ownerId && card.cardType == .power then
+        [.draw card.ownerId 1]
+      else [] }
+
 def cardFlowRelicEntries : List (String × (CombatState → HookBehavior)) :=
   [ ("TINGSHA", fun _ =>
       ownSideDiscardRelic fun owner => .damageRandomEnemy (some owner) (Dec.ofNat 3) DamageProps.nonCardUnpowered)
@@ -310,6 +400,12 @@ def cardFlowRelicEntries : List (String × (CombatState → HookBehavior)) :=
   , ("BONE_FLUTE", fun _ => boneFluteBehavior)
   , ("BOOKMARK", fun _ => HookBehavior.neutral) -- AfterFlush handled in Combat/TurnLoop.lean:runAfterFlush
   , ("CONDUCTORS_BATON", fun _ => conductorsBatonBehavior)
+  , ("ART_OF_WAR", fun _ => artOfWarBehavior)
+  , ("MUMMIFIED_HAND", fun _ => mummifiedHandBehavior)
+  , ("PENDULUM", fun _ => pendulumBehavior)
+  , ("RAINBOW_RING", fun _ => rainbowRingBehavior)
+  , ("UNCEASING_TOP", fun _ => unceasingTopBehavior)
+  , ("GAME_PIECE", fun _ => gamePieceBehavior)
   ]
 
 end Sts2Model.Content

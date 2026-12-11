@@ -3,6 +3,7 @@
   Reference: `reference/sts2/MegaCrit.Sts2.Core.Models.Relics/*.cs`
 -/
 import Sts2Model.Content.Powers.Core
+import Sts2Model.Catalog.TemporaryPowers
 
 namespace Sts2Model.Content
 
@@ -324,6 +325,142 @@ def undyingSigilBehavior : HookBehavior :=
           else Dec.one
       | _, _, _ => Dec.one }
 
+private def happyFlowerBehavior : HookBehavior :=
+  { afterSideTurnStart := fun ctx _ _ participants =>
+      match ctx.ownerId, ctx.playerId with
+      | some owner, some pid =>
+          if !participants.contains owner then []
+          else
+            let next := (ctx.amount.toNat + 1) % 3
+            if next == 0 then
+              [.setRelicCounter pid ctx.ref.modelId 0, .gainEnergy pid 1]
+            else [.setRelicCounter pid ctx.ref.modelId next]
+      | _, _ => [] }
+
+def lizardTailBehavior : HookBehavior :=
+  { shouldDieLate := fun ctx c =>
+      if ctx.ownerId == some c.id && !ctx.internalData.getBoolD InternalKey.lizardTailUsed false then
+        false
+      else true
+    afterPreventingDeath := fun ctx _ c =>
+      if ctx.ownerId == some c.id && !ctx.internalData.getBoolD InternalKey.lizardTailUsed false then
+        ctx.playerId.map fun pid =>
+          .markRelicUsedAndHealMaxHpPercent pid ctx.ref.modelId InternalKey.lizardTailUsed (Dec.ofNat 50) Dec.one
+      else none }
+
+private def centennialPuzzleBehavior : HookBehavior :=
+  { afterDamageReceived := fun ctx cs result _ _ =>
+      if cs.isInProgress && ctx.ownerId == some result.receiverId && result.unblockedDamage > 0 &&
+          !ctx.internalData.getBoolD InternalKey.centennialPuzzleUsed false then
+        ctx.playerId.elim [] fun pid =>
+          [ .updateRelicData pid ctx.ref.modelId [(InternalKey.centennialPuzzleUsed, some (.bool true))]
+          , .drawCards pid 3 ]
+      else []
+    afterCombatEnd := fun ctx _ =>
+      ctx.playerId.elim [] fun pid =>
+        [.updateRelicData pid ctx.ref.modelId [(InternalKey.centennialPuzzleUsed, none)]] }
+
+private def gremlinHornBehavior : HookBehavior :=
+  { afterDeath := fun ctx cs dead _ _ =>
+      if (ctx.ownerId.bind cs.findCreature).any (fun owner => dead.side != owner.side) then
+        ctx.playerId.elim [] fun pid => [.gainEnergy pid 1, .drawCards pid 1]
+      else [] }
+
+def miniatureCannonBehavior : HookBehavior :=
+  { modifyDamageAdditive := fun ctx _ _ props dealer cardSource _ =>
+      if !props.isPoweredAttack then Dec.zero
+      else match cardSource with
+      | none => Dec.zero
+      | some card =>
+          if card.upgradeLevel > 0 &&
+              (dealer.any (fun d => ctx.ownerId == some d.id) || ctx.playerId == some card.ownerId) then
+            Dec.ofNat 3
+          else Dec.zero }
+
+def mysticLighterBehavior : HookBehavior :=
+  { modifyDamageAdditive := fun ctx _ _ props _ cardSource _ =>
+      if !props.isPoweredAttack then Dec.zero
+      else match cardSource with
+      | none => Dec.zero
+      | some card =>
+          if card.enchantment.isSome && ctx.playerId == some card.ownerId then Dec.ofNat 9 else Dec.zero }
+
+def unsettlingLampBehavior : HookBehavior :=
+  let reset (ctx : ListenerCtx) : List HookEffect :=
+    ctx.playerId.elim [] fun pid =>
+      [.updateRelicData pid ctx.ref.modelId
+        [ (InternalKey.unsettlingLampCardId, none)
+        , (InternalKey.unsettlingLampDoubledPowers, none)
+        , (InternalKey.unsettlingLampFinished, none) ]]
+  { beforeCombatStart := fun ctx _ => reset ctx
+    afterCombatEnd := fun ctx _ => reset ctx
+    beforePowerAmountChanged := fun ctx power amount target applier cardSource =>
+      if (ctx.internalData.getNat? InternalKey.unsettlingLampCardId).isSome ||
+          ctx.internalData.getBoolD InternalKey.unsettlingLampFinished false then []
+      else match cardSource with
+      | none => []
+      | some card =>
+          if !applier.any (fun a => ctx.ownerId == some a.id) ||
+              applier.any (fun a => target.side == a.side) ||
+              power.getTypeForAmount amount.truncate != .debuff ||
+              target.hasPower (ModelId.mkPower "ARTIFACT_POWER") then []
+          else
+            let doubled := ctx.internalData.getStrListD InternalKey.unsettlingLampDoubledPowers []
+            [ (InternalKey.unsettlingLampCardId, some (.nat card.instanceId))
+            , (InternalKey.unsettlingLampDoubledPowers, some (.strList (doubled ++ [power.modelId.entry]))) ]
+    modifyPowerAmountGivenMultiplicative := fun ctx power _ amount _ cardSource =>
+      match ctx.internalData.getNat? InternalKey.unsettlingLampCardId with
+      | none => Dec.one
+      | some cid =>
+          if cardSource.map (·.instanceId) != some cid ||
+              ctx.internalData.getBoolD InternalKey.unsettlingLampFinished false ||
+              power.getTypeForAmount amount.truncate != .debuff then Dec.one
+          else
+            let doubled := ctx.internalData.getStrListD InternalKey.unsettlingLampDoubledPowers []
+            let linkedToDoubled := doubled.any fun src =>
+              match Sts2Model.Catalog.temporaryPowerLink src with
+              | some (linked, _) => linked == power.modelId.entry
+              | none => false
+            if linkedToDoubled then Dec.one else Dec.ofNat 2
+    afterCardPlayed := fun ctx _ card _ =>
+      if ctx.internalData.getNat? InternalKey.unsettlingLampCardId == some card.instanceId &&
+          !ctx.internalData.getBoolD InternalKey.unsettlingLampFinished false then
+        ctx.playerId.elim [] fun pid =>
+          [.updateRelicData pid ctx.ref.modelId [(InternalKey.unsettlingLampFinished, some (.bool true))]]
+      else [] }
+
+def vambraceBehavior : HookBehavior :=
+  let reset (ctx : ListenerCtx) : List HookEffect :=
+    ctx.playerId.elim [] fun pid =>
+      [.updateRelicData pid ctx.ref.modelId
+        [(InternalKey.vambraceCardId, none), (InternalKey.vambraceUsed, none)]]
+  { beforeCombatStart := fun ctx _ => reset ctx
+    afterCombatEnd := fun ctx _ => reset ctx
+    modifyBlockMultiplicative := fun ctx _ _ props cardSource =>
+      if !props.isCardOrMonsterMove then Dec.one
+      else match cardSource with
+      | none => Dec.one
+      | some card =>
+          let matchesCard := match ctx.internalData.getNat? InternalKey.vambraceCardId with
+            | none => true
+            | some cid => cid == card.instanceId
+          if ctx.playerId == some card.ownerId &&
+              !ctx.internalData.getBoolD InternalKey.vambraceUsed false &&
+              matchesCard then
+            Dec.ofNat 2
+          else Dec.one
+    afterModifyingBlockAmount := fun _ modifiedAmount cardSource _ =>
+      if !(Dec.zero < modifiedAmount) then []
+      else match cardSource with
+      | none => []
+      | some card => [(InternalKey.vambraceCardId, some (.nat card.instanceId))]
+    afterCardPlayed := fun ctx _ card _ =>
+      if ctx.playerId == some card.ownerId &&
+          ctx.internalData.getNat? InternalKey.vambraceCardId == some card.instanceId &&
+          !ctx.internalData.getBoolD InternalKey.vambraceUsed false then
+        [.updateRelicData card.ownerId ctx.ref.modelId [(InternalKey.vambraceUsed, some (.bool true))]]
+      else [] }
+
 def combatRelicEntries : List (String × (CombatState → HookBehavior)) :=
   [ ("SELF_FORMING_CLAY", fun _ => selfFormingClayBehavior)
   , ("LAVA_LAMP", fun _ => lavaLampBehavior)
@@ -370,6 +507,14 @@ def combatRelicEntries : List (String × (CombatState → HookBehavior)) :=
   , ("RUINED_HELMET", fun _ => ruinedHelmetBehavior)
   , ("BOOK_REPAIR_KNIFE", fun _ => bookRepairKnifeBehavior)
   , ("UNDYING_SIGIL", fun _ => undyingSigilBehavior)
+  , ("HAPPY_FLOWER", fun _ => happyFlowerBehavior)
+  , ("LIZARD_TAIL", fun _ => lizardTailBehavior)
+  , ("CENTENNIAL_PUZZLE", fun _ => centennialPuzzleBehavior)
+  , ("GREMLIN_HORN", fun _ => gremlinHornBehavior)
+  , ("MINIATURE_CANNON", fun _ => miniatureCannonBehavior)
+  , ("MYSTIC_LIGHTER", fun _ => mysticLighterBehavior)
+  , ("UNSETTLING_LAMP", fun _ => unsettlingLampBehavior)
+  , ("VAMBRACE", fun _ => vambraceBehavior)
   ]
 
 end Sts2Model.Content

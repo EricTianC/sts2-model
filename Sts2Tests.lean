@@ -10,6 +10,7 @@ import Sts2Tests.TimelineTests
 import Sts2Tests.ExpeditionTests
 import Sts2Tests.CharacterTests
 import Sts2Tests.ClassRelicTests
+import Sts2Tests.SharedRelicWave1ATests
 import Sts2Tests.SilentHarness
 import Sts2Tests.VectorEval
 import Sts2Tests.WitnessTests

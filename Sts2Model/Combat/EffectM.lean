@@ -448,7 +448,9 @@ def execSingleHitWithAttribution (behaviorReg : CombatState → BehaviorRegistry
         let (csAfter, results) :=
           if inCommittedBatch then
             damageHitWithBeforeReceived cs reg tid amount props dealerCid cardSource hookType [] true cardPlay
+              (onDraw := some (fun s pid n => (drawCards s (behaviorReg s) pid n false []).1))
           else damageSingleTarget cs reg tid amount props dealerCid cardSource hookType [] cardPlay
+            (onDraw := some (fun s pid n => (drawCards s (behaviorReg s) pid n false []).1))
         let (hist, attr) := describeDamageHit cs csAfter reg stepIdx dealerCid target amount props
           cardSource hookType results cardPlay
         (csAfter, results, hist, [attr])
@@ -972,7 +974,8 @@ private def resolveDamageOp (behaviorReg : CombatState → BehaviorRegistry) (cs
               let batch := revBatch.reverse
               let settled :=
                 if committed then
-                  (finishDamage (s, batch) (behaviorReg s) (some actorCid) cardSource []).1
+                  (finishDamage (s, batch) (behaviorReg s) (some actorCid) cardSource []
+                    (onDraw := some (fun st pid n => (drawCards st (behaviorReg st) pid n false []).1))).1
                 else s
               hitLoop k settled (if keepResults then batch :: accRes else accRes) hs ats
   let (csFinal, revRes, revHist, revAttrs) := hitLoop hits cs0 [] [] []
@@ -1245,7 +1248,8 @@ def killTargetIfHpLe (threshold : Nat) : EffectM Unit := do
   let some tid := ctx.chosenTarget | return ()
   let some target := cs.findCreature tid | return ()
   if target.isAlive && target.currentHp ≤ threshold then
-    setCombat (Sts2Model.Command.kill cs reg tid false []).1
+    setCombat (Sts2Model.Command.kill cs reg tid false []
+      (onDraw := some (fun s pid n => (drawCards s (ctx.behaviorReg s) pid n false []).1))).1
 
 def stunTarget : EffectM Unit := do
   let ctx ← getCtx
@@ -1268,7 +1272,7 @@ def applyPower (tgt : EffectTarget) (template : PowerInstance) (amt : Dec) : Eff
     let (tids, cs0) := resolveEffectTargets st.combat ctx.actorCid ctx.chosenTarget tgt
     let applier := some (ctx.powerApplier.getD ctx.actorCid)
     let (csFinal, revHist) := tids.foldl (fun (s, hAcc) tid =>
-      let (s', appliedOpt) := Sts2Model.Command.applyPower s (ctx.behaviorReg s) template tid amt applier []
+      let (s', appliedOpt) := Sts2Model.Command.applyPower s (ctx.behaviorReg s) template tid amt applier [] ctx.cardSource
       match appliedOpt with
       | some _ =>
           let h := CombatHistoryEntryEx.powerReceived s.roundNumber s.currentSide template.modelId
@@ -1312,7 +1316,7 @@ def attackAndSpreadDebuffs (damage : Dec) : EffectM Unit := do
         let s ← getCombat
         let reg := ctx.behaviorReg s
         let copy : PowerInstance := { tmpl with instanceId := 0, ownerId := enemy.id }
-        let (next, applied) := Sts2Model.Command.applyPower s reg copy enemy.id (Dec.ofInt amt) tmpl.applierId []
+        let (next, applied) := Sts2Model.Command.applyPower s reg copy enemy.id (Dec.ofInt amt) tmpl.applierId [] ctx.cardSource
         setCombat next
         if let some _ := applied then
           emitHistory [.powerReceived next.roundNumber next.currentSide tmpl.modelId enemy.id tmpl.applierId amt]
@@ -1336,6 +1340,7 @@ def applyLinkedPowerToOpponents (template : PowerInstance) (amount : Dec)
     else
       let bound := { template with targetId := some c.id }
       let (next, received) := Sts2Model.Command.applyPower s (ctx.behaviorReg s) bound ctx.actorCid amount (some ctx.actorCid)
+        (cardSource := ctx.cardSource)
       (next, received.elim acc fun _ =>
         .powerReceived s.roundNumber s.currentSide template.modelId ctx.actorCid (some ctx.actorCid) amount.truncate :: acc))
     (cs, [])
@@ -1394,7 +1399,7 @@ def applyPowerAndPatch (tgt : EffectTarget) (template : PowerInstance) (amt : De
     let (tids, cs0) := resolveEffectTargets st.combat ctx.actorCid ctx.chosenTarget tgt
     let applier := some (ctx.powerApplier.getD ctx.actorCid)
     let (csFinal, revHist) := tids.foldl (fun (s, hAcc) tid =>
-      let (s', appliedOpt) := Sts2Model.Command.applyPower s (ctx.behaviorReg s) template tid amt applier []
+      let (s', appliedOpt) := Sts2Model.Command.applyPower s (ctx.behaviorReg s) template tid amt applier [] ctx.cardSource
       match appliedOpt with
       | some p =>
           let patched := s'.patchPowerData p.ownerId p.instanceId (patch p)
@@ -2428,7 +2433,9 @@ def triggerHittableEnemyDoomKill : EffectM Unit := do
   if !cs.isInProgress || cs.isEnding || isCombatEnding cs reg then return ()
   let doomed := (cs.hittableEnemies.filter fun c => c.isAlive && isCreatureDoomed c).map (·.id)
   if !doomed.isEmpty then
-    let killed := doomed.foldl (fun acc cid => (Sts2Model.Command.kill acc (ctx.behaviorReg acc) cid false []).1) cs
+    let killed := doomed.foldl (fun acc cid =>
+      (Sts2Model.Command.kill acc (ctx.behaviorReg acc) cid false []
+        (onDraw := some (fun s pid n => (drawCards s (ctx.behaviorReg s) pid n false []).1))).1) cs
     setCombat (Sts2Model.Command.dispatchAfterDiedToDoom killed (ctx.behaviorReg killed) doomed)
 
 def forge (amt : Dec) : EffectM Unit := do

@@ -149,6 +149,53 @@ def exerciseMatBehavior : HookBehavior :=
   ownerSideStartRelic (fun p =>
     [.applyPowerById p.creatureId (ModelId.mkPower "STRETCH_POWER") 6 .buff false (some p.creatureId)]) true
 
+private def turnEnergyRelic (targetTurn energy : Nat) : HookBehavior :=
+  ownerSideStartRelic (fun p =>
+    if p.combatState.any (·.turnNumber == targetTurn) then [.gainEnergy p.playerId energy] else [])
+
+private def breadBehavior : HookBehavior :=
+  { modifyMaxEnergy := fun ctx player amount =>
+      if ctx.playerId == some player.playerId && !player.combatState.any (·.turnNumber == 1) then
+        amount.add Dec.one
+      else amount
+    afterSideTurnStart := fun ctx cs _ participants =>
+      match ctx.playerId.bind cs.findPlayer with
+      | some p =>
+          if participants.contains p.creatureId && p.combatState.any (·.turnNumber == 1) then
+            [.loseEnergy p.playerId 2]
+          else []
+      | none => [] }
+
+private def festivePopperBehavior : HookBehavior :=
+  { afterPlayerTurnStart := fun ctx _ player => pure <|
+      if ctx.playerId == some player.playerId && player.combatState.any (·.turnNumber == 1) then
+        [.damageEnemies player.creatureId (Dec.ofNat 9) DamageProps.nonCardUnpowered]
+      else [] }
+
+private def mercuryHourglassBehavior : HookBehavior :=
+  { afterPlayerTurnStart := fun ctx _ player => pure <|
+      if ctx.playerId == some player.playerId then
+        [.damageEnemies player.creatureId (Dec.ofNat 3) DamageProps.nonCardUnpowered]
+      else [] }
+
+private def bellowsBehavior : HookBehavior :=
+  { afterPlayerTurnStart := fun ctx _ player => pure <|
+      if ctx.playerId == some player.playerId && player.combatState.any (·.turnNumber ≤ 1) then
+        [.upgradeHandCards player.playerId]
+      else [] }
+
+private def petrifiedToadBehavior : HookBehavior :=
+  { beforeCombatStartLate := fun ctx _ =>
+      ctx.playerId.elim [] fun pid => [.procurePotion pid (ModelId.mkPotion "POTION_SHAPED_ROCK")] }
+
+private def sparklingRougeBehavior : HookBehavior :=
+  { afterBlockCleared := fun ctx cs creature =>
+      if ctx.ownerId == some creature.id &&
+          ((ctx.playerId.bind cs.findPlayer).bind (·.combatState)).any (·.turnNumber == 3) then
+        [ .applyPowerById creature.id (ModelId.mkPower "STRENGTH_POWER") 1 .buff true (some creature.id)
+        , .applyPowerById creature.id (ModelId.mkPower "DEXTERITY_POWER") 1 .buff true (some creature.id) ]
+      else [] }
+
 def openingRelicEntries : List (String × (CombatState → HookBehavior)) :=
   [ ("VAJRA", fun _ => combatRoomPowerRelic (ModelId.mkPower "STRENGTH_POWER") true)
   , ("ODDLY_SMOOTH_STONE", fun _ => combatRoomPowerRelic (ModelId.mkPower "DEXTERITY_POWER") true)
@@ -192,6 +239,15 @@ def openingRelicEntries : List (String × (CombatState → HookBehavior)) :=
   , ("SYMBIOTIC_VIRUS", fun _ => symbioticVirusBehavior)
   , ("EXERCISE_MAT", fun _ => exerciseMatBehavior)
   , ("FENCING_MANUAL", fun _ => HookBehavior.neutral) -- AfterSideTurnStart Forge 10 in Mechanics/Regent.lean:forgeAfterSideTurnStart
+  , ("FESTIVE_POPPER", fun _ => festivePopperBehavior)
+  , ("MERCURY_HOURGLASS", fun _ => mercuryHourglassBehavior)
+  , ("CANDELABRA", fun _ => turnEnergyRelic 2 2)
+  , ("CHANDELIER", fun _ => turnEnergyRelic 3 3)
+  , ("VERY_HOT_COCOA", fun _ => openingRelicEffect (fun pid => .gainEnergy pid 4))
+  , ("BREAD", fun _ => breadBehavior)
+  , ("BELLOWS", fun _ => bellowsBehavior)
+  , ("PETRIFIED_TOAD", fun _ => petrifiedToadBehavior)
+  , ("SPARKLING_ROUGE", fun _ => sparklingRougeBehavior)
   ]
 
 end Sts2Model.Content

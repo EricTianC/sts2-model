@@ -618,7 +618,7 @@ Lean 的暂停态同时保存外层剩余程序和内层选择；例如 `Survivo
 | `cards` | [cards.tsv](../Sts2Tests/Data/cards.tsv) | **833**（`TIER2_EFFECTS` 85 · `TIER2_CARD` 748） | 卡牌、全量 68 药水与怪物 `EffectM` 执行、付费归堆、Sly 弃牌嵌套续体与缺程序严格拒绝 |
 | `replay` | [replay.tsv](../Sts2Tests/Data/replay.tsv) | **151**（`TIMELINE_SEEK` 60 · `TRACE_JSON` 91） | 多人协战回放、关键帧 `seek`、FNV-1a 校验和与 `schemaVersion = 1` TraceCodec 编解码 |
 | `run` | [run.tsv](../Sts2Tests/Data/run.tsv) | **117**（`EXPEDITION` 117） | 普通房间、跨战永久牌与命名流、全 6 角色奖励/商店报价/遗物袋、药水满槽与遗物获得 |
-| **合计** | `Sts2Tests/Data/*.tsv` | **2,460** | **外加 227 项 `Sts2Tests` 单元/见证/通关测试（含 `sample_trace_export_verify`、`PotionTests` 7 项、`CharacterTests` 6 项与 `ClassRelicTests` 16 项套组）** |
+| **合计** | `Sts2Tests/Data/*.tsv` | **2,460** | **外加 251 项 `Sts2Tests` 单元/见证/通关测试（含 `sample_trace_export_verify`、`PotionTests` 7 项、`CharacterTests` 6 项、`ClassRelicTests` 16 项与 `SharedRelicWave1ATests` 24 项套组）** |
 
 全量 68 药水溯源要点：`FAIRY_IN_A_BOTTLE` 标为 `PotionUsage.automatic`，通过 `afterPreventingDeath` 按精确槽位移除自身并按 `max(30% MaxHp, 1)` 治疗及触发 `AfterPotionUsed`（`force = true` 必杀绕过）；`AMBERGRIS` 通过 `EXTRA_TURN_POWER` 的 `shouldTakeExtraTurn` 与 `afterTakingExtraTurn`（递减层数）兑现额外回合；`ENTROPIC_BREW` 遍历空余药水栏按 `vanillaOutOfCombatPotionPool` 与每玩家 `nonCombatGenerationRng` 生成并遵守 `Sozu`；选牌/选牌堆/生成选一药水（`ATTACK_POTION`、`SKILL_POTION`、`POWER_POTION`、`COLORLESS_POTION`、`ASHWATER`、`DROPLET_OF_PRECOGNITION`、`GAMBLERS_BREW`、`LIQUID_MEMORIES`、`TOUCH_OF_INSANITY`）及 `DISTILLED_CHAOS` 统一经 `execUsePotionResumable` 与 `awaitChoice` 暂停恢复。
 

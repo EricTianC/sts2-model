@@ -263,6 +263,8 @@ private def runBeforeHandDraw (cs : CombatState) (reg : BehaviorRegistry)
                     allocated := allocated.allocInstanceId.2
                 state := cards.foldl (fun current card =>
                   finishGeneratedCard (fun _ => reg) current card (some pid) pile pos mods) allocated
+          | .run eff =>
+              state := executeHookEffects state reg [eff] mods
           | .cloneStoredCard template count pile pos =>
               state := count.fold (fun _ _ s =>
                 if !s.isInProgress then s
@@ -316,7 +318,8 @@ def setupPlayerTurn (cs : CombatState) (reg : BehaviorRegistry) (pid : PlayerId)
                else ((draws.mantissa.toNat - 1) / (10 ^ draws.scale)) + 1
   let cs4 := (drawCards beforeDraw reg pid count true modSubscribers).1
   let runStart (state : CombatState)
-      (hook : HookBehavior → ListenerCtx → CombatState → Player → Except String (List HookEffect)) :
+      (hook : HookBehavior → ListenerCtx → CombatState → Player → Except String (List HookEffect))
+      (pileHook : Option (HookBehavior → ListenerCtx → CombatState → Player → List CardPileHookStep) := none) :
       Except String CombatState := do
     if !state.isInProgress || state.isEnding || isCombatEnding state reg modSubscribers then return state
     let mut current := state
@@ -326,10 +329,16 @@ def setupPlayerTurn (cs : CombatState) (reg : BehaviorRegistry) (pid : PlayerId)
           let effects ← hook (reg ref.modelId) (resolveListenerCtx current ref) current player
           unless effects.isEmpty do
             current := executeHookEffects current reg effects modSubscribers
-            if !current.isInProgress || current.isEnding || isCombatEnding current reg modSubscribers then
-              break
+          if let some ph := pileHook then
+            if current.isInProgress && !current.isEnding && !isCombatEnding current reg modSubscribers then
+              if let some livePlayer := current.findPlayer pid then
+                let steps := ph (reg ref.modelId) (resolveListenerCtx current ref) current livePlayer
+                unless steps.isEmpty do
+                  current := executeCardPileHookSteps current reg steps modSubscribers
+          if !current.isInProgress || current.isEnding || isCombatEnding current reg modSubscribers then
+            break
     return current
-  let started ← runStart cs4 HookBehavior.afterPlayerTurnStart
+  let started ← runStart cs4 HookBehavior.afterPlayerTurnStart (some HookBehavior.afterPlayerTurnStartPile)
   let afterStart ← runStart started HookBehavior.afterPlayerTurnStartLate
   return setPlayerPhase (setPlayerPhase afterStart pid .autoPrePlay) pid .play
 

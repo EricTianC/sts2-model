@@ -163,6 +163,9 @@ def modifyBlockForPlay (cs : CombatState) (reg : BehaviorRegistry)
         | .power owner id mid =>
             let patches := (reg mid).afterModifyBlockForPlay (resolveListenerCtx state ref) play
             if patches.isEmpty then state else state.patchPowerData owner id patches
+        | .relic pid mid =>
+            let patches := (reg mid).afterModifyingBlockAmount (resolveListenerCtx state ref) amount source (some play)
+            if patches.isEmpty then state else state.patchRelicData pid mid patches
         | _ => state) cs
   (next, amount)
 
@@ -288,13 +291,14 @@ def modifyUnblockedDamageTarget (cs : CombatState) (reg : BehaviorRegistry)
 /-- Ref: `Hook.ModifyPowerAmountGiven`. -/
 def modifyPowerAmountGiven (cs : CombatState) (reg : BehaviorRegistry)
     (pow : PowerInstance) (giver : Option Creature) (amount : Dec) (target : Creature)
-    (modSubscribers : List (ModId × ModelId) := []) : Dec × List ListenerRef :=
+    (modSubscribers : List (ModId × ModelId) := []) (cardSource : Option CardInstance := none) :
+    Dec × List ListenerRef :=
   let listeners := (snapshotCombatListeners cs modSubscribers).map (resolveListenerCtx cs)
   let (a1, mods1) := listeners.foldl (fun (acc, mods) ctx =>
     let delta := (reg ctx.ref.modelId).modifyPowerAmountGivenAdditive ctx pow giver acc target
     (Dec.add acc delta, if !(Dec.eqVal delta Dec.zero) then mods ++ [ctx.ref] else mods)) (amount, [])
   let (a2, mods2) := listeners.foldl (fun (acc, mods) ctx =>
-    let factor := (reg ctx.ref.modelId).modifyPowerAmountGivenMultiplicative ctx pow giver acc target
+    let factor := (reg ctx.ref.modelId).modifyPowerAmountGivenMultiplicative ctx pow giver acc target cardSource
     (Dec.mul acc factor, if !(Dec.eqVal factor Dec.one) then mods ++ [ctx.ref] else mods)) (a1, [])
   (a2, mods1 ++ mods2)
 

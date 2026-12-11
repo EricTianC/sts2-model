@@ -161,6 +161,43 @@ private def upgradeRandomDeckCardsCore (cs : CombatState) (reg : BehaviorRegistr
     { p with deck := p.deck.map fun c =>
         if chosen.contains c.instanceId then (tryUpgradeDeckCard reg c).getD c else c }
   return { next with combatCardSelectionRng := some rng }
+private def upgradeHandCardsCore (cs : CombatState) (reg : BehaviorRegistry)
+    (pid : PlayerId) : CombatState :=
+  cs.updatePlayer pid fun p =>
+    { p with combatState := p.combatState.map fun pcs =>
+        { pcs with piles.hand := pcs.piles.hand.map fun c =>
+            (tryUpgradeDeckCard reg c).getD c } }
+
+private def makeRandomHandCardFreeThisTurnCore (cs : CombatState) (reg : BehaviorRegistry)
+    (pid : PlayerId) (subs : List (ModId × ModelId)) : CombatState := Id.run do
+  if !cs.isInProgress || cs.isEnding || isCombatEnding cs reg subs then return cs
+  let some selRng := cs.combatCardSelectionRng | return cs
+  let some player := cs.findPlayer pid | return cs
+  let some pcs := player.combatState | return cs
+  let hand := pcs.piles.hand
+  if hand.isEmpty then return cs
+  let basePos (c : CardInstance) : Bool :=
+    (!c.energyCost.costsX && c.energyCost.getWithModifiers c.isCanonical CostModifiers.none > 0) ||
+    (!c.hasStarCostX && c.baseStarCost > 0)
+  let effPos (c : CardInstance) : Bool :=
+    (!c.energyCost.costsX &&
+      c.energyCost.getWithModifiers c.isCanonical CostModifiers.all (fun localAmt =>
+        (modifyEnergyCostInCombat cs reg c (Dec.ofInt localAmt) subs).truncate) > 0) ||
+    (!c.hasStarCostX && (modifyStarCost cs reg c (Dec.ofInt c.currentStarCost) subs).truncate > 0)
+  let t1 := hand.filter fun c => basePos c && effPos c
+  let t2 := if t1.isEmpty then hand.filter effPos else t1
+  let t3 := if t2.isEmpty then hand.filter basePos else t2
+  let tier := if t3.isEmpty then hand else t3
+  let (idx, nextRng) := selRng.nextInt tier.length
+  match tier[idx]? with
+  | none => return { cs with combatCardSelectionRng := some nextRng }
+  | some picked =>
+      let updated := cs.updatePlayer pid fun p =>
+        { p with combatState := p.combatState.map fun st =>
+            { st with piles := { st.piles with hand := st.piles.hand.map fun c =>
+                if c.instanceId == picked.instanceId then c.setToFreeThisTurn else c } } }
+      return { updated with combatCardSelectionRng := some nextRng }
+
 /-- Execute a single non-batch hook effect. -/
 private def executeHookEffectOne (acc : CombatState) (reg : BehaviorRegistry) (eff : HookEffect)
     (modSubscribers : List (ModId × ModelId)) (source : Option CardInstance) : CombatState :=
@@ -277,6 +314,11 @@ private def executeHookEffectOne (acc : CombatState) (reg : BehaviorRegistry) (e
       modifyCardInPiles acc pid cid fun c => { c with internalData := c.internalData.patch patches }
   | .upgradeRandomDeckCards pid count =>
       upgradeRandomDeckCardsCore acc reg pid count
+  | .upgradeHandCards pid =>
+      upgradeHandCardsCore acc reg pid
+  | .makeRandomHandCardFreeThisTurn pid =>
+      makeRandomHandCardFreeThisTurnCore acc reg pid modSubscribers
+  | .procurePotion .. => acc
 
 /-- Execute emitted hook commands in order. A card callback can attribute damage to its source. -/
 def executeHookEffects (cs : CombatState) (reg : BehaviorRegistry) (effects : List HookEffect)
@@ -299,6 +341,26 @@ def executeHookEffects (cs : CombatState) (reg : BehaviorRegistry) (effects : Li
               else runSnapshotHooks (snapshotCombatListeners logged modSubscribers) logged fun s ref =>
                 let react := (reg ref.modelId).afterCardDiscarded (resolveListenerCtx s ref) s card
                 react.foldl (fun s' subEff => executeHookEffectOne s' reg subEff modSubscribers source) s) acc
+    | .procurePotion pid mid =>
+        let potion : PotionInstance := { modelId := mid }
+        match acc.findPlayer pid with
+        | none => acc
+        | some player =>
+            let allowed := (snapshotRunListeners { players := acc.players } (some acc) [] modSubscribers).all fun ref =>
+              if containsRunDeckListener acc ref || containsListener acc ref then
+                (reg ref.modelId).shouldProcurePotion (resolveListenerCtx acc ref) acc potion player
+              else true
+            if !allowed then acc
+            else match player.addPotionToFirstEmptySlot potion with
+              | none => acc
+              | some updatedPlayer =>
+                  let placed := acc.updatePlayer pid fun _ => updatedPlayer
+                  let refs := snapshotRunListeners { players := placed.players } (some placed) [] modSubscribers
+                  refs.foldl (fun s ref =>
+                    if containsRunDeckListener s ref || containsListener s ref then
+                      let react := (reg ref.modelId).afterPotionProcured (resolveListenerCtx s ref) s pid potion
+                      react.foldl (fun s' subEff => executeHookEffectOne s' reg subEff modSubscribers source) s
+                    else s) placed
     | _ => executeHookEffectOne acc reg eff modSubscribers source) cs
 
 /-- `PotionCmd.TryToProcure`: check `ShouldProcurePotion`, place in first empty slot, and dispatch `AfterPotionProcured`. -/

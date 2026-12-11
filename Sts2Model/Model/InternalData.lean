@@ -17,6 +17,7 @@ inductive InternalVal where
   | str (v : String)
   | optNat (v : Option Nat)
   | natList (v : List Nat)
+  | strList (v : List String)
   deriving Repr, DecidableEq, Inhabited
 
 /-- Canonical key-sorted dictionary so equal states have identical list representation
@@ -120,6 +121,14 @@ def getNatListD (d : InternalData) (k : String) (default : List Nat := []) : Lis
 def setNatList (d : InternalData) (k : String) (v : List Nat) : InternalData :=
   if v.isEmpty then d.erase k else d.set k (.natList v)
 
+def getStrListD (d : InternalData) (k : String) (default : List String := []) : List String :=
+  match d.get? k with
+  | some (.strList v) => v
+  | _ => default
+
+def setStrList (d : InternalData) (k : String) (v : List String) : InternalData :=
+  if v.isEmpty then d.erase k else d.set k (.strList v)
+
 end InternalData
 
 /- Canonical `InternalData` keys for migrated entity-private state. -/
@@ -163,6 +172,19 @@ def showOffIncreasedAim : String := "showOff.increasedAim"
 def imitationTargetPlayer : String := "imitation.targetPlayer"
 def imitationPendingCardIds : String := "imitation.pendingCardIds"
 def madScienceRider : String := "madScience.rider"
+def lizardTailUsed : String := "lizardTail.used"
+def artOfWarAttacksLastTurn : String := "artOfWar.attacksLastTurn"
+def artOfWarAttacksThisTurn : String := "artOfWar.attacksThisTurn"
+def centennialPuzzleUsed : String := "centennialPuzzle.used"
+def rainbowRingAttack : String := "rainbowRing.attack"
+def rainbowRingSkill : String := "rainbowRing.skill"
+def rainbowRingPower : String := "rainbowRing.power"
+def rainbowRingActivated : String := "rainbowRing.activated"
+def unsettlingLampCardId : String := "unsettlingLamp.cardId"
+def unsettlingLampDoubledPowers : String := "unsettlingLamp.doubledPowers"
+def unsettlingLampFinished : String := "unsettlingLamp.finished"
+def vambraceCardId : String := "vambrace.cardId"
+def vambraceUsed : String := "vambrace.used"
 
 end InternalKey
 
