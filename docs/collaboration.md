@@ -1,0 +1,162 @@
+# 多 Agent Git 协作与任务卡约束指南（Codex / GPT 适用）
+
+本文档面向通过 Git 与本项目协作的人类贡献者及外部 AI Agent（尤其是 Codex / GPT 系列）。重点解决多 Agent 并行开发时的三类高频问题：**分支/热点文件合并冲突**、**过度防御性编程（Defensive Bloat / Silent Fallbacks）**与**过度测试/刷低价值证明（Test & Proof Bloat）**。
+
+请先阅读仓库根目录 [AGENTS.md](../AGENTS.md) 中的不可违背红线与构建命令，再认领任务卡开发。
+
+---
+
+## 1. Git 协作流程与热点文件防冲突规约
+
+1. **一任务卡 = 一独立分支 = 一小粒度 PR**：
+   - 基于最新 `main` 切分专题分支（命名如 `feat/underdocks-wave3a`、`feat/hive-wave3b`、`feat/ancients-wave4a`）。
+   - **单次 PR 严格限定单个 Wave**（建议每次新增 8–12 个怪物、或单个幕遭遇/抽签装配、或 10–20 件事件/古神遗物），禁止跨多幕、跨引擎大杂烩式超大 PR。
+2. **核心引擎与内容分离提交**：
+   - `Sts2Model/{Core,Model,Hook,Command,Mechanics,Multiplayer,Combat,Replay,Run}/` **默认禁止在内容 PR 中改动**。
+   - 若某原版机制现有 `EffectM` / `HookBehavior` / `RunRelicBehavior` / `InternalData` 确实无法表达，须：
+     1. 先在 PR 描述中给出 `reference/sts2/.../*.cs:Line` 依据，说明为何现有原语无法覆盖；
+     2. 保持改动为**最小正交增量**（独立提交前置或置于该 Wave 首 commit），严禁顺手重构无关引擎模块；
+     3. 同步在 [Sts2Proofs/](../Sts2Proofs.lean) 为新增引擎原语补充简练、有实质内容的定理。
+3. **热点汇聚文件仅“尾部追加（Append-Only）”**：
+   - 以下汇总文件极易发生多分支并发冲突，**严禁重排、重新格式化或批量修改已有行**，只允许在对应段落尾部追加新条目：
+     - [Sts2Model.lean](../Sts2Model.lean)
+     - [Sts2Model/Content/Registry.lean](../Sts2Model/Content/Registry.lean)
+     - [Sts2Model/Content/Monsters/Verify.lean](../Sts2Model/Content/Monsters/Verify.lean)
+     - [Sts2Tests.lean](../Sts2Tests.lean)
+     - [Sts2Tests/Combat.lean](../Sts2Tests/Combat.lean) / [Sts2Tests/Run.lean](../Sts2Tests/Run.lean)
+4. **文档全局计数延迟汇总原则**：
+   - 协作分支 PR 只更新与本 Wave 直接相关的明细行（例如在 [docs/traceability.md](./traceability.md) 追加条目、或更新自身新增模块表格行）。
+   - [AGENTS.md](../AGENTS.md)、[README.md](../README.md)、[docs/architecture.md](./architecture.md)、[docs/handoff.md](./handoff.md) 与 [docs/card_extraction_status.md](./card_extraction_status.md) 中的**全仓总计数字**（如单元总数 `340`、全局完成里程碑编号）由合入 `main` 的集成者统一刷新，避免多条并行分支在同一数字行反复冲突。
+5. **严禁提交本地目录**：
+   - 提交前务必确认 `git status` 不含 `reference/`、`sts2.zip`、`.lake/`、`.agent_works/` 或 `.NET` `bin/`/`obj/`。
+
+---
+
+## 2. 反过度防御化红线（Anti-Over-Defensiveness）
+
+针对 Codex / GPT Agent 常见的“加满兜底分支、参数检验和兼容层”倾向，强制执行以下规则：
+
+1. **严禁静默兜底与伪成功（Strict Fail-Fast Only）**：
+   - 未知怪物/卡牌/遗物/遭遇 ID、缺失 `onPlay`、缺失命名 RNG 流、非法房间/幕上下文必须直接返回 `.error`。
+   - **严禁**使用 `.getD default` 吞错、空分支静默成功（no-op）、回退使用错误 RNG 流，或把未建模卡牌伪标为 `inheritsEmptyOnPlay := true`。
+2. **严禁臆想防御代码（Strict YAGNI against C# Truth）**：
+   - 一切分支与数值边界必须逐行对应 `reference/sts2/`（STS2 `v0.113.1`）。
+   - **禁止**添加 `reference/sts2/` 中不存在的“以防万一”边界检查（如多余非空判定、重复校验上层已保证的不变量、额外配置开关、旧版本兼容垫片 wrapper，或为了未来想象扩展而引入的新型 wrapper 结构体/typeclass）。
+   - 如果 C# 在某场景下直接消费 RNG（例如单元素列表仍调用 `Rng.NextItem`），Lean 必须精确复刻该消耗而不能“优化跳过”。
+3. **优先复用已有抽象，禁止造新框架**：
+   - 新增普通遗物/能力/怪物/遭遇优先复用既有 `HookBehavior`、`RunRelicBehavior`、`EffectM`、`ActRosterSpec` 与 `generateActRooms`。
+   - **禁止**为单个内容 wave 发明一套新的平行调度器。
+4. **严禁暴露“仅测试用”公开 API**：
+   - 不得为了测试方便向 `Sts2Model/` 添加 bypass helper、debug constructor 或宽松版执行入口；所有测试专享构造函数与场景夹具必须留在 `Sts2Tests/` 内部并标记 `private`。
+
+---
+
+## 3. 反过度测试与形式化证明预算（Anti-Over-Testing & Proof Budget）
+
+外部 Agent 常为看似复杂的任务生成大量低信息量的“getter 单元测试”“穷举排列测试”与无意义 `rfl` 定理，显著拖慢 Lean 编译与评审成本。本仓库强制执行以下定量预算：
+
+### 3.1 单元测试预算（Hard Cap）
+- **单 Wave PR 新增行为测试严格限定为 `8–18` 项**（超过 20 项默认视为过度拆分，需在 PR 中说明理由或合并用例）。
+- **高信号合并原则**：
+  - 每只复杂怪物或一组共享机制编写 **1 个端到端行为测试**，把它的正常行动循环、进阶阈值（A8 HP / A9 伤害等）、特殊状态与关键拒收分支合并在同一个测试函数内断言，参考 [OvergrowthWave2CTests.lean](../Sts2Tests/OvergrowthWave2CTests.lean)（全 22 个遭遇仅用 16 项高信号测试完整覆盖）。
+  - **禁止**按字段拆单测（如单独测 ID、单独测 HP、单独测 tag、每个 enum tag 单独写一个 test）。
+- **静态目录核证取代运行时遍历测试**：
+  - 列表长度、无重复（`Nodup`）、良构性（`wellFormed`）、“全部某幕遭遇怪物均已建模”等纯静态事实，一律在对应 `Verify.lean` / 模块末尾用纯内核 `theorem ... := by decide` 证明（零 `native_decide`），**不要再为此编写运行时单元测试**。
+- **禁止重复测试引擎基线**：
+  - 基础伤害管线、护甲吸收、`Unblockable`、`Artifact`、费用早返回、`SplitMix64`/`Xoshiro256**`、`UnsafeShuffle` 排列保持等核心不变量，已由 [Sts2Tests/Data/](../Sts2Tests/Data/core.tsv) 的 2,460 条黄金向量与 `Sts2Proofs/` 全覆盖。新内容 PR **严禁**再写测试去复测核心伤防/费用基础设施，只测本次新增内容特有的状态转移、触发时机、RNG 推进与关键失败分支。
+- **黄金语料只读**：`Sts2Tests/Data/*.tsv` 一律只读不改。若现有回归失败，必须对照 `reference/sts2/` 修复真实语义偏差。
+
+### 3.2 形式化证明预算（Proof Budget）
+- **纯内容 Wave**（仅向 `Sts2Model/Content/` 添加怪物/遭遇/遗物/能力，未改核心引擎）：只需目录级纯内核 `decide` 定理（`length`、`*_sorted`、`*_nodup`、`all*_modeled`），**不在 `Sts2Proofs/` 堆砌凑数定理**。
+- **涉及引擎微增量的 Wave**：仅在 `Sts2Proofs/` 新增 **2–5 条实质性不变量定理**（如长度/单调性/安全边界/确定性），严禁为简单常量折叠写大量 `rfl` 证明。
+- **内核洁癖**：全仓代码主体零 `sorry`、零 `axiom`、零 `native_decide`；新增核心定理须通过 `#print axioms` 检查（仅 `[propext, Classical.choice, Quot.sound]`）。
+
+### 3.3 构建与警告零容忍
+- `lake build`、`lake build sts2test`、`lake test` 必须 **0 errors / 0 warnings**（特别注意清除 `unusedSimpArgs`、弃用定理名如 `dif_pos`/`if_neg` 警告与递归深度警告），且全部新增 `decide` / 单元测试总耗时保持秒级，不拖慢 `lake test`。
+
+---
+
+## 4. 防冲突并行文件所有权矩阵（File Ownership Matrix）
+
+各团队/Agent 可按以下文件所有权边界安全并行推进：
+
+| 并行轨道 | 独占文件（可自由新增/编辑） | 汇聚文件（仅尾部追加，禁重排已有代码） | 严禁修改区域 |
+|---|---|---|---|
+| **Track U: Act 1B (`Underdocks`)** | `Sts2Model/Content/Monsters/Underdocks.lean`（建议分文件存放剩余 Underdocks 怪物，保留 [Act1.lean](../Sts2Model/Content/Monsters/Act1.lean) 中已有 `CALCIFIED_CULTIST` / `DAMP_CULTIST` / `FAT_GREMLIN` / `SEAPUNK` 不搬迁）、`Sts2Model/Content/Encounters/Underdocks.lean`、`Sts2Tests/UnderdocksWave*Tests.lean` | [Sts2Model.lean](../Sts2Model.lean)、[Monsters/Verify.lean](../Sts2Model/Content/Monsters/Verify.lean)、[Content/Registry.lean](../Sts2Model/Content/Registry.lean)、[Sts2Tests.lean](../Sts2Tests.lean)、[Combat.lean](../Sts2Tests/Combat.lean) / [Run.lean](../Sts2Tests/Run.lean) | Overgrowth 相关怪物与 [Overgrowth.lean](../Sts2Model/Content/Encounters/Overgrowth.lean)；默认禁止改 `Core..Run` |
+| **Track H: Act 2 (`Hive`) + `KnowledgeDemon` 卡牌** | [Act2.lean](../Sts2Model/Content/Monsters/Act2.lean)（已有 `BOWLBUG_EGG` / `BOWLBUG_NECTAR` / `THE_INSATIABLE` / `TUNNELER`）、`Sts2Model/Content/Encounters/Hive.lean`、`Sts2Tests/HiveWave*Tests.lean`；（Hive 遭遇波内按需补 [Tokens.lean](../Sts2Model/Content/Cards/Tokens.lean) 中 `AMNESIA`/`DISINTEGRATION`/`MIND_ROT`/`SLOTH`/`WASTE_AWAY` 5 张状态牌） | 同上汇聚文件 +（若新增能力）[Content/Powers/](../Sts2Model/Content/Powers/Combat.lean) 尾部追加 | [Act1.lean](../Sts2Model/Content/Monsters/Act1.lean)、[Act3.lean](../Sts2Model/Content/Monsters/Act3.lean)、[Overgrowth.lean](../Sts2Model/Content/Encounters/Overgrowth.lean) |
+| **Track G: Act 3 (`Glory`)** | [Act3.lean](../Sts2Model/Content/Monsters/Act3.lean)（已有 `AEONGLASS` / `DEVOTED_SCULPTOR` / `TURRET_OPERATOR`）、`Sts2Model/Content/Encounters/Glory.lean`、`Sts2Tests/GloryWave*Tests.lean` | 同上汇聚文件 | [Act1.lean](../Sts2Model/Content/Monsters/Act1.lean)、[Act2.lean](../Sts2Model/Content/Monsters/Act2.lean)、[Overgrowth.lean](../Sts2Model/Content/Encounters/Overgrowth.lean) |
+| **Track R: 剩余古神与事件/古神遗物** | [Ancients.lean](../Sts2Model/Content/Encounters/Ancients.lean)（已有 `paelAncient` / `nonupeipeAncient`）、`Sts2Model/Content/Relics/EventAncient.lean`（池外遗物战斗钩子）、`Sts2Tests/EventRelicWave*Tests.lean` | [Run.lean](../Sts2Model/Content/Relics/Run.lean)（仅尾部追加 `runRelicEntries`）、[Content/Registry.lean](../Sts2Model/Content/Registry.lean)、[Sts2Model.lean](../Sts2Model.lean)、[Sts2Tests.lean](../Sts2Tests.lean) | 已有 `6/6` 角色与 `118/118` 共享遗物定义 |
+| **Track E: 通用事件系统 + 最后 5 张 Quest 牌** | 先由主维护者在 `Run/`（或协同审查后）确认通用 `EventSpec` / `EventAction` 接口；随后按幕在 `Sts2Model/Content/Encounters/Events/*.lean` 并行填充，收尾 [Special.lean](../Sts2Model/Content/Cards/Special.lean) 5 张 Quest 牌（`BYRDONIS_EGG`/`DOWSING`/`GUILTY`/`LANTERN_KEY`/`SPOILS_MAP`） | 汇入 `Registry.lean`、`Sts2Model.lean`、`Sts2Tests.lean` | 在接口冻结前勿私自改造 `Expedition.lean` 主状态机 |
+
+> **关键编译提示（`Nodup` 排序要求）**：[Monsters/Verify.lean](../Sts2Model/Content/Monsters/Verify.lean) 使用 `isStrictlySorted` + `nodup_flatten_of_sortedDisjoint` 在纯 Lean 内核证明全部怪物 ID 互异。**每个怪物文件列表内部（如 `act2MonsterDefs`、`act3MonsterDefs`、`underdocksMonsterDefs`）必须按 `id` 严格字典序（`A < B < ...`）排列**，否则 `by decide` 会直接报错！能力与遗物列表同理（[Content/Registry.lean](../Sts2Model/Content/Registry.lean) 分块后调用 `nodup_of_sortStr` 避免 `maxRecDepth`）。
+
+---
+
+## 5. 可认领任务卡路线图（Ready-to-Claim Waves）
+
+建议外部协作者按以下拆分依次或跨轨道并行认领（每个编号对应 1 个独立分支与 PR）：
+
+| 任务卡编号 | 所属轨道 | 交付范围与目标 | 前置依赖 | 测试上限 | C# 参考依据（`reference/sts2/`） |
+|---|---|---|---|---:|---|
+| **Wave 3A-1** | Track U | Underdocks 前半怪物（约 10–12 只，建 `Monsters/Underdocks.lean`）+ 所需怪物能力 | 无 | `8–14` | `Acts/Underdocks.cs`, `Monsters/*.cs` |
+| **Wave 3A-2** | Track U | Underdocks 剩余怪物收官（100% 怪物覆盖 + `allUnderdocksMonsters_modeled` 内核证明） | Wave 3A-1 | `8–14` | 同上 |
+| **Wave 3A-3** | Track U | Underdocks 全 `20` 遭遇 + `underdocksActSpec` + `Expedition.startUnderdocksEncounter` | Wave 3A-2 | `12–16` | `Acts/Underdocks.cs`, `Encounters/*.cs`（参照 [Overgrowth.lean](../Sts2Model/Content/Encounters/Overgrowth.lean)） |
+| **Wave 3B-1** | Track H | Hive 前半怪物（扩展 `Monsters/Act2.lean` 约 10–12 只）+ 所需怪物能力 | 无 | `8–14` | `Acts/Hive.cs`, `Monsters/*.cs` |
+| **Wave 3B-2** | Track H | Hive 剩余怪物收官 + `allHiveMonsters_modeled` 内核证明 | Wave 3B-1 | `8–14` | 同上 |
+| **Wave 3B-3** | Track H | Hive 全 `20` 遭遇 + `hiveActSpec` + `KnowledgeDemon` 5 张状态牌（[Tokens.lean](../Sts2Model/Content/Cards/Tokens.lean)，推至 `712/717`） | Wave 3B-2 | `12–18` | `Acts/Hive.cs`, `Encounters/KnowledgeDemonBoss.cs`, `Cards/{Amnesia,Disintegration,MindRot,Sloth,WasteAway}.cs` |
+| **Wave 3C-1** | Track G | Glory 前半怪物（扩展 `Monsters/Act3.lean` 约 10–12 只）+ 所需怪物能力 | 无 | `8–14` | `Acts/Glory.cs`, `Monsters/*.cs` |
+| **Wave 3C-2** | Track G | Glory 剩余怪物收官 + `allGloryMonsters_modeled` 内核证明 | Wave 3C-1 | `8–14` | 同上 |
+| **Wave 3C-3** | Track G | Glory 全 `18` 遭遇 + `gloryActSpec` | Wave 3C-2 | `12–16` | `Acts/Glory.cs`, `Encounters/*.cs` |
+| **Wave 4A** | Track R | 补充剩余 `6` 名古神（`NEOW`/`DARV`/`OROBAS`/`TEZCATARA`/`TANX`/`VAKUU`）的 `AncientSpec` 与对应高优先级古神遗物（每批 ≤15 件） | 无（若需 `Neow` 选项抽样先小增量定接口） | `10–16` | `Models.Events/{Neow,Darv,Orobas,Tezcatara,Tanx,Vakuu}.cs`, `Relics/*.cs` |
+| **Wave 4B** | Track R | 分批补齐剩余事件专属/池外遗物（每波 15–20 件，直至 `316/316` 全部行为注册表归位） | 按需分批 | `10–18` | `Models.Relics/*.cs`, `RunRelicBehavior` |
+| **Wave 5** | Track E | 通用 `EventSpec` 抽象 + 各幕普通/共享事件 + 最后 5 张 Quest 牌（[Special.lean](../Sts2Model/Content/Cards/Special.lean) 推至 **`717/717` = 100%**） | 先锁定 `EventSpec` 接口 | `12–18` | `EventModel.cs`, `Events/*.cs`, `Cards/{ByrdonisEgg,Dowsing,Guilty,LanternKey,SpoilsMap}.cs` |
+
+---
+
+## 6. Codex / GPT 任务卡派发模板与 PR 验收清单
+
+### 6.1 可直接复制给 Codex / GPT 的任务卡模板
+
+将下面模板填入具体波次内容后发送给协作者的 Agent：
+
+```markdown
+你正在向 `sts2_ideal`（纯 Lean 4.36.0，零 Mathlib）提交一个聚焦的单波次 PR。开始写代码前必须先阅读 `AGENTS.md` 和 `docs/collaboration.md`。
+
+## 任务目标（Single Wave Only）
+- 波次编号与分支：`Wave <XX>` / `feat/<branch-name>`
+- 具体交付：<例如：补齐 Hive 前 10 只怪物及配套能力定义>
+
+## 真相来源（C# Reference Only）
+- 仅依据本地 `reference/sts2/` 下对应 C# 文件实现语义：
+  - `<列出具体 *.cs 文件路径>`
+
+## 允许修改的文件边界（Strict Allowlist）
+- 独占编辑/新建：`<列出具体新文件或唯一拥有文件>`
+- 仅尾部追加（禁止重排/改动已有代码）：`Sts2Model.lean`, `Sts2Model/Content/Monsters/Verify.lean`, `Sts2Model/Content/Registry.lean`, `Sts2Tests.lean`, `Sts2Tests/Combat.lean` 或 `Run.lean`, `docs/traceability.md`（仅追加本波次行）
+- **禁止修改**：`Sts2Model/{Core,Model,Hook,Command,Mechanics,Multiplayer,Combat,Replay,Run}/`（除非任务明确授权最小原语增量）、`Sts2Tests/Data/*.tsv`、其他幕/无关内容文件、全局总计文档数字。
+
+## 硬性纪律（反过度防御 & 反过度测试）
+1. **Fail-Fast & YAGNI**：严格照 `reference/sts2/` 建模；未知 ID / 未建模路径 / 缺失 RNG 流必须返回 `.error`。禁止添加 C# 不存在的防御分支、冗余包装、`getD default` 静默吞错或“以防万一”的抽象。禁止新增仅测试用公开 API。
+2. **测试硬预算**：本次新增行为/单元测试严格控制在 **8–16 项**以内；每只怪物/机制只写 1 个高信号端到端测试；计数/唯一性/良构性/完备性一律用纯内核 `theorem ... := by decide`，**禁止**按 getter/字段/枚举拆碎测试，**禁止**复测基础伤防/费用/洗牌等已由 2,460 条黄金向量覆盖的基线逻辑。
+3. **证明预算**：仅在本卡修改了核心引擎原语时，在 `Sts2Proofs/` 补 2–5 条实质定理；纯内容波次仅保留 `Verify.lean` / 模块内纯内核核证定理，禁止刷无意义 `rfl` 定理。
+4. **TCB 底线**：零 `sorry`、零自定义 `axiom`、零 `native_decide`、零编译器/linter 警告（包含 `unusedSimpArgs`）。列表按 ID 严格字典序排列以满足 `isStrictlySorted`。
+
+## 交付前必须亲自运行并通过的命令
+1. `lake build && lake build sts2test && lake test`（须 0 errors / 0 warnings，全部单元与 2,460 条黄金向量 0 failures）
+2. `rg -n '(\baxiom\b|\bnative_decide\b|by\s+sorry|:=\s*sorry)' Sts2Model Sts2Proofs Sts2Tests Sts2Sim`（仅允许注释说明匹配）
+3. `rg -n 'import Sts2Model\.Content' Sts2Model/Core Sts2Model/Model Sts2Model/Hook Sts2Model/Command Sts2Model/Mechanics Sts2Model/Multiplayer Sts2Model/Combat Sts2Model/Replay Sts2Model/Run`（须 0 命中）
+4. 若新增定理，贴出 `lake env lean --stdin` 的 `#print axioms` 输出，证明仅依赖 `[propext, Classical.choice, Quot.sound]`。
+5. `git status --short` 确认工作区干净、无 `reference/` / `.lake/` / `.agent_works/` 误入暂存区。
+
+只报告你在本轮实际运行观察到的文件与命令输出。
+```
+
+### 6.2 维护者 30 秒 PR Review 自检清单
+
+合入外部 Agent 提交的 PR 前，建议逐项快速核对：
+1. **Diff 范围是否越界**：是否只改了任务卡白名单文件和汇聚文件尾部？是否私自改了 `Sts2Model/Run/` 或无关重构？
+2. **是否出现静默兜底**：检索 diff 中的 `getD`、`catch`、`pure ()`、`_ =>` 默认分支——非 C# 原版存在的静默兜底直接打回要求 fail-fast `.error`。
+3. **测试数量与含金量**：新增测试是否 ≤18 个？是否有凑数单测（单独测 ID 字符串、单独测静态属性列表）或重复测伤害管线？
+4. **定理洁癖**：是否存在 `sorry`/`axiom`/`native_decide` 或刷屏 `rfl` 定理？`#print axioms` 是否纯净？
+5. **全量警告与排序**：`lake build` 是否 0 warnings？新增怪物/能力/遗物清单是否按 ID 严格字典序（`isStrictlySorted`）？
+6. **回归未放松**：`git diff Sts2Tests/Data/` 必须为空；已有测试断言没有被放宽。

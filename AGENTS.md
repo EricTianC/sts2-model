@@ -63,7 +63,7 @@
 | `tools/` | `Sts2VersionAudit/`（轻量化 Roslyn 行为索引与 `--diff` 版本审计器）与 `Sts2StateRecorderMod/`（游戏内实机状态录制 Mod） |
 | `scripts/` | `decompile_reference.py`（本地 `sts2.dll` 反编译校验导出）、`test_run_history_audit.py`、`test_act_map_audit.py` |
 | `contrib/` | 归档外围工具与下游示例（`timeline_viewer`、`silent_rl`、`observed_combat`、`examples`），不参与默认核心构建 |
-| `docs/` | [架构指南](docs/architecture.md)、[交接与续做路线图](docs/handoff.md)、[行为覆盖现状](docs/card_extraction_status.md)、[Mod 指南](docs/modder_guide.md)、[源码与定理溯源](docs/traceability.md)与[行为清单](docs/model_behavior_inventory.json) |
+| `docs/` | [架构指南](docs/architecture.md)、[交接与续做路线图](docs/handoff.md)、[多 Agent 协作指南](docs/collaboration.md)、[行为覆盖现状](docs/card_extraction_status.md)、[Mod 指南](docs/modder_guide.md)、[源码与定理溯源](docs/traceability.md)与[行为清单](docs/model_behavior_inventory.json) |
 
 ---
 
@@ -135,6 +135,18 @@ dotnet run --no-build --project tools/Sts2VersionAudit/Sts2VersionAudit.csproj -
 - **改逻辑必同步**：
   1. 新增 `Sts2Model/` 子模块时同步更新 `Sts2Model.lean`；新增 `Sts2Proofs/` 或 `Sts2Tests/` 子模块时同步更新各自伞形文件；
   2. 修改或新增规则/不变量时同步补齐 `Sts2Proofs/` 定理与 `Sts2Tests/` 用例/黄金向量；
-  3. 确保 `fnv1aString` 保持纯内核可归约（避免使用不可在 Lean 内核 `decide` 展开的 `@[extern]` `ByteArray` 函数）；
-  4. 更新模块结构、定理名、计数或工具链后同步刷新 [docs/architecture.md](docs/architecture.md)、[docs/traceability.md](docs/traceability.md)、[docs/modder_guide.md](docs/modder_guide.md) 与 [README.md](README.md)。
+  3. 确保 `fnv1aString` 与 `xxh64String` 保持纯内核可归约（避免使用不可在 Lean 内核 `decide` 展开的 `@[extern]` `ByteArray` 函数）；
+  4. 更新模块结构、定理名、计数或工具链后同步刷新 [docs/architecture.md](docs/architecture.md)、[docs/traceability.md](docs/traceability.md)、[docs/modder_guide.md](docs/modder_guide.md)、[docs/handoff.md](docs/handoff.md)、[docs/collaboration.md](docs/collaboration.md) 与 [README.md](README.md)。
 - **提交风格**：采用常规语义化前缀与作用域（如 `chore:`、`feat(content):`、`refactor(arch):`、`test:`、`docs:`），按逻辑层做原子提交；每次提交前确认 `git status` 不含 `reference/`、`sts2.zip`、`.lake/`、`.agent_works/` 或 `.NET` `bin/`/`obj/` 产物。
+
+---
+
+## 7. 多 Agent Git 协作与反过度工程红线
+
+外部协作者或 Codex / GPT Agent 认领后续波次前，**必须同时遵守 [docs/collaboration.md](docs/collaboration.md) 的完整派单规约**与以下 5 条高优先级约束：
+
+1. **严禁静默兜底与臆想防御（Strict Fail-Fast & YAGNI）**：仅按 `reference/sts2/` 真实逻辑建模；未知 ID、未建模行为、缺失命名 RNG 流与非法状态必须返回 `.error`，严禁添加 C# 中不存在的防御分支、兼容垫片（wrapper/shim）或 `getD default` 静默吞错。
+2. **核心引擎默认只读**：`Sts2Model/{Core,Model,Hook,Command,Mechanics,Multiplayer,Combat,Replay,Run}/` 在内容任务卡中严禁修改；确需新增引擎原语时须提交 C# 行号依据并保持最小正交增量。
+3. **测试硬预算（8–18 项/波次）**：每只核心怪物或机制组只编写 **1 个高信号端到端行为测试**；静态计数、`Nodup` 与覆盖完备性一律使用纯内核 `theorem ... := by decide`，严禁拆写机械碎测、严禁复测既有 2,460 条黄金向量已覆盖的基础管线、严禁修改 `Sts2Tests/Data/*.tsv` 或暴露仅测试用公开 API。
+4. **证明预算与零 `rfl` 填充**：仅在新增/改动核心引擎原语或非平凡不变量时，在 `Sts2Proofs/` 补 **2–5 条实质性定理**（零 `sorry`/`axiom`/`native_decide`）；纯内容波次仅保留目录核证定理。
+5. **防冲突文件边界**：严格在任务卡允许的独占文件内工作；`Sts2Model.lean`、`Content/Registry.lean`、`Monsters/Verify.lean`、`Sts2Tests.lean` 等汇聚文件**仅尾部追加**且禁止重排已有行（怪物清单须按 ID 严格字典序）。

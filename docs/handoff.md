@@ -3,7 +3,7 @@
 本文档汇总当前仓库已完成的里程碑、精确行为覆盖快照、剩余可接力工作拆解（Tracks A–E）、不可违背的工程红线与标准验收命令，方便人类或 AI 贡献者直接接手推进。
 
 - 原版规则真相源：本地反编译 C# 参考源码 `reference/sts2/`，基线锁定 **STS2 `v0.113.1` (`d09d48e5`)**（不可提交，详见 [README.md](../README.md#从本机安装重建-c-参考源码)）。
-- 架构与核心抽象说明：见 [architecture.md](./architecture.md)；原版源码逐项溯源见 [traceability.md](./traceability.md)；Mod 建模指南见 [modder_guide.md](./modder_guide.md)。
+- 架构与核心抽象说明：见 [architecture.md](./architecture.md)；原版源码逐项溯源见 [traceability.md](./traceability.md)；Mod 建模指南见 [modder_guide.md](./modder_guide.md)；多 Agent Git 并行协作规约、任务卡清单与防过度防御/过度测试红线见 [collaboration.md](./collaboration.md)。
 
 ---
 
@@ -43,9 +43,14 @@
 
 ## 2. 接力工作拆解（Tracks A–E）
 
-### Track A — 补齐后续幕怪物与遭遇（剩余 75/122；Act 1 Overgrowth 29/29 怪物 + 22/22 遭遇与药水 68/68 均已完成 100%）
+### Track A — 补齐后续幕怪物与遭遇（剩余 75/122；Act 1A Overgrowth 29/29 怪物 + 22/22 遭遇与药水 68/68 均已完成 100%）
 - **药水（68/68 已完成 100%）**：[Common.lean](../Sts2Model/Content/Potions/Common.lean)（50）与 [Character.lean](../Sts2Model/Content/Potions/Character.lean)（18）已全量覆盖并经 [Potions/Verify.lean](../Sts2Model/Content/Potions/Verify.lean) 纯内核 `Nodup` 核证；`FAIRY_IN_A_BOTTLE` 钩子位于 [Potions/Hooks.lean](../Sts2Model/Content/Potions/Hooks.lean)。
-- **怪物与遭遇**：参考 `reference/sts2/MegaCrit.Sts2.Core.Models.Monsters/*.cs` 与 `Encounters/*.cs`，Act 1 Overgrowth 全部 `29` 个怪物（[Act1.lean](../Sts2Model/Content/Monsters/Act1.lean)）与全部 `22` 个遭遇及幕抽签（[Overgrowth.lean](../Sts2Model/Content/Encounters/Overgrowth.lean)）已 100% 收官；下一步 Stage 3 可沿用 `ActRosterSpec` / `generateActRooms` 通用引擎推进 Act 2（Hive）与 Act 3（Glory）怪物/遭遇建模（[Act2.lean](../Sts2Model/Content/Monsters/Act2.lean)、[Act3.lean](../Sts2Model/Content/Monsters/Act3.lean)、[Generic.lean](../Sts2Model/Content/Monsters/Generic.lean)）。
+- **四幕进度与防冲突并行拆解**：
+  - **Act 1A `Overgrowth`**：`29/29` 怪物（[Act1.lean](../Sts2Model/Content/Monsters/Act1.lean)）与 `22/22` 遭遇及 `overgrowthActSpec` 抽签（[Overgrowth.lean](../Sts2Model/Content/Encounters/Overgrowth.lean)）已 **100% 完成**。
+  - **Act 1B `Underdocks`**（`20` 遭遇）：[Act1.lean](../Sts2Model/Content/Monsters/Act1.lean) 已含 `CALCIFIED_CULTIST` / `DAMP_CULTIST` / `FAT_GREMLIN` / `SEAPUNK` 4 只相关怪物；建议新建 `Monsters/Underdocks.lean` 与 `Encounters/Underdocks.lean` 按 Wave 3A-1..3 推进，避免修改 Overgrowth 区域。
+  - **Act 2 `Hive`**（`20` 遭遇）：[Act2.lean](../Sts2Model/Content/Monsters/Act2.lean) 已含 `BOWLBUG_EGG` / `BOWLBUG_NECTAR` / `THE_INSATIABLE` / `TUNNELER` 4 只怪物；后续 `KnowledgeDemon` 遭遇同步解锁 `Tokens.lean` 5 张状态牌。
+  - **Act 3 `Glory`**（`18` 遭遇）：[Act3.lean](../Sts2Model/Content/Monsters/Act3.lean) 已含 `AEONGLASS` / `DEVOTED_SCULPTOR` / `TURRET_OPERATOR` 3 只怪物。
+  - 完整多 Agent 并行认领表、文件所有权矩阵与 Codex / GPT 任务卡派发模板见 [collaboration.md](./collaboration.md)。
 
 ### Track B — 补齐剩余事件/古神遗物（316 中已注册 151 战斗钩子 + 69 局外 `runRelicEntries`，48/48 职业遗物 100%，118/118 共享池 100%）与能力（304 中已实现 161）
 - **能力（Powers）**：多数未实现能力对应尚未建模的怪物或事件/古神遗物机制，按 `Content/Powers/{Core,Combat,Character}.lean` 分类补全并注册入 `powerEntries`。

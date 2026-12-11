@@ -36,7 +36,7 @@
 | [tools/](tools) | 轻量化 Roslyn 版本差异审计器 [Sts2VersionAudit](tools/Sts2VersionAudit) 与游戏内全量录制 Mod [Sts2StateRecorderMod](tools/Sts2StateRecorderMod) |
 | [scripts/](scripts) | `decompile_reference.py`（参考源码导出）与原版存档/历史只读审计测试 (`test_run_history_audit.py`、`test_act_map_audit.py`) |
 | [contrib/](contrib/README.md) | 归档外围工具与下游参考示例（`timeline_viewer`、`silent_rl`、`observed_combat`、`examples`） |
-| [docs/](docs/architecture.md) | [架构与扩展指南](docs/architecture.md)、[交接与续做路线图](docs/handoff.md)、[行为覆盖现状](docs/card_extraction_status.md)、[Mod 指南](docs/modder_guide.md)、[源码与定理溯源](docs/traceability.md) |
+| [docs/](docs/architecture.md) | [架构与扩展指南](docs/architecture.md)、[交接与续做路线图](docs/handoff.md)、[多 Agent 协作指南](docs/collaboration.md)、[行为覆盖现状](docs/card_extraction_status.md)、[Mod 指南](docs/modder_guide.md)、[源码与定理溯源](docs/traceability.md) |
 
 ---
 
