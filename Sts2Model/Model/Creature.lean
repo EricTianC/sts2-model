@@ -45,6 +45,7 @@ structure MonsterInfo where
   currentMoveId    : String := ""
   nextMoveId       : String := ""
   stunFollowUp     : Option String := none
+  stunMoveId       : Option String := none
   slotName         : String := ""
   escalation       : Nat := 0
   stateLog         : List String := []
@@ -159,6 +160,13 @@ def setMaxHpInternal (c : Creature) (amount : Dec) : Creature :=
   else
     let newMax := min amount.toNat statCap
     { c with maxHp := newMax, currentHp := min c.currentHp newMax }
+
+/-- Ref: `CreatureCmd.SetMaxAndCurrentHp` (`CreatureCmd.cs:1000-1004`). -/
+def setMaxAndCurrentHpInternal (c : Creature) (amount : Dec) : Creature :=
+  if amount < Dec.zero then c
+  else
+    let newMax := min amount.toNat statCap
+    { c with maxHp := newMax, currentHp := newMax }
 
 end Creature
 end Sts2Model.Model

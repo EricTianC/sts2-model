@@ -6,6 +6,7 @@ import Std.Data.HashMap
 import Std.Data.HashSet.Basic
 import Sts2Model.Content.Powers.Character
 import Sts2Model.Content.Powers.Temporary
+import Sts2Model.Content.Powers.Hive
 import Sts2Model.Content.Relics.Opening
 import Sts2Model.Content.Relics.CardFlow
 import Sts2Model.Content.Relics.Run
@@ -26,7 +27,7 @@ open Sts2Model.Hook
 open Sts2Model.Combat
 
 def powerEntries : List (String × (CombatState → HookBehavior)) :=
-  corePowerEntries ++ combatPowerEntries ++ characterPowerEntries
+  corePowerEntries ++ combatPowerEntries ++ characterPowerEntries ++ hivePowerEntries
 
 private theorem nodup_append_of_check {xs ys : List String}
     (hx : xs.Nodup) (hy : ys.Nodup)
@@ -40,13 +41,16 @@ private theorem nodup_append_of_check {xs ys : List String}
 
 theorem powerEntries_nodup : (powerEntries.map Prod.fst).Nodup := by
   unfold powerEntries
-  rw [List.map_append, List.map_append, List.append_assoc]
+  rw [List.map_append, List.map_append, List.map_append, List.append_assoc, List.append_assoc]
   have hCore : (corePowerEntries.map Prod.fst).Nodup := nodup_of_sortStr _ (by decide)
   have hCombat : (combatPowerEntries.map Prod.fst).Nodup := nodup_of_sortStr _ (by decide)
   have hChar : (characterPowerEntries.map Prod.fst).Nodup := nodup_of_sortStr _ (by decide)
-  have h23 : (combatPowerEntries.map Prod.fst ++ characterPowerEntries.map Prod.fst).Nodup :=
-    nodup_append_of_check hCombat hChar (by decide)
-  exact nodup_append_of_check hCore h23 (by decide)
+  have hHive : (hivePowerEntries.map Prod.fst).Nodup := nodup_of_sortStr _ (by decide)
+  have h34 : (characterPowerEntries.map Prod.fst ++ hivePowerEntries.map Prod.fst).Nodup :=
+    nodup_append_of_check hChar hHive (by decide)
+  have h234 : (combatPowerEntries.map Prod.fst ++ (characterPowerEntries.map Prod.fst ++ hivePowerEntries.map Prod.fst)).Nodup :=
+    nodup_append_of_check hCombat h34 (by decide)
+  exact nodup_append_of_check hCore h234 (by decide)
 theorem cardHookEntries_nodup : (cardHookEntries.map Prod.fst).Nodup := by decide
 theorem enchantmentEntries_nodup : (enchantmentEntries.map Prod.fst).Nodup := by decide
 theorem monsterHookEntries_nodup : (monsterHookEntries.map Prod.fst).Nodup := by decide

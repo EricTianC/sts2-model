@@ -121,6 +121,7 @@ inductive HookEffect where
   | upgradeRandomDrawCards (player : PlayerId) (count : Nat)
   | gainMaxHp (target : CreatureId) (amount : Dec)
   | afflictCard (player : PlayerId) (card : CardInstanceId) (affliction : AfflictionInstance)
+  | removePowerById (ownerId : CreatureId) (powerId : ModelId)
   deriving Repr, DecidableEq
 
 /-- Hooks that can re-enter card-pile commands run these steps at their listener's position. -/
@@ -153,6 +154,8 @@ inductive DamageReceivedEffect where
   | updateRelicData (owner : PlayerId) (relic : ModelId) (patches : List (String × Option InternalVal))
   | drawCards (player : PlayerId) (count : Nat)
   | stunAndStripStrength (powerId : PowerInstanceId) (followUp : Option String := none)
+  | updatePowerData (ownerId : CreatureId) (instId : PowerInstanceId) (patches : List (String × Option InternalVal))
+  | stunWithMove (stunMoveId : Option String) (followUp : Option String := none)
 
 inductive ArrowDislodgeEffect where
   | gainBlock (owner : CreatureId) (amount : Dec)
@@ -162,6 +165,8 @@ inductive ArrowDislodgeEffect where
 inductive DamageGivenEffect where
   | summonExistingPet (pet : CreatureId) (amount : Dec)
   | applyDebuff (id : ModelId) (amount : Dec) (applier : CreatureId)
+  | updatePowerData (ownerId : CreatureId) (instId : PowerInstanceId) (patches : List (String × Option InternalVal))
+  | stunCreature (target : CreatureId) (followUp : Option String := none)
 
 inductive BlockBrokenEffect where
   | applyDebuff (id : ModelId) (amount : Dec) (applier : CreatureId)

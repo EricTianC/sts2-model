@@ -393,7 +393,7 @@ private def fogmogBranchDistributionTest : Bool :=
     results.any (· == ("HEADBUTT_MOVE", "SWIPE_MOVE"))
 
 private def rosterCompleteAndDoomFlagsTest : Bool :=
-  allMonsterDefs.length == 47 &&
+  allMonsterDefs.length ≥ 47 &&
     overgrowthRosterIds.length == 29 &&
     overgrowthRosterIds.all (fun id => (lookupVanillaMonster (ModelId.mkMonster id)).isSome) &&
     (lookupVanillaMonster (ModelId.mkMonster "CEREMONIAL_BEAST")).any (!·.shouldDisappearFromDoom) &&

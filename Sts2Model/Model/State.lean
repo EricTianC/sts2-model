@@ -100,6 +100,7 @@ structure CombatState where
   combatOrbsRng             : Option Rng := none
   combatCardGenerationRng   : Option Rng := none
   combatPotionGenerationRng : Option Rng := none
+  nicheRng                  : Option Rng := none
   totalFloors               : Nat := 0
   roomType                  : RoomType := .monster
   deriving Repr, DecidableEq, Inhabited

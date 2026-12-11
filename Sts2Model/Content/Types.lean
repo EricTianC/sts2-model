@@ -57,6 +57,20 @@ structure PotionDef where
   id      : String
   program : PotionProgram
 
+/-- Kernel-decidable branch conditions for declarative `MonsterNodeDef` state machines. -/
+inductive MonsterBranchCond where
+  | slotEq (slot : String)
+  | hasPower (powerEntry : String)
+  | powerDataBool (powerEntry : String) (key : String)
+  | livingTeammatesLe (maxCount : Nat)
+  deriving Repr, DecidableEq
+
+def MonsterBranchCond.eval (cs : CombatState) (owner : Creature) : MonsterBranchCond → Bool
+  | .slotEq slot => owner.monster.any (·.slotName == slot)
+  | .hasPower entry => owner.hasPower (ModelId.mkPower entry)
+  | .powerDataBool entry key => (owner.getPower (ModelId.mkPower entry)).any (·.internalData.getBoolD key false)
+  | .livingTeammatesLe maxCount => ((cs.getTeammatesOf owner.side).filter Creature.isAlive).length ≤ maxCount
+
 /-- Structural node definition for a monster AI state machine. -/
 structure MonsterNodeDef where
   id                  : String
@@ -66,6 +80,7 @@ structure MonsterNodeDef where
   randomBranches      : List RandomBranchTarget := []
   isConditionalBranch : Bool := false
   slotBranches        : List (String × String) := []
+  condBranches        : List (MonsterBranchCond × String) := []
   fallbackId          : String := ""
   mustPerformOnce     : Bool := false
   deriving Repr, DecidableEq
@@ -92,9 +107,10 @@ def MonsterDef.toBlueprint (m : MonsterDef) : MonsterBlueprint :=
           | some n =>
               let kind : MonsterStateKind :=
                 if n.isConditionalBranch then
-                  .conditionalBranch
-                    (n.slotBranches.map fun (slot, tid) => fun _ owner => (owner.monster.any (·.slotName == slot), tid))
-                    n.fallbackId
+                  let branches :=
+                    (n.slotBranches.map fun (slot, tid) => fun _ owner => (owner.monster.any (·.slotName == slot), tid)) ++
+                    (n.condBranches.map fun (cond, tid) => fun cs owner => (cond.eval cs owner, tid))
+                  .conditionalBranch branches n.fallbackId
                 else if n.isRandomBranch then
                   let targets :=
                     if !n.randomBranches.isEmpty then n.randomBranches
@@ -113,7 +129,8 @@ def monsterDefWellFormed (m : MonsterDef) : Bool :=
   !m.id.isEmpty && !m.initialStateId.isEmpty && hasNode m.initialStateId &&
   m.nodes.all fun n =>
     if n.isConditionalBranch then
-      !n.slotBranches.isEmpty && n.slotBranches.all (fun (_, tid) => hasNode tid) && hasNode n.fallbackId
+      let targets := n.slotBranches.map Prod.snd ++ n.condBranches.map Prod.snd
+      !targets.isEmpty && targets.all hasNode && hasNode n.fallbackId
     else if n.isRandomBranch then
       let targets :=
         if !n.randomBranches.isEmpty then n.randomBranches.map (fun t => (t.stateId, t.weight))

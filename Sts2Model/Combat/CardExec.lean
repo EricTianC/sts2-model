@@ -1019,6 +1019,7 @@ def execEnemyTurnHeadless (env : EffectEnv) (cs : CombatState) (stepIdx : Nat :=
                               currentMoveId := "REVIVE_MOVE"
                               nextMoveId := mi.stunFollowUp.getD baseInit
                               stunFollowUp := none
+                              stunMoveId := none
                               intendsToAttack := false } }
                       let healed := healWithHooks cleared (env.behaviorReg cleared) eid
                         (Dec.ofNat (enemy.maxHp - enemy.currentHp)) []
@@ -1058,12 +1059,13 @@ def execEnemyTurnHeadless (env : EffectEnv) (cs : CombatState) (stepIdx : Nat :=
                                     currentMoveId := moveId
                                   , nextMoveId := if stunned then mi.stunFollowUp.getD baseSm.initialStateId else ""
                                   , stunFollowUp := none
+                                  , stunMoveId := none
                                   , intendsToAttack := false
                                   , stateLog := nextLog }
                                 { c with monster := some mi' }
                               let defaultPlayerCid :=
                                 (sRng.allies.find? (fun c => c.isAlive && c.isPlayer)).map (·.id)
-                              let moveOpt := if stunned then none else bp.moveEffects moveId
+                              let moveOpt := if stunned then mi.stunMoveId.bind bp.moveEffects else bp.moveEffects moveId
                               if sRng.shuffleRng.isNone && moveOpt.any (·.requiresShuffleRng) then
                                 throw "missing Shuffle stream for enemy card placements"
                               let moveEff : EffectM Unit := moveOpt.elim (pure ()) (·.effect)

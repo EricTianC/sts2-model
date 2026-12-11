@@ -173,6 +173,7 @@ def encodeCreature (c : Creature) : WireCreature :=
   , monsterStateLog := (c.monster.map (·.stateLog)).getD []
   , monsterNextMoveId := (c.monster.map (·.nextMoveId)).filter (· != "")
   , monsterStunFollowUp := c.monster.bind (·.stunFollowUp)
+  , monsterStunMoveId := c.monster.bind (·.stunMoveId)
   , monsterEscalation := c.monster.bind fun m =>
       if c.modelId == ModelId.mkMonster "AEONGLASS" || m.escalation != 0 then some m.escalation else none }
 
@@ -232,6 +233,7 @@ def encodeCombatSnapshot (cs : CombatState) : WireCombatSnapshot :=
   , combatOrbsRng := cs.combatOrbsRng.map encodeRng
   , combatCardGenerationRng := cs.combatCardGenerationRng.map encodeRng
   , combatPotionGenerationRng := cs.combatPotionGenerationRng.map encodeRng
+  , nicheRng := cs.nicheRng.map encodeRng
   , allies := cs.allies.map encodeCreature
   , enemies := cs.enemies.map encodeCreature
   , escapedCreatures := cs.escapedCreatures.map encodeCreature

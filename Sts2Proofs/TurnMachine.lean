@@ -712,8 +712,8 @@ theorem drawCardsBasic_preserves_orbCapacities (cs : CombatState) (reg : Behavio
         · exact drawCardsBasicLoop_preserves_orbCapacities reg pid subs count cs
 
 private theorem stunMonster_preserves_orbCapacities (cs : CombatState)
-    (targetId : CreatureId) (followUp : String) :
-    playerOrbCapacities (stunMonster cs targetId followUp) = playerOrbCapacities cs := by
+    (targetId : CreatureId) (followUp : String) (stunMoveId : Option String := none) :
+    playerOrbCapacities (stunMonster cs targetId followUp stunMoveId) = playerOrbCapacities cs := by
   unfold stunMonster
   exact orbCapacities_of_players (updateCreature_preserves_players _ _ _)
 
@@ -773,6 +773,8 @@ private theorem dispatchDamageReceived_preserves_orbCapacities (cs : CombatState
       | updateRelicData => exact patchRelicData_preserves_orbCapacities _ _ _ _
       | drawCards => exact drawCardsBasic_preserves_orbCapacities _ _ _ _ _
       | stunAndStripStrength powerId followUp => exact stunAndStripStrength_preserves_orbCapacities _ _ _ _
+      | updatePowerData oid instId patches => exact patchPowerData_preserves_orbCapacities _ _ _ _
+      | stunWithMove stunMoveId followUp => exact stunMonster_preserves_orbCapacities _ _ _ _
     · rfl
 
 /-- The remaining allowance bounds each after-Osty computation, before any batch receipts are settled. -/
@@ -813,6 +815,8 @@ theorem dispatchDamageGiven_preserves_orbCapacities (cs : CombatState) (reg : Be
                   · exact orbCapacities_of_players (gainMaxHp_preserves_players _ _ _)
                   · rfl
           | applyDebuff => exact applyPower_preserves_orbCapacities _ _ _ _ _ _ _
+          | updatePowerData => exact patchPowerData_preserves_orbCapacities _ _ _ _
+          | stunCreature => exact stunMonster_preserves_orbCapacities _ _ _ none
       · rfl
 
 private theorem finalizeDamageDeath_preserves_orbCapacities (cs : CombatState) (reg : BehaviorRegistry)
@@ -2021,7 +2025,7 @@ theorem enterMonsterReviveState_avoids_revive_loop (cs : CombatState)
     (hNext : m.nextMoveId = "DISTRACT_MOVE") :
     ∃ c' ∈ (enterMonsterReviveState cs oid pid revKey none).enemies,
       c'.id = oid ∧
-      c'.monster = some { m with nextMoveId := "REVIVE_MOVE", stunFollowUp := some "DISTRACT_MOVE", intendsToAttack := false } := by
+      c'.monster = some { m with nextMoveId := "REVIVE_MOVE", stunFollowUp := some "DISTRACT_MOVE", stunMoveId := none, intendsToAttack := false } := by
   unfold enterMonsterReviveState CombatState.patchPowerData CombatState.updateCreature
   refine ⟨_, List.mem_map.mpr ⟨_, List.mem_map.mpr ⟨c, hMem, rfl⟩, rfl⟩, ?_, ?_⟩
   · simp [hId]
@@ -2039,5 +2043,105 @@ theorem spawnEncounterMonsters_sets_spawnedThisTurn_iff_same_side (cs : CombatSt
   unfold spawnEncounterMonstersWithIds
   dsimp only [List.foldl_cons, List.foldl_nil, List.reverse_cons, List.reverse_nil, List.nil_append]
   refine ⟨_, List.mem_append.mpr (Or.inr (List.mem_singleton.mpr rfl)), rfl, _, rfl, rfl, rfl⟩
+
+/-- `HardToKillPower` caps incoming damage strictly for its owner (`HardToKillPower.ModifyDamageCap`). -/
+theorem hardToKill_caps_damage (cs : CombatState) (ctx : ListenerCtx) (target : Creature)
+    (props : ValueProp) (dealer : Option Creature) (source : Option CardInstance) :
+    (ctx.ownerId = some target.id →
+      (vanillaBehaviorRegistry cs (ModelId.mkPower "HARD_TO_KILL_POWER")).modifyDamageCap
+        ctx (some target) props dealer source = Dec.ofInt ctx.amount) ∧
+    (ctx.ownerId ≠ some target.id →
+      (vanillaBehaviorRegistry cs (ModelId.mkPower "HARD_TO_KILL_POWER")).modifyDamageCap
+        ctx (some target) props dealer source = Dec.maxDecimal) := by
+  have hReg : vanillaBehaviorRegistry cs (ModelId.mkPower "HARD_TO_KILL_POWER") = hardToKillBehavior := by
+    have hLook : lookupPowerBehavior "HARD_TO_KILL_POWER" = some (fun _ => hardToKillBehavior) := rfl
+    simp [vanillaBehaviorRegistry, ModelId.mkPower, ModelCategory.slug, hLook]
+  rw [hReg]
+  unfold hardToKillBehavior
+  constructor
+  · intro hEq
+    simp [hEq]
+  · intro hNe
+    have hBeq : (ctx.ownerId == some target.id) = false := beq_false_of_ne hNe
+    simp [hBeq]
+
+/-- `stunMonster` installs a pending `"STUNNED"` move with optional custom `stunMoveId` and is idempotent. -/
+theorem stunMonster_installs_custom_stunMove_and_is_idempotent (cs : CombatState)
+    (targetId : CreatureId) (followUp stunMove followUp2 : String) (stunMove2 : Option String)
+    (c : Creature) (m : MonsterInfo)
+    (hMem : c ∈ cs.enemies) (hId : c.id = targetId) (hAlive : c.isAlive = true)
+    (hNotStunned : c.isStunned = false) (hMonster : c.monster = some m) :
+    (∃ c' ∈ (stunMonster cs targetId followUp (some stunMove)).enemies,
+      c'.id = targetId ∧
+      c'.monster = some { m with
+        nextMoveId := "STUNNED", stunFollowUp := some followUp
+        stunMoveId := some stunMove, intendsToAttack := false }) ∧
+    stunMonster (stunMonster cs targetId followUp (some stunMove)) targetId followUp2 stunMove2 =
+      stunMonster cs targetId followUp (some stunMove) := by
+  constructor
+  · unfold stunMonster CombatState.updateCreature
+    refine ⟨_, List.mem_map.mpr ⟨c, hMem, rfl⟩, ?_, ?_⟩
+    · simp [hId, hAlive, hNotStunned]
+    · simp [hId, hAlive, hNotStunned, hMonster]
+  · have stepIdem : ∀ cr : Creature,
+        (fun x : Creature => if x.id == targetId then
+          if !x.isAlive || x.isStunned then x
+          else { x with monster := x.monster.map fun mo =>
+            { mo with nextMoveId := "STUNNED", stunFollowUp := some followUp2, stunMoveId := stunMove2, intendsToAttack := false } }
+          else x)
+          ((fun x : Creature => if x.id == targetId then
+            if !x.isAlive || x.isStunned then x
+            else { x with monster := x.monster.map fun mo =>
+              { mo with nextMoveId := "STUNNED", stunFollowUp := some followUp, stunMoveId := some stunMove, intendsToAttack := false } }
+            else x) cr) =
+        ((fun x : Creature => if x.id == targetId then
+          if !x.isAlive || x.isStunned then x
+          else { x with monster := x.monster.map fun mo =>
+            { mo with nextMoveId := "STUNNED", stunFollowUp := some followUp, stunMoveId := some stunMove, intendsToAttack := false } }
+          else x) cr) := by
+      intro cr
+      by_cases hIdEq : cr.id == targetId
+      · by_cases hGuard : (!cr.isAlive || cr.isStunned) = true
+        · simp [hIdEq, hGuard]
+        · have hStun : ({ cr with monster := cr.monster.map fun mo =>
+              { mo with nextMoveId := "STUNNED", stunFollowUp := some followUp, stunMoveId := some stunMove, intendsToAttack := false } } : Creature).isStunned = true ∨ cr.monster = none := by
+            cases hm : cr.monster with
+            | none => exact Or.inr rfl
+            | some mo => exact Or.inl (by simp [Creature.isStunned])
+          rcases hStun with hS | hNone
+          · simp [hIdEq, hGuard, hS]
+          · simp [hIdEq, hGuard, hNone]
+      · simp [hIdEq]
+    unfold stunMonster CombatState.updateCreature
+    simp only [List.map_map]
+    congr 1
+    · exact congrFun (congrArg List.map (funext stepIdem)) cs.allies
+    · exact congrFun (congrArg List.map (funext stepIdem)) cs.enemies
+
+/-- `ImbalancedPower.AfterDamageGiven` sets `imbalancedOffBalance` on `BOWLBUG_ROCK`,
+    stuns other creatures, and ignores non-blocked hits (`ImbalancedPower.cs:17-31`). -/
+theorem imbalanced_afterDamageGiven_branches_on_model (ctx : ListenerCtx) (cs : CombatState)
+    (result : DamageResult) (dealer : Option CreatureId) (source : Option CardInstance)
+    (owner : CreatureId) (instId : PowerInstanceId) (c : Creature) (m : MonsterInfo)
+    (hRef : ctx.ref = .power owner instId (ModelId.mkPower "IMBALANCED_POWER"))
+    (hDealer : dealer = some owner)
+    (hFind : cs.findCreature owner = some c)
+    (hMon : c.monster = some m) :
+    (result.wasFullyBlocked = true → m.modelId = ModelId.mkMonster "BOWLBUG_ROCK" →
+      imbalancedBehavior.afterDamageGiven ctx cs result dealer source =
+        some (.updatePowerData owner instId [(InternalKey.imbalancedOffBalance, some (.bool true))])) ∧
+    (result.wasFullyBlocked = true → m.modelId ≠ ModelId.mkMonster "BOWLBUG_ROCK" →
+      imbalancedBehavior.afterDamageGiven ctx cs result dealer source =
+        some (.stunCreature owner none)) ∧
+    (result.wasFullyBlocked = false →
+      imbalancedBehavior.afterDamageGiven ctx cs result dealer source = none) := by
+  refine ⟨?_, ?_, ?_⟩
+  · intro hBlk hRock
+    simp [imbalancedBehavior, hRef, hDealer, hBlk, hFind, hMon, hRock]
+  · intro hBlk hNotRock
+    have hNe : (m.modelId == ModelId.mkMonster "BOWLBUG_ROCK") = false := beq_false_of_ne hNotRock
+    simp [imbalancedBehavior, hRef, hDealer, hBlk, hFind, hMon, hNe]
+  · intro hUnblk
+    simp [imbalancedBehavior, hRef, hDealer, hUnblk]
 
 end Sts2Proofs

@@ -194,6 +194,9 @@ def slowCardsPlayed : String := "slow.cardsPlayed"
 def illusionReviving : String := "illusion.reviving"
 def illusionFollowUp : String := "illusion.followUp"
 def clearAfflictionOnRemove : String := "power.clearAfflictionOnRemove"
+def tenderCardsPlayed : String := "tender.cardsPlayed"
+def curlUpCardId : String := "curlUp.cardId"
+def imbalancedOffBalance : String := "imbalanced.offBalance"
 
 end InternalKey
 

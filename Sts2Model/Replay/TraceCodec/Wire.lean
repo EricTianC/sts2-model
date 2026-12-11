@@ -555,6 +555,7 @@ structure WireCreature where
   monsterStateLog : List String := []
   monsterNextMoveId : Option String := none
   monsterStunFollowUp : Option String := none
+  monsterStunMoveId : Option String := none
   monsterEscalation : Option Nat := none
   deriving Repr, DecidableEq, Inhabited
 
@@ -574,6 +575,7 @@ instance : ToJson WireCreature where
     , ("petOwnerId", toJson c.petOwnerId) ]
     ++ (c.monsterNextMoveId.toList.map fun mv => ("monsterNextMoveId", toJson mv))
     ++ (c.monsterStunFollowUp.toList.map fun mv => ("monsterStunFollowUp", toJson mv))
+    ++ (c.monsterStunMoveId.toList.map fun mv => ("monsterStunMoveId", toJson mv))
     ++ (c.monsterEscalation.toList.map fun n => ("monsterEscalation", toJson n))
 
 instance : FromJson WireCreature where
@@ -592,12 +594,13 @@ instance : FromJson WireCreature where
     let mlog ← getFieldD j "monsterStateLog" []
     let next ← getFieldOpt j "monsterNextMoveId"
     let recover ← getFieldOpt j "monsterStunFollowUp"
+    let stunMove ← getFieldOpt j "monsterStunMoveId"
     let escalation ← getFieldOpt j "monsterEscalation"
     .ok { id := cid, modelEntry := ent, modelCategory := cat, side := sd, playerId := pid
         , currentHp := hp, maxHp := mhp, block := blk, powers := pows
         , petOwnerId := petOwner
         , monsterMoveId := mm, monsterStateLog := mlog
-        , monsterNextMoveId := next, monsterStunFollowUp := recover, monsterEscalation := escalation }
+        , monsterNextMoveId := next, monsterStunFollowUp := recover, monsterStunMoveId := stunMove, monsterEscalation := escalation }
 
 structure WireArrowSlot where
   status : String
@@ -710,6 +713,7 @@ structure WireCombatSnapshot where
   combatOrbsRng             : Option WireRng := none
   combatCardGenerationRng   : Option WireRng := none
   combatPotionGenerationRng : Option WireRng := none
+  nicheRng                  : Option WireRng := none
   allies         : List WireCreature := []
   enemies        : List WireCreature := []
   escapedCreatures : List WireCreature := []
@@ -736,6 +740,7 @@ instance : ToJson WireCombatSnapshot where
     (c.combatOrbsRng.elim [] fun rng => [("combatOrbsRng", toJson rng)]) ++
     (c.combatCardGenerationRng.elim [] fun rng => [("combatCardGenerationRng", toJson rng)]) ++
     (c.combatPotionGenerationRng.elim [] fun rng => [("combatPotionGenerationRng", toJson rng)]) ++
+    (c.nicheRng.elim [] fun rng => [("nicheRng", toJson rng)]) ++
     (if c.escapedCreatures.isEmpty then [] else [("escapedCreatures", toJson c.escapedCreatures)]) ++
     (if c.historyStartsAtCombatStart then [("historyStartsAtCombatStart", toJson true)] else []))
 
@@ -754,6 +759,7 @@ instance : FromJson WireCombatSnapshot where
     let combatOrbsRng ← getFieldOpt j "combatOrbsRng"
     let combatCardGenerationRng ← getFieldOpt j "combatCardGenerationRng"
     let combatPotionGenerationRng ← getFieldOpt j "combatPotionGenerationRng"
+    let nicheRng ← getFieldOpt j "nicheRng"
     let al ← getFieldD j "allies" []
     let en ← getFieldD j "enemies" []
     let escaped ← getFieldD j "escapedCreatures" []
@@ -762,7 +768,7 @@ instance : FromJson WireCombatSnapshot where
     .ok { combatId := cid, roundNumber := rn, currentSide := cs, isInProgress := ip
         , isEnding := ie, nextInstanceId := nid, ascensionLevel := asc
         , rng := rng, combatEnergyCostsRng, allies := al, enemies := en, escapedCreatures := escaped, players := pl
-        , combatCardSelectionRng, combatOrbsRng, combatCardGenerationRng, combatPotionGenerationRng
+        , combatCardSelectionRng, combatOrbsRng, combatCardGenerationRng, combatPotionGenerationRng, nicheRng
         , historyStartsAtCombatStart }
 
 structure WireRunSnapshot where

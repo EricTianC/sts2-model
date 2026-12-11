@@ -317,6 +317,15 @@ def gainPlayerEnergy (cs : CombatState) (reg : BehaviorRegistry) (pid : PlayerId
         if finalAmount == 0 then cs
         else cs.updatePlayer pid fun p => { p with combatState := p.combatState.map (·.gainEnergy finalAmount) }
 
+/-- Install the one-shot `STUNNED` move without adding an entry to the normal AI roll log.
+    A pending stun cannot be replaced before it performs. -/
+def stunMonster (cs : CombatState) (targetId : CreatureId) (followUp : String)
+    (stunMoveId : Option String := none) : CombatState :=
+  cs.updateCreature targetId fun c =>
+    if !c.isAlive || c.isStunned then c
+    else { c with monster := c.monster.map fun m =>
+      { m with nextMoveId := "STUNNED", stunFollowUp := some followUp, stunMoveId := stunMoveId, intendsToAttack := false } }
+
 /-- Unlike `AfterDamageReceived`, this hook sees a lethal or fully blocked result. -/
 def dispatchDamageGiven (cs : CombatState) (reg : BehaviorRegistry) (result : DamageResult)
     (dealer : Option CreatureId) (source : Option CardInstance)
@@ -330,6 +339,12 @@ def dispatchDamageGiven (cs : CombatState) (reg : BehaviorRegistry) (result : Da
         let template : PowerInstance :=
           { instanceId := 0, modelId := mid, ownerId := result.receiverId, powerType := .debuff }
         (applyPower s reg template result.receiverId amount (some applier) subs).1
+    | some (.updatePowerData oid instId patches) =>
+        s.patchPowerData oid instId patches
+    | some (.stunCreature tid followUp) =>
+        let fallback := ((s.findCreature tid).bind (·.monster)).elim "" fun m =>
+          m.stateLog.getLast?.getD m.currentMoveId
+        stunMonster s tid (followUp.getD fallback)
 
 /-- A normal dislodge notifies listeners before returning the slot. Destroyed arrows
     never invoke the dislodge hook. `applier` is absent for a rejected power application. -/
@@ -427,6 +442,7 @@ def enterMonsterReviveState (cs : CombatState) (oid : CreatureId) (pid : PowerIn
         { m with
           nextMoveId := "REVIVE_MOVE"
           stunFollowUp := some (followUp.getD defaultFollowUp)
+          stunMoveId := none
           intendsToAttack := false } }
 
 def spawnEncounterMonstersWithIds (cs : CombatState) (side : CombatSide)
@@ -524,7 +540,7 @@ def escapeCreature (cs : CombatState) (reg : BehaviorRegistry) (target : Creatur
   let escaped := { current with
     powers := [], isHittableFlag := false
     monster := current.monster.map fun m =>
-      { m with currentMoveId := "", nextMoveId := "", stunFollowUp := none, stateLog := [] } }
+      { m with currentMoveId := "", nextMoveId := "", stunFollowUp := none, stunMoveId := none, stateLog := [] } }
   return { released with
     allies := released.allies.filter (·.id != target)
     enemies := released.enemies.filter (·.id != target)
@@ -561,14 +577,6 @@ def healWithHooks (cs : CombatState) (reg : BehaviorRegistry) (targetId : Creatu
     (amount : Dec) (subs : List (ModId × ModelId) := []) : CombatState :=
   let healed := heal cs targetId amount
   if Dec.zero < amount then dispatchCurrentHpChanged healed reg targetId amount subs else healed
-
-/-- Install the one-shot `STUNNED` move without adding an entry to the normal AI roll log.
-    A pending stun cannot be replaced before it performs. -/
-def stunMonster (cs : CombatState) (targetId : CreatureId) (followUp : String) : CombatState :=
-  cs.updateCreature targetId fun c =>
-    if !c.isAlive || c.isStunned then c
-    else { c with monster := c.monster.map fun m =>
-      { m with nextMoveId := "STUNNED", stunFollowUp := some followUp, intendsToAttack := false } }
 
 def shouldStripPowerForPlow (powerId : PowerInstanceId) (p : PowerInstance) : Bool :=
   p.instanceId == powerId || p.modelId == ModelId.mkPower "STRENGTH_POWER" ||
@@ -610,7 +618,12 @@ def dispatchDamageReceived (cs : CombatState) (reg : BehaviorRegistry)
         | .damageEnemies dealer amount props => onDamageEnemies s dealer amount props
         | .updateRelicData owner relic patches => s.patchRelicData owner relic patches
         | .drawCards pid count => resolveDraw onDraw s reg pid count modSubscribers
-        | .stunAndStripStrength powerId followUp => stunAndStripStrength s target powerId followUp) acc
+        | .stunAndStripStrength powerId followUp => stunAndStripStrength s target powerId followUp
+        | .updatePowerData oid instId patches => s.patchPowerData oid instId patches
+        | .stunWithMove stunMoveId followUp =>
+            let fallback := ((s.findCreature target).bind (·.monster)).elim "" fun m =>
+              m.stateLog.getLast?.getD m.currentMoveId
+            stunMonster s target (followUp.getD fallback) stunMoveId) acc
 
 /-- This native hook is still dispatched for the hit that ends combat. -/
 def dispatchBlockBroken (cs : CombatState) (reg : BehaviorRegistry) (targetId : CreatureId)
@@ -850,6 +863,10 @@ def loseBlock (cs : CombatState) (reg : BehaviorRegistry) (targetId : CreatureId
 /-- Ref: `CreatureCmd.SetMaxHp`. -/
 def setMaxHp (cs : CombatState) (targetId : CreatureId) (amount : Dec) : CombatState :=
   cs.updateCreature targetId (fun c => c.setMaxHpInternal amount)
+
+/-- Ref: `CreatureCmd.SetMaxAndCurrentHp` (`CreatureCmd.cs:1000-1004`). -/
+def setMaxAndCurrentHp (cs : CombatState) (targetId : CreatureId) (amount : Dec) : CombatState :=
+  cs.updateCreature targetId (fun c => c.setMaxAndCurrentHpInternal amount)
 
 private def confirmDeathCleanup (cs : CombatState) (reg : BehaviorRegistry) (targetId : CreatureId)
     (wasPrimary : Bool) (modSubscribers : List (ModId × ModelId))

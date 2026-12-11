@@ -695,4 +695,66 @@ theorem applyPower_minionPower_sets_secondary_enemy_cmd (cs : CombatState) (reg 
       rw [hModel, beq_self_eq_true, Bool.or_true] at hSec
       exact hSec
 
+theorem afterPowerRemoved_preserves_enemies_powers (s : CombatState)
+    (owner : Creature) (p : PowerInstance) :
+    (afterPowerRemoved s owner p).enemies.map (fun cr => (cr.id, cr.powers)) =
+      s.enemies.map (fun cr => (cr.id, cr.powers)) := by
+  unfold afterPowerRemoved
+  split
+  · cases owner.playerId with
+    | none => rfl
+    | some _ => unfold adjustBladeReplay; split <;> rfl
+  · split
+    · unfold CombatState.updateCreature
+      simp only [List.map_map]
+      refine congrArg (fun f => List.map f s.enemies) (funext fun cr => ?_)
+      dsimp only [Function.comp]
+      split
+      · unfold Creature.loseBlockInternal; split <;> rfl
+      · rfl
+    · cases p.internalData.getStr? InternalKey.clearAfflictionOnRemove with
+      | none => rfl
+      | some _ => cases owner.playerId <;> rfl
+
+theorem removePowers_keeps_protected_and_strips_others_cmd (cs : CombatState)
+    (c : Creature) (keep : List ModelId) (hMem : c ∈ cs.enemies) :
+    ∃ c' ∈ (removePowers cs c (fun p => !keep.contains p.modelId)).enemies,
+      c'.id = c.id ∧
+      c'.powers = c.powers.filter (fun p => keep.contains p.modelId) := by
+  have hFold : ∀ (xs : List PowerInstance) (s : CombatState),
+      (xs.foldl (fun st p => afterPowerRemoved st c p) s).enemies.map (fun cr => (cr.id, cr.powers)) =
+        s.enemies.map (fun cr => (cr.id, cr.powers)) := by
+    intro xs
+    induction xs with
+    | nil => intro s; rfl
+    | cons hd tl ih =>
+        intro s
+        rw [List.foldl_cons, ih, afterPowerRemoved_preserves_enemies_powers]
+  have hFilt : List.filter (not ∘ fun p : PowerInstance => !keep.contains p.modelId) c.powers =
+      c.powers.filter (fun p => keep.contains p.modelId) := by
+    congr 1
+    funext p
+    simp
+  have hPart : (c.powers.partition (fun p => !keep.contains p.modelId)).2 =
+      c.powers.filter (fun p => keep.contains p.modelId) := by
+    rw [List.partition_eq_filter_filter]
+    exact hFilt
+  have hDet : ∃ c' ∈ (cs.updateCreature c.id fun cr =>
+        { cr with powers := c.powers.filter (fun p => keep.contains p.modelId) }).enemies,
+      (c'.id, c'.powers) = (c.id, c.powers.filter (fun p => keep.contains p.modelId)) := by
+    refine ⟨_, List.mem_map.mpr ⟨c, hMem, rfl⟩, ?_⟩
+    simp
+  unfold removePowers
+  dsimp only
+  rw [hPart]
+  rcases hDet with ⟨c0, hMem0, hEq0⟩
+  have hPairIn : (c.id, c.powers.filter (fun p => keep.contains p.modelId)) ∈
+      ((cs.updateCreature c.id fun cr =>
+          { cr with powers := c.powers.filter (fun p => keep.contains p.modelId) }).enemies.map
+        (fun cr => (cr.id, cr.powers))) :=
+    hEq0 ▸ List.mem_map.mpr ⟨c0, hMem0, rfl⟩
+  rw [← hFold (c.powers.partition (fun p => !keep.contains p.modelId)).1] at hPairIn
+  rcases List.mem_map.mp hPairIn with ⟨c', hMem', hPairEq⟩
+  exact ⟨c', hMem', congrArg Prod.fst hPairEq, congrArg Prod.snd hPairEq⟩
+
 end Sts2Model.Command

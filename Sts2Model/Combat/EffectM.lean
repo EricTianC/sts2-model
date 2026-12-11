@@ -34,6 +34,7 @@ inductive EffectTarget where
   | randomEnemy
   | lowestHpEnemy
   | allAllies
+  | livingTeammates
   | livingTeammatePlayers
   | firstLivingPlayer
   | allNonPetCreatures
@@ -379,6 +380,10 @@ def resolveEffectTargets (cs : CombatState) (actorCid : CreatureId)
         if best.all (fun (other : Creature) => c.currentHp < other.currentHp) then some c else best) none
       (victim.toList.map (·.id), cs)
   | .allAllies => ((cs.allies.filter (·.isAlive)).map (·.id), cs)
+  | .livingTeammates =>
+      let ids := (cs.findCreature actorCid).elim [] fun caster =>
+        (cs.getTeammatesOf caster.side).filterMap fun c => if c.isAlive then some c.id else none
+      (ids, cs)
   | .livingTeammatePlayers =>
       let ids := (cs.findCreature actorCid).elim [] fun caster =>
         (cs.getTeammatesOf caster.side).filterMap fun c =>
@@ -1075,6 +1080,12 @@ def attackAsc (tgt : EffectTarget) (av : AscensionVal) (hits : Nat := 1)
     (props : ValueProp := DamageProps.monsterMove) (isAttackCommand : Bool := true) : EffectM Unit := do
   dealDamage tgt (← evalAscensionVal av) hits props isAttackCommand
 
+def attackAscHits (tgt : EffectTarget) (dmg : AscensionVal) (hits : AscensionVal)
+    (props : ValueProp := DamageProps.monsterMove) (isAttackCommand : Bool := true) : EffectM Unit := do
+  let d ← evalAscensionVal dmg
+  let h ← evalAscensionVal hits
+  dealDamage tgt d h.toNat props isAttackCommand
+
 def attackWithSourceDamageHits (hits : Nat := 1) : EffectM Unit := do
   let some source := (← getCtx).cardSource | return ()
   attack .chosenTarget source.baseDamage hits
@@ -1269,6 +1280,25 @@ def stunTarget : EffectM Unit := do
       let followUp := (m.stateLog.getLast?).getD (if m.currentMoveId != "" then m.currentMoveId else m.nextMoveId)
       setCombat (Sts2Model.Command.stunMonster cs tid followUp)
 
+def stunActorIfPowerDataBool (powerId : ModelId) (key : String)
+    (stunMoveId : Option String := none) (followUp : Option String := none) : EffectM Unit := do
+  let ctx ← getCtx
+  let cs ← getCombat
+  let reg := ctx.behaviorReg cs
+  if !cs.isInProgress || cs.isEnding || isCombatEnding cs reg then return ()
+  let some actor := cs.findCreature ctx.actorCid | return ()
+  if actor.isAlive && !actor.isStunned && (actor.getPower powerId).any (·.internalData.getBoolD key false) then
+    if let some m := actor.monster then
+      let fallback := (m.stateLog.getLast?).getD (if m.currentMoveId != "" then m.currentMoveId else m.nextMoveId)
+      setCombat (Sts2Model.Command.stunMonster cs ctx.actorCid (followUp.getD fallback) stunMoveId)
+
+def patchActorPowerData (powerId : ModelId) (patches : List (String × Option InternalVal)) : EffectM Unit := do
+  let ctx ← getCtx
+  modifyCombat fun cs =>
+    match (cs.findCreature ctx.actorCid).bind (·.getPower powerId) with
+    | none => cs
+    | some p => cs.patchPowerData ctx.actorCid p.instanceId patches
+
 -- ============================================================================
 -- Power Primitives
 -- ============================================================================
@@ -1365,6 +1395,21 @@ def removePower (tgt : EffectTarget) (pid : ModelId) : EffectM Unit := do
   let ctx ← getCtx
   modifyCombat fun cs =>
     tids.foldl (fun s tid => removePowerCommand s (ctx.behaviorReg s) tid (·.modelId == pid)) cs
+
+def removeAllActorPowersExcept (keep : List ModelId) : EffectM Unit := do
+  let ctx ← getCtx
+  modifyCombat fun cs =>
+    removePowersExcept cs (ctx.behaviorReg cs) ctx.actorCid keep
+
+def setActorMaxAndCurrentHpRange (minBase maxBase minAsc maxAsc : Nat) (ascThreshold : Nat := 8) : EffectM Unit := do
+  let ctx ← getCtx
+  modifyCombat fun cs =>
+    let (lo, hi) := if cs.ascensionLevel ≥ ascThreshold then (minAsc, maxAsc) else (minBase, maxBase)
+    let span := hi + 1 - lo
+    let rng := cs.nicheRng.getD cs.rng
+    let (hp, nextRng) := if span ≤ 1 then (lo, rng) else let (off, r) := rng.nextInt span; (lo + off, r)
+    let cs1 := if cs.nicheRng.isSome then { cs with nicheRng := some nextRng } else { cs with rng := nextRng }
+    setMaxAndCurrentHp cs1 ctx.actorCid (Dec.ofNat hp)
 
 def blockNextTurn (source : NextTurnBlock) : EffectM Unit := do
   if ← isCombatEndingM then return ()
@@ -2646,6 +2691,20 @@ def spawnMonster (spec : SpawnMonsterSpec) (afterAdded : EffectM Unit := pure ()
         cardSource := none
         cardPlay := none
         powerApplier := none }) afterAdded
+
+def spawnMonstersInLastFreeSlots (slotOrder : List String) (count : Nat) (spec : SpawnMonsterSpec)
+    (afterAdded : EffectM Unit := pure ()) : EffectM Unit := do
+  for _ in [:count] do
+    let ctx ← getCtx
+    let cs ← getCombat
+    if !cs.isInProgress || cs.isEnding then break
+    let reg := ctx.behaviorReg cs
+    let side := (cs.findCreature ctx.actorCid).elim .enemy (·.side)
+    let occupants := (cs.getTeammatesOf side).filter fun c =>
+      c.isAlive || !shouldCreatureBeRemovedFromCombatAfterDeath cs reg c []
+    let some slot := slotOrder.reverse.find? (fun s => !occupants.any fun c => c.monster.any (·.slotName == s))
+      | break
+    spawnMonster { spec with slotName := slot } afterAdded
 
 def applyOpaque (delta : OpaqueStateDelta) : EffectM Unit :=
   modifyCombat (fun cs => applyOpaqueDelta cs delta)

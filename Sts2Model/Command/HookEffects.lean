@@ -133,6 +133,16 @@ def removePowerCommand (cs : CombatState) (reg : BehaviorRegistry) (owner : Crea
   let power := (cs.findCreature owner).bind fun c => c.powers.find? select
   power.elim cs fun p => settlePowerRemoval (removePower cs owner p.instanceId) reg p subs
 
+/-- Remove every power on `owner` whose `modelId` is not in `keep`, running detachment hooks in order.
+    Ref: `ToughEgg.HatchMove` (`ToughEgg.cs:161-165`). -/
+def removePowersExcept (cs : CombatState) (reg : BehaviorRegistry) (owner : CreatureId)
+    (keep : List ModelId) (subs : List (ModId × ModelId) := []) : CombatState :=
+  match cs.findCreature owner with
+  | none => cs
+  | some c =>
+      let toRemove := (c.powers.filter fun p => !keep.contains p.modelId).map (·.instanceId)
+      toRemove.foldl (fun s iid => removePowerCommand s reg owner (·.instanceId == iid) subs) cs
+
 /-- Upgrade helper for deck cards via registry without circularly importing `CardCmd`. -/
 private def tryUpgradeDeckCard (reg : BehaviorRegistry) (card : CardInstance) : Option CardInstance := do
   unless card.modelId.category == "CARD" do none
@@ -355,6 +365,8 @@ private def executeHookEffectOne (acc : CombatState) (reg : BehaviorRegistry) (e
   | .afflictCard pid cid aff =>
       modifyCardInPiles acc pid cid fun c =>
         if c.affliction.isNone then { c with affliction := some aff } else c
+  | .removePowerById oid pid =>
+      removePowerCommand acc reg oid (·.modelId == pid) modSubscribers
 
 /-- Execute emitted hook commands in order. A card callback can attribute damage to its source. -/
 def executeHookEffects (cs : CombatState) (reg : BehaviorRegistry) (effects : List HookEffect)

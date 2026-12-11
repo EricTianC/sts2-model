@@ -328,4 +328,14 @@ theorem applyPower_minionPower_sets_secondary_enemy (cs : CombatState) (reg : Be
   applyPower_minionPower_sets_secondary_enemy_cmd cs reg template targetId amount applierId subs
     cardSource target p hModel hFind hFresh hRes
 
+/-- Removing all powers except a protected whitelist (`MINION_POWER`, `IMPALED_POWER`, etc.)
+    strips every non-whitelisted power while leaving protected powers intact
+    (`ToughEgg.HatchMove`, `ToughEgg.cs:161-165`). -/
+theorem removePowers_keeps_protected_and_strips_others (cs : CombatState)
+    (c : Creature) (keep : List ModelId) (hMem : c ∈ cs.enemies) :
+    ∃ c' ∈ (removePowers cs c (fun p => !keep.contains p.modelId)).enemies,
+      c'.id = c.id ∧
+      c'.powers = c.powers.filter (fun p => keep.contains p.modelId) :=
+  removePowers_keeps_protected_and_strips_others_cmd cs c keep hMem
+
 end Sts2Proofs

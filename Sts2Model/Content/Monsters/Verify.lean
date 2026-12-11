@@ -1,5 +1,5 @@
 /-
-  Kernel-verified Monster catalog & blueprint well-formedness proofs (47 monsters).
+  Kernel-verified Monster catalog & blueprint well-formedness proofs (60 monsters).
 -/
 import Sts2Model.Core.SortedList
 import Sts2Model.Content.Monsters.Act1
@@ -22,7 +22,7 @@ private theorem act2Monsters_sorted : isStrictlySorted (act2MonsterDefs.map (·.
 private theorem act3Monsters_sorted : isStrictlySorted (act3MonsterDefs.map (·.id)) = true := by decide
 private theorem genericMonsters_sorted : isStrictlySorted (genericMonsterDefs.map (·.id)) = true := by decide
 
-theorem allMonsterDefs_length : allMonsterDefs.length = 47 := by decide
+theorem allMonsterDefs_length : allMonsterDefs.length = 60 := by decide
 
 theorem allMonsterDefs_nodup : (allMonsterDefs.map (·.id)).Nodup := by
   have h := nodup_flatten_of_sortedDisjoint (monsterGroups.map (fun g => g.map (·.id)))
@@ -67,5 +67,29 @@ theorem overgrowthRosterIds_length : overgrowthRosterIds.length = 29 := by decid
 
 theorem allOvergrowthMonsters_modeled :
     overgrowthRosterIds.all (fun id => allMonsterDefs.any (·.id == id)) = true := by decide
+
+def hiveWave3B1RosterIds : List String :=
+  [ "BOWLBUG_EGG"
+  , "BOWLBUG_NECTAR"
+  , "BOWLBUG_ROCK"
+  , "BOWLBUG_SILK"
+  , "CHOMPER"
+  , "EXOSKELETON"
+  , "HUNTER_KILLER"
+  , "LOUSE_PROGENITOR"
+  , "MYTE"
+  , "OVICOPTER"
+  , "PARAFRIGHT"
+  , "SLUMBERING_BEETLE"
+  , "SPINY_TOAD"
+  , "THE_INSATIABLE"
+  , "THE_OBSCURA"
+  , "TOUGH_EGG"
+  , "TUNNELER" ]
+
+theorem hiveWave3B1RosterIds_length : hiveWave3B1RosterIds.length = 17 := by decide
+
+theorem allHiveWave3B1Monsters_modeled :
+    hiveWave3B1RosterIds.all (fun id => allMonsterDefs.any (·.id == id)) = true := by decide
 
 end Sts2Model.Content

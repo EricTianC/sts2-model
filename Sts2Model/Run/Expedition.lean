@@ -405,6 +405,7 @@ private def acceptCombat (env : EffectEnv) (s : Expedition) (cs : CombatState)
         combatOrbs := cs.combatOrbsRng.getD rng.combatOrbs
         combatCardGeneration := cs.combatCardGenerationRng.getD rng.combatCardGeneration
         combatPotionGeneration := cs.combatPotionGenerationRng.getD rng.combatPotionGeneration
+        niche := cs.nicheRng.getD rng.niche
         combatTargets := cs.rng } }
     let nav :=
       if next.isSome || p.nonCombatGenerationRng.isSome then
@@ -463,7 +464,8 @@ private def startEncounter (env : EffectEnv) (s : Expedition) (e : ExpeditionEnc
       combatCardSelectionRng := some rs.rngSet.combatCardSelection
       combatOrbsRng := some rs.rngSet.combatOrbs
       combatCardGenerationRng := some rs.rngSet.combatCardGeneration
-      combatPotionGenerationRng := some rs.rngSet.combatPotionGeneration }
+      combatPotionGenerationRng := some rs.rngSet.combatPotionGeneration
+      nicheRng := some rs.rngSet.niche }
   let res ← beginCombatResumable env cs rs (runMonsterRoomEntry env) [] s.choiceSync
   let s' :=
     { s with

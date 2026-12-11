@@ -269,6 +269,7 @@ def decodeCreature (w : WireCreature) : Except String Creature := do
     w.monsterMoveId.map fun mv =>
       { modelId := mid, currentMoveId := mv, stateLog := w.monsterStateLog
         nextMoveId := w.monsterNextMoveId.getD "", stunFollowUp := w.monsterStunFollowUp
+        stunMoveId := w.monsterStunMoveId
         escalation := w.monsterEscalation.getD 0 }
   .ok { id := w.id
       , modelId := mid
@@ -385,6 +386,7 @@ def decodeCombatSnapshot (w : WireCombatSnapshot) (fallbackAsc : Nat := 0) : Exc
   let combatOrbsRng ← w.combatOrbsRng.mapM decodeRng
   let combatCardGenerationRng ← w.combatCardGenerationRng.mapM decodeRng
   let combatPotionGenerationRng ← w.combatPotionGenerationRng.mapM decodeRng
+  let nicheRng ← w.nicheRng.mapM decodeRng
   if combatEnergyCostsRng.isNone &&
       ((al ++ en).any (·.hasPower (ModelId.mkPower "CONFUSED_POWER")) ||
        pl.any (fun p => p.potions.any (·.any (fun pot => pot.modelId == ModelId.mkPotion "SNECKO_OIL")))) then
@@ -438,6 +440,7 @@ def decodeCombatSnapshot (w : WireCombatSnapshot) (fallbackAsc : Nat := 0) : Exc
       , combatOrbsRng
       , combatCardGenerationRng
       , combatPotionGenerationRng
+      , nicheRng
       , allies := al
       , enemies := en
       , escapedCreatures := escaped.map fun c => { c with isHittableFlag := false }
