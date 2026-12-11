@@ -344,7 +344,9 @@ structure CharacterPoolSpec where
   deriving Repr, DecidableEq
 
 def CharacterPoolSpec.combatRewardPools (spec : CharacterPoolSpec) : StandardCombatRewardPools :=
-  { cards := spec.coloredCards.map (·.candidate), potions := spec.potions }
+  { cards := spec.coloredCards.map (·.candidate)
+  , potions := spec.potions
+  , colorlessCards := spec.colorlessCards.map (·.candidate) }
 
 def CharacterPoolSpec.merchantRelicRulesForFloor (spec : CharacterPoolSpec) (totalFloors : Nat) :
     List MerchantRelicRule :=

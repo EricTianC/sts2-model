@@ -166,6 +166,65 @@ def advanceActWithDread (nav : RunNavigationState) (newMap : ActMap)
    , visited := [newMap.startPoint]
    , unknownOdds := nav.unknownOdds.resetToBase }, nextId')
 
+/-- `Hook.ModifyUnknownMapPointRoomTypes` (`JuzuBracelet`). -/
+def effectiveUnknownRoomBlacklist (runRelics : RunRelicRegistry) (players : List Player)
+    (base : List RoomType := []) : List RoomType :=
+  players.foldl (fun acc p =>
+    if !p.isActiveForHooks then acc
+    else p.relics.foldl (fun inner r =>
+      if r.isMelted then inner else inner ++ (runRelics r.modelId).unknownRoomBlacklist) acc) base
+
+/-- Roll next unknown map point room type respecting active `ModifyUnknownMapPointRoomTypes` relics. -/
+def rollUnknownMapPointWithRelics (runRelics : RunRelicRegistry) (players : List Player)
+    (odds : UnknownMapPointOdds) (base : List RoomType) (sample : Dec) :
+    RoomType × UnknownMapPointOdds :=
+  odds.rollFromSample (effectiveUnknownRoomBlacklist runRelics players base) sample
+
+/-- `PlayerCmd.GainGold` out-of-combat hooks (`BowlerHat` `* 1.25`, `DragonFruit` `+1 maxHp` if gain > 0). -/
+def applyRunGoldGain (runRelics : RunRelicRegistry) (p : Player) (amount currentHp maxHp : Nat) :
+    Nat × Nat × Nat :=
+  let raw :=
+    if !p.isActiveForHooks then Dec.ofNat amount
+    else p.relics.foldl (fun acc r =>
+      if r.isMelted then acc
+      else acc.mul (runRelics r.modelId).goldGainMultiplier) (Dec.ofNat amount)
+  if !(Dec.zero < raw) then (0, currentHp, maxHp)
+  else
+    let gained := raw.truncate.toNat
+    let maxHpGain :=
+      if !p.isActiveForHooks then 0
+      else p.relics.foldl (fun acc r =>
+        if r.isMelted then acc else acc + (runRelics r.modelId).afterGoldGainedMaxHp) 0
+    let newMax := maxHp + maxHpGain
+    let newHp := if currentHp == 0 then 0 else min newMax (currentHp + maxHpGain)
+    (gained, newHp, newMax)
+
+/-- Out-of-combat `AfterCardChangedPiles` triggers when adding a permanent card to the player's deck
+    (`BookOfFiveRings` every 5 cards -> heal 20, `LuckyFysh` -> gain 15 gold). -/
+def afterDeckCardAdded (runRelics : RunRelicRegistry) (p : Player) (gold currentHp maxHp : Nat) :
+    Player × Nat × Nat × Nat :=
+  if !p.isActiveForHooks then (p, gold, currentHp, maxHp)
+  else
+    let (relicsRev, goldOut, hpOut, maxHpOut) := p.relics.foldl (fun (acc, g, hp, mhp) r =>
+      if r.isMelted then (r :: acc, g, hp, mhp)
+      else
+        (runRelics r.modelId).onDeckCardAdded.foldl (fun (curR, curG, curHp, curMax) eff =>
+          match eff with
+          | .healEveryNCards every heal key =>
+              if curHp == 0 || every == 0 then (curR, curG, curHp, curMax)
+              else
+                let n := curR.internalData.getNatD key 0 + 1
+                let curR' := { curR with
+                  counter := Int.ofNat (n % every)
+                  internalData := curR.internalData.setNatNonZero key n }
+                let curHp' := if n % every == 0 then min curMax (curHp + heal) else curHp
+                (curR', curG, curHp', curMax)
+          | .gainGold amount =>
+              let (added, hp', mhp') := applyRunGoldGain runRelics p amount curHp curMax
+              (curR, curG + added, hp', mhp')) (r, g, hp, mhp)
+        |> fun (r', g', hp', mhp') => (r' :: acc, g', hp', mhp')) ([], gold, currentHp, maxHp)
+    ({ p with relics := relicsRev.reverse }, goldOut, hpOut, maxHpOut)
+
 -- ============================================================================
 -- Permanent Deck Enchantments & Relic Obtain (`RelicCmd.Obtain`)
 -- ============================================================================
@@ -204,12 +263,58 @@ private def resolvePickupCards (kind : DeckEnchantment) (amount : Int) (selectio
           let updated ← enchant card
           return current.set (current.findIdx (·.instanceId == id)) updated) deck
         return (deck, rng)
+  | .shuffledRange min max =>
+      let some parent := rng | throw "missing player non-combat generation RNG"
+      let candidates := deck.filter (kind.canEnchant ·)
+      let (_, next) := Rng.unstableShuffle candidates parent
+      if candidates.length ≤ min then
+        unless selected.isNone do throw "unexpected deck enchantment selection"
+        let deck ← deck.mapM fun c => if kind.canEnchant c then enchant c else pure c
+        return (deck, some next)
+      else
+        let some ids := selected | throw "missing deck enchantment selection"
+        unless min ≤ ids.length && ids.length ≤ max && ids.eraseDups.length == ids.length do
+          throw "invalid deck enchantment selection"
+        let deck ← ids.foldlM (fun current id => do
+          let some card := candidates.find? (·.instanceId == id) | throw "invalid deck enchantment selection"
+          let updated ← enchant card
+          return current.set (current.findIdx (·.instanceId == id)) updated) deck
+        return (deck, some next)
+
+private def upgradeRandomDeckByType (upgradeSpec : CardUpgradeLookup) (cardType : CardType)
+    (count : Nat) (deck : List CardInstance) (rng : Option Rng) :
+    Except String (List CardInstance × Option Rng) := do
+  let some parent := rng | throw "missing player non-combat generation RNG"
+  let upgradable := deck.filter fun c => c.cardType == cardType && Command.canOfferCardUpgradeWith upgradeSpec c
+  let (shuffled, next) := Rng.unstableShuffle (upgradable.mergeSort Command.stableCombatCardOrder) parent
+  let chosenIds := (shuffled.take count).map (·.instanceId)
+  let deck' ← deck.mapM fun c =>
+    if chosenIds.contains c.instanceId then Command.upgradeCardWith upgradeSpec c else pure c
+  return (deck', some next)
+
+private def duplicateDeckCardPickup (runRelics : RunRelicRegistry) (owner : Player) (gold currentHp maxHp : Nat)
+    (nextCardId : CardInstanceId) (selected : Option (List CardInstanceId)) :
+    Except String (Player × Nat × Nat × Nat × CardInstanceId) := do
+  let eligible := owner.deck.filter (·.cardType != .quest)
+  if eligible.isEmpty then
+    unless selected.isNone || selected == some [] do throw "unexpected deck duplicate selection"
+    return (owner, gold, currentHp, maxHp, nextCardId)
+  else
+    let some [cid] := selected | throw "missing or invalid deck duplicate selection"
+    let some src := eligible.find? (·.instanceId == cid) | throw "invalid deck duplicate selection"
+    let fresh := owner.deck.foldl (fun n c => max n (c.instanceId + 1)) nextCardId
+    let cloned : CardInstance :=
+      { src with instanceId := fresh, ownerId := owner.playerId, deckVersionId := none, isCanonical := false }
+    let withCard := { owner with deck := owner.deck ++ [cloned] }
+    let (owner', gold', hp', maxHp') := afterDeckCardAdded runRelics withCard gold currentHp maxHp
+    return (owner', gold', hp', maxHp', fresh + 1)
 
 /-- Obtain a resolved run relic and apply its pickup program to the owning player's permanent deck,
-    gold, max HP / heal, or potion slots, returning `(nav, currentHp, maxHp)`. -/
-def obtainRunRelicWithHp (runRelics : RunRelicRegistry) (nav : RunNavigationState)
-    (currentHp maxHp : Nat) (pid : PlayerId) (mid : ModelId)
-    (selected : Option (List CardInstanceId) := none) : Except String (RunNavigationState × Nat × Nat) := do
+    gold, max HP / heal, or potion slots, returning `(nav, currentHp, maxHp, nextCardId)`. -/
+def obtainRunRelicWithState (runRelics : RunRelicRegistry) (upgradeSpec : CardUpgradeLookup)
+    (nav : RunNavigationState) (currentHp maxHp : Nat) (nextCardId : CardInstanceId)
+    (pid : PlayerId) (mid : ModelId) (selected : Option (List CardInstanceId) := none) :
+    Except String (RunNavigationState × Nat × Nat × CardInstanceId) := do
   let beh := runRelics mid
   let some rarity := beh.rarity | throw s!"unsupported relic obtain: {mid.entry}"
   let some owner := nav.runState.players.find? (·.playerId == pid) | throw s!"unknown relic recipient: {pid}"
@@ -220,31 +325,50 @@ def obtainRunRelicWithHp (runRelics : RunRelicRegistry) (nav : RunNavigationStat
   let (deck, next) ← match beh.pickup with
     | .enchantDeck kind amount selection =>
         resolvePickupCards kind amount selection owner.deck selected rngs.nonCombatGeneration
+    | .upgradeRandomDeckCards cardType count => do
+        unless selected.isNone do throw "unexpected deck upgrade selection"
+        upgradeRandomDeckByType upgradeSpec cardType count owner.deck rngs.nonCombatGeneration
+    | .duplicateDeckCard =>
+        pure (owner.deck, rngs.nonCombatGeneration)
     | _ => do
         unless selected.isNone do throw "unexpected deck enchantment selection"
         pure (owner.deck, rngs.nonCombatGeneration)
   let nav := if next.isSome then nav.setPlayerRngs pid { rngs with nonCombatGeneration := next } else nav
-  let (nav, owner, nextHp, nextMaxHp) ← match beh.pickup with
+  let (nav, owner, nextHp, nextMaxHp, nextIdOut) ← match beh.pickup with
     | .setGoldZero => do
         unless nav.runState.players.length == 1 do throw s!"unsupported multiplayer gold for {mid.entry}"
-        pure ({ nav with runState.gold := 0 }, owner, currentHp, maxHp)
+        pure ({ nav with runState.gold := 0 }, { owner with deck }, currentHp, maxHp, nextCardId)
     | .gainGold amount => do
         unless nav.runState.players.length == 1 do throw s!"unsupported multiplayer gold for {mid.entry}"
-        pure ({ nav with runState.gold := nav.runState.gold + amount }, owner, currentHp, maxHp)
+        let (gained, hp', mhp') := applyRunGoldGain runRelics owner amount currentHp maxHp
+        pure ({ nav with runState.gold := nav.runState.gold + gained }, { owner with deck }, hp', mhp', nextCardId)
     | .gainMaxHp amount healFull =>
         let newMax := maxHp + amount
         let newHp :=
           if currentHp == 0 then 0
           else if healFull then newMax
           else min newMax (currentHp + amount)
-        pure (nav, owner, newHp, newMax)
+        pure (nav, { owner with deck }, newHp, newMax, nextCardId)
     | .gainMaxPotionSlots count =>
-        let updated := { owner with potions := owner.potions ++ List.replicate count none }
-        pure (nav, updated, currentHp, maxHp)
-    | _ => pure (nav, owner, currentHp, maxHp)
+        let updated := { owner with deck, potions := owner.potions ++ List.replicate count none }
+        pure (nav, updated, currentHp, maxHp, nextCardId)
+    | .duplicateDeckCard => do
+        unless nav.runState.players.length == 1 do throw s!"unsupported multiplayer duplicate for {mid.entry}"
+        let (owner', gold', hp', mhp', nextId') ←
+          duplicateDeckCardPickup runRelics owner nav.runState.gold currentHp maxHp nextCardId selected
+        pure ({ nav with runState.gold := gold' }, owner', hp', mhp', nextId')
+    | _ => pure (nav, { owner with deck }, currentHp, maxHp, nextCardId)
   let nav' := { nav with runState.players := nav.runState.players.map fun p =>
-    if p.playerId == pid then { owner with deck } else p }
-  return (nav', nextHp, nextMaxHp)
+    if p.playerId == pid then owner else p }
+  return (nav', nextHp, nextMaxHp, nextIdOut)
+
+/-- Obtain a resolved run relic and apply its pickup program to the owning player's permanent deck,
+    gold, max HP / heal, or potion slots, returning `(nav, currentHp, maxHp)`. -/
+def obtainRunRelicWithHp (runRelics : RunRelicRegistry) (nav : RunNavigationState)
+    (currentHp maxHp : Nat) (pid : PlayerId) (mid : ModelId)
+    (selected : Option (List CardInstanceId) := none) : Except String (RunNavigationState × Nat × Nat) :=
+  (obtainRunRelicWithState runRelics (fun _ => none) nav currentHp maxHp 0 pid mid selected).map
+    fun (nav', hp', max', _) => (nav', hp', max')
 
 /-- Obtain a resolved run relic when the caller does not track permanent HP separately. -/
 def obtainRunRelic (runRelics : RunRelicRegistry) (nav : RunNavigationState) (pid : PlayerId) (mid : ModelId)

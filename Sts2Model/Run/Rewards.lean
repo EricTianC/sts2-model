@@ -130,9 +130,9 @@ private theorem rewardRarity_rare_wrap (stock : RewardRarityStock)
 /-- Roll the three A0 regular or boss card choices, before reward modification hooks.
     Retain the original model and upgrade roll without constructing a mutable card.
     Rarity pity updates from the roll, not the fallback rarity. -/
-def rollStandardCombatCards (upgradeSpec : CardUpgradeLookup)
+def rollStandardCombatCardsCount (upgradeSpec : CardUpgradeLookup)
     (candidates : List RewardCardCandidate) (actIndex : Nat) (kind : CardRarityOddsType)
-    (odds : CardRarityOddsF32) (rng : Rng) :
+    (odds : CardRarityOddsF32) (rng : Rng) (count : Nat) :
     Except String (List RolledRewardCard × CardRarityOddsF32 × Rng) := do
   unless actIndex < 3 do throw "standard combat card rewards require act index 0, 1, or 2"
   unless kind == .regularEncounter || kind == .eliteEncounter || kind == .bossEncounter do
@@ -142,7 +142,7 @@ def rollStandardCombatCards (upgradeSpec : CardUpgradeLookup)
   let mut cards := []
   let mut odds := odds
   let mut rng := rng
-  for i in [:3] do
+  for i in [:count] do
     let (rolled, nextOdds, rarityRng) := odds.roll kind rng
     let some ⟨rarity, nonempty⟩ := stock.nextAvailable rolled |
       throw "not enough eligible cards for a standard combat reward"
@@ -156,12 +156,33 @@ def rollStandardCombatCards (upgradeSpec : CardUpgradeLookup)
       throw s!"missing canonical reward upgrade cap: {card.modelId.entry}"
     let upgraded := maxUpgrade > 0 && rollsCombatRewardUpgrade actIndex rarity sample
     cards := ⟨card, upgraded⟩ :: cards
-    if i < 2 then
+    if i + 1 < count then
       -- The canonical ID is now absent from every bucket, including on rarity wrap.
       stock := stock.set rarity (bucket.eraseIdx index inBounds)
     odds := nextOdds
     rng := nextRng
   return (cards.reverse, odds, rng)
+
+def rollStandardCombatCards (upgradeSpec : CardUpgradeLookup)
+    (candidates : List RewardCardCandidate) (actIndex : Nat) (kind : CardRarityOddsType)
+    (odds : CardRarityOddsF32) (rng : Rng) :
+    Except String (List RolledRewardCard × CardRarityOddsF32 × Rng) :=
+  rollStandardCombatCardsCount upgradeSpec candidates actIndex kind odds rng 3
+
+/-- `LastingCandy`: roll one Power card from reward candidates (preferring cards not already offered),
+    using `CardFactory.CreateForReward(Owner, 1, ...)` semantics (`CreationSource.Other` / A0 rarity odds). -/
+def rollLastingCandyPowerCard (upgradeSpec : CardUpgradeLookup)
+    (candidates : List RewardCardCandidate) (cardTypeOf : ModelId → CardType)
+    (existing : List RolledRewardCard) (actIndex : Nat) (kind : CardRarityOddsType)
+    (odds : CardRarityOddsF32) (rng : Rng) :
+    Except String (Option RolledRewardCard × CardRarityOddsF32 × Rng) := do
+  let uniquePowers := candidates.filter fun c =>
+    cardTypeOf c.modelId == .power && !existing.any (·.modelId == c.modelId)
+  let pool := if !uniquePowers.isEmpty then uniquePowers
+    else candidates.filter fun c => cardTypeOf c.modelId == .power
+  if pool.isEmpty then return (none, odds, rng)
+  let (rolled, nextOdds, nextRng) ← rollStandardCombatCardsCount upgradeSpec pool actIndex kind odds rng 1
+  return (rolled.head?, nextOdds, nextRng)
 
 -- ============================================================================
 -- Standard Combat Rewards (`RewardsSet.WithRewardsFromRoom`, `PotionFactory`)
@@ -189,8 +210,9 @@ structure RewardPotionCandidate where
 /-- Full, ordered candidates after native eligibility/unlock and pool hooks have been resolved.
     For potions, the character pool precedes the shared pool. This is not a list of only modeled effects. -/
 structure StandardCombatRewardPools where
-  potions : List RewardPotionCandidate
-  cards : List RewardCardCandidate
+  potions        : List RewardPotionCandidate
+  cards          : List RewardCardCandidate
+  colorlessCards : List RewardCardCandidate := []
   deriving Repr, DecidableEq
 
 structure RolledCombatRewards where

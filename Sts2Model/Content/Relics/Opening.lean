@@ -256,6 +256,16 @@ private def gamblingChipBehavior : HookBehavior :=
         [.discardAndDrawAny player.playerId]
       else [] }
 
+def giryaBehavior : HookBehavior :=
+  { afterCombatRoomEntered := fun ctx cs =>
+      let stored := ctx.internalData.getNatD InternalKey.giryaLifts 0
+      let lifts := if stored > 0 then stored else if ctx.amount > 0 then ctx.amount.toNat else 0
+      if lifts == 0 then []
+      else match ctx.playerId.bind cs.findPlayer with
+        | none => []
+        | some p =>
+            [.applyPowerById p.creatureId (ModelId.mkPower "STRENGTH_POWER") (Int.ofNat lifts) .buff true (some p.creatureId)] }
+
 def openingRelicEntries : List (String × (CombatState → HookBehavior)) :=
   [ ("VAJRA", fun _ => combatRoomPowerRelic (ModelId.mkPower "STRENGTH_POWER") true)
   , ("ODDLY_SMOOTH_STONE", fun _ => combatRoomPowerRelic (ModelId.mkPower "DEXTERITY_POWER") true)
@@ -315,6 +325,7 @@ def openingRelicEntries : List (String × (CombatState → HookBehavior)) :=
   , ("PANTOGRAPH", fun _ => pantographBehavior)
   , ("VENERABLE_TEA_SET", fun _ => venerableTeaSetBehavior)
   , ("GAMBLING_CHIP", fun _ => gamblingChipBehavior)
+  , ("GIRYA", fun _ => giryaBehavior)
   ]
 
 end Sts2Model.Content

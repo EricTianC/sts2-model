@@ -165,6 +165,11 @@ theorem allCharacterClassRelics_modeled :
     allCharacterPoolData.all (fun d => d.relicPoolRows.all (fun r => (relicEntries.map Prod.fst).contains r.1)) = true := by
   decide
 
+theorem allSharedRelics_modeled :
+    sharedRelicPoolRows.all (fun r =>
+      (runRelicEntries.map Prod.fst).contains r.1 || (relicEntries.map Prod.fst).contains r.1) = true := by
+  decide
+
 private def relicMap : Std.HashMap String (CombatState → HookBehavior) :=
   Std.HashMap.ofList relicEntries
 private def lookupRelicFast (k : String) : Option (CombatState → HookBehavior) := relicMap[k]?

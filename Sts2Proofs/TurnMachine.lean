@@ -1931,4 +1931,24 @@ theorem stoneCalendar_triggers_turn7_only (ctx : ListenerCtx) (cs : CombatState)
     have hMem : cid ∈ participants := List.contains_iff_mem.mp hPart
     simp [stoneCalendarBehavior, hOwner, hPlayer, hPcs, hMem, h7]
 
+theorem girya_afterCombatRoomEntered_applies_lifts_strength (ctx : ListenerCtx) (cs : CombatState)
+    (p : Player) (hPlayer : ctx.playerId.bind cs.findPlayer = some p) :
+    (ctx.internalData.getNatD InternalKey.giryaLifts 0 = 0 → ctx.amount ≤ 0 →
+      giryaBehavior.afterCombatRoomEntered ctx cs = []) ∧
+    (∀ lifts, 0 < lifts →
+      (if 0 < ctx.internalData.getNatD InternalKey.giryaLifts 0
+       then ctx.internalData.getNatD InternalKey.giryaLifts 0
+       else if 0 < ctx.amount then ctx.amount.toNat else 0) = lifts →
+      giryaBehavior.afterCombatRoomEntered ctx cs =
+        [.applyPowerById p.creatureId (ModelId.mkPower "STRENGTH_POWER") (Int.ofNat lifts) .buff true (some p.creatureId)]) := by
+  constructor
+  · intro hStored hAmt
+    have hNotGt : ¬ 0 < ctx.amount := Int.not_lt.mpr hAmt
+    simp [giryaBehavior, hStored, hNotGt]
+  · intro lifts hPos hLifts
+    have hNe : lifts ≠ 0 := Nat.ne_of_gt hPos
+    simp [giryaBehavior]
+    rw [hLifts]
+    simp [hNe, hPlayer]
+
 end Sts2Proofs

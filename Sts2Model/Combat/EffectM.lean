@@ -2171,7 +2171,9 @@ def fatalAttackForMaxHp (damage : Dec) (maxHpGain : Dec) : EffectM Unit :=
   fatalAttackWith damage fun _ => gainMaxHp .self maxHpGain
 
 def fatalAttackForGold (damage : Dec) (goldGain : Nat) : EffectM Unit :=
-  fatalAttackWith damage fun pid => modifyCombat fun s => gainPlayerGold s pid goldGain
+  fatalAttackWith damage fun pid => do
+    let ctx ← getCtx
+    modifyCombat fun s => gainPlayerGoldWithHooks s ctx.behaviorReg pid goldGain
 
 def cloneSourceToDiscard (cost : Option Int := none) : EffectM Unit := do
   let ctx ← getCtx

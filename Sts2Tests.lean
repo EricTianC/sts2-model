@@ -12,6 +12,7 @@ import Sts2Tests.CharacterTests
 import Sts2Tests.ClassRelicTests
 import Sts2Tests.SharedRelicWave1ATests
 import Sts2Tests.SharedRelicWave1BTests
+import Sts2Tests.SharedRelicWave1CTests
 import Sts2Tests.SilentHarness
 import Sts2Tests.VectorEval
 import Sts2Tests.WitnessTests

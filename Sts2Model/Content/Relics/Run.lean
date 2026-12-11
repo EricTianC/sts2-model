@@ -187,6 +187,101 @@ def runRelicEntries : List (String × RunRelicBehavior) :=
   , combatRunStd "STONE_CALENDAR" .rare
   , combatRunStd "GAMBLING_CHIP" .rare
   , combatRunStd "TOOLBOX" .shop
+  -- 18 Wave 1C shared relics (completing 118/118 shared pool)
+  , ("AMETHYST_AUBERGINE",
+      { rarity := some .common
+      , extraCombatGoldRewards := [15]
+      , modeledInStandardRoom := true
+      , modeledInStandardReward := true })
+  , ("BOOK_OF_FIVE_RINGS",
+      { rarity := some .common
+      , initialCounter := 0
+      , onDeckCardAdded := [.healEveryNCards 5 20 InternalKey.bookOfFiveRingsCardsAdded]
+      , modeledInStandardRoom := true
+      , modeledInStandardReward := true })
+  , ("BOWLER_HAT",
+      { rarity := some .uncommon
+      , goldGainMultiplier := Dec.ofScaled 125 2
+      , modeledInStandardRoom := true
+      , modeledInStandardReward := true })
+  , ("CAULDRON",
+      { rarity := some .shop
+      , pickup := .offerCustomPotions 5
+      , modeledInStandardRoom := true
+      , modeledInStandardReward := true })
+  , ("DINGY_RUG",
+      { rarity := some .shop
+      , addColorlessToCardRewards := true
+      , modeledInStandardRoom := true
+      , modeledInStandardReward := true })
+  , ("DOLLYS_MIRROR",
+      { rarity := some .shop
+      , pickup := .duplicateDeckCard
+      , modeledInStandardRoom := true
+      , modeledInStandardReward := true })
+  , ("DRAGON_FRUIT",
+      { rarity := some .shop
+      , afterGoldGainedMaxHp := 1
+      , modeledInStandardRoom := true
+      , modeledInStandardReward := true })
+  , ("GIRYA",
+      { rarity := some .rare
+      , initialCounter := 0
+      , addsRestSiteOption := some .lift
+      , restSiteLiftMax := some (3, InternalKey.giryaLifts)
+      , modeledInStandardRoom := true
+      , modeledInStandardReward := true })
+  , ("JUZU_BRACELET",
+      { rarity := some .common
+      , unknownRoomBlacklist := [.monster, .elite]
+      , modeledInStandardRoom := true
+      , modeledInStandardReward := true })
+  , ("LASTING_CANDY",
+      { rarity := some .uncommon
+      , initialCounter := 0
+      , bonusPowerCardEveryNCombats := some (2, InternalKey.lastingCandyRewardsSeen)
+      , modeledInStandardRoom := true
+      , modeledInStandardReward := true })
+  , ("LUCKY_FYSH",
+      { rarity := some .uncommon
+      , onDeckCardAdded := [.gainGold 15]
+      , modeledInStandardRoom := true
+      , modeledInStandardReward := true })
+  , ("MINIATURE_TENT",
+      { rarity := some .shop
+      , keepRemainingRestSiteOptions := true
+      , modeledInStandardRoom := true
+      , modeledInStandardReward := true })
+  , ("ORRERY",
+      { rarity := some .shop
+      , pickup := .offerCustomCards 5
+      , modeledInStandardRoom := true
+      , modeledInStandardReward := true })
+  , ("ROYAL_STAMP",
+      { rarity := some .shop
+      , pickup := .enchantDeck .royallyApproved 1 (.shuffledRange 1 1)
+      , modeledInStandardRoom := true
+      , modeledInStandardReward := true })
+  , ("SHOVEL",
+      { rarity := some .rare
+      , addsRestSiteOption := some .dig
+      , modeledInStandardRoom := true
+      , modeledInStandardReward := true })
+  , ("TINY_MAILBOX",
+      { rarity := some .uncommon
+      , restSiteHealPotionRewards := 2
+      , modeledInStandardRoom := true
+      , modeledInStandardReward := true })
+  , ("WAR_PAINT",
+      { rarity := some .common
+      , pickup := .upgradeRandomDeckCards .skill 2
+      , modeledInStandardRoom := true
+      , modeledInStandardReward := true })
+  , ("WHETSTONE",
+      { rarity := some .common
+      , pickup := .upgradeRandomDeckCards .attack 2
+      , modeledInStandardRoom := true
+      , modeledInStandardReward := true })
   ]
 
 theorem runRelicEntries_nodup : (runRelicEntries.map Prod.fst).Nodup :=

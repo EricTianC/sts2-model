@@ -12,7 +12,7 @@ open Sts2Model.Model
 
 /-- Permanent enchantments implemented by the run command. All are nonstackable. -/
 inductive DeckEnchantment where
-  | goopy | instinct | momentum | sharp | adroit | nimble | swift | glam
+  | goopy | instinct | momentum | sharp | adroit | nimble | swift | glam | royallyApproved
   deriving Repr, DecidableEq
 
 namespace DeckEnchantment
@@ -26,6 +26,7 @@ def modelId : DeckEnchantment → ModelId
   | .nimble => ModelId.mkEnchantment "NIMBLE"
   | .swift => ModelId.mkEnchantment "SWIFT"
   | .glam => ModelId.mkEnchantment "GLAM"
+  | .royallyApproved => ModelId.mkEnchantment "ROYALLY_APPROVED"
 
 /-- `EnchantmentModel.CanEnchant` plus the concrete tag/type restriction. -/
 def canEnchant (kind : DeckEnchantment) (card : CardInstance) (inDeck : Bool := true) : Bool :=
@@ -35,18 +36,28 @@ def canEnchant (kind : DeckEnchantment) (card : CardInstance) (inDeck : Bool := 
      | .goopy => card.hasTag .defend
      | .adroit | .swift | .glam => true
      | .nimble => card.gainsBlock
-     | .instinct | .momentum | .sharp => card.cardType == .attack)
+     | .instinct | .momentum | .sharp => card.cardType == .attack
+     | .royallyApproved => card.cardType == .attack || card.cardType == .skill)
 
-/-- `CardCmd.Enchant` first attaches, then invokes `ModifyCard` (`Goopy.OnEnchant` adds Exhaust). -/
+/-- `CardCmd.Enchant` first attaches, then invokes `ModifyCard` (`Goopy`, `RoyallyApproved`). -/
 def applyToCard (kind : DeckEnchantment) (amount : Int) (card : CardInstance)
     (inDeck : Bool) : Except String CardInstance :=
   if kind.canEnchant card inDeck then
     let attached := { card with enchantment := some { modelId := kind.modelId, amount } }
-    .ok (if kind == .goopy then attached.addKeyword .exhaust else attached)
+    let withKw := match kind with
+      | .goopy => attached.addKeyword .exhaust
+      | .royallyApproved => (attached.addKeyword .innate).addKeyword .retain
+      | _ => attached
+    .ok withKw
   else .error s!"cannot enchant deck card {card.instanceId}"
 
 def applyToDeckCard (kind : DeckEnchantment) (amount : Int) (card : CardInstance) : Except String CardInstance :=
   kind.applyToCard amount card true
+
+private theorem addKeyword_preserves_identity (c : CardInstance) (kw : CardKeyword) :
+    (c.addKeyword kw).instanceId = c.instanceId ∧ (c.addKeyword kw).ownerId = c.ownerId := by
+  unfold CardInstance.addKeyword
+  split <;> exact ⟨rfl, rfl⟩
 
 /-- Applying an enchantment cannot change the identity referenced by future combat copies. -/
 theorem applyToDeckCard_preserves_identity (kind : DeckEnchantment) (amount : Int)
@@ -55,11 +66,14 @@ theorem applyToDeckCard_preserves_identity (kind : DeckEnchantment) (amount : In
   unfold applyToDeckCard applyToCard at applied
   split at applied
   · split at applied
+    · cases applied; exact addKeyword_preserves_identity _ .exhaust
     · cases applied
-      unfold CardInstance.addKeyword
-      split <;> exact ⟨rfl, rfl⟩
-    · cases applied
-      exact ⟨rfl, rfl⟩
+      have h1 := addKeyword_preserves_identity
+        { card with enchantment := some { modelId := DeckEnchantment.modelId .royallyApproved, amount } } .innate
+      have h2 := addKeyword_preserves_identity
+        ({ card with enchantment := some { modelId := DeckEnchantment.modelId .royallyApproved, amount } }.addKeyword .innate) .retain
+      exact ⟨h2.1.trans h1.1, h2.2.trans h1.2⟩
+    · cases applied; exact ⟨rfl, rfl⟩
   · contradiction
 
 end DeckEnchantment
@@ -67,6 +81,7 @@ end DeckEnchantment
 inductive DeckSelection where
   | all
   | range (minimum maximum : Nat)
+  | shuffledRange (minimum maximum : Nat)
   | random (count : Nat)
   deriving Repr, DecidableEq
 
@@ -77,6 +92,10 @@ inductive RunRelicPickup where
   | gainGold (amount : Nat)
   | gainMaxHp (amount : Nat) (healFull : Bool := false)
   | gainMaxPotionSlots (count : Nat)
+  | upgradeRandomDeckCards (cardType : CardType) (count : Nat)
+  | duplicateDeckCard
+  | offerCustomPotions (count : Nat)
+  | offerCustomCards (count : Nat)
   deriving Repr, DecidableEq
 
 /-- Original hooks operate on detached reward/merchant options or a previously unpiled card. -/
@@ -106,6 +125,15 @@ inductive RunRoomEnteredEffect where
   | healOnUnknownMapPoint (amount : Nat)
   deriving Repr, DecidableEq
 
+inductive RunDeckCardAddedEffect where
+  | healEveryNCards (every : Nat) (heal : Nat) (key : String)
+  | gainGold (amount : Nat)
+  deriving Repr, DecidableEq
+
+inductive RestSiteOptionKind where
+  | heal | smith | lift | dig
+  deriving Repr, DecidableEq, Inhabited
+
 inductive RewardCardOfferKind where
   | regularEncounter
   | eliteEncounter
@@ -118,19 +146,30 @@ structure ExtraCombatCardRewardSpec where
   deriving Repr, DecidableEq
 
 structure RunRelicBehavior where
-  rarity                    : Option RelicRarity := none
-  initialCounter            : Int := -1
-  pickup                    : RunRelicPickup := .none
-  roomEntered               : List RunRoomEnteredEffect := []
-  suppressTreasureMaxVisits : Option Nat := none
-  cardModifier              : RunCardModifierKind := .none
-  forcePotionReward         : Bool := false
-  extraCombatCardRewards    : List ExtraCombatCardRewardSpec := []
-  restSiteHealAdditive      : Dec := Dec.zero
-  merchantPriceMultiplier   : Dec := Dec.one
-  shouldRefillMerchant      : Bool := false
-  modeledInStandardRoom     : Bool := false
-  modeledInStandardReward   : Bool := false
+  rarity                      : Option RelicRarity := none
+  initialCounter              : Int := -1
+  pickup                      : RunRelicPickup := .none
+  roomEntered                 : List RunRoomEnteredEffect := []
+  suppressTreasureMaxVisits   : Option Nat := none
+  cardModifier                : RunCardModifierKind := .none
+  forcePotionReward           : Bool := false
+  extraCombatCardRewards      : List ExtraCombatCardRewardSpec := []
+  restSiteHealAdditive        : Dec := Dec.zero
+  merchantPriceMultiplier     : Dec := Dec.one
+  shouldRefillMerchant        : Bool := false
+  goldGainMultiplier          : Dec := Dec.one
+  afterGoldGainedMaxHp        : Nat := 0
+  extraCombatGoldRewards      : List Nat := []
+  onDeckCardAdded             : List RunDeckCardAddedEffect := []
+  addColorlessToCardRewards   : Bool := false
+  bonusPowerCardEveryNCombats : Option (Nat × String) := none
+  unknownRoomBlacklist        : List RoomType := []
+  addsRestSiteOption          : Option RestSiteOptionKind := none
+  restSiteLiftMax             : Option (Nat × String) := none
+  restSiteHealPotionRewards   : Nat := 0
+  keepRemainingRestSiteOptions : Bool := false
+  modeledInStandardRoom       : Bool := false
+  modeledInStandardReward     : Bool := false
   deriving Repr, DecidableEq
 
 def RunRelicBehavior.neutral : RunRelicBehavior := {}

@@ -127,6 +127,48 @@ def smithRestSiteCard (upgradeSpec : CardUpgradeLookup) (p : Player) (cid : Card
     Except String Player :=
   (editDeckCard cid (smithDeckCard upgradeSpec) p.deck).map (fun deck => { p with deck })
 
+/-- `Hook.ShouldDisableRemainingRestSiteOptions` (`MiniatureTent`: returns false -> keeps options). -/
+def shouldDisableRemainingRestSiteOptions (runRelics : RunRelicRegistry) (p : Player) : Bool :=
+  !(p.isActiveForHooks && p.relics.any fun r => !r.isMelted && (runRelics r.modelId).keepRemainingRestSiteOptions)
+
+/-- Available rest-site options in vanilla order (Heal, Smith, plus relic options such as Girya/Shovel). -/
+def availableRestSiteOptions (runRelics : RunRelicRegistry) (p : Player) : List RestSiteOptionKind :=
+  let base := [.heal, .smith]
+  if !p.isActiveForHooks then base
+  else
+    let extra := p.relics.filterMap fun r =>
+      if r.isMelted then none
+      else
+        let beh := runRelics r.modelId
+        match beh.addsRestSiteOption, beh.restSiteLiftMax with
+        | some .lift, some (maxLifts, key) =>
+            if r.internalData.getNatD key 0 < maxLifts then some .lift else none
+        | some opt, _ => some opt
+        | none, _ => none
+    base ++ extra
+
+/-- Execute `LiftRestSiteOption` for an active relic with remaining lift capacity (`Girya`). -/
+def liftRestSiteRelic (runRelics : RunRelicRegistry) (p : Player) : Except String Player := do
+  unless p.isActiveForHooks do throw "rest site lift is not available"
+  let some idx := p.relics.findIdx? (fun r =>
+    if r.isMelted then false
+    else match (runRelics r.modelId).restSiteLiftMax with
+      | some (maxLifts, key) => r.internalData.getNatD key 0 < maxLifts
+      | none => false) | throw "rest site lift option is not available"
+  let r := p.relics[idx]!
+  let some (_, key) := (runRelics r.modelId).restSiteLiftMax | throw "rest site lift option is not available"
+  let nextLifts := r.internalData.getNatD key 0 + 1
+  let r' := { r with
+    counter := Int.ofNat nextLifts
+    internalData := r.internalData.setNatNonZero key nextLifts }
+  return { p with relics := p.relics.set idx r' }
+
+/-- `Hook.ModifyRestSiteHealRewards` (`TinyMailbox`: 2 potion rewards). -/
+def restSiteHealBonusPotions (runRelics : RunRelicRegistry) (p : Player) : Nat :=
+  if !p.isActiveForHooks then 0
+  else p.relics.foldl (fun acc r =>
+    if r.isMelted then acc else acc + (runRelics r.modelId).restSiteHealPotionRewards) 0
+
 -- ============================================================================
 -- Encounter Member Preparation (`CombatState.CreateCreature`, Niche HP)
 -- ============================================================================

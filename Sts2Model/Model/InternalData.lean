@@ -187,6 +187,9 @@ def vambraceCardId : String := "vambrace.cardId"
 def vambraceUsed : String := "vambrace.used"
 def beltBuckleApplied : String := "beltBuckle.applied"
 def venerableTeaSetArmed : String := "venerableTeaSet.armed"
+def bookOfFiveRingsCardsAdded : String := "bookOfFiveRings.cardsAdded"
+def giryaLifts : String := "girya.lifts"
+def lastingCandyRewardsSeen : String := "lastingCandy.rewardsSeen"
 
 end InternalKey
 

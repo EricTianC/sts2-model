@@ -112,16 +112,113 @@ theorem obtainRunRelicWithHp_gainMaxHp_bounds (runRelics : RunRelicRegistry) (na
     (hPickup : (runRelics mid).pickup = .gainMaxHp delta healFull)
     (hOk : obtainRunRelicWithHp runRelics nav hp maxHp pid mid none = .ok (nextNav, nextHp, nextMaxHp)) :
     nextMaxHp = maxHp + delta ∧ nextHp ≤ nextMaxHp ∧ (hp = 0 → nextHp = 0) := by
-  unfold obtainRunRelicWithHp at hOk
+  unfold obtainRunRelicWithHp obtainRunRelicWithState at hOk
   cases hOwner : nav.runState.players.find? (·.playerId == pid) with
   | none =>
-      simp [hRarity, hOwner] at hOk
+      simp [Except.map, hRarity, hOwner] at hOk
   | some owner =>
-      simp only [hRarity, hPickup, hOwner, bind, Except.bind, pure, Except.pure,
+      simp only [Except.map, hRarity, hPickup, hOwner, bind, Except.bind, pure, Except.pure,
         Option.isNone_none, ↓reduceIte] at hOk
       cases hOk
       cases hp with
       | zero => simp
       | succ hp' => cases healFull <;> simp <;> omega
+
+theorem juzuBracelet_blocks_monster_and_elite (p : Player) (r : RelicInstance)
+    (base : List RoomType) (hActive : p.isActiveForHooks = true)
+    (hMem : r ∈ p.relics) (hNotMelted : r.isMelted = false)
+    (hId : r.modelId = ModelId.mkRelic "JUZU_BRACELET") :
+    RoomType.monster ∈ effectiveUnknownRoomBlacklist vanillaRunRelicRegistry [p] base ∧
+    RoomType.elite ∈ effectiveUnknownRoomBlacklist vanillaRunRelicRegistry [p] base := by
+  have hJuzu : (vanillaRunRelicRegistry (ModelId.mkRelic "JUZU_BRACELET")).unknownRoomBlacklist =
+      [.monster, .elite] := by decide
+  have hSub : ∀ {acc : List RoomType} {xs : List RelicInstance},
+      r ∈ xs → r.isMelted = false → r.modelId = ModelId.mkRelic "JUZU_BRACELET" →
+      RoomType.monster ∈ xs.foldl (fun inner x =>
+        if x.isMelted then inner else inner ++ (vanillaRunRelicRegistry x.modelId).unknownRoomBlacklist) acc ∧
+      RoomType.elite ∈ xs.foldl (fun inner x =>
+        if x.isMelted then inner else inner ++ (vanillaRunRelicRegistry x.modelId).unknownRoomBlacklist) acc := by
+    intro acc xs hIn hNM hMid
+    induction xs generalizing acc with
+    | nil => cases hIn
+    | cons x tx ih =>
+        rcases List.mem_cons.mp hIn with rfl | hTail
+        · simp only [List.foldl_cons, hNM, Bool.false_eq_true, ↓reduceIte, hMid, hJuzu]
+          have hAccMon : RoomType.monster ∈ acc ++ [RoomType.monster, RoomType.elite] := by simp
+          have hAccEl : RoomType.elite ∈ acc ++ [RoomType.monster, RoomType.elite] := by simp
+          have hMono : ∀ (ys : List RelicInstance) (init : List RoomType) (rt : RoomType),
+              rt ∈ init →
+              rt ∈ ys.foldl (fun inner y =>
+                if y.isMelted then inner else inner ++ (vanillaRunRelicRegistry y.modelId).unknownRoomBlacklist) init := by
+            intro ys
+            induction ys with
+            | nil => intro init rt h; exact h
+            | cons y ys' ihy =>
+                intro init rt h
+                apply ihy
+                dsimp only
+                split <;> simp [h]
+          exact ⟨hMono tx _ _ hAccMon, hMono tx _ _ hAccEl⟩
+        · exact ih hTail
+  simpa [effectiveUnknownRoomBlacklist, hActive] using hSub hMem hNotMelted hId
+
+theorem bowlerHat_and_dragonFruit_gold_gain (p : Player) (amount currentHp maxHp : Nat)
+    (hActive : p.isActiveForHooks = true)
+    (hRelics : p.relics =
+      [{ modelId := ModelId.mkRelic "BOWLER_HAT", isMelted := false },
+       { modelId := ModelId.mkRelic "DRAGON_FRUIT", isMelted := false }])
+    (hAmt : 0 < amount) (hHp : 0 < currentHp) :
+    applyRunGoldGain vanillaRunRelicRegistry p amount currentHp maxHp =
+      (((Dec.ofNat amount).mul (Dec.ofScaled 125 2)).truncate.toNat,
+       min (maxHp + 1) (currentHp + 1), maxHp + 1) := by
+  have hBowlMul : (vanillaRunRelicRegistry (ModelId.mkRelic "BOWLER_HAT")).goldGainMultiplier =
+      Dec.ofScaled 125 2 := by decide
+  have hBowlHp : (vanillaRunRelicRegistry (ModelId.mkRelic "BOWLER_HAT")).afterGoldGainedMaxHp = 0 := by decide
+  have hDragMul : (vanillaRunRelicRegistry (ModelId.mkRelic "DRAGON_FRUIT")).goldGainMultiplier =
+      Dec.one := by decide
+  have hDragHp : (vanillaRunRelicRegistry (ModelId.mkRelic "DRAGON_FRUIT")).afterGoldGainedMaxHp = 1 := by decide
+  have hPos : Dec.zero < (Dec.ofNat amount).mul (Dec.ofScaled 125 2) := by
+    have hPow : Dec.pow10 2 = 100 := by decide
+    have hPow0 : Dec.pow10 0 = 1 := by decide
+    change (Dec.zero.mantissa : Int) * Dec.pow10 2 <
+      ((amount : Int) * 125) * Dec.pow10 0
+    rw [hPow, hPow0]
+    simp [Dec.zero]
+    omega
+  have hMulOne : ((Dec.ofNat amount).mul (Dec.ofScaled 125 2)).mul Dec.one =
+      (Dec.ofNat amount).mul (Dec.ofScaled 125 2) := by
+    simp [Dec.mul, Dec.one]
+  have hNe : (currentHp == 0) = false := by
+    cases currentHp with
+    | zero => omega
+    | succ _ => rfl
+  simp only [applyRunGoldGain, hActive, Bool.not_true, Bool.false_eq_true, ↓reduceIte,
+    hRelics, List.foldl_cons, List.foldl_nil, hBowlMul, hDragMul, hBowlHp, hDragHp,
+    Nat.zero_add, hMulOne, hPos, decide_true, Bool.not_true, ↓reduceIte, hNe]
+
+theorem miniatureTent_keeps_remaining_rest_options (p : Player) (r : RelicInstance)
+    (hActive : p.isActiveForHooks = true) (hMem : r ∈ p.relics) (hNotMelted : r.isMelted = false)
+    (hId : r.modelId = ModelId.mkRelic "MINIATURE_TENT") :
+    shouldDisableRemainingRestSiteOptions vanillaRunRelicRegistry p = false := by
+  have hTent : (vanillaRunRelicRegistry (ModelId.mkRelic "MINIATURE_TENT")).keepRemainingRestSiteOptions =
+      true := by decide
+  have hAny : p.relics.any (fun x => !x.isMelted && (vanillaRunRelicRegistry x.modelId).keepRemainingRestSiteOptions) =
+      true := by
+    rw [List.any_eq_true]
+    exact ⟨r, hMem, by simp [hNotMelted, hId, hTent]⟩
+  simp [shouldDisableRemainingRestSiteOptions, hActive, hAny]
+
+theorem girya_lift_bounded_by_three (p : Player) (r : RelicInstance)
+    (hActive : p.isActiveForHooks = true) (hRelics : p.relics = [r])
+    (hId : r.modelId = ModelId.mkRelic "GIRYA")
+    (hMax : 3 ≤ r.internalData.getNatD InternalKey.giryaLifts 0) :
+    liftRestSiteRelic vanillaRunRelicRegistry p = .error "rest site lift option is not available" := by
+  have hGirya : (vanillaRunRelicRegistry (ModelId.mkRelic "GIRYA")).restSiteLiftMax =
+      some (3, InternalKey.giryaLifts) := by decide
+  have hNotLt : ¬ r.internalData.getNatD InternalKey.giryaLifts 0 < 3 := Nat.not_lt.mpr hMax
+  unfold liftRestSiteRelic
+  cases hMelted : r.isMelted <;>
+    simp [hActive, hRelics, hId, hGirya, hMelted, hNotLt, List.findIdx?, List.findIdx?.go] <;>
+    rfl
 
 end Sts2Proofs

@@ -514,6 +514,17 @@ def stoneCalendarBehavior : HookBehavior :=
           else []
       | _, _ => [] }
 
+def bowlerHatBehavior : HookBehavior :=
+  { modifyGoldGained := fun ctx player amount =>
+      if ctx.playerId == some player.playerId then amount.mul (Dec.ofScaled 125 2) else amount }
+
+def dragonFruitBehavior : HookBehavior :=
+  { afterGoldGained := fun ctx cs player =>
+      if ctx.playerId == some player.playerId &&
+          (cs.findCreature player.creatureId).any Creature.isAlive then
+        [.gainMaxHp player.creatureId Dec.one]
+      else [] }
+
 def combatRelicEntries : List (String × (CombatState → HookBehavior)) :=
   [ ("SELF_FORMING_CLAY", fun _ => selfFormingClayBehavior)
   , ("LAVA_LAMP", fun _ => lavaLampBehavior)
@@ -570,6 +581,8 @@ def combatRelicEntries : List (String × (CombatState → HookBehavior)) :=
   , ("VAMBRACE", fun _ => vambraceBehavior)
   , ("BELT_BUCKLE", fun _ => beltBuckleBehavior)
   , ("STONE_CALENDAR", fun _ => stoneCalendarBehavior)
+  , ("BOWLER_HAT", fun _ => bowlerHatBehavior)
+  , ("DRAGON_FRUIT", fun _ => dragonFruitBehavior)
   ]
 
 end Sts2Model.Content

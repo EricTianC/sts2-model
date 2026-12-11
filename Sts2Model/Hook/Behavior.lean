@@ -119,6 +119,7 @@ inductive HookEffect where
   | makeRandomHandCardFreeThisTurn (player : PlayerId)
   | procurePotion (player : PlayerId) (potionId : ModelId)
   | upgradeRandomDrawCards (player : PlayerId) (count : Nat)
+  | gainMaxHp (target : CreatureId) (amount : Dec)
   deriving Repr, DecidableEq
 
 /-- Hooks that can re-enter card-pile commands run these steps at their listener's position. -/
@@ -308,6 +309,8 @@ structure HookBehavior where
     fun _ _ c => c
   modifyXValue : ListenerCtx → CardInstance → Nat → Nat := fun _ _ value => value
   modifyEnergyGain : ListenerCtx → Player → Dec → Dec := fun _ _ amount => amount
+  modifyGoldGained : ListenerCtx → Player → Dec → Dec := fun _ _ amount => amount
+  afterGoldGained : ListenerCtx → CombatState → Player → List HookEffect := fun _ _ _ => []
   shouldGainStars : ListenerCtx → Player → Nat → Bool := fun _ _ _ => true
   afterStarsGainedDamage : ListenerCtx → Player → Nat → Option (CreatureId × Dec) := fun _ _ _ => none
   afterStarsSpent : ListenerCtx → Player → Nat → List HookEffect := fun _ _ _ => []

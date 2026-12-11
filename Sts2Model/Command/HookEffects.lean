@@ -350,6 +350,8 @@ private def executeHookEffectOne (acc : CombatState) (reg : BehaviorRegistry) (e
   | .procurePotion .. => acc
   | .upgradeRandomDrawCards pid count =>
       upgradeRandomDrawCardsCore acc reg pid count
+  | .gainMaxHp target amount =>
+      gainMaxHp acc target amount
 
 /-- Execute emitted hook commands in order. A card callback can attribute damage to its source. -/
 def executeHookEffects (cs : CombatState) (reg : BehaviorRegistry) (effects : List HookEffect)
@@ -440,5 +442,33 @@ def discardCombatPotion (cs : CombatState) (behaviorReg : CombatState → Behavi
                 modSubscribers
             else s) cleared
           (afterHook, true)
+
+/-- `PlayerCmd.GainGold`: apply `ModifyGoldGained` hooks multiplicatively, truncate via `(int)amount`,
+    update player gold, then dispatch `AfterGoldGained` hooks (`BowlerHat`, `DragonFruit`). -/
+def gainPlayerGoldWithHooks (cs : CombatState) (behaviorReg : CombatState → BehaviorRegistry)
+    (pid : PlayerId) (amount : Nat) (modSubscribers : List (ModId × ModelId) := []) : CombatState :=
+  match cs.findPlayer pid with
+  | none => cs
+  | some player =>
+      let refs := snapshotRunListeners { players := cs.players } (some cs) [] modSubscribers
+      let finalAmt := refs.foldl (fun acc ref =>
+        if containsRunDeckListener cs ref || containsListener cs ref then
+          (behaviorReg cs ref.modelId).modifyGoldGained (resolveListenerCtx cs ref) player acc
+        else acc) (Dec.ofNat amount)
+      if !(Dec.zero < finalAmt) then cs
+      else
+        let added := finalAmt.truncate.toNat
+        let updated := cs.updatePlayer pid fun p => { p with gold := p.gold + added }
+        let afterRefs := snapshotRunListeners { players := updated.players } (some updated) [] modSubscribers
+        afterRefs.foldl (fun s ref =>
+          if containsRunDeckListener s ref || containsListener s ref then
+            match s.findPlayer pid with
+            | none => s
+            | some pNow =>
+                let reg := behaviorReg s
+                executeHookEffects s reg
+                  ((reg ref.modelId).afterGoldGained (resolveListenerCtx s ref) s pNow)
+                  modSubscribers
+          else s) updated
 
 end Sts2Model.Command
