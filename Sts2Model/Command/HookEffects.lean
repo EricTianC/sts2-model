@@ -161,6 +161,35 @@ private def upgradeRandomDeckCardsCore (cs : CombatState) (reg : BehaviorRegistr
     { p with deck := p.deck.map fun c =>
         if chosen.contains c.instanceId then (tryUpgradeDeckCard reg c).getD c else c }
   return { next with combatCardSelectionRng := some rng }
+def stableCombatCardOrder (a b : CardInstance) : Bool :=
+  let optionalId (a b : Option ModelId) : Ordering :=
+    match a, b with
+    | none, none => .eq
+    | none, some _ => .lt
+    | some _, none => .gt
+    | some x, some y => compare x y
+  let ord := (compare a.modelId b.modelId).then
+    ((compare a.upgradeLevel b.upgradeLevel).then
+      ((optionalId (a.enchantment.map (·.modelId)) (b.enchantment.map (·.modelId))).then
+        ((optionalId (a.affliction.map (·.modelId)) (b.affliction.map (·.modelId))).then
+          (compare (a.energyCost.getResolved a.isCanonical) (b.energyCost.getResolved b.isCanonical)))))
+  ord != .gt
+
+private def upgradeRandomDrawCardsCore (cs : CombatState) (reg : BehaviorRegistry)
+    (pid : PlayerId) (count : Nat) : CombatState :=
+  if count == 0 then cs
+  else match cs.combatCardSelectionRng, (cs.findPlayer pid).bind (·.combatState) with
+    | none, _ | _, none => cs
+    | some selRng, some pcs =>
+        let upgradable := pcs.piles.draw.filter fun c => (tryUpgradeDeckCard reg c).isSome
+        let (shuffled, nextRng) := Rng.unstableShuffle (upgradable.mergeSort stableCombatCardOrder) selRng
+        let chosenIds := (shuffled.take count).map (·.instanceId)
+        let updated := cs.updatePlayer pid fun p =>
+          { p with combatState := p.combatState.map fun st =>
+              { st with piles.draw := st.piles.draw.map fun c =>
+                  if chosenIds.contains c.instanceId then (tryUpgradeDeckCard reg c).getD c else c } }
+        { updated with combatCardSelectionRng := some nextRng }
+
 private def upgradeHandCardsCore (cs : CombatState) (reg : BehaviorRegistry)
     (pid : PlayerId) : CombatState :=
   cs.updatePlayer pid fun p =>
@@ -319,6 +348,8 @@ private def executeHookEffectOne (acc : CombatState) (reg : BehaviorRegistry) (e
   | .makeRandomHandCardFreeThisTurn pid =>
       makeRandomHandCardFreeThisTurnCore acc reg pid modSubscribers
   | .procurePotion .. => acc
+  | .upgradeRandomDrawCards pid count =>
+      upgradeRandomDrawCardsCore acc reg pid count
 
 /-- Execute emitted hook commands in order. A card callback can attribute damage to its source. -/
 def executeHookEffects (cs : CombatState) (reg : BehaviorRegistry) (effects : List HookEffect)
@@ -388,5 +419,26 @@ def procurePotion (cs : CombatState) (behaviorReg : CombatState → BehaviorRegi
                   modSubscribers
               else s) placed
             (afterHook, true)
+
+/-- `PotionCmd.Discard`: empty slot, then snapshot and dispatch `AfterPotionDiscarded`. -/
+def discardCombatPotion (cs : CombatState) (behaviorReg : CombatState → BehaviorRegistry) (pid : PlayerId)
+    (slotIdx : Nat) (modSubscribers : List (ModId × ModelId) := []) : CombatState × Bool :=
+  match cs.findPlayer pid with
+  | none => (cs, false)
+  | some player =>
+      match (player.potions[slotIdx]?).join with
+      | none => (cs, false)
+      | some potion =>
+          let cleared := cs.updatePlayer pid fun p =>
+            { p with potions := p.potions.zipIdx.map fun (opt, idx) => if idx == slotIdx then none else opt }
+          let refs := snapshotRunListeners { players := cleared.players } (some cleared) [] modSubscribers
+          let afterHook := refs.foldl (fun s ref =>
+            if containsRunDeckListener s ref || containsListener s ref then
+              let reg := behaviorReg s
+              executeHookEffects s reg
+                ((reg ref.modelId).afterPotionDiscarded (resolveListenerCtx s ref) s pid potion)
+                modSubscribers
+            else s) cleared
+          (afterHook, true)
 
 end Sts2Model.Command

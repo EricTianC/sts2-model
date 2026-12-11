@@ -1277,7 +1277,7 @@ private def evalExpeditionCardModifiers (input : String) : String :=
       | "merchant" => pure .merchant
       | "add" => pure RunCardStage.addToDeck
       | _ => throw "unknown run card stage"
-    let result ← modifyRunCards lookupCardUpgrade { owner with isActiveForHooks := active } stage cards (← rng.mapM decodeRng)
+    let result ← modifyRunCards vanillaRunRelicRegistry lookupCardUpgrade { owner with isActiveForHooks := active } stage cards (← rng.mapM decodeRng)
     let project := fun (c : CardInstance) =>
       let name := c.enchantment.elim "-" (·.modelId.entry)
       let amount := c.enchantment.elim 0 (·.amount)
@@ -1300,7 +1300,7 @@ private def evalExpeditionEnterTreasure (input : String) : String :=
       return (← getFieldReq json "player", ← getFieldD json "active" true)
     let (wire, active) ← payload.mapError (fun _ => "invalid treasure payload")
     let player ← decodePlayer wire
-    let owner := afterRunRoomEntered .treasure { player with isActiveForHooks := active }
+    let owner := afterRunRoomEntered vanillaRunRelicRegistry .treasure { player with isActiveForHooks := active }
     let counts := owner.relics.filterMap fun r =>
       if r.modelId == ModelId.mkRelic "SILVER_CRUCIBLE" then
         some (toString (r.internalData.getNatD InternalKey.treasureRoomsEntered 0))
@@ -1308,7 +1308,7 @@ private def evalExpeditionEnterTreasure (input : String) : String :=
     let counter := if counts.isEmpty then "-" else String.intercalate "," counts
     let lava := (owner.relics.find? (·.modelId == ModelId.mkRelic "LAVA_LAMP")).elim
       "" (fun r => s!"|lava:{r.counter}")
-    return s!"allow:{if shouldGenerateTreasure owner then 1 else 0}|treasure:{counter}{lava}"
+    return s!"allow:{if shouldGenerateTreasure vanillaRunRelicRegistry owner then 1 else 0}|treasure:{counter}{lava}"
   match outcome with
   | .ok s => s
   | .error e => s!"ERR:{e}"

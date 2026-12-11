@@ -461,6 +461,59 @@ def vambraceBehavior : HookBehavior :=
         [.updateRelicData card.ownerId ctx.ref.modelId [(InternalKey.vambraceUsed, some (.bool true))]]
       else [] }
 
+def beltBuckleHasNoPotions (cs : CombatState) (pid : PlayerId) : Bool :=
+  (cs.findPlayer pid).any fun p => !p.potions.any Option.isSome
+
+def beltBuckleBehavior : HookBehavior :=
+  let applyDex (pid : PlayerId) (cid : CreatureId) (mid : ModelId) : List HookEffect :=
+    [ .updateRelicData pid mid [(InternalKey.beltBuckleApplied, some (.bool true))]
+    , .applyPowerById cid (ModelId.mkPower "DEXTERITY_POWER") 2 .buff true none ]
+  let removeDex (pid : PlayerId) (cid : CreatureId) (mid : ModelId) : List HookEffect :=
+    [ .updateRelicData pid mid [(InternalKey.beltBuckleApplied, none)]
+    , .applyPowerById cid (ModelId.mkPower "DEXTERITY_POWER") (-2) .buff true none ]
+  { beforeCombatStart := fun ctx cs =>
+      match ctx.playerId, ctx.ownerId with
+      | some pid, some cid =>
+          if beltBuckleHasNoPotions cs pid then applyDex pid cid ctx.ref.modelId
+          else [.updateRelicData pid ctx.ref.modelId [(InternalKey.beltBuckleApplied, none)]]
+      | _, _ => []
+    afterCombatVictory := fun ctx _ =>
+      ctx.playerId.elim [] fun pid =>
+        [.updateRelicData pid ctx.ref.modelId [(InternalKey.beltBuckleApplied, none)]]
+    afterPotionProcured := fun ctx cs pid _ =>
+      match ctx.playerId, ctx.ownerId with
+      | some ownerPid, some cid =>
+          if cs.isInProgress && pid == ownerPid && !beltBuckleHasNoPotions cs ownerPid &&
+              ctx.internalData.getBoolD InternalKey.beltBuckleApplied false then
+            removeDex ownerPid cid ctx.ref.modelId
+          else []
+      | _, _ => []
+    afterPotionUsed := fun ctx cs pid _ _ =>
+      match ctx.playerId, ctx.ownerId with
+      | some ownerPid, some cid =>
+          if cs.isInProgress && pid == ownerPid && beltBuckleHasNoPotions cs ownerPid &&
+              !ctx.internalData.getBoolD InternalKey.beltBuckleApplied false then
+            applyDex ownerPid cid ctx.ref.modelId
+          else []
+      | _, _ => []
+    afterPotionDiscarded := fun ctx cs pid _ =>
+      match ctx.playerId, ctx.ownerId with
+      | some ownerPid, some cid =>
+          if cs.isInProgress && pid == ownerPid && beltBuckleHasNoPotions cs ownerPid &&
+              !ctx.internalData.getBoolD InternalKey.beltBuckleApplied false then
+            applyDex ownerPid cid ctx.ref.modelId
+          else []
+      | _, _ => [] }
+
+def stoneCalendarBehavior : HookBehavior :=
+  { beforeSideTurnEnd := fun ctx cs _ participants =>
+      match ctx.ownerId, ctx.playerId.bind cs.findPlayer with
+      | some cid, some p =>
+          if participants.contains cid && p.combatState.any (·.turnNumber == 7) then
+            [.damageEnemies cid (Dec.ofNat 52) DamageProps.nonCardUnpowered]
+          else []
+      | _, _ => [] }
+
 def combatRelicEntries : List (String × (CombatState → HookBehavior)) :=
   [ ("SELF_FORMING_CLAY", fun _ => selfFormingClayBehavior)
   , ("LAVA_LAMP", fun _ => lavaLampBehavior)
@@ -515,6 +568,8 @@ def combatRelicEntries : List (String × (CombatState → HookBehavior)) :=
   , ("MYSTIC_LIGHTER", fun _ => mysticLighterBehavior)
   , ("UNSETTLING_LAMP", fun _ => unsettlingLampBehavior)
   , ("VAMBRACE", fun _ => vambraceBehavior)
+  , ("BELT_BUCKLE", fun _ => beltBuckleBehavior)
+  , ("STONE_CALENDAR", fun _ => stoneCalendarBehavior)
   ]
 
 end Sts2Model.Content

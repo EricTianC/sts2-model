@@ -3,7 +3,7 @@ import Sts2Model.Run.Rooms
 namespace Sts2Model.Run
 
 open Sts2Model.Multiplayer
-open Sts2Model.Core Sts2Model.Model Sts2Model.Combat Sts2Model.Command
+open Sts2Model.Core Sts2Model.Model Sts2Model.Hook Sts2Model.Combat Sts2Model.Command
 
 inductive ExpeditionOutcome where
   | victory | defeat | abandoned
@@ -26,6 +26,8 @@ inductive ExpeditionOffer where
   | cards (options : List CardInstance) (noHookUpgrades : Bool := false) (noModifyHooks : Bool := false)
   /-- A populated native potion reward; rolling drop odds or the potion is not part of claiming it. -/
   | potion (modelId : ModelId)
+  /-- A resolved relic reward (e.g., from an Elite combat or relic source). -/
+  | relic (modelId : ModelId)
   deriving Repr, DecidableEq, Inhabited
 
 inductive ExpeditionRewardState where
@@ -72,6 +74,7 @@ structure ExpeditionEncounter where
 inductive ExpeditionCombatInput where
   | playCard (card : CardInstanceId) (target : Option CreatureId := none)
   | usePotion (slot : Nat) (target : Option CreatureId := none)
+  | discardPotion (slot : Nat)
   | answerCardChoice (player : PlayerId) (choice : Nat) (result : ChoiceResult)
   | endTurn
   deriving Repr, DecidableEq, Inhabited
@@ -98,6 +101,7 @@ inductive ExpeditionAction where
   | claimGold (reward : Nat) (offer : Nat := 0)
   | chooseCard (reward card : Nat) (offer : Nat := 0)
   | claimPotion (reward : Nat) (offer : Nat := 0)
+  | claimRelic (reward : Nat) (offer : Nat := 0) (selectedCardIds : Option (List CardInstanceId) := none)
   /-- Discard from a persistent slot outside combat (including while rewards are open). -/
   | discardPotion (slot : Nat)
   | skipReward (reward : Nat)
@@ -207,89 +211,125 @@ private def resumeParentRoom (s : Expedition) (room : RoomType) (rest : List Roo
     phase := .room, parentRooms := rest, encounter := none
     rewards := [], resumeParent := false }
 
-private def enterPoint (s : Expedition) (coord : MapCoord) (room : RoomType) : Except String Expedition := do
+private def enterPoint (runRelics : RunRelicRegistry) (s : Expedition) (coord : MapCoord)
+    (room : RoomType) : Except String Expedition := do
   let some point := s.nav.actMap.getPoint coord | throw "map point does not exist"
   unless roomMatches point.pointType room do throw "resolved room does not match map point type"
   if s.nav.visited.isEmpty then
     unless coord == s.nav.actMap.startPoint do throw "first point must be the act start"
+    let (playersRev, hpFinal) := s.nav.runState.players.foldl (fun (acc, hp) p =>
+      let (p', hp') := afterRunRoomEnteredWithHp runRelics room point.pointType false p hp s.maxHp
+      (p' :: acc, hp')) ([], s.currentHp)
     pure { s.setRoom room with
       phase := .room
+      currentHp := hpFinal
       nav.currentCoord := coord
       nav.visited := [coord]
       nav.runState.totalFloors := s.nav.runState.totalFloors + 1
-      nav.runState.players := s.nav.runState.players.map (afterRunRoomEntered room) }
+      nav.runState.players := playersRev.reverse }
   else
     if s.nav.visited.contains coord then throw "map point already visited"
     else
-      let (next, moved) := enterMapPoint s.nav coord room
-      if moved then pure { s with nav := next, phase := .room }
+      let (next, hpFinal, moved) :=
+        enterMapPointWithHp runRelics s.nav coord room point.pointType s.currentHp s.maxHp
+      if moved then pure { s with nav := next, currentHp := hpFinal, phase := .room }
       else throw "map edge does not exist"
 
-private def populateCardRewards (upgradeSpec : CardUpgradeLookup) (p : Player) (rewards : List ExpeditionReward)
-    (rng : Option Rng) : Except String (List ExpeditionReward × (List RelicInstance × Option Rng)) :=
+private def populateCardRewards (runRelics : RunRelicRegistry) (upgradeSpec : CardUpgradeLookup)
+    (p : Player) (rewards : List ExpeditionReward) (rng : Option Rng) :
+    Except String (List ExpeditionReward × (List RelicInstance × Option Rng)) :=
   let populate : ExpeditionOffer → StateT (List RelicInstance × Option Rng) (Except String) ExpeditionOffer :=
     fun offer => match offer with
     | .cards candidates noHookUpgrades noModifyHooks => fun (relics, stream) => do
-        let result ← modifyRunCards upgradeSpec { p with relics } (.reward noHookUpgrades true noModifyHooks) candidates stream
+        let result ← modifyRunCards runRelics upgradeSpec { p with relics }
+          (.reward noHookUpgrades true noModifyHooks) candidates stream
         return (.cards result.cards noHookUpgrades noModifyHooks, (result.relics, result.rewardsRng))
-    | .gold _ | .potion _ | .rolledCards _ => pure offer
+    | .gold _ | .potion _ | .relic _ | .rolledCards _ => pure offer
   let work : StateT (List RelicInstance × Option Rng) (Except String) (List ExpeditionReward) :=
     rewards.mapM fun r => match r with
       | .independent offer status => return .independent (← populate offer) status
       | .linked offers status => return .linked (← offers.mapM populate) status
   work.run (p.relics, rng)
 
-private def validateStandardRewards (s : Expedition) (p : Player) (e : ExpeditionEncounter) :
+private def validateStandardRewards (env : EffectEnv) (s : Expedition) (p : Player) (e : ExpeditionEncounter) :
     Except String Unit := do
   checkStandardRun s
   let rs := s.nav.runState
   unless rs.ascensionLevel == 0 && s.actCount == 3 && rs.currentActIndex < 3 &&
-      (rs.currentRoom == .monster || rs.currentRoom == .boss) && !s.nav.rarityOdds.isScarcity &&
-      s.parentRooms.isEmpty && !e.resumeParent do
+      (rs.currentRoom == .monster || rs.currentRoom == .elite || rs.currentRoom == .boss) &&
+      !s.nav.rarityOdds.isScarcity && s.parentRooms.isEmpty && !e.resumeParent do
     throw "unmodeled standard combat reward context"
   unless e.rewards.isEmpty && e.defaultBossRewards.isEmpty do
     throw "native reward generation cannot mix with resolved rewards"
-  let supported := ["BURNING_BLOOD", "CRACKED_CORE", "BOUND_PHYLACTERY", "DIVINE_RIGHT",
-    "SONG_BOW", "RING_OF_THE_SNAKE", "GOLDEN_PEARL", "PAELS_CLAW", "PAELS_BLOOD",
-    "BLESSED_ANTLER", "DIAMOND_DIADEM", "BEAUTIFUL_BRACELET", "WHITE_BEAST_STATUE"]
-  if let some relic := p.relics.find? (fun r => !r.isMelted && !supported.contains r.modelId.entry) then
+  if let some relic := p.relics.find? (fun r => !r.isMelted && !(env.runRelic r.modelId).modeledInStandardReward) then
     throw s!"unmodeled native reward relic: {relic.modelId.entry}"
   unless (rs.currentRoom == .boss && rs.currentActIndex == 2) ||
       (s.nav.rngsFor p.playerId).rewards.isSome do throw "missing player Rewards RNG"
 
-private def resolveCombatRewards (upgradeSpec : CardUpgradeLookup) (s : Expedition) (p : Player)
+private def toCardRarityOddsType : RewardCardOfferKind → CardRarityOddsType
+  | .regularEncounter => .regularEncounter
+  | .eliteEncounter => .eliteEncounter
+  | .bossEncounter => .bossEncounter
+
+private def resolveCombatRewards (env : EffectEnv) (s : Expedition) (p : Player)
     (rng : Option Rng) (escaped : Bool) (extraCardRewards : List PlayerId) :
-    Except String (RunNavigationState × List ExpeditionReward × List RelicInstance × Option Rng) := do
+    Except String (RunNavigationState × Option RelicGrabBag × List ExpeditionReward × List RelicInstance × Option Rng) := do
   let some pool := s.standardRewardPools |
-    let (offers, relics, next) ← populateCardRewards upgradeSpec p s.rewards rng
-    pure (s.nav, offers, relics, next)
+    let (offers, relics, next) ← populateCardRewards env.runRelic env.upgradeSpec p s.rewards rng
+    pure (s.nav, s.personalRelicBag, offers, relics, next)
   let rs := s.nav.runState
   if rs.currentRoom == .boss && rs.currentActIndex == 2 then
-    return (s.nav, [], p.relics, rng)
+    return (s.nav, s.personalRelicBag, [], p.relics, rng)
   -- `EncounterModel.CalculateGoldProportion` changes the ordinary gold range after escapes.
-  if rs.currentRoom == .monster && escaped then throw "unmodeled gold share after enemy escape"
+  if (rs.currentRoom == .monster || rs.currentRoom == .elite) && escaped then
+    throw "unmodeled gold share after enemy escape"
   let some stream := rng | throw "missing player Rewards RNG"
-  let force := p.relics.any fun r => !r.isMelted && r.modelId == ModelId.mkRelic "WHITE_BEAST_STATUE"
-  let rolled ← rollStandardCombatRewards upgradeSpec pool rs.currentActIndex rs.currentRoom s.nav.potionOdds
+  let force := p.isActiveForHooks && p.relics.any fun r => !r.isMelted && (env.runRelic r.modelId).forcePotionReward
+  let rolled ← rollStandardCombatRewards env.upgradeSpec pool rs.currentActIndex rs.currentRoom s.nav.potionOdds
     s.nav.rarityOdds stream force
-  let kind : CardRarityOddsType := if rs.currentRoom == .boss then .bossEncounter else .regularEncounter
-  let extraCount := extraCardRewards.countP (· == p.playerId)
   let mut curOdds := rolled.rarityOdds
   let mut curRng := rolled.rewardsRng
-  let mut extraOffers : List ExpeditionReward := []
+  let mut sharedBag := s.nav.grabBag
+  let mut personalBag := s.personalRelicBag
+  let mut offers := (rolled.gold.toList.map fun n => ExpeditionReward.independent (.gold n)) ++
+    (rolled.potion.toList.map fun mid => ExpeditionReward.independent (.potion mid)) ++
+    [.independent (.rolledCards rolled.cards)]
+  if rs.currentRoom == .elite then
+    let (sample, afterRelicRng) := CardRarityOddsF32.nextFloat curRng
+    let rarity := rarityOfRelicSample sample
+    let bag0 := personalBag.getD sharedBag
+    let (bag1, chosen) := bag0.pullFromFront rarity
+    let mid := chosen.getD (ModelId.mkRelic "CIRCLET")
+    sharedBag := sharedBag.removeRelic mid
+    if personalBag.isSome then personalBag := some bag1
+    curRng := afterRelicRng
+    offers := offers ++ [.independent (.relic mid)]
+  let baseKind : CardRarityOddsType :=
+    if rs.currentRoom == .boss then .bossEncounter
+    else if rs.currentRoom == .elite then .eliteEncounter
+    else .regularEncounter
+  let extraCount := extraCardRewards.countP (· == p.playerId)
   for _ in [:extraCount] do
     let (extraCards, nextOdds, nextRng) ←
-      rollStandardCombatCards upgradeSpec pool.cards rs.currentActIndex kind curOdds curRng
-    extraOffers := extraOffers ++ [.independent (.rolledCards extraCards)]
+      rollStandardCombatCards env.upgradeSpec pool.cards rs.currentActIndex baseKind curOdds curRng
+    offers := offers ++ [.independent (.rolledCards extraCards)]
     curOdds := nextOdds
     curRng := nextRng
-  let offers := (rolled.gold.toList.map fun n => ExpeditionReward.independent (.gold n)) ++
-    (rolled.potion.toList.map fun mid => ExpeditionReward.independent (.potion mid)) ++
-    [.independent (.rolledCards rolled.cards)] ++ extraOffers
-  let nav := { s.nav with potionOdds := rolled.potionOdds, rarityOdds := curOdds }
-  return (nav, offers, p.relics, some curRng)
+  if p.isActiveForHooks then
+    for relic in p.relics do
+      if !relic.isMelted then
+        for spec in (env.runRelic relic.modelId).extraCombatCardRewards do
+          if spec.roomType == rs.currentRoom then
+            let (extraCards, nextOdds, nextRng) ←
+              rollStandardCombatCards env.upgradeSpec pool.cards rs.currentActIndex
+                (toCardRarityOddsType spec.offerKind) curOdds curRng
+            offers := offers ++ [.independent (.rolledCards extraCards)]
+            curOdds := nextOdds
+            curRng := nextRng
+  let nav := { s.nav with potionOdds := rolled.potionOdds, rarityOdds := curOdds, grabBag := sharedBag }
+  return (nav, personalBag, offers, p.relics, some curRng)
 
-private def acceptCombat (upgradeSpec : CardUpgradeLookup) (s : Expedition) (cs : CombatState)
+private def acceptCombat (env : EffectEnv) (s : Expedition) (cs : CombatState)
     (outcome : CombatOutcome) : Except String Expedition := do
   if outcome == .ongoing then pure { s with phase := .combat, combat := some cs }
   else
@@ -300,9 +340,9 @@ private def acceptCombat (upgradeSpec : CardUpgradeLookup) (s : Expedition) (cs 
     let rng := rs.rngSet
     let won := outcome == .victory
     let rngs := s.nav.rngsFor p.playerId
-    let (nav, rewards, relics, next) ← if won then
-        resolveCombatRewards upgradeSpec s p rngs.rewards (!cs.escapedCreatures.isEmpty) cs.extraCardRewards
-      else pure (s.nav, [], p.relics, rngs.rewards)
+    let (nav, personalBag, rewards, relics, next) ← if won then
+        resolveCombatRewards env s p rngs.rewards (!cs.escapedCreatures.isEmpty) cs.extraCardRewards
+      else pure (s.nav, s.personalRelicBag, [], p.relics, rngs.rewards)
     let rs' := { rs with
       gold := p.gold
       players := [{ p with relics, nonCombatGenerationRng := none, combatState := none }]
@@ -323,7 +363,7 @@ private def acceptCombat (upgradeSpec : CardUpgradeLookup) (s : Expedition) (cs 
             nonCombatGeneration := p.nonCombatGenerationRng.orElse (fun _ => rngs.nonCombatGeneration) }
       else nav
     pure { s with
-      nav := { nav with runState := rs' }, nextInstanceId := cs.nextInstanceId
+      nav := { nav with runState := rs' }, personalRelicBag := personalBag, nextInstanceId := cs.nextInstanceId
       currentHp := creature.currentHp, maxHp := creature.maxHp, combat := none
       phase := if won then .rewards else .terminal .defeat
       rewards }
@@ -338,7 +378,7 @@ private def startEncounter (env : EffectEnv) (s : Expedition) (e : ExpeditionEnc
   let rewards := e.defaultBossRewards ++ e.rewards
   unless rewards.all (fun r => r.status == .pending) do throw "new encounters require pending rewards"
   let p ← s.singlePlayer
-  if s.standardRewardPools.isSome then validateStandardRewards s p e
+  if s.standardRewardPools.isSome then validateStandardRewards env s p e
   unless e.enemies.any (fun c => c.isAlive && c.isPrimaryEnemy) do throw "encounter has no living primary enemy"
   let mut seen := [p.creatureId]
   let mut nextId := p.deck.foldl (fun n c => max n (c.instanceId + 1)) s.nextInstanceId
@@ -372,13 +412,15 @@ private def startEncounter (env : EffectEnv) (s : Expedition) (e : ExpeditionEnc
       combatOrbsRng := some rs.rngSet.combatOrbs
       combatCardGenerationRng := some rs.rngSet.combatCardGeneration
       combatPotionGenerationRng := some rs.rngSet.combatPotionGeneration }
-  let (opened, outcome) ← beginCombat cs rs env.behaviorReg (runMonsterRoomEntry env)
-  let (opened, outcome) ←
-    if outcome == .ongoing && opened.isInProgress then
-      let (csPre, _, _, _) ← runAutoPrePlayPhase env opened p.playerId
-      pure (checkWinCondition (checkAllPlayersDead csPre) (env.behaviorReg csPre))
-    else pure (opened, outcome)
-  acceptCombat env.upgradeSpec { s with encounter := some e.id, rewards, resumeParent := e.resumeParent } opened outcome
+  let res ← beginCombatResumable env cs rs (runMonsterRoomEntry env) [] s.choiceSync
+  let s' :=
+    { s with
+      encounter := some e.id
+      rewards := rewards
+      resumeParent := e.resumeParent
+      choiceSync := res.sync
+      pendingCard := res.pending }
+  acceptCombat env s' res.combat res.outcome
 
 def legalTarget (cs : CombatState) (p : Player) (kind : TargetType) (target : Option CreatureId) : Bool :=
   let living := target.bind cs.findCreature |>.filter Creature.isAlive
@@ -414,7 +456,7 @@ private def selectRewardCard (env : EffectEnv) (owner : PlayerId) (offer : Exped
 private def acceptCardResult (env : EffectEnv) (s : Expedition) (r : HeadlessCardResult) :
     Except String Expedition := do
   if let some error := r.error then throw error
-  acceptCombat env.upgradeSpec { s with choiceSync := r.sync, pendingCard := r.pending } r.combat r.outcome
+  acceptCombat env { s with choiceSync := r.sync, pendingCard := r.pending } r.combat r.outcome
 
 private def withoutOpaqueEffects (env : EffectEnv) : EffectEnv :=
   { env with cardEffect := fun card => (env.cardEffect card).filter (!·.isOpaque) }
@@ -424,7 +466,9 @@ private def combatInput (env : EffectEnv) (s : Expedition) (input : ExpeditionCo
   let p ← s.singlePlayer
   let some live := cs.findPlayer p.playerId | throw "missing combat player"
   let some pcs := live.combatState | throw "missing player combat state"
-  unless cs.isInProgress && cs.currentSide == .player && pcs.phase == .play do throw "not the player play phase"
+  unless cs.isInProgress && cs.currentSide == .player &&
+      (pcs.phase == .play || (s.pendingCard.isSome && pcs.phase == .start)) do
+    throw "not the player play phase"
   if let .answerCardChoice pid id result := input then
     let some pending := s.pendingCard | throw "no pending card choice"
     unless pending.accepts cs pid id result do throw "invalid or unreserved expedition card choice"
@@ -447,11 +491,14 @@ private def combatInput (env : EffectEnv) (s : Expedition) (input : ExpeditionCo
       let some pot := live.potions[slot]?.join | throw "empty potion slot"
       let some prog := env.potionEffect pot.modelId | throw s!"unmodeled potion: {pot.modelId.entry}"
       if prog.isOpaque then throw s!"unmodeled potion operation: {pot.modelId.entry}"
-      if live.relics.any (fun r => !r.isMelted && r.modelId == ModelId.mkRelic "BELT_BUCKLE") then
-        throw "unmodeled potion-use hook: BELT_BUCKLE"
       let r := execUsePotionResumable (withoutOpaqueEffects env) cs p.playerId slot target 0 [] s.choiceSync
       if !r.accepted && r.error.isNone then throw s!"potion cannot be used: {pot.modelId.entry}"
       acceptCardResult env s r
+  | .discardPotion slot =>
+      let (next, ok) := discardCombatPotion cs env.behaviorReg p.playerId slot
+      unless ok do throw "empty potion slot"
+      let (checked, outcome) := checkWinCondition (checkAllPlayersDead next) (env.behaviorReg next)
+      acceptCombat env s checked outcome
   | .answerCardChoice .. => throw "no pending card choice"
   | .endTurn =>
       if rippleBasinTurnNeedsHistory cs then throw "missing combat history for turn-end Ripple Basin"
@@ -459,7 +506,7 @@ private def combatInput (env : EffectEnv) (s : Expedition) (input : ExpeditionCo
         let mid := (enemy.monster.map (·.modelId)).getD enemy.modelId
         if enemy.isAlive && (env.monsterBlueprint mid).isNone then throw s!"unmodeled enemy: {mid.entry}"
       let (next, _, _, _, outcome) ← execEnemyTurnHeadless env cs
-      acceptCombat env.upgradeSpec s next outcome
+      acceptCombat env s next outcome
 
 private def rewardAt (s : Expedition) (i : Nat) : Except String ExpeditionReward := do
   let some r := s.rewards[i]? | throw "reward index out of range"
@@ -468,10 +515,8 @@ private def rewardAt (s : Expedition) (i : Nat) : Except String ExpeditionReward
 private def settle (s : Expedition) (i : Nat) (r : ExpeditionReward) (status : ExpeditionRewardState) : Expedition :=
   { s with rewards := s.rewards.set i (r.setStatus status) }
 
-private def checkPotionInventory (s : Expedition) (p : Player) : Except String Unit := do
+private def checkPotionInventory (s : Expedition) (_p : Player) : Except String Unit := do
   checkStandardRun s
-  if p.relics.any (fun r => !r.isMelted && r.modelId == ModelId.mkRelic "BELT_BUCKLE") then
-    throw "unmodeled potion inventory hooks: BELT_BUCKLE"
 
 /-- Only admit verified combat-only programs here. A generated program by itself does not
     establish that all of the potion's hooks and legal use windows are modeled. -/
@@ -492,21 +537,17 @@ private def procureResolvedPotion (s : Expedition) (env : EffectEnv) (p : Player
   let some slot := p.potions.findIdx? (·.isNone) | throw "potion inventory is full"
   return { p with potions := p.potions.set slot (some ⟨mid⟩) }
 
-/-- The ordinary room actions below do not emulate unmodeled room modifiers, discounts,
-    restocks or post-purchase/heal listeners. -/
-private def standardRoomPlayer (s : Expedition) (room : RoomType) : Except String Player := do
+/-- The ordinary room actions below do not emulate unmodeled room modifiers or unknown relics. -/
+private def standardRoomPlayer (env : EffectEnv) (s : Expedition) (room : RoomType) : Except String Player := do
   unless s.nav.runState.currentRoom == room do throw "wrong expedition room"
   let p ← s.singlePlayer
   checkStandardRun s
-  unless p.relics.all (fun r => r.isMelted ||
-      ["BURNING_BLOOD", "CRACKED_CORE", "BOUND_PHYLACTERY", "DIVINE_RIGHT", "SONG_BOW",
-       "RING_OF_THE_SNAKE", "GOLDEN_PEARL", "PAELS_CLAW", "PAELS_BLOOD",
-       "BLESSED_ANTLER", "DIAMOND_DIADEM", "BEAUTIFUL_BRACELET", "GLITTER", "WHITE_BEAST_STATUE"].contains r.modelId.entry) do
+  unless p.relics.all (fun r => r.isMelted || (env.runRelic r.modelId).modeledInStandardRoom) do
     throw "unsupported relic or modifier for this room action"
   return p
 
-private def stockNative (s : Expedition) (pools : StandardMerchantPools) : Except String Expedition := do
-  let p ← s.standardRoomPlayer .shop
+private def stockNative (env : EffectEnv) (s : Expedition) (pools : StandardMerchantPools) : Except String Expedition := do
+  let p ← s.standardRoomPlayer env .shop
   unless s.merchantStock.isNone do throw "merchant stock already opened"
   unless s.nav.runState.ascensionLevel == 0 && s.actCount == 3 do
     throw "unmodeled native merchant context"
@@ -516,9 +557,14 @@ private def stockNative (s : Expedition) (pools : StandardMerchantPools) : Excep
   let (native, personal, shared, after) ←
     rollStandardMerchantStock pools s.nav.rarityOdds personal s.nav.grabBag shops
   let nav := { s.nav with grabBag := shared }.setPlayerRngs p.playerId { rngs with shops := some after }
-  pure { s with nav, personalRelicBag := some personal, merchantStock := some { native := some native } }
+  pure
+    { s with
+      nav := nav
+      personalRelicBag := some personal
+      merchantStock := some { native := some native, merchantPools := some pools } }
 
-def enterAncient (s : Expedition) (spec : AncientSpec) (offers : List ModelId) :
+def enterAncient (s : Expedition) (spec : AncientSpec) (offers : List ModelId)
+    (runRelics : RunRelicRegistry := fun _ => RunRelicBehavior.neutral) :
     Except String Expedition := do
   unless s.phase == .map do throw "action is not allowed in the current expedition phase"
   let start := s.nav.actMap.startPoint
@@ -526,7 +572,7 @@ def enterAncient (s : Expedition) (spec : AncientSpec) (offers : List ModelId) :
       (s.nav.actMap.getPoint start).any (·.pointType == .ancient) do
     throw "ancient must be entered at the start of its act"
   checkStandardRun s
-  let entered ← enterPoint s start .event
+  let entered ← enterPoint runRelics s start .event
   let p ← entered.singlePlayer
   unless spec.validOffers p offers do throw "invalid resolved ancient offers"
   pure { entered with
@@ -538,13 +584,13 @@ def step (env : EffectEnv) (s : Expedition) (action : ExpeditionAction) : Except
   match s.phase, action with
   | .terminal _, _ => throw "expedition already ended"
   | _, .abandon => pure { s with phase := .terminal .abandoned, combat := none, rewards := [], pendingCard := none }
-  | .map, .enterPoint coord room => enterPoint s coord room
+  | .map, .enterPoint coord room => enterPoint env.runRelic s coord room
   | .ancient (.choosing _ offers supported), .chooseAncientRelic slot =>
       let some mid := offers[slot]? | throw "ancient relic slot out of range"
       unless supported.contains mid do throw s!"unsupported ancient relic effect: {mid.entry}"
       let p ← s.singlePlayer
-      let nav ← obtainRunRelic s.nav p.playerId mid
-      pure { s with nav, phase := .ancient .settled }
+      let (nav, nextHp, nextMaxHp) ← obtainRunRelicWithHp env.runRelic s.nav s.currentHp s.maxHp p.playerId mid
+      pure { s with nav, currentHp := nextHp, maxHp := nextMaxHp, phase := .ancient .settled }
   | .ancient .settled, .leaveRoom => pure s.resolved
   | .room, .enterSubroom room =>
       unless s.nav.runState.currentRoom == .event && isCombatRoom room do throw "invalid combat subroom"
@@ -552,77 +598,125 @@ def step (env : EffectEnv) (s : Expedition) (action : ExpeditionAction) : Except
   | .room, .obtainRelic modelId selected =>
       if isCombatRoom s.nav.runState.currentRoom then throw "cannot obtain a room relic in combat"
       let p ← s.singlePlayer
-      if s.nav.runState.currentRoom == .treasure && !shouldGenerateTreasure p then
+      if s.nav.runState.currentRoom == .treasure && !shouldGenerateTreasure env.runRelic p then
         throw "treasure suppressed by run relic"
-      let nav ← obtainRunRelic s.nav p.playerId modelId selected
-      pure { s with nav, personalRelicBag := s.personalRelicBag.map (·.removeRelic modelId) }
+      let (nav, nextHp, nextMaxHp) ← obtainRunRelicWithHp env.runRelic s.nav s.currentHp s.maxHp p.playerId modelId selected
+      pure
+        { s with
+          nav := nav
+          currentHp := nextHp
+          maxHp := nextMaxHp
+          personalRelicBag := s.personalRelicBag.map (·.removeRelic modelId) }
   | .room, .stockMerchant cards =>
-      let p ← s.standardRoomPlayer .shop
+      let p ← s.standardRoomPlayer env .shop
       unless s.merchantStock.isNone do throw "merchant stock already opened"
       if let some spec := s.nativeCharacterPools then
         throw s!"native {spec.label} shop requires its original candidate pools"
-      let modified ← modifyRunCards env.upgradeSpec p .merchant (cards.map (·.card))
+      let modified ← modifyRunCards env.runRelic env.upgradeSpec p .merchant (cards.map (·.card))
       let offers := List.zipWith (fun (o : MerchantCardOffer) c => some { o with card := c }) cards modified.cards
       pure { s with merchantStock := some { cards := offers } }
   | .room, .stockNativeMerchant pools =>
       if let some spec := s.nativeCharacterPools then
         throw s!"native {spec.label} shop requires its original candidate pools"
-      s.stockNative pools
+      s.stockNative env pools
   | .room, .stockCharacterMerchant => do
       let some spec := s.nativeCharacterPools | throw "missing initialized native character pools"
-      s.stockNative (spec.merchantPoolsForFloor s.nav.runState.totalFloors)
+      s.stockNative env (spec.merchantPoolsForFloor s.nav.runState.totalFloors)
   | .room, .buyMerchantCard slot =>
-      let p ← s.standardRoomPlayer .shop
+      let p ← s.standardRoomPlayer env .shop
       let some stock := s.merchantStock | throw "missing merchant stock"
       let fresh := p.deck.foldl (fun id c => max id (c.instanceId + 1)) s.nextInstanceId
-      let (p, stock, gold) ← match stock.native with
-        | none => buyMerchantCard env.upgradeSpec p stock slot s.nav.runState.gold fresh
+      let (p, stock, nav, gold) ← match stock.native with
+        | none =>
+            let (p, stock, gold) ← buyMerchantCard env.upgradeSpec p stock slot s.nav.runState.gold fresh env.runRelic
+            pure (p, stock, s.nav, gold)
         | some native => do
           let some (some quote) := native.cards[slot]? | throw "merchant card slot is not stocked"
           let (p, gold) ← buyMerchantDeckCard env.upgradeSpec p quote.price s.nav.runState.gold fresh
-            (fun _ => materializeOfferedCard env p.playerId "merchant" quote.candidate)
-          let updated := { native with cards := native.cards.set slot none }
-          pure (p, { stock with native := some updated }, gold)
+            (fun _ => materializeOfferedCard env p.playerId "merchant" quote.candidate) env.runRelic
+          let (replacement, navAfter) ←
+            if shouldRefillMerchantEntry env.runRelic p then
+              match stock.merchantPools with
+              | none => pure (none, s.nav)
+              | some pools =>
+                  let rngs := s.nav.rngsFor p.playerId
+                  let some shops := rngs.shops | throw "missing player Shops RNG"
+                  let (rep, nextShops) ← restockMerchantCardSlot pools s.nav.rarityOdds native slot shops
+                  pure (rep, s.nav.setPlayerRngs p.playerId { rngs with shops := some nextShops })
+            else pure (none, s.nav)
+          let updated := { native with cards := native.cards.set slot replacement }
+          pure (p, { stock with native := some updated }, navAfter, gold)
       pure { s with
         merchantStock := some stock, nextInstanceId := fresh + 1
-        nav.runState.players := [p], nav.runState.gold := gold }
+        nav := { nav with runState.players := [p], runState.gold := gold } }
   | .room, .buyMerchantPotion slot =>
-      let p ← s.standardRoomPlayer .shop
+      let p ← s.standardRoomPlayer env .shop
       let some stock := s.merchantStock | throw "missing merchant stock"
       let some native := stock.native | throw "missing native merchant stock"
       let some (some quote) := native.potions[slot]? | throw "merchant potion slot is not stocked"
-      unless quote.price ≤ s.nav.runState.gold do throw "insufficient gold for merchant potion"
+      let price := effectiveMerchantPrice env.runRelic p quote.price
+      unless price ≤ s.nav.runState.gold do throw "insufficient gold for merchant potion"
       let p ← procureResolvedPotion s env p quote.modelId
-      let updated := { native with potions := native.potions.set slot none }
+      let (replacement, navAfter) ←
+        if shouldRefillMerchantEntry env.runRelic p then
+          match stock.merchantPools with
+          | none => pure (none, s.nav)
+          | some pools =>
+              let rngs := s.nav.rngsFor p.playerId
+              let some shops := rngs.shops | throw "missing player Shops RNG"
+              let (rep, nextShops) ← restockMerchantPotionSlot pools shops
+              pure (rep, s.nav.setPlayerRngs p.playerId { rngs with shops := some nextShops })
+        else pure (none, s.nav)
+      let updated := { native with potions := native.potions.set slot replacement }
       pure { s with
         merchantStock := some { stock with native := some updated }
-        nav.runState.players := [p], nav.runState.gold := s.nav.runState.gold - quote.price }
+        nav := { navAfter with runState.players := [p], runState.gold := s.nav.runState.gold - price } }
   | .room, .buyMerchantRelic slot =>
-      let p ← s.standardRoomPlayer .shop
+      let p ← s.standardRoomPlayer env .shop
       let some stock := s.merchantStock | throw "missing merchant stock"
       let some native := stock.native | throw "missing native merchant stock"
       let some (some quote) := native.relics[slot]? | throw "merchant relic slot is not stocked"
-      unless quote.price ≤ s.nav.runState.gold do throw "insufficient gold for merchant relic"
-      unless quote.modelId == ModelId.mkRelic "WHITE_BEAST_STATUE" do
+      let price := effectiveMerchantPrice env.runRelic p quote.price
+      unless price ≤ s.nav.runState.gold do throw "insufficient gold for merchant relic"
+      unless (env.runRelic quote.modelId).rarity.isSome do
         throw s!"unmodeled merchant relic purchase: {quote.modelId.entry}"
-      let paid := { s.nav with runState.gold := s.nav.runState.gold - quote.price }
-      let nav ← obtainRunRelic paid p.playerId quote.modelId
-      let updated := { native with relics := native.relics.set slot none }
-      pure { s with nav, merchantStock := some { stock with native := some updated } }
+      let paid := { s.nav with runState.gold := s.nav.runState.gold - price }
+      let (nav, nextHp, nextMaxHp) ← obtainRunRelicWithHp env.runRelic paid s.currentHp s.maxHp p.playerId quote.modelId
+      let personalAfter := s.personalRelicBag.map (·.removeRelic quote.modelId)
+      let pAfter := (nav.runState.players.find? (·.playerId == p.playerId)).getD p
+      let (replacement, personalAfter, navAfter) ←
+        if shouldRefillMerchantEntry env.runRelic pAfter then
+          match stock.merchantPools with
+          | none => pure (none, personalAfter, nav)
+          | some pools =>
+              let rngs := nav.rngsFor p.playerId
+              let some shops := rngs.shops | throw "missing player Shops RNG"
+              let bagIn := personalAfter.getD nav.grabBag
+              let (rep, bagOut, sharedOut, nextShops) ←
+                restockMerchantRelicSlot pools native bagIn nav.grabBag shops
+              let personal' := personalAfter.map fun _ => bagOut
+              let nav' := ({ nav with grabBag := sharedOut }).setPlayerRngs p.playerId { rngs with shops := some nextShops }
+              pure (rep, personal', nav')
+        else pure (none, personalAfter, nav)
+      let updated := { native with relics := native.relics.set slot replacement }
+      pure { s with
+        nav := navAfter, personalRelicBag := personalAfter
+        currentHp := nextHp, maxHp := nextMaxHp
+        merchantStock := some { stock with native := some updated } }
   | .room, .removeMerchantCard cid =>
-      let p ← s.standardRoomPlayer .shop
+      let p ← s.standardRoomPlayer env .shop
       let some stock := s.merchantStock | throw "missing merchant stock"
-      let (p, stock, gold) ← removeMerchantCard p stock cid s.nav.runState.ascensionLevel
-        s.shopRemovals s.nav.runState.gold
+      let (p, stock, gold) ← removeMerchantCardWithRelics env.runRelic p stock cid
+        s.nav.runState.ascensionLevel s.shopRemovals s.nav.runState.gold
       pure { s with
         merchantStock := some stock, shopRemovals := s.shopRemovals + 1
         nav.runState.players := [p], nav.runState.gold := gold }
   | .room, .restHeal => do
-      let _ ← s.standardRoomPlayer .restSite
+      let p ← s.standardRoomPlayer env .restSite
       unless !s.usedRestSite do throw "rest site already used"
-      pure { s with currentHp := restSiteBaseHeal s.currentHp s.maxHp, usedRestSite := true }
+      pure { s with currentHp := restSiteHealWithRelics env.runRelic p s.currentHp s.maxHp, usedRestSite := true }
   | .room, .restSmith cid => do
-      let p ← s.standardRoomPlayer .restSite
+      let p ← s.standardRoomPlayer env .restSite
       unless !s.usedRestSite do throw "rest site already used"
       let upgraded ← smithRestSiteCard env.upgradeSpec p cid
       pure { s with nav.runState.players := [upgraded], usedRestSite := true }
@@ -646,7 +740,7 @@ def step (env : EffectEnv) (s : Expedition) (action : ExpeditionAction) : Except
       let p ← s.singlePlayer
       let card ← selectRewardCard env p.playerId offer k
       let id := p.deck.foldl (fun n c => max n (c.instanceId + 1)) s.nextInstanceId
-      let p ← addNewCardToDeck env.upgradeSpec p card id
+      let p ← addNewCardToDeck env.runRelic env.upgradeSpec p card id
       pure { s.settle i r (.claimed j (some k)) with
         nav.runState.players := [p], nextInstanceId := id + 1 }
   | .rewards, .claimPotion i j =>
@@ -654,6 +748,14 @@ def step (env : EffectEnv) (s : Expedition) (action : ExpeditionAction) : Except
       let .potion mid ← r.select j | throw "reward is not a potion"
       let p ← procureResolvedPotion s env (← s.singlePlayer) mid
       pure { s.settle i r (.claimed j none) with nav.runState.players := [p] }
+  | .rewards, .claimRelic i j selected =>
+      let r ← s.rewardAt i
+      let .relic mid ← r.select j | throw "reward is not a relic"
+      let p ← s.singlePlayer
+      let (nav, nextHp, nextMaxHp) ← obtainRunRelicWithHp env.runRelic s.nav s.currentHp s.maxHp p.playerId mid selected
+      pure { s.settle i r (.claimed j none) with
+        nav, currentHp := nextHp, maxHp := nextMaxHp
+        personalRelicBag := s.personalRelicBag.map (·.removeRelic mid) }
   | .map, .discardPotion slot | .room, .discardPotion slot | .ancient _, .discardPotion slot
   | .rewards, .discardPotion slot | .nextAct, .discardPotion slot | .finalEvent, .discardPotion slot =>
       let p ← s.singlePlayer
@@ -679,9 +781,13 @@ def step (env : EffectEnv) (s : Expedition) (action : ExpeditionAction) : Except
         nav.runState.currentActIndex := next }
   | .nextAct, .enterFinalEvent =>
       unless s.nav.runState.currentActIndex + 1 == s.actCount do throw "not the last act"
+      let (playersRev, hpFinal) := s.nav.runState.players.foldl (fun (acc, hp) p =>
+        let (p', hp') := afterRunRoomEnteredWithHp env.runRelic .event .unassigned false p hp s.maxHp
+        (p' :: acc, hp')) ([], s.currentHp)
       pure { s.setRoom .event with
         phase := .finalEvent
-        nav.runState.players := s.nav.runState.players.map (afterRunRoomEntered .event) }
+        currentHp := hpFinal
+        nav.runState.players := playersRev.reverse }
   | .finalEvent, .confirmVictory => pure { s with phase := .terminal .victory }
   | _, _ => throw "action is not allowed in the current expedition phase"
 
@@ -721,7 +827,7 @@ theorem legal_move_adds_one (env : EffectEnv) (s next : Expedition) (dest : MapC
     (fresh : dest ∉ s.nav.visited) (edge : s.nav.actMap.hasEdge s.nav.currentCoord dest = true)
     (moved : s.step env (.enterPoint dest room) = .ok next) :
     next.nav.runState.totalFloors = s.nav.runState.totalFloors + 1 := by
-  simp [step, phase, enterPoint, found, compatible, started, fresh, enterMapPoint, edge] at moved
+  simp [step, phase, enterPoint, found, compatible, started, fresh, enterMapPointWithHp, edge] at moved
   change Except.ok _ = Except.ok next at moved
   cases moved
   rfl

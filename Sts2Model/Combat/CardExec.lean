@@ -3,6 +3,7 @@
   resumable choices, nested auto-plays, and `DamageAttribution` capture.
 -/
 import Sts2Model.Combat.EffectM
+import Sts2Model.Hook.RunBehavior
 
 namespace Sts2Model.Combat
 
@@ -55,6 +56,7 @@ structure EffectEnv where
   cardEffect       : CardInstance → Option CardPlaySpec := fun _ => none
   potionEffect     : ModelId → Option PotionProgram := fun _ => none
   monsterBlueprint : ModelId → Option MonsterBlueprint := fun _ => none
+  runRelic         : RunRelicRegistry := fun _ => RunRelicBehavior.neutral
 
 def EffectEnv.toEffectCtx (env : EffectEnv) (actorPid : Option PlayerId) (actorCid : CreatureId)
     (chosenTarget : Option CreatureId := none) (cardSource : Option CardInstance := none)
@@ -107,6 +109,12 @@ inductive CardTask where
   | runPotionEffect (ownerPid : PlayerId) (pot : PotionInstance) (target : Option CreatureId)
       (ctx : EffectCtx) (eff : EffectM Unit)
   | afterPotion (ownerPid : PlayerId) (pot : PotionInstance) (target : Option CreatureId)
+  | continueTurnSetup (pid : PlayerId) (baseDraw : Nat)
+      (inStartChoices : Bool) (pendingEffects : List BeforeHandDrawEffect) (pendingRefs : List ListenerRef)
+      (gamblingDraw : Option Nat := none)
+      (finalize : CombatState → ChoiceStream →
+        Except String (CombatState × List CombatHistoryEntryEx × List DamageAttribution × ChoiceStream) :=
+        fun s strm => pure (s, [], [], strm))
 
 /-- Suspended `CardSelectCmd` request; payment and preceding operations already ran. -/
 structure PendingCardChoice where
@@ -582,6 +590,154 @@ private def runCardTasks (env : EffectEnv) (actionOwner : PlayerId) (stepIdx : N
         else (csChecked, outcome)
       runCardTasks env actionOwner stepIdx deferAutomatic n rest
         { r with combat := csChecked, history := r.history ++ extraHist, outcome := outcome }
+  | n + 1, .continueTurnSetup pid baseDraw inStartChoices pendingEffects pendingRefs gamblingDraw finalize :: rest, r =>
+      let cs0 := r.combat
+      if !cs0.isInProgress then
+        runCardTasks env actionOwner stepIdx deferAutomatic n rest r
+      else if !inStartChoices then
+        let reg := env.behaviorReg cs0
+        match pendingEffects with
+        | .chooseDistinctFromListToHand entries count canSkip :: effTail =>
+            if cs0.isEnding || isCombatEnding cs0 reg [] || entries.isEmpty || count == 0 then
+              runCardTasks env actionOwner stepIdx deferAutomatic n
+                (.continueTurnSetup pid baseDraw false effTail pendingRefs none finalize :: rest) r
+            else
+              match cs0.combatCardGenerationRng with
+              | none => { r with error := some "missing combat card generation RNG" }
+              | some genRng =>
+                  let (picked, nextRng) := Rng.takeRandom entries count genRng
+                  let (allocated, offeredRev) := picked.foldl (fun (acc, cards) entry =>
+                    match env.cardFactory entry pid acc.nextInstanceId with
+                    | some card => (acc.allocInstanceId.2, card :: cards)
+                    | none => (acc, cards)) ({ cs0 with combatCardGenerationRng := some nextRng }, [])
+                  let offered := offeredRev.reverse
+                  if offered.isEmpty then
+                    runCardTasks env actionOwner stepIdx deferAutomatic n
+                      (.continueTurnSetup pid baseDraw false effTail pendingRefs none finalize :: rest)
+                      { r with combat := allocated }
+                  else
+                    let (sync, id) := r.sync.reserveChoiceId pid
+                    let act : CardChoiceAction := .chooseOfferedCard offered canSkip false
+                    let ids := offered.map (·.instanceId)
+                    let minC := if canSkip then 0 else 1
+                    let resumeFn := fun (_ : List CardInstanceId) =>
+                      .continueTurnSetup pid baseDraw false effTail pendingRefs none finalize :: rest
+                    let pending : PendingCardChoice :=
+                      ⟨pid, pid, id, act, ids, minC, 1, n, env.behaviorReg, env.upgradeSpec, resumeFn⟩
+                    let ready := { r with combat := allocated, sync }
+                    match PlayerChoiceSynchronizer.consumeFromStream pid id ready.stream with
+                    | (some (.index idx), restStrm) =>
+                        if h : idx < offered.length then
+                          let chosen := [offered[idx].instanceId]
+                          let (queue, afterChoice) := applyChoiceTask env pid pid act chosen (resumeFn chosen)
+                            { ready with stream := restStrm }
+                          runCardTasks env actionOwner stepIdx deferAutomatic n queue afterChoice
+                        else { ready with error := some s!"invalid card choice for player {pid}, choice {id}" }
+                    | (some .skipped, restStrm) =>
+                        if canSkip then
+                          let (queue, afterChoice) := applyChoiceTask env pid pid act [] (resumeFn [])
+                            { ready with stream := restStrm }
+                          runCardTasks env actionOwner stepIdx deferAutomatic n queue afterChoice
+                        else { ready with error := some s!"invalid card choice for player {pid}, choice {id}" }
+                    | (some _, _) => { ready with error := some s!"invalid card choice for player {pid}, choice {id}" }
+                    | (none, _) => { ready with pending := some pending }
+        | eff :: effTail =>
+            match applyOneBeforeHandDrawEffect cs0 reg pid [] eff with
+            | .error msg => { r with error := some msg }
+            | .ok cs1 =>
+                runCardTasks env actionOwner stepIdx deferAutomatic n
+                  (.continueTurnSetup pid baseDraw false effTail pendingRefs none finalize :: rest)
+                  { r with combat := cs1 }
+        | [] =>
+            match pendingRefs with
+            | ref :: refTail =>
+                if !cs0.isEnding && !isCombatEnding cs0 reg [] && containsListener cs0 ref then
+                  match cs0.findPlayer pid with
+                  | none =>
+                      runCardTasks env actionOwner stepIdx deferAutomatic n
+                        (.continueTurnSetup pid baseDraw false [] refTail none finalize :: rest) r
+                  | some player =>
+                      let effs := (reg ref.modelId).beforeHandDraw (resolveListenerCtx cs0 ref) cs0 player
+                      runCardTasks env actionOwner stepIdx deferAutomatic n
+                        (.continueTurnSetup pid baseDraw false effs refTail none finalize :: rest) r
+                else
+                  runCardTasks env actionOwner stepIdx deferAutomatic n
+                    (.continueTurnSetup pid baseDraw false [] refTail none finalize :: rest) r
+            | [] =>
+                let cs4 := drawPlayerTurnHand cs0 reg pid baseDraw []
+                match runPlayerTurnStartPass cs4 (env.behaviorReg cs4) pid []
+                    HookBehavior.afterPlayerTurnStart (some HookBehavior.afterPlayerTurnStartPile) with
+                | .error msg => { r with error := some msg }
+                | .ok started =>
+                    let choiceRefs := snapshotCombatListeners started []
+                    runCardTasks env actionOwner stepIdx deferAutomatic n
+                      (.continueTurnSetup pid baseDraw true [] choiceRefs none finalize :: rest)
+                      { r with combat := started }
+      else
+        let reg := env.behaviorReg cs0
+        let csDrawn := match gamblingDraw with
+          | some k => if k > 0 then (drawCards cs0 reg pid k false []).1 else cs0
+          | none => cs0
+        let reg := env.behaviorReg csDrawn
+        match pendingRefs with
+        | ref :: refTail =>
+            if !csDrawn.isEnding && !isCombatEnding csDrawn reg [] && containsListener csDrawn ref then
+              match csDrawn.findPlayer pid with
+              | none =>
+                  runCardTasks env actionOwner stepIdx deferAutomatic n
+                    (.continueTurnSetup pid baseDraw true [] refTail none finalize :: rest)
+                    { r with combat := csDrawn }
+              | some player =>
+                  let reqs := (reg ref.modelId).afterPlayerTurnStartChoice (resolveListenerCtx csDrawn ref) csDrawn player
+                  let discardOpt := reqs.find? (fun | .discardAndDrawAny p => p == pid)
+                  match discardOpt with
+                  | none =>
+                      runCardTasks env actionOwner stepIdx deferAutomatic n
+                        (.continueTurnSetup pid baseDraw true [] refTail none finalize :: rest)
+                        { r with combat := csDrawn }
+                  | some (.discardAndDrawAny _) =>
+                      let hand := (player.combatState.map (·.piles.hand)).getD []
+                      if hand.isEmpty then
+                        runCardTasks env actionOwner stepIdx deferAutomatic n
+                          (.continueTurnSetup pid baseDraw true [] refTail none finalize :: rest)
+                          { r with combat := csDrawn }
+                      else
+                        let ids := hand.map (·.instanceId)
+                        let (sync, id) := r.sync.reserveChoiceId pid
+                        let act : CardChoiceAction := .discardHand
+                        let resumeFn := fun (chosen : List CardInstanceId) =>
+                          .continueTurnSetup pid baseDraw true [] refTail (some chosen.length) finalize :: rest
+                        let pending : PendingCardChoice :=
+                          ⟨pid, pid, id, act, ids, 0, ids.length, n, env.behaviorReg, env.upgradeSpec, resumeFn⟩
+                        let ready := { r with combat := csDrawn, sync }
+                        match PlayerChoiceSynchronizer.consumeFromStream pid id ready.stream with
+                        | (some (.cards chosen), restStrm) =>
+                            if pending.accepts csDrawn pid id (.cards chosen) then
+                              let (queue, afterChoice) := applyChoiceTask env pid pid act chosen (resumeFn chosen)
+                                { ready with stream := restStrm }
+                              runCardTasks env actionOwner stepIdx deferAutomatic n queue afterChoice
+                            else { ready with error := some s!"invalid card choice for player {pid}, choice {id}" }
+                        | (some _, _) => { ready with error := some s!"invalid card choice for player {pid}, choice {id}" }
+                        | (none, _) => { ready with pending := some pending }
+            else
+              runCardTasks env actionOwner stepIdx deferAutomatic n
+                (.continueTurnSetup pid baseDraw true [] refTail none finalize :: rest)
+                { r with combat := csDrawn }
+        | [] =>
+            match finishPlayerTurnSetup csDrawn reg pid [] with
+            | .error msg => { r with error := some msg }
+            | .ok ready =>
+                match finalize ready r.stream with
+                | .error msg => { r with error := some msg }
+                | .ok (finalCs, fHist, fAttrs, fStrm) =>
+                    let (checked, outcome) := checkWinCondition (checkAllPlayersDead finalCs) (env.behaviorReg finalCs)
+                    runCardTasks env actionOwner stepIdx deferAutomatic n rest
+                      { r with
+                        combat := checked
+                        history := r.history ++ fHist
+                        attributions := r.attributions ++ fAttrs
+                        stream := fStrm
+                        outcome := outcome }
 
 /-- Validate only the result for the reserved player/ID. Automatic selection never consumes a result. -/
 def PendingCardChoice.selection (p : PendingCardChoice) (cs : CombatState) (stream : ChoiceStream) :
@@ -920,5 +1076,71 @@ def execEnemyTurnHeadless (env : EffectEnv) (cs : CombatState) (stepIdx : Nat :=
                   (csPlayerStart, mHist, mAttrs, stream')
                 let (csFinal, finalOutcome) := checkWinCondition (checkAllPlayersDead csPre) (env.behaviorReg csPre)
                 return (csFinal, preHist, preAttrs, finalStream, finalOutcome)
+
+/-- Resumable player-turn setup supporting turn-start choices such as `TOOLBOX` and `GAMBLING_CHIP`. -/
+def setupPlayerTurnResumable (env : EffectEnv) (cs : CombatState) (pid : PlayerId)
+    (baseDraw : Nat := 5) (stepIdx : Nat := 0) (choiceStream : ChoiceStream := [])
+    (sync : PlayerChoiceSynchronizer := {}) (deferAutomatic : Bool := false)
+    (finishOpeningLifecycle : Bool := false) : Except String HeadlessCardResult := do
+  let reg := env.behaviorReg cs
+  let finalize : CombatState → ChoiceStream →
+      Except String (CombatState × List CombatHistoryEntryEx × List DamageAttribution × ChoiceStream) :=
+    if !finishOpeningLifecycle then fun s strm => pure (s, [], [], strm)
+    else fun s strm => do
+      let (started, outcome) := runSideTurnStartLifecycle s (env.behaviorReg s) .player []
+      if outcome != .ongoing || !started.isInProgress then
+        return (started, [], [], strm)
+      else
+        let (csPre, h, a, strm') ← started.players.foldlM
+          (fun (acc, hAcc, aAcc, s0) p => do
+            if acc.isInProgress && (acc.findCreature p.creatureId).any Creature.isAlive then
+              let (s1, h1, a1, s2) ← runAutoPrePlayPhase env acc p.playerId stepIdx s0
+              return (s1, hAcc ++ h1, aAcc ++ a1, s2)
+            else return (acc, hAcc, aAcc, s0))
+          (started, [], [], strm)
+        return (csPre, h, a, strm')
+  if !cs.isInProgress then
+    let (finalCs, fHist, fAttrs, fStrm) ← finalize cs choiceStream
+    let (checked, outcome) := checkWinCondition (checkAllPlayersDead finalCs) (env.behaviorReg finalCs)
+    return { combat := checked, accepted := true, history := fHist, attributions := fAttrs, stream := fStrm, outcome }
+  let some original := cs.findPlayer pid |
+    return { combat := cs, accepted := true, stream := choiceStream, sync }
+  if original.combatState.isNone || (cs.findCreature original.creatureId).any (·.isDead) then
+    let (finalCs, fHist, fAttrs, fStrm) ← finalize cs choiceStream
+    let (checked, outcome) := checkWinCondition (checkAllPlayersDead finalCs) (env.behaviorReg finalCs)
+    return { combat := checked, accepted := true, history := fHist, attributions := fAttrs, stream := fStrm, outcome }
+  let energized := setupPlayerTurnEnergy cs reg pid []
+  let refs := snapshotCombatListeners energized []
+  let res := runCardTasks env pid stepIdx deferAutomatic cardWorkLimit
+    [.continueTurnSetup pid baseDraw false [] refs none finalize]
+    { combat := energized, accepted := true, stream := choiceStream, sync }
+  if let some err := res.error then throw err
+  return res
+
+/-- Resumable combat entry: runs room-entry / `BeforeCombatStart` / `PrepareSideTurn`,
+    then enters `setupPlayerTurnResumable` with opening turn-start & auto-pre-play completion. -/
+def beginCombatResumable (env : EffectEnv) (cs : CombatState) (rs : RunState)
+    (afterCreatureAdded : CombatState → CombatState := id)
+    (choiceStream : ChoiceStream := []) (sync : PlayerChoiceSynchronizer := {}) :
+    Except String HeadlessCardResult := do
+  let roomType :=
+    if rs.currentRoom == .monster || rs.currentRoom == .elite || rs.currentRoom == .boss then rs.currentRoom
+    else cs.roomType
+  let cs := { cs with
+    roomType := roomType
+    combatEnergyCostsRng := some (cs.combatEnergyCostsRng.getD rs.rngSet.combatEnergyCosts)
+    combatCardSelectionRng := some (cs.combatCardSelectionRng.getD rs.rngSet.combatCardSelection)
+    combatCardGenerationRng := some (cs.combatCardGenerationRng.getD rs.rngSet.combatCardGeneration) }
+  let opening := runCombatOpeningHooks cs rs env.behaviorReg afterCreatureAdded
+  let start := prepareSideTurn opening (env.behaviorReg opening) .player
+  match start.players with
+  | [] =>
+      let (checked, outcome) := checkWinCondition (checkAllPlayersDead start) (env.behaviorReg start)
+      return { combat := checked, accepted := true, stream := choiceStream, sync, outcome }
+  | p :: [] =>
+      setupPlayerTurnResumable env start p.playerId 5 0 choiceStream sync false true
+  | p :: rest =>
+      let mid ← rest.foldlM (fun s q => setupPlayerTurn s (env.behaviorReg s) q.playerId) start
+      setupPlayerTurnResumable env mid p.playerId 5 0 choiceStream sync false true
 
 end Sts2Model.Combat

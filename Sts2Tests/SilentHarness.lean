@@ -339,7 +339,7 @@ def roomRuleVector : Except String String := do
   let nextRemoval := rejected (removeMerchantCard removed {} 11 5 1 gold)
   let smithed ← smithRestSiteCard lookupCardUpgrade removed first.instanceId
   let some after := smithed.deck.head? | throw "smith lost the deck"
-  let nav ← obtainRunRelic { runState := { players := [p] }, actMap := {}, currentCoord := ⟨0, 0⟩ }
+  let nav ← obtainRunRelic vanillaRunRelicRegistry { runState := { players := [p] }, actMap := {}, currentCoord := ⟨0, 0⟩ }
     1 (ModelId.mkRelic "GOLDEN_PEARL")
   return s!"{buy}|rebuy={rebuy}|remove={merchantRemovalPrice 5 0}:{gold}:{ids removed}|repeatRemove={repeatRemoval}|nextRemove={merchantRemovalPrice 5 1}:{gold}:{nextRemoval}|eternal={eternalRejected}|inflation={merchantRemovalPrice 6 0},{merchantRemovalPrice 6 1}|heal={restSiteBaseHeal 37 71},{restSiteBaseHeal 70 71}|smith={after.instanceId}:{first.baseDamage.truncate}>{after.baseDamage.truncate}:{ids smithed}|pearl={nav.runState.gold}"
 

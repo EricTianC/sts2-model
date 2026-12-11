@@ -118,6 +118,7 @@ inductive HookEffect where
   | upgradeHandCards (player : PlayerId)
   | makeRandomHandCardFreeThisTurn (player : PlayerId)
   | procurePotion (player : PlayerId) (potionId : ModelId)
+  | upgradeRandomDrawCards (player : PlayerId) (count : Nat)
   deriving Repr, DecidableEq
 
 /-- Hooks that can re-enter card-pile commands run these steps at their listener's position. -/
@@ -176,6 +177,11 @@ inductive BeforeHandDrawEffect where
   | moveCardToHand (player : PlayerId) (card : CardInstanceId)
   | removePower (ownerId : CreatureId) (instId : PowerInstanceId)
   | run (effect : HookEffect)
+  | chooseDistinctFromListToHand (entries : List String) (count : Nat) (canSkip : Bool := false)
+
+inductive TurnStartChoiceEffect where
+  | discardAndDrawAny (player : PlayerId)
+  deriving Repr, DecidableEq
 
 inductive AfterDeathEffect where
   | modifyCardEnergyCost (player : PlayerId) (card : CardInstanceId) (modifier : LocalCostModifier)
@@ -327,6 +333,8 @@ structure HookBehavior where
   shouldProcurePotion : ListenerCtx → CombatState → PotionInstance → Player → Bool := fun _ _ _ _ => true
   afterPotionProcured : ListenerCtx → CombatState → PlayerId → PotionInstance → List HookEffect :=
     fun _ _ _ _ => []
+  afterPotionDiscarded : ListenerCtx → CombatState → PlayerId → PotionInstance → List HookEffect :=
+    fun _ _ _ _ => []
   cardIsPlayable : CombatState → CardInstance → Bool := fun _ _ => true
   cardTargetType : CombatState → CardInstance → TargetType := fun _ c => c.targetType
   tryModifyKeywordsInCombat : ListenerCtx → CombatState → CardInstance → List CardKeyword := fun _ _ _ => []
@@ -352,6 +360,8 @@ structure HookBehavior where
   afterPlayerTurnStart : ListenerCtx → CombatState → Player → Except String (List HookEffect) :=
     fun _ _ _ => pure []
   afterPlayerTurnStartPile : ListenerCtx → CombatState → Player → List CardPileHookStep :=
+    fun _ _ _ => []
+  afterPlayerTurnStartChoice : ListenerCtx → CombatState → Player → List TurnStartChoiceEffect :=
     fun _ _ _ => []
   afterPlayerTurnStartLate : ListenerCtx → CombatState → Player → Except String (List HookEffect) :=
     fun _ _ _ => pure []

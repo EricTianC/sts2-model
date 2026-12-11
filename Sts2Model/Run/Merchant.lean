@@ -176,7 +176,7 @@ structure RolledMerchantStock where
   potions : List (Option MerchantItemQuote)
   deriving Repr, DecidableEq
 
-private def rarityOfRelicSample (sample : Float32) : RelicRarity :=
+def rarityOfRelicSample (sample : Float32) : RelicRarity :=
   if sample < (0.5 : Float32) then .common
   else if sample < (0.83 : Float32) then .uncommon
   else .rare
@@ -243,6 +243,68 @@ def rollStandardMerchantStock (pools : StandardMerchantPools) (odds : CardRarity
   let (potions, afterPotions) ← rollPotionQuotes pools.potions afterRelics
   let (cards, afterCards) ← rollMerchantCards pools.colored pools.colorless odds afterPotions
   return (⟨cards.map some, relics, potions⟩, personal, shared, afterCards)
+
+/-- Refill one purchased card slot (`MerchantCardEntry.RestockAfterPurchase`), blacklisting all
+    currently stocked cards in this merchant inventory. Consumes rarity + pick + upgrade + price. -/
+def restockMerchantCardSlot (pools : StandardMerchantPools) (odds : CardRarityOddsF32)
+    (stock : RolledMerchantStock) (slot : Nat) (rng : Rng) :
+    Except String (Option RolledMerchantCard × Rng) := do
+  if odds.isScarcity then throw "standard merchant cards require A0 rarity odds"
+  unless odds.currentValue.isFinite do throw "invalid merchant card rarity offset"
+  let mut blacklist : Std.HashSet ModelId := ∅
+  for c in stock.cards.filterMap id do
+    blacklist := blacklist.insert c.candidate.modelId
+  if slot < 5 then
+    let cardType : CardType := if slot < 2 then .attack else if slot < 4 then .skill else .power
+    let coloredStock ← makeMerchantStock pools.colored blacklist {} MerchantColoredStock.push
+    let typedStock := coloredStock.get cardType
+    let (rolled, rarityRng) := odds.rollWithoutChangingFutureOdds .shop rng
+    match typedStock.nextAvailable rolled with
+    | none => return (none, rarityRng)
+    | some ⟨rarity, nonempty⟩ =>
+        let bucket := typedStock.get rarity
+        let (offer, _, next) := rollMerchantCardSlot bucket nonempty false rarityRng
+        return (some offer, next)
+  else if slot == 5 || slot == 6 then
+    let rarity : CardRarity := if slot == 5 then .uncommon else .rare
+    let colorlessStock ← makeMerchantStock pools.colorless blacklist ({} : RewardRarityStock) fun st entry =>
+      match entry.candidate.rarity with
+      | .uncommon | .rare => st.push entry.candidate
+      | _ => st
+    let bucket := colorlessStock.get rarity
+    if h : 0 < bucket.size then
+      let (offer, _, next) := rollMerchantCardSlot bucket h true rng
+      return (some offer, next)
+    else return (none, rng)
+  else return (none, rng)
+
+/-- Refill one purchased potion slot (`MerchantPotionEntry.RestockAfterPurchase`, no blacklist). -/
+def restockMerchantPotionSlot (pools : StandardMerchantPools) (rng : Rng) :
+    Except String (Option MerchantItemQuote × Rng) := do
+  unless validOrderedPotionPool pools.potions do throw "invalid ordered merchant potion pool"
+  let (potion, nextRng) ← rollPotionCandidate pools.potions rng
+  let base := match potion.rarity with | .common => 50 | .uncommon => 75 | .rare => 100
+  let (price, after) := merchantPrice base 0.95 1.05 nextRng
+  return (some ⟨potion.modelId, price⟩, after)
+
+/-- Refill one purchased relic slot (`MerchantRelicEntry.RestockAfterPurchase`), blacklisting all
+    currently stocked relics and rolling a fresh rarity (`RelicFactory.RollRarity(Shops)`). -/
+def restockMerchantRelicSlot (pools : StandardMerchantPools) (stock : RolledMerchantStock)
+    (personal shared : RelicGrabBag) (rng : Rng) :
+    Except String (Option MerchantItemQuote × RelicGrabBag × RelicGrabBag × Rng) := do
+  let mut personal := removeRunInvalidRelics personal pools.relicRules
+  let mut blacklist : Std.HashSet ModelId := ∅
+  for q in stock.relics.filterMap id do
+    blacklist := blacklist.insert q.modelId
+  let allowed := fun mid => !blacklist.contains mid &&
+    pools.relicRules.any (fun r => r.modelId == mid && r.allowedInShop)
+  let (sample, afterRarity) := CardRarityOddsF32.nextFloat rng
+  let (personal', chosen) := personal.pullFromBackMatching (rarityOfRelicSample sample) allowed
+  let id := chosen.getD (ModelId.mkRelic "CIRCLET")
+  let base := (chosen.bind (fun mid => pools.relicRules.find? (·.modelId == mid))).elim 1 (·.basePrice)
+  let shared' := shared.removeRelic id
+  let (price, next) := merchantPrice base 0.85 1.15 afterRarity
+  return (some ⟨id, price⟩, personal', shared', next)
 
 -- ============================================================================
 -- Character-Agnostic Native Run Pool Specification

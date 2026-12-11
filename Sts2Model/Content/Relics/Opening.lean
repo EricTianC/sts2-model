@@ -196,6 +196,66 @@ private def sparklingRougeBehavior : HookBehavior :=
         , .applyPowerById creature.id (ModelId.mkPower "DEXTERITY_POWER") 1 .buff true (some creature.id) ]
       else [] }
 
+private def gorgetBehavior : HookBehavior :=
+  { afterCombatRoomEntered := fun ctx cs =>
+      match ctx.playerId.bind cs.findPlayer with
+      | none => []
+      | some p =>
+          [.applyPowerById p.creatureId (ModelId.mkPower "PLATING_POWER") 4 .buff false (some p.creatureId)] }
+
+private def slingOfCourageBehavior : HookBehavior :=
+  { afterCombatRoomEntered := fun ctx cs =>
+      if cs.roomType != .elite then []
+      else match ctx.playerId.bind cs.findPlayer with
+      | none => []
+      | some p =>
+          [.applyPowerById p.creatureId (ModelId.mkPower "STRENGTH_POWER") 2 .buff true (some p.creatureId)] }
+
+private def stoneCrackerBehavior : HookBehavior :=
+  { afterCombatRoomEntered := fun ctx _ =>
+      ctx.playerId.elim [] fun pid => [.upgradeRandomDrawCards pid 2] }
+
+private def ghostSeedAffects (c : CardInstance) : Bool :=
+  c.rarity == .basic && (c.hasTag .strike || c.hasTag .defend) && !c.hasKeyword .ethereal
+
+private def ghostSeedBehavior : HookBehavior :=
+  { afterCombatRoomEntered := fun ctx cs =>
+      match ctx.playerId.bind cs.findPlayer with
+      | none => []
+      | some p =>
+          match p.combatState with
+          | none => []
+          | some pcs =>
+              pcs.piles.allCards.filterMap fun c =>
+                if ghostSeedAffects c then some (.addCardKeyword p.playerId c.instanceId .ethereal)
+                else none
+    afterCardEnteredCombat := fun ctx _ card _ =>
+      if ctx.playerId == some card.ownerId && ghostSeedAffects card then
+        [.addCardKeyword card.ownerId card.instanceId .ethereal]
+      else [] }
+
+private def pantographBehavior : HookBehavior :=
+  { beforeCombatStart := fun ctx cs =>
+      if cs.roomType != .boss then []
+      else match ctx.ownerId with
+      | none => []
+      | some cid =>
+          if (cs.findCreature cid).any Creature.isAlive then [.heal cid (Dec.ofNat 25)] else [] }
+
+private def venerableTeaSetBehavior : HookBehavior :=
+  { afterEnergyReset := fun ctx player =>
+      if ctx.playerId == some player.playerId &&
+          ctx.internalData.getBoolD InternalKey.venerableTeaSetArmed false then
+        [ .gainEnergy player.playerId 2
+        , .updateRelicData player.playerId ctx.ref.modelId [(InternalKey.venerableTeaSetArmed, none)] ]
+      else [] }
+
+private def gamblingChipBehavior : HookBehavior :=
+  { afterPlayerTurnStartChoice := fun ctx _ player =>
+      if ctx.playerId == some player.playerId && player.combatState.any (·.turnNumber ≤ 1) then
+        [.discardAndDrawAny player.playerId]
+      else [] }
+
 def openingRelicEntries : List (String × (CombatState → HookBehavior)) :=
   [ ("VAJRA", fun _ => combatRoomPowerRelic (ModelId.mkPower "STRENGTH_POWER") true)
   , ("ODDLY_SMOOTH_STONE", fun _ => combatRoomPowerRelic (ModelId.mkPower "DEXTERITY_POWER") true)
@@ -248,6 +308,13 @@ def openingRelicEntries : List (String × (CombatState → HookBehavior)) :=
   , ("BELLOWS", fun _ => bellowsBehavior)
   , ("PETRIFIED_TOAD", fun _ => petrifiedToadBehavior)
   , ("SPARKLING_ROUGE", fun _ => sparklingRougeBehavior)
+  , ("GORGET", fun _ => gorgetBehavior)
+  , ("SLING_OF_COURAGE", fun _ => slingOfCourageBehavior)
+  , ("STONE_CRACKER", fun _ => stoneCrackerBehavior)
+  , ("GHOST_SEED", fun _ => ghostSeedBehavior)
+  , ("PANTOGRAPH", fun _ => pantographBehavior)
+  , ("VENERABLE_TEA_SET", fun _ => venerableTeaSetBehavior)
+  , ("GAMBLING_CHIP", fun _ => gamblingChipBehavior)
   ]
 
 end Sts2Model.Content

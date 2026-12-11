@@ -415,7 +415,7 @@ private def expeditionConsumableRewardRelics : Except String Unit := do
   check (rejects s (.obtainRelic (ModelId.mkRelic "GLITTER"))) "the first chest cannot grant a relic"
   let s ← go s .leaveRoom
   let s ← go s (.enterPoint second .treasure)
-  check (s.nav.runState.players.head?.any shouldGenerateTreasure) "the second chest is enabled"
+  check (s.nav.runState.players.head?.any (shouldGenerateTreasure vanillaRunRelicRegistry)) "the second chest is enabled"
   let s ← go s .leaveRoom
   let room ← go s (.enterPoint roomA .monster)
   let offers := ([ [defend], [strike], [], [defend] ] : List (List CardInstance)).map fun cs =>

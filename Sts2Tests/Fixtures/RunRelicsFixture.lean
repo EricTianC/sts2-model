@@ -33,7 +33,7 @@ private def pickup (mode : String) : Except String String := do
     grabBag := { ancient := [mid, ModelId.mkRelic "PAELS_BLOOD"] } }
   let nav := if mode == "bracelet-missing" then nav else
     nav.setPlayerRngs 1 { nonCombatGeneration := some { Rng.ofSeed 1 with counter := 7 } }
-  let next ← obtainRunRelic nav 1 mid selected
+  let next ← obtainRunRelic vanillaRunRelicRegistry nav 1 mid selected
   let some player := next.runState.players.head? | throw "missing relic owner"
   let some rng := (next.rngsFor 1).nonCombatGeneration | throw "missing output RNG"
   let state := player.deck.map fun c =>
@@ -54,10 +54,10 @@ private def visit (mode : String) : Except String String := do
   let mut nav : RunNavigationState := { runState := { players := [owner] }, actMap := { points }, currentCoord := coord 0 }
   let mut rows := []
   for (room, i) in ([RoomType.treasure, .shop, .treasure]).zipIdx do
-    let (next, true) := enterMapPoint nav (coord (i + 1)) room | throw "room edge rejected"
+    let (next, true) := enterMapPoint vanillaRunRelicRegistry nav (coord (i + 1)) room | throw "room edge rejected"
     let [p] := next.runState.players | throw "room players changed"
     let [crucible, lamp] := p.relics | throw "room relics changed"
-    rows := s!"{if shouldGenerateTreasure p then 1 else 0}:{crucible.internalData.getNatD InternalKey.treasureRoomsEntered 0}:{crucible.counter}:{lamp.counter}" :: rows
+    rows := s!"{if shouldGenerateTreasure vanillaRunRelicRegistry p then 1 else 0}:{crucible.internalData.getNatD InternalKey.treasureRoomsEntered 0}:{crucible.counter}:{lamp.counter}" :: rows
     nav := next
   return String.intercalate "," rows.reverse
 

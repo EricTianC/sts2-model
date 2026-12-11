@@ -1,5 +1,6 @@
 import Sts2Tests.ExpeditionTests
 import Sts2Tests.CharacterTests
+import Sts2Tests.SharedRelicWave1BTests
 import Sts2Tests.WitnessTests
 import Sts2Tests.Corpus
 
@@ -8,6 +9,7 @@ namespace Sts2Tests.RunDomain
 def unitTests : List (String × Bool) :=
   Sts2Tests.allExpeditionTests ++
     Sts2Tests.CharacterTests.allCharacterTests ++
+    Sts2Tests.SharedRelicWave1BTests.allWave1BTests ++
     Sts2Tests.WitnessTests.nativeMerchantWitnesses ++
     Sts2Tests.WitnessTests.nativeRewardWitnesses ++
     Sts2Tests.WitnessTests.runRelicWitnesses ++

@@ -1882,4 +1882,53 @@ theorem unceasingTop_valid_phases_only (ctx : ListenerCtx) (cs : CombatState) (p
   · intro hBad
     rcases hBad with h | h | h <;> simp [unceasingTopBehavior, hPid, hPcs, h]
 
+theorem beltBuckle_dexterity_toggles_cleanly (ctx : ListenerCtx) (cs : CombatState)
+    (pid ownerPid : PlayerId) (cid : CreatureId) (pot : PotionInstance)
+    (hPid : ctx.playerId = some ownerPid) (hOwner : ctx.ownerId = some cid)
+    (hSame : pid = ownerPid) :
+    (beltBuckleHasNoPotions cs ownerPid = true →
+      beltBuckleBehavior.beforeCombatStart ctx cs =
+        [ .updateRelicData ownerPid ctx.ref.modelId [(InternalKey.beltBuckleApplied, some (.bool true))]
+        , .applyPowerById cid (ModelId.mkPower "DEXTERITY_POWER") 2 .buff true none ]) ∧
+    (cs.isInProgress = true →
+      beltBuckleHasNoPotions cs ownerPid = false →
+      ctx.internalData.getBoolD InternalKey.beltBuckleApplied false = true →
+      beltBuckleBehavior.afterPotionProcured ctx cs pid pot =
+        [ .updateRelicData ownerPid ctx.ref.modelId [(InternalKey.beltBuckleApplied, none)]
+        , .applyPowerById cid (ModelId.mkPower "DEXTERITY_POWER") (-2) .buff true none ]) ∧
+    (cs.isInProgress = true →
+      beltBuckleHasNoPotions cs ownerPid = true →
+      ctx.internalData.getBoolD InternalKey.beltBuckleApplied false = false →
+      beltBuckleBehavior.afterPotionUsed ctx cs pid pot none =
+        [ .updateRelicData ownerPid ctx.ref.modelId [(InternalKey.beltBuckleApplied, some (.bool true))]
+        , .applyPowerById cid (ModelId.mkPower "DEXTERITY_POWER") 2 .buff true none ] ∧
+      beltBuckleBehavior.afterPotionDiscarded ctx cs pid pot =
+        [ .updateRelicData ownerPid ctx.ref.modelId [(InternalKey.beltBuckleApplied, some (.bool true))]
+        , .applyPowerById cid (ModelId.mkPower "DEXTERITY_POWER") 2 .buff true none ]) := by
+  subst hSame
+  refine ⟨?_, ?_, ?_⟩
+  · intro hEmpty
+    simp [beltBuckleBehavior, hPid, hOwner, hEmpty]
+  · intro hProg hNonEmpty hApplied
+    simp [beltBuckleBehavior, hPid, hOwner, hProg, hNonEmpty, hApplied]
+  · intro hProg hEmpty hNotApplied
+    simp [beltBuckleBehavior, hPid, hOwner, hProg, hEmpty, hNotApplied]
+
+theorem stoneCalendar_triggers_turn7_only (ctx : ListenerCtx) (cs : CombatState)
+    (side : CombatSide) (participants : List CreatureId) (cid : CreatureId) (p : Player)
+    (pcs : PlayerCombatState)
+    (hOwner : ctx.ownerId = some cid)
+    (hPlayer : ctx.playerId.bind cs.findPlayer = some p)
+    (hPcs : p.combatState = some pcs) :
+    (pcs.turnNumber ≠ 7 → stoneCalendarBehavior.beforeSideTurnEnd ctx cs side participants = []) ∧
+    (participants.contains cid = true → pcs.turnNumber = 7 →
+      stoneCalendarBehavior.beforeSideTurnEnd ctx cs side participants =
+        [.damageEnemies cid (Dec.ofNat 52) DamageProps.nonCardUnpowered]) := by
+  constructor
+  · intro hNot7
+    simp [stoneCalendarBehavior, hOwner, hPlayer, hPcs, hNot7]
+  · intro hPart h7
+    have hMem : cid ∈ participants := List.contains_iff_mem.mp hPart
+    simp [stoneCalendarBehavior, hOwner, hPlayer, hPcs, hMem, h7]
+
 end Sts2Proofs

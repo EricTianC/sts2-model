@@ -8,6 +8,7 @@ import Sts2Model.Content.Powers.Character
 import Sts2Model.Content.Powers.Temporary
 import Sts2Model.Content.Relics.Opening
 import Sts2Model.Content.Relics.CardFlow
+import Sts2Model.Content.Relics.Run
 import Sts2Model.Content.Cards.Verify
 import Sts2Model.Content.Potions.Verify
 import Sts2Model.Content.Potions.Hooks
@@ -131,6 +132,12 @@ private def poolRelicEntries : List (String × (CombatState → HookBehavior)) :
           if ctx.playerId == some player.playerId && player.combatState.any (·.turnNumber == 1) then
             let entries := pool .character player (cs.players.length > 1) .all
             if entries.isEmpty then [] else [.generateDistinctFromList player.playerId entries 1 .hand .bottom true]
+          else [] })
+  , ("TOOLBOX", fun _ =>
+      { beforeHandDraw := fun ctx cs player =>
+          if ctx.playerId == some player.playerId && player.combatState.any (·.turnNumber == 1) then
+            let entries := pool .colorless player (cs.players.length > 1) .all
+            if entries.isEmpty then [] else [.chooseDistinctFromListToHand entries 3 false]
           else [] })
   ]
 
@@ -269,7 +276,8 @@ def vanillaEffectEnv : EffectEnv :=
   , outOfCombatPotionPool := vanillaOutOfCombatPotionPool
   , cardEffect := vanillaCardEffect
   , potionEffect := lookupVanillaPotion
-  , monsterBlueprint := lookupVanillaMonster }
+  , monsterBlueprint := lookupVanillaMonster
+  , runRelic := vanillaRunRelicRegistry }
 
 private def approximateCardEffect (card : CardInstance) : Option CardPlaySpec :=
   if card.cardType == .attack && Dec.zero < card.baseDamage then

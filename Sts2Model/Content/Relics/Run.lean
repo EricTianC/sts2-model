@@ -1,0 +1,211 @@
+/-
+  Out-of-combat Run Relic behavior definitions for starter, ancient, migrated run-only shared relics,
+  and all Stage 1 Wave 1B shared relics, backed by a kernel-verified `Nodup` registry.
+-/
+import Std.Data.HashMap
+import Sts2Model.Core.SortedList
+import Sts2Model.Hook.RunBehavior
+
+namespace Sts2Model.Content
+
+open Sts2Model.Core
+open Sts2Model.Model
+open Sts2Model.Hook
+
+private def starterStd (id : String) : String × RunRelicBehavior :=
+  (id, { modeledInStandardRoom := true, modeledInStandardReward := true })
+
+private def combatRunStd (id : String) (rarity : RelicRarity) : String × RunRelicBehavior :=
+  (id, { rarity := some rarity, modeledInStandardRoom := true, modeledInStandardReward := true })
+
+def runRelicEntries : List (String × RunRelicBehavior) :=
+  -- 6 Starter relics (not obtainable via pools/shops, valid inside standard rooms & rewards)
+  [ starterStd "BURNING_BLOOD"
+  , starterStd "CRACKED_CORE"
+  , starterStd "BOUND_PHYLACTERY"
+  , starterStd "DIVINE_RIGHT"
+  , starterStd "SONG_BOW"
+  , starterStd "RING_OF_THE_SNAKE"
+  -- 11 Existing Ancient / Run relics
+  , ("PAELS_CLAW",
+      { rarity := some .ancient
+      , pickup := .enchantDeck .goopy 1 .all
+      , modeledInStandardRoom := true
+      , modeledInStandardReward := true })
+  , ("TRI_BOOMERANG",
+      { rarity := some .ancient
+      , pickup := .enchantDeck .instinct 1 (.range 3 3) })
+  , ("BEAUTIFUL_BRACELET",
+      { rarity := some .ancient
+      , pickup := .enchantDeck .swift 2 (.random 4)
+      , modeledInStandardRoom := true
+      , modeledInStandardReward := true })
+  , ("GLITTER",
+      { rarity := some .ancient
+      , cardModifier := .enchantDetached .glam 1 true
+      , modeledInStandardRoom := true })
+  , ("GOLDEN_PEARL",
+      { rarity := some .ancient
+      , pickup := .gainGold 150
+      , modeledInStandardRoom := true
+      , modeledInStandardReward := true })
+  , ("SILKEN_TRESS",
+      { rarity := some .ancient
+      , pickup := .setGoldZero
+      , cardModifier := .consumeRewardEnchant .glam 1 1 })
+  , ("SILVER_CRUCIBLE",
+      { rarity := some .ancient
+      , roomEntered := [.incrementInternalNatOnRoom .treasure InternalKey.treasureRoomsEntered]
+      , suppressTreasureMaxVisits := some 1
+      , cardModifier := .consumeRewardUpgrade 3 })
+  , ("LAVA_LAMP",
+      { rarity := some .shop
+      , initialCounter := 0
+      , roomEntered := [.resetCounterOnNonCombat]
+      , cardModifier := .lavaLampUpgrade })
+  , combatRunStd "PAELS_BLOOD" .ancient
+  , combatRunStd "BLESSED_ANTLER" .ancient
+  , combatRunStd "DIAMOND_DIADEM" .ancient
+  -- 9 Migrated existing shared run relics
+  , ("FRESNEL_LENS",
+      { rarity := some .event
+      , cardModifier := .enchantDetached .nimble 2 false })
+  , ("PUNCH_DAGGER",
+      { rarity := some .shop
+      , pickup := .enchantDeck .momentum 5 (.range 1 1) })
+  , ("GNARLED_HAMMER",
+      { rarity := some .shop
+      , pickup := .enchantDeck .sharp 3 (.range 0 3) })
+  , ("KIFUDA",
+      { rarity := some .shop
+      , pickup := .enchantDeck .adroit 3 (.range 0 3) })
+  , ("MOLTEN_EGG",
+      { rarity := some .rare
+      , cardModifier := .eggUpgrade .attack true })
+  , ("FROZEN_EGG",
+      { rarity := some .rare
+      , cardModifier := .eggUpgrade .power false })
+  , ("TOXIC_EGG",
+      { rarity := some .rare
+      , cardModifier := .eggUpgrade .skill true })
+  , ("WING_CHARM",
+      { rarity := some .shop
+      , cardModifier := .enchantRandomReward .swift 1 })
+  , ("WHITE_BEAST_STATUE",
+      { rarity := some .rare
+      , forcePotionReward := true
+      , modeledInStandardRoom := true
+      , modeledInStandardReward := true })
+  -- 25 Wave 1B shared relics
+  , ("MANGO",
+      { rarity := some .rare
+      , pickup := .gainMaxHp 14 false
+      , modeledInStandardRoom := true
+      , modeledInStandardReward := true })
+  , ("PEAR",
+      { rarity := some .uncommon
+      , pickup := .gainMaxHp 10 false
+      , modeledInStandardRoom := true
+      , modeledInStandardReward := true })
+  , ("STRAWBERRY",
+      { rarity := some .common
+      , pickup := .gainMaxHp 7 false
+      , modeledInStandardRoom := true
+      , modeledInStandardReward := true })
+  , ("LEES_WAFFLE",
+      { rarity := some .shop
+      , pickup := .gainMaxHp 7 true
+      , modeledInStandardRoom := true
+      , modeledInStandardReward := true })
+  , ("LOOMING_FRUIT",
+      { rarity := some .ancient
+      , pickup := .gainMaxHp 31 false
+      , modeledInStandardRoom := true
+      , modeledInStandardReward := true })
+  , ("OLD_COIN",
+      { rarity := some .rare
+      , pickup := .gainGold 300
+      , modeledInStandardRoom := true
+      , modeledInStandardReward := true })
+  , ("POTION_BELT",
+      { rarity := some .common
+      , pickup := .gainMaxPotionSlots 2
+      , modeledInStandardRoom := true
+      , modeledInStandardReward := true })
+  , ("ETERNAL_FEATHER",
+      { rarity := some .uncommon
+      , roomEntered := [.healPerDeckCardsOnRoom .restSite 5 3]
+      , modeledInStandardRoom := true
+      , modeledInStandardReward := true })
+  , ("MEAL_TICKET",
+      { rarity := some .common
+      , roomEntered := [.healOnRoom .shop 15]
+      , modeledInStandardRoom := true
+      , modeledInStandardReward := true })
+  , ("PLANISPHERE",
+      { rarity := some .uncommon
+      , roomEntered := [.healOnUnknownMapPoint 5]
+      , modeledInStandardRoom := true
+      , modeledInStandardReward := true })
+  , ("REGAL_PILLOW",
+      { rarity := some .common
+      , restSiteHealAdditive := Dec.ofNat 15
+      , modeledInStandardRoom := true
+      , modeledInStandardReward := true })
+  , ("MEMBERSHIP_CARD",
+      { rarity := some .shop
+      , merchantPriceMultiplier := Dec.ofScaled 5 1
+      , modeledInStandardRoom := true
+      , modeledInStandardReward := true })
+  , ("THE_COURIER",
+      { rarity := some .rare
+      , merchantPriceMultiplier := Dec.ofScaled 8 1
+      , shouldRefillMerchant := true
+      , modeledInStandardRoom := true
+      , modeledInStandardReward := true })
+  , ("PRAYER_WHEEL",
+      { rarity := some .rare
+      , extraCombatCardRewards := [{ roomType := .monster, offerKind := .regularEncounter }]
+      , modeledInStandardRoom := true
+      , modeledInStandardReward := true })
+  , ("WHITE_STAR",
+      { rarity := some .rare
+      , extraCombatCardRewards := [{ roomType := .elite, offerKind := .bossEncounter }]
+      , modeledInStandardRoom := true
+      , modeledInStandardReward := true })
+  , ("VENERABLE_TEA_SET",
+      { rarity := some .common
+      , roomEntered := [.setInternalBoolOnRoom .restSite InternalKey.venerableTeaSetArmed true]
+      , modeledInStandardRoom := true
+      , modeledInStandardReward := true })
+  , combatRunStd "BELT_BUCKLE" .shop
+  , combatRunStd "GORGET" .common
+  , combatRunStd "SLING_OF_COURAGE" .shop
+  , combatRunStd "STONE_CRACKER" .uncommon
+  , combatRunStd "GHOST_SEED" .shop
+  , combatRunStd "PANTOGRAPH" .uncommon
+  , combatRunStd "STONE_CALENDAR" .rare
+  , combatRunStd "GAMBLING_CHIP" .rare
+  , combatRunStd "TOOLBOX" .shop
+  ]
+
+theorem runRelicEntries_nodup : (runRelicEntries.map Prod.fst).Nodup :=
+  nodup_of_sortStr _ (by decide)
+
+private def runRelicMap : Std.HashMap String RunRelicBehavior :=
+  Std.HashMap.ofList runRelicEntries
+
+private def lookupRunRelicFast (k : String) : RunRelicBehavior :=
+  runRelicMap.getD k RunRelicBehavior.neutral
+
+@[implemented_by lookupRunRelicFast]
+def lookupRunRelicBehavior (k : String) : RunRelicBehavior :=
+  (runRelicEntries.lookup k).getD RunRelicBehavior.neutral
+
+/-- O(1) HashMap lookup at runtime and kernel-reducible `List.lookup` in proofs. -/
+def vanillaRunRelicRegistry (mid : ModelId) : RunRelicBehavior :=
+  if mid.category == ModelCategory.relic.slug then
+    lookupRunRelicBehavior mid.entry
+  else RunRelicBehavior.neutral
+
+end Sts2Model.Content

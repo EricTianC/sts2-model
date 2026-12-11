@@ -185,6 +185,8 @@ def unsettlingLampDoubledPowers : String := "unsettlingLamp.doubledPowers"
 def unsettlingLampFinished : String := "unsettlingLamp.finished"
 def vambraceCardId : String := "vambrace.cardId"
 def vambraceUsed : String := "vambrace.used"
+def beltBuckleApplied : String := "beltBuckle.applied"
+def venerableTeaSetArmed : String := "venerableTeaSet.armed"
 
 end InternalKey
 

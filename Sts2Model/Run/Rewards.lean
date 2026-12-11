@@ -135,8 +135,8 @@ def rollStandardCombatCards (upgradeSpec : CardUpgradeLookup)
     (odds : CardRarityOddsF32) (rng : Rng) :
     Except String (List RolledRewardCard × CardRarityOddsF32 × Rng) := do
   unless actIndex < 3 do throw "standard combat card rewards require act index 0, 1, or 2"
-  unless kind == .regularEncounter || kind == .bossEncounter do
-    throw "standard combat card rewards require regular or boss odds"
+  unless kind == .regularEncounter || kind == .eliteEncounter || kind == .bossEncounter do
+    throw "standard combat card rewards require regular, elite, or boss odds"
   if odds.isScarcity then throw "standard combat card rewards require A0 rarity odds"
   let mut stock ← makeCombatRewardStock candidates
   let mut cards := []
@@ -225,14 +225,17 @@ def rollStandardCombatRewards (upgradeSpec : CardUpgradeLookup)
     (pool : StandardCombatRewardPools) (actIndex : Nat)
     (room : RoomType) (potionOdds : PotionRewardOdds) (rarityOdds : CardRarityOddsF32) (rng : Rng)
     (forcePotion : Bool := false) : Except String RolledCombatRewards := do
-  unless actIndex < 3 && !rarityOdds.isScarcity && (room == .monster || room == .boss) do
+  unless actIndex < 3 && !rarityOdds.isScarcity &&
+      (room == .monster || room == .elite || room == .boss) do
     throw "unmodeled standard combat reward context"
   if room == .boss && actIndex == 2 then
     return { potionOdds, rarityOdds, rewardsRng := rng }
   unless validOrderedPotionPool pool.potions do throw "invalid ordered potion reward pool"
   let (drops, potionOdds, afterDrop) := potionOdds.roll room rng forcePotion
   let (minGold, span, kind) : Nat × Nat × CardRarityOddsType :=
-    if room == .boss then (100, 1, .bossEncounter) else (10, 11, .regularEncounter)
+    if room == .boss then (100, 1, .bossEncounter)
+    else if room == .elite then (35, 11, .eliteEncounter)
+    else (10, 11, .regularEncounter)
   let (offset, afterGold) := afterDrop.nextInt span
   let (potion, afterPotion) ← if drops then do
     let (potion, next) ← rollPotionCandidate pool.potions afterGold

@@ -19,6 +19,7 @@ import Sts2Model.Model.History
 
 import Sts2Model.Hook.Registry
 import Sts2Model.Hook.ModHelper
+import Sts2Model.Hook.RunBehavior
 import Sts2Model.Hook.Behavior
 import Sts2Model.Hook.Pipeline
 
@@ -54,6 +55,7 @@ import Sts2Model.Content.Powers.Temporary
 import Sts2Model.Content.Relics.Opening
 import Sts2Model.Content.Relics.Combat
 import Sts2Model.Content.Relics.CardFlow
+import Sts2Model.Content.Relics.Run
 import Sts2Model.Content.Cards.Hooks
 import Sts2Model.Content.Cards.Ironclad
 import Sts2Model.Content.Cards.Silent

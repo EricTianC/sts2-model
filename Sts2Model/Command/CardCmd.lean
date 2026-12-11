@@ -82,20 +82,6 @@ def moveExistingCardToHand (piles : PlayerPiles) (cid : CardInstanceId) : Player
 def removeCardFromCombat (piles : PlayerPiles) (cid : CardInstanceId) : PlayerPiles × Option CardInstance :=
   moveCard piles cid .none
 
-def stableCombatCardOrder (a b : CardInstance) : Bool :=
-  let optionalId (a b : Option ModelId) : Ordering :=
-    match a, b with
-    | none, none => .eq
-    | none, some _ => .lt
-    | some _, none => .gt
-    | some x, some y => compare x y
-  let ord := (compare a.modelId b.modelId).then
-    ((compare a.upgradeLevel b.upgradeLevel).then
-      ((optionalId (a.enchantment.map (·.modelId)) (b.enchantment.map (·.modelId))).then
-        ((optionalId (a.affliction.map (·.modelId)) (b.affliction.map (·.modelId))).then
-          (compare (a.energyCost.getResolved a.isCanonical) (b.energyCost.getResolved b.isCanonical)))))
-  ord != .gt
-
 /-- Recycle the discard pile. With a run shuffle stream, apply the modeled fields of
     `CardModel.CompareTo` before shuffling (`CardPileCmd.Shuffle` → `StableShuffle`).
     The v1 replay path retains its original unsorted contract. -/

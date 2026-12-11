@@ -100,6 +100,7 @@ structure CombatState where
   combatCardGenerationRng   : Option Rng := none
   combatPotionGenerationRng : Option Rng := none
   totalFloors               : Nat := 0
+  roomType                  : RoomType := .monster
   deriving Repr, DecidableEq, Inhabited
 
 namespace CombatState

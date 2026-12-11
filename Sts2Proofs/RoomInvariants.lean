@@ -3,11 +3,12 @@
   to keep `Sts2Model` strictly acyclic and free of proof dependencies.
 -/
 import Sts2Model.Run.Rooms
+import Sts2Model.Content.Relics.Run
 import Sts2Proofs.CardPiles
 
 namespace Sts2Proofs
 
-open Sts2Model.Core Sts2Model.Model Sts2Model.Run
+open Sts2Model.Core Sts2Model.Model Sts2Model.Hook Sts2Model.Run Sts2Model.Content
 
 theorem merchantRemovalPrice_step (ascension times : Nat) :
     merchantRemovalPrice ascension (times + 1) =
@@ -83,5 +84,44 @@ theorem smithRestSiteCard_keeps_ids (spec : CardUpgradeLookup) (p p' : Player) (
       rw [smithRestSiteCard, hd] at h
       cases h
       exact editDeckCard_keeps_ids cid (smithDeckCard spec) (smithDeckCard_keeps_id spec) p.deck hd
+
+theorem restSiteHealWithRelics_le_maxHp (runRelics : RunRelicRegistry) (p : Player) (hp maxHp : Nat) :
+    restSiteHealWithRelics runRelics p hp maxHp ≤ maxHp := by
+  unfold restSiteHealWithRelics
+  split
+  · exact Nat.zero_le _
+  · exact Nat.min_le_left _ _
+
+theorem membershipCard_and_courier_discount_stack (p : Player) (base : Nat)
+    (hActive : p.isActiveForHooks = true)
+    (hRelics : p.relics =
+      [{ modelId := ModelId.mkRelic "MEMBERSHIP_CARD", isMelted := false },
+       { modelId := ModelId.mkRelic "THE_COURIER", isMelted := false }]) :
+    effectiveMerchantPrice vanillaRunRelicRegistry p base =
+      (((Dec.ofNat base).mul (Dec.ofScaled 5 1)).mul (Dec.ofScaled 8 1)).truncate.toNat := by
+  have hMem : (vanillaRunRelicRegistry (ModelId.mkRelic "MEMBERSHIP_CARD")).merchantPriceMultiplier =
+      Dec.ofScaled 5 1 := by decide
+  have hCour : (vanillaRunRelicRegistry (ModelId.mkRelic "THE_COURIER")).merchantPriceMultiplier =
+      Dec.ofScaled 8 1 := by decide
+  simp [effectiveMerchantPrice, hActive, hRelics, hMem, hCour]
+
+theorem obtainRunRelicWithHp_gainMaxHp_bounds (runRelics : RunRelicRegistry) (nav nextNav : RunNavigationState)
+    (hp maxHp nextHp nextMaxHp delta : Nat) (healFull : Bool) (rarity : RelicRarity)
+    (pid : PlayerId) (mid : ModelId)
+    (hRarity : (runRelics mid).rarity = some rarity)
+    (hPickup : (runRelics mid).pickup = .gainMaxHp delta healFull)
+    (hOk : obtainRunRelicWithHp runRelics nav hp maxHp pid mid none = .ok (nextNav, nextHp, nextMaxHp)) :
+    nextMaxHp = maxHp + delta ∧ nextHp ≤ nextMaxHp ∧ (hp = 0 → nextHp = 0) := by
+  unfold obtainRunRelicWithHp at hOk
+  cases hOwner : nav.runState.players.find? (·.playerId == pid) with
+  | none =>
+      simp [hRarity, hOwner] at hOk
+  | some owner =>
+      simp only [hRarity, hPickup, hOwner, bind, Except.bind, pure, Except.pure,
+        Option.isNone_none, ↓reduceIte] at hOk
+      cases hOk
+      cases hp with
+      | zero => simp
+      | succ hp' => cases healFull <;> simp <;> omega
 
 end Sts2Proofs
