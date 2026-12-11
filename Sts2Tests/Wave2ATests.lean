@@ -250,7 +250,8 @@ private def checkReactiveHooksWave2A : Bool :=
     (findCreature rRp.combat 200).currentHp == 66 && -- 80 - 14 = 66
     (playerPiles rRp.combat).hand.length == 2 &&
     cardCost rRp.combat rpInDiscard == 2
-  -- 5. MELANCHOLY: reduces cost on non-prevented death; ignores Reattach death (removal prevented)
+  -- 5. MELANCHOLY: reduces cost on confirmed death (`CreatureCmd.cs:635`: `wasRemovalPrevented: false`,
+  --    even for Reattach segments where removal is skipped), and reduces again on next confirmed death
   let mel := mkCard! "MELANCHOLY" 1 10
   let reattachEnemy := mkEnemy 200 6 0 [mkPow 1 200 "REATTACH_POWER" 1 .buff .none]
   let realEnemy := mkEnemy 201 6 0
@@ -262,8 +263,8 @@ private def checkReactiveHooksWave2A : Bool :=
   let rKillReal := execPlayCardHeadless vanillaEffectEnv rKillReattach.combat 1 12 (some 201)
   let melAfterReal := ((playerPiles rKillReal.combat).hand.find? (·.instanceId == 10)).getD mel
   let melOk := rKillReattach.accepted && rKillReal.accepted &&
-    cardCost rKillReattach.combat melAfterReattach == 3 &&
-    cardCost rKillReal.combat melAfterReal == 2
+    cardCost rKillReattach.combat melAfterReattach == 2 &&
+    cardCost rKillReal.combat melAfterReal == 1
   -- 6. MAKE_IT_SO: returns from discard on 3rd Skill played this turn
   let mis := mkCard! "MAKE_IT_SO" 1 10
   let sk1 := mkCard! "DEFEND_REGENT" 1 11

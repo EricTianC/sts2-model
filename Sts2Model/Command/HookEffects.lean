@@ -352,6 +352,9 @@ private def executeHookEffectOne (acc : CombatState) (reg : BehaviorRegistry) (e
       upgradeRandomDrawCardsCore acc reg pid count
   | .gainMaxHp target amount =>
       gainMaxHp acc target amount
+  | .afflictCard pid cid aff =>
+      modifyCardInPiles acc pid cid fun c =>
+        if c.affliction.isNone then { c with affliction := some aff } else c
 
 /-- Execute emitted hook commands in order. A card callback can attribute damage to its source. -/
 def executeHookEffects (cs : CombatState) (reg : BehaviorRegistry) (effects : List HookEffect)

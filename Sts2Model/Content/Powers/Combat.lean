@@ -3,6 +3,7 @@
   Reference: `reference/sts2/MegaCrit.Sts2.Core.Models.Powers/*.cs`
 -/
 import Sts2Model.Content.Powers.Core
+import Sts2Model.Catalog.TemporaryPowers
 
 namespace Sts2Model.Content
 
@@ -653,6 +654,93 @@ private def extraTurnBehavior : HookBehavior :=
           if ctx.ownerId == some player.creatureId then [.modifyPowerAmount owner instId (-1)] else []
       | _ => [] }
 
+def territorialBehavior : HookBehavior :=
+  { afterSideTurnEnd := fun ctx _ _ participants =>
+      match ctx.ref with
+      | .power owner _ _ =>
+          if participants.contains owner then
+            [.applyPowerById owner (ModelId.mkPower "STRENGTH_POWER") ctx.amount .buff true (some owner)]
+          else []
+      | _ => [] }
+
+def slowBehavior : HookBehavior :=
+  { afterCardPlayed := fun ctx _ _ _ =>
+      match ctx.ref with
+      | .power owner instId _ =>
+          let n := ctx.internalData.getNatD InternalKey.slowCardsPlayed 0 + 1
+          [.updatePowerData owner instId [(InternalKey.slowCardsPlayed, some (.nat n))]]
+      | _ => []
+  , modifyDamageMultiplicative := fun ctx target _ props _ _ =>
+      if props.isPoweredAttack && target.any (fun t => ctx.ownerId == some t.id) then
+        Dec.ofScaled (10 + Int.ofNat (ctx.internalData.getNatD InternalKey.slowCardsPlayed 0)) 1
+      else Dec.one
+  , afterSideTurnStart := fun ctx _ _ participants =>
+      match ctx.ref with
+      | .power owner instId _ =>
+          if participants.contains owner then
+            [.updatePowerData owner instId [(InternalKey.slowCardsPlayed, none)]]
+          else []
+      | _ => [] }
+
+def ringingBehavior : HookBehavior :=
+  { initPowerData := fun _ _ d => d.set InternalKey.clearAfflictionOnRemove (.str "RINGING")
+  , onPowerAppliedAfflictAll := some { modelId := ModelId.mkAffliction "RINGING" }
+  , afterCardEnteredCombat := fun ctx cs card _ =>
+      if (cs.findPlayer card.ownerId).any (fun p => ctx.ownerId == some p.creatureId) && card.affliction.isNone then
+        [.afflictCard card.ownerId card.instanceId { modelId := ModelId.mkAffliction "RINGING" }]
+      else []
+  , afterSideTurnEnd := fun ctx _ _ participants =>
+      match ctx.ref with
+      | .power owner instId _ =>
+          if participants.contains owner then [.removePower owner instId] else []
+      | _ => []
+  , shouldPlay := fun ctx cs card _ =>
+      if !(cs.findPlayer card.ownerId).any (fun p => ctx.ownerId == some p.creatureId) then true
+      else if !card.affliction.any (·.modelId == ModelId.mkAffliction "RINGING") then true
+      else !cs.history.any fun
+        | .cardPlayStarted stamp play _ => cs.matchesTurnStamp stamp && play.playerId == card.ownerId
+        | _ => false }
+
+def plowBehavior : HookBehavior :=
+  { afterDamageReceived := fun ctx cs result _ _ =>
+      match ctx.ref with
+      | .power owner instId _ =>
+          if owner == result.receiverId && result.unblockedDamage > 0 &&
+              (cs.findCreature owner).any (fun c => c.isAlive && Int.ofNat c.currentHp ≤ ctx.amount) then
+            let followUp := if (cs.findCreature owner).any (·.modelId == ModelId.mkMonster "CEREMONIAL_BEAST") then
+              some "BEAST_CRY_MOVE" else none
+            [.stunAndStripStrength instId followUp]
+          else []
+      | _ => [] }
+
+def infestedBehavior : HookBehavior :=
+  { shouldStopCombatFromEnding := fun _ => true
+  , afterDeath := fun ctx _ dead wasRemovalPrevented _ =>
+      if !wasRemovalPrevented && ctx.ownerId == some dead.id then
+        let specs : List SpawnMonsterSpec := (List.range 4).map fun i =>
+          { modelId := ModelId.mkMonster "WRIGGLER"
+          , minHpBase := 17, maxHpBase := 21, minHpAsc := 18, maxHpAsc := 22
+          , initialMoveId := "SPAWNED_MOVE", slotName := s!"wriggler{i + 1}" }
+        [.spawnMonsters dead.side specs]
+      else [] }
+
+def illusionBehavior : HookBehavior :=
+  { onPowerAppliedEnsurePower := some (ModelId.mkPower "MINION_POWER", 1, .buff, .single, true)
+  , shouldOtherPowerBeRemovedOnDeath := fun ctx p =>
+      if ctx.ownerId != some p.ownerId then true
+      else if p.powerType == .debuff then (Sts2Model.Catalog.temporaryPowerLink p.modelId.entry).isNone
+      else false
+  , shouldAllowHitting := fun ctx c =>
+      if ctx.ownerId == some c.id && ctx.internalData.getBoolD InternalKey.illusionReviving false then false else true
+  , shouldCreatureBeRemovedFromCombatAfterDeath := fun ctx c => ctx.ownerId != some c.id
+  , afterDeath := fun ctx _ dead wasRemovalPrevented _ =>
+      match ctx.ref with
+      | .power owner instId _ =>
+          if !wasRemovalPrevented && owner == dead.id then
+            [.enterReviveState owner instId InternalKey.illusionReviving (ctx.internalData.getStr? InternalKey.illusionFollowUp)]
+          else []
+      | _ => [] }
+
 def combatPowerEntries : List (String × (CombatState → HookBehavior)) :=
   [ ("VIGOR_POWER", fun _ => vigorBehavior)
   , ("GIGANTIFICATION_POWER", gigantificationBehavior)
@@ -727,6 +815,12 @@ def combatPowerEntries : List (String × (CombatState → HookBehavior)) :=
   , ("CURIOUS_POWER", curiousBehavior)
   , ("IMPROVEMENT_POWER", fun _ => improvementBehavior)
   , ("EXTRA_TURN_POWER", fun _ => extraTurnBehavior)
+  , ("TERRITORIAL_POWER", fun _ => territorialBehavior)
+  , ("SLOW_POWER", fun _ => slowBehavior)
+  , ("RINGING_POWER", fun _ => ringingBehavior)
+  , ("PLOW_POWER", fun _ => plowBehavior)
+  , ("INFESTED_POWER", fun _ => infestedBehavior)
+  , ("ILLUSION_POWER", fun _ => illusionBehavior)
   ]
 
 end Sts2Model.Content

@@ -262,4 +262,37 @@ theorem ruinedHelmet_doubles_positive_strength_once (ctx : ListenerCtx) (pow : P
   · intro hUsed
     simp [ruinedHelmetBehavior, hStr, hOwner, hUsed]
 
+/-- `SlowPower` multiplies powered attacks targeting its owner by `1 + 0.1 * n`,
+    leaving unpowered hits and non-owners untouched (`SlowPower.ModifyDamageMultiplicative`). -/
+theorem slowPower_scales_powered_attack_only (ctx : ListenerCtx) (target : Creature)
+    (amt : Dec) (props : ValueProp) (dealer : Option Creature) (source : Option CardInstance)
+    (hOwner : ctx.ownerId = some target.id) :
+    (props.isPoweredAttack = true →
+      slowBehavior.modifyDamageMultiplicative ctx (some target) amt props dealer source =
+        Dec.ofScaled (10 + Int.ofNat (ctx.internalData.getNatD InternalKey.slowCardsPlayed 0)) 1) ∧
+    (props.isPoweredAttack = false →
+      slowBehavior.modifyDamageMultiplicative ctx (some target) amt props dealer source = Dec.one) := by
+  constructor
+  · intro hPow
+    simp [slowBehavior, hPow, hOwner]
+  · intro hUnpow
+    simp [slowBehavior, hUnpow]
+
+/-- `IllusionPower` blocks hitting its owner while `illusionReviving` is set (`IllusionPower.ShouldAllowHitting`). -/
+theorem illusionPower_blocks_hitting_while_reviving (ctx : ListenerCtx) (c : Creature)
+    (hOwner : ctx.ownerId = some c.id) :
+    (ctx.internalData.getBoolD InternalKey.illusionReviving false = true →
+      illusionBehavior.shouldAllowHitting ctx c = false) ∧
+    (ctx.internalData.getBoolD InternalKey.illusionReviving false = false →
+      illusionBehavior.shouldAllowHitting ctx c = true) := by
+  constructor
+  · intro hRev
+    simp [illusionBehavior, hOwner, hRev]
+  · intro hNotRev
+    simp [illusionBehavior, hOwner, hNotRev]
+
+/-- `InfestedPower` prevents combat from ending while active (`InfestedPower.ShouldStopCombatFromEnding`). -/
+theorem infestedPower_stops_combat_from_ending (ctx : ListenerCtx) :
+    infestedBehavior.shouldStopCombatFromEnding ctx = true := rfl
+
 end Sts2Proofs

@@ -355,7 +355,7 @@ def combatVanillaTests : List (String × Bool) :=
     { initialStateId := "RAND"
     , currentStateId := "RAND"
     , nodes := fun sid =>
-        if sid == "RAND" then some { id := "RAND", kind := .randomBranch [("COND", 1), ("M2", 1)] }
+        if sid == "RAND" then some { id := "RAND", kind := .randomBranch [{ stateId := "COND" }, { stateId := "M2" }] }
         else if sid == "COND" then some { id := "COND", kind := .conditionalBranch [(fun _ c => (c.currentHp < 30, "M1"))] "M2" }
         else if sid == "M1" then some { id := "M1", kind := .move "" true false }
         else if sid == "M2" then some { id := "M2", kind := .move "M1" true false }

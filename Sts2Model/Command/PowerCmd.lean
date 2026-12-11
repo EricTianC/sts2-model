@@ -48,6 +48,18 @@ private def afterPowerAmountChanged (cs : CombatState) (owner : Creature)
     owner.playerId.elim cs fun pid => adjustBladeReplay cs pid delta (·.ownerId == pid)
   else cs
 
+private def clearPlayerAffliction (cs : CombatState) (pid : PlayerId) (affId : ModelId) : CombatState :=
+  cs.updatePlayer pid fun p =>
+    { p with combatState := p.combatState.map fun pcs =>
+        { pcs with piles := pcs.piles.mapCards fun c =>
+            if c.affliction.any (·.modelId == affId) then { c with affliction := none } else c } }
+
+private def afflictAllPlayerCards (cs : CombatState) (pid : PlayerId) (aff : AfflictionInstance) : CombatState :=
+  cs.updatePlayer pid fun p =>
+    { p with combatState := p.combatState.map fun pcs =>
+        { pcs with piles := pcs.piles.mapCards fun c =>
+            if c.affliction.isNone then { c with affliction := some aff } else c } }
+
 private def afterPowerRemoved (cs : CombatState) (owner : Creature)
     (power : PowerInstance) : CombatState :=
   if power.modelId == swordSagePowerId then
@@ -57,7 +69,9 @@ private def afterPowerRemoved (cs : CombatState) (owner : Creature)
     -- The native removal passes a null breaker. After detachment neither the Burrowed
     -- listener nor any currently modeled null-breaker listener can act on this creature.
     cs.updateCreature owner.id (fun current => current.loseBlockInternal (Dec.ofNat Creature.statCap))
-  else cs
+  else match power.internalData.getStr? InternalKey.clearAfflictionOnRemove with
+    | some entry => owner.playerId.elim cs fun pid => clearPlayerAffliction cs pid (ModelId.mkAffliction entry)
+    | none => cs
 
 /-- First combat-pile insertion, before generated-card reactions. A clone already copies Replay. -/
 def swordSageCardEntered (cs : CombatState) (ref : ListenerRef) (card : CardInstance) : CombatState :=
@@ -198,14 +212,32 @@ private def modifyPowerAmountCore (cs : CombatState) (reg : BehaviorRegistry)
             let linkedState := runLinkedStat linked recorded offset2
             (finishPowerAmountChange linkedState target updatedPow deltaInt, newAmount)
 
-private def installPower (cs : CombatState) (owner : Creature) (power : PowerInstance) (modified : Dec) :
+private def applyEnsurePower (cs : CombatState) (target : Creature)
+    (spec : ModelId × Int × PowerType × PowerStackType × Bool) : CombatState :=
+  let (mid, amt, pType, sType, isSec) := spec
+  if target.hasPower mid then cs
+  else
+    let (iid, csAlloc) := cs.allocInstanceId
+    let extra : PowerInstance :=
+      { instanceId := iid, modelId := mid, ownerId := target.id, powerType := pType
+      , stackType := sType, ownerIsSecondaryEnemy := isSec, amount := amt }
+    csAlloc.updateCreature target.id fun c => { c with powers := c.powers ++ [extra] }
+
+private def installPower (cs : CombatState) (reg : BehaviorRegistry) (owner : Creature)
+    (power : PowerInstance) (modified : Dec) :
     CombatState × Option PowerInstance :=
   let recorded := if Dec.eqVal modified Dec.zero then cs
     else cs.recordHistory (.powerReceived cs.turnStamp power.modelId power.ownerId power.applierId modified)
   if power.shouldRemoveDueToAmount then (recorded, none)
   else
     let next := recorded.updateCreature power.ownerId fun c => { c with powers := c.powers ++ [power] }
-    (afterPowerAmountChanged next owner power modified.truncate, some power)
+    let afterAff := match (reg power.modelId).onPowerAppliedAfflictAll with
+      | some aff => owner.playerId.elim next fun pid => afflictAllPlayerCards next pid aff
+      | none => next
+    let afterEns := match (reg power.modelId).onPowerAppliedEnsurePower with
+      | some spec => applyEnsurePower afterAff owner spec
+      | none => afterAff
+    (afterPowerAmountChanged afterEns owner power modified.truncate, some power)
 
 private def applyPowerCore (cs : CombatState) (reg : BehaviorRegistry)
     (template : PowerInstance) (targetId : CreatureId) (amount : Dec)
@@ -245,6 +277,9 @@ private def applyPowerCore (cs : CombatState) (reg : BehaviorRegistry)
                 else if template.modelId == ModelId.mkPower "SKITTISH_POWER" && target.side == .enemy &&
                     cs0.players.length > 1 then
                   Dec.mul amt2 (Dec.ofScaled (100 + 50 * Int.ofNat (cs0.players.length - 1)) 2)
+                else if template.modelId == ModelId.mkPower "PLOW_POWER" && target.side == .enemy &&
+                    cs0.players.length > 1 then
+                  Dec.mul amt2 (Dec.ofNat cs0.players.length)
                 else amt2
               -- `Temporary*Power.BeforeApplied` sees the already-modified amount,
               -- and its linked stat is applied before the temporary power is installed.
@@ -263,7 +298,7 @@ private def applyPowerCore (cs : CombatState) (reg : BehaviorRegistry)
                 , skipNextDurationTick :=
                     (target.side == .player && cs1.currentSide == .enemy && template.powerType == .debuff) ||
                     (target.side == .enemy && cs1.currentSide == .enemy && template.modelId == ModelId.mkPower "RITUAL_POWER") }
-              installPower cs1 target newPow scaled
+              installPower cs1 reg target newPow scaled
 
 private def vanillaLinkedStat (reg : BehaviorRegistry) (targetId : CreatureId)
     (applierId : Option CreatureId) (modSubscribers : List (ModId × ModelId))
@@ -369,6 +404,39 @@ private theorem afterPowerAmountChanged_preserves_orbCapacities (cs : CombatStat
     · exact adjustBladeReplay_preserves_orbCapacities _ _ _ _
   · rfl
 
+private theorem clearPlayerAffliction_preserves_orbCapacities (cs : CombatState) (pid : PlayerId)
+    (affId : ModelId) :
+    playerOrbCapacities (clearPlayerAffliction cs pid affId) = playerOrbCapacities cs := by
+  unfold clearPlayerAffliction playerOrbCapacities CombatState.updatePlayer
+  dsimp only
+  rw [List.map_map]
+  congr 1
+  funext p
+  dsimp only [Function.comp_def]
+  split
+  · cases p.combatState <;> rfl
+  · rfl
+
+private theorem afflictAllPlayerCards_preserves_orbCapacities (cs : CombatState) (pid : PlayerId)
+    (aff : AfflictionInstance) :
+    playerOrbCapacities (afflictAllPlayerCards cs pid aff) = playerOrbCapacities cs := by
+  unfold afflictAllPlayerCards playerOrbCapacities CombatState.updatePlayer
+  dsimp only
+  rw [List.map_map]
+  congr 1
+  funext p
+  dsimp only [Function.comp_def]
+  split
+  · cases p.combatState <;> rfl
+  · rfl
+
+private theorem applyEnsurePower_preserves_orbCapacities (cs : CombatState) (target : Creature)
+    (spec : ModelId × Int × PowerType × PowerStackType × Bool) :
+    playerOrbCapacities (applyEnsurePower cs target spec) = playerOrbCapacities cs := by
+  unfold applyEnsurePower CombatState.allocInstanceId
+  dsimp only
+  split <;> rfl
+
 private theorem afterPowerRemoved_preserves_orbCapacities (cs : CombatState)
     (owner : Creature) (power : PowerInstance) :
     playerOrbCapacities (afterPowerRemoved cs owner power) = playerOrbCapacities cs := by
@@ -377,7 +445,14 @@ private theorem afterPowerRemoved_preserves_orbCapacities (cs : CombatState)
   · cases owner.playerId
     · rfl
     · exact adjustBladeReplay_preserves_orbCapacities _ _ _ _
-  · split <;> rfl
+  · split
+    · rfl
+    · cases power.internalData.getStr? InternalKey.clearAfflictionOnRemove with
+      | none => rfl
+      | some entry =>
+          cases owner.playerId with
+          | none => rfl
+          | some pid => exact clearPlayerAffliction_preserves_orbCapacities _ _ _
 
 private theorem finishPowerAmountChange_preserves_orbCapacities (cs : CombatState)
     (owner : Creature) (power : PowerInstance) (delta : Int) :
@@ -411,12 +486,38 @@ theorem removePower_preserves_orbCapacities (cs : CombatState) (target : Creatur
   · rfl
   · exact removePowers_preserves_orbCapacities _ _ _
 
-private theorem installPower_preserves_orbCapacities (cs : CombatState) (owner : Creature)
-    (power : PowerInstance) (amount : Dec) :
-    playerOrbCapacities (installPower cs owner power amount).1 = playerOrbCapacities cs := by
+private theorem installPower_preserves_orbCapacities (cs : CombatState) (reg : BehaviorRegistry)
+    (owner : Creature) (power : PowerInstance) (amount : Dec) :
+    playerOrbCapacities (installPower cs reg owner power amount).1 = playerOrbCapacities cs := by
   unfold installPower
-  split <;> dsimp only <;> split <;> dsimp only <;>
-    (try rw [afterPowerAmountChanged_preserves_orbCapacities]) <;> rfl
+  dsimp only
+  have hRec : playerOrbCapacities (if Dec.eqVal amount Dec.zero then cs
+      else cs.recordHistory (.powerReceived cs.turnStamp power.modelId power.ownerId power.applierId amount)) =
+      playerOrbCapacities cs := by
+    split <;> rfl
+  split
+  · exact hRec
+  · dsimp only
+    rw [afterPowerAmountChanged_preserves_orbCapacities]
+    have hAff : ∀ s, playerOrbCapacities (match (reg power.modelId).onPowerAppliedAfflictAll with
+        | some aff => owner.playerId.elim s fun pid => afflictAllPlayerCards s pid aff
+        | none => s) = playerOrbCapacities s := by
+      intro s
+      cases (reg power.modelId).onPowerAppliedAfflictAll with
+      | none => rfl
+      | some aff =>
+          cases owner.playerId with
+          | none => rfl
+          | some pid => exact afflictAllPlayerCards_preserves_orbCapacities _ _ _
+    have hEns : ∀ s, playerOrbCapacities (match (reg power.modelId).onPowerAppliedEnsurePower with
+        | some spec => applyEnsurePower s owner spec
+        | none => s) = playerOrbCapacities s := by
+      intro s
+      cases (reg power.modelId).onPowerAppliedEnsurePower with
+      | none => rfl
+      | some spec => exact applyEnsurePower_preserves_orbCapacities _ _ _
+    rw [hEns, hAff]
+    exact hRec
 
 private theorem consumeTriggeredModifiers_preserves_orbCapacities (cs : CombatState)
     (reg : BehaviorRegistry) (pow : PowerInstance) (refs : List ListenerRef) :

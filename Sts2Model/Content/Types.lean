@@ -59,11 +59,15 @@ structure PotionDef where
 
 /-- Structural node definition for a monster AI state machine. -/
 structure MonsterNodeDef where
-  id              : String
-  followUpId      : String := ""
-  isRandomBranch  : Bool := false
-  randomTargets   : List (String × Nat) := []
-  mustPerformOnce : Bool := false
+  id                  : String
+  followUpId          : String := ""
+  isRandomBranch      : Bool := false
+  randomTargets       : List (String × Nat) := []
+  randomBranches      : List RandomBranchTarget := []
+  isConditionalBranch : Bool := false
+  slotBranches        : List (String × String) := []
+  fallbackId          : String := ""
+  mustPerformOnce     : Bool := false
   deriving Repr, DecidableEq
 
 /-- Unified monster definition combining AI state machine, moves, and room-entry setup. -/
@@ -86,9 +90,17 @@ def MonsterDef.toBlueprint (m : MonsterDef) : MonsterBlueprint :=
           | none => none
           | some n =>
               let kind : MonsterStateKind :=
-                if n.isRandomBranch then .randomBranch n.randomTargets
+                if n.isConditionalBranch then
+                  .conditionalBranch
+                    (n.slotBranches.map fun (slot, tid) => fun _ owner => (owner.monster.any (·.slotName == slot), tid))
+                    n.fallbackId
+                else if n.isRandomBranch then
+                  let targets :=
+                    if !n.randomBranches.isEmpty then n.randomBranches
+                    else n.randomTargets.map fun (tid, w) => { stateId := tid, weight := w }
+                  .randomBranch targets
                 else .move n.followUpId true n.mustPerformOnce
-              some { id := n.id, kind := kind, shouldAppearInLogs := !n.isRandomBranch } }
+              some { id := n.id, kind := kind, shouldAppearInLogs := !n.isRandomBranch && !n.isConditionalBranch } }
   , moveEffects := fun mid => m.moves.find? (·.moveId == mid)
   , afterAddedToRoom := m.afterAddedToRoom }
 
@@ -98,8 +110,13 @@ def monsterDefWellFormed (m : MonsterDef) : Bool :=
   let hasMove (mid : String) : Bool := m.moves.any (·.moveId == mid)
   !m.id.isEmpty && !m.initialStateId.isEmpty && hasNode m.initialStateId &&
   m.nodes.all fun n =>
-    if n.isRandomBranch then
-      !n.randomTargets.isEmpty && n.randomTargets.all (fun (tid, w) => hasNode tid && w > 0)
+    if n.isConditionalBranch then
+      !n.slotBranches.isEmpty && n.slotBranches.all (fun (_, tid) => hasNode tid) && hasNode n.fallbackId
+    else if n.isRandomBranch then
+      let targets :=
+        if !n.randomBranches.isEmpty then n.randomBranches.map (fun t => (t.stateId, t.weight))
+        else n.randomTargets
+      !targets.isEmpty && targets.all (fun (tid, w) => hasNode tid && w > 0)
     else
       hasMove n.id && (n.followUpId.isEmpty || hasNode n.followUpId)
 

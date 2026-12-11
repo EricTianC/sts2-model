@@ -14,11 +14,37 @@ open Sts2Model.Model
 
 abbrev StateId := String
 
+/-- Repeat-limit rule on `RandomBranchState` (`RandomBranchState.cs`). -/
+inductive MoveRepeatType where
+  | cannotRepeat
+  | canRepeatXTimes (maxTimes : Nat)
+  | canRepeatForever
+  | useOnlyOnce
+  deriving Repr, DecidableEq, Inhabited
+
+/-- Weighted branch entry with repeat and cooldown filters. -/
+structure RandomBranchTarget where
+  stateId    : StateId
+  weight     : Nat := 1
+  repeatType : MoveRepeatType := .canRepeatForever
+  cooldown   : Nat := 0
+  deriving Repr, DecidableEq, Inhabited
+
+def RandomBranchTarget.activeWeight (stateLog : List StateId) (t : RandomBranchTarget) : Nat :=
+  if t.cooldown > 0 && (stateLog.reverse.take t.cooldown).contains t.stateId then 0
+  else match t.repeatType with
+    | .useOnlyOnce => if stateLog.contains t.stateId then 0 else t.weight
+    | .cannotRepeat => if stateLog.getLast? == some t.stateId then 0 else t.weight
+    | .canRepeatXTimes k =>
+        if k > 0 && stateLog.length ≥ k && (stateLog.reverse.take k).all (· == t.stateId) then 0
+        else t.weight
+    | .canRepeatForever => t.weight
+
 /-- Monster state node kinds. Ref: `Core.MonsterMoves.MonsterMoveStateMachine/*.cs`. -/
 inductive MonsterStateKind where
   | move (followUpId : StateId) (canTransitionAway : Bool := true) (mustPerformOnce : Bool := false)
   | conditionalBranch (branches : List (CombatState → Creature → Bool × StateId)) (fallbackId : StateId)
-  | randomBranch (weightedTargets : List (StateId × Nat))
+  | randomBranch (targets : List RandomBranchTarget)
 
 /-- Named node in a monster move state machine. -/
 structure MonsterNode where
@@ -59,12 +85,16 @@ def stepTransition (sm : MonsterStateMachine) (cs : CombatState) (owner : Creatu
             if cond then tid else pick rest
       (pick branches, rng)
   | .randomBranch targets =>
-      let totalW := targets.foldl (fun acc (_, w) => acc + w) 0
+      let filtered := targets.filterMap fun t =>
+        let w := t.activeWeight sm.stateLog
+        if w > 0 then some (t.stateId, w) else none
+      let weighted := if !filtered.isEmpty then filtered else targets.map fun t => (t.stateId, t.weight)
+      let totalW := weighted.foldl (fun acc (_, w) => acc + w) 0
       if totalW == 0 then
         (sm.initialStateId, rng)
       else
         let (roll, rng') := rng.nextInt totalW
-        (selectWeightedTarget targets roll, rng')
+        (selectWeightedTarget weighted roll, rng')
 
 def isMoveNode (n : MonsterNode) : Bool :=
   match n.kind with

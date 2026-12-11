@@ -44,6 +44,14 @@ def act1MonsterDefs : List MonsterDef := [
   , moves := [
       { moveId := "INCANTATION_MOVE", effect := (EffectM.applyPowerAsc .self (mkGenPower "RITUAL_POWER" .buff .counter .none false) (AscensionVal.const 2)) },
       { moveId := "DARK_STRIKE_MOVE", effect := (EffectM.attackAsc .allAllies { threshold := 9, ascVal := 11, baseVal := 9 } 1 DamageProps.monsterMove true) } ] },
+  { id := "CROSSBOW_RUBY_RAIDER"
+  , initialStateId := "RELOAD_MOVE"
+  , nodes := [
+      { id := "RELOAD_MOVE", followUpId := "FIRE_MOVE" },
+      { id := "FIRE_MOVE", followUpId := "RELOAD_MOVE" } ]
+  , moves := [
+      { moveId := "RELOAD_MOVE", effect := EffectM.gainBlockAsc .self (AscensionVal.const 3) BlockProps.monsterMove },
+      { moveId := "FIRE_MOVE", effect := EffectM.attackAsc .allAllies { threshold := 9, ascVal := 16, baseVal := 14 } 1 DamageProps.monsterMove true } ] },
   { id := "DAMP_CULTIST"
   , initialStateId := "INCANTATION_MOVE"
   , nodes := [
@@ -60,6 +68,25 @@ def act1MonsterDefs : List MonsterDef := [
   , moves := [
       { moveId := "SPAWNED_MOVE", effect := pure () },
       { moveId := "FLEE_MOVE", effect := EffectM.escapeActor } ] },
+  { id := "FLYCONID"
+  , initialStateId := "INITIAL"
+  , nodes := [
+      { id := "INITIAL", isRandomBranch := true, randomBranches := [
+          { stateId := "FRAIL_SPORES_MOVE", weight := 1, repeatType := .cannotRepeat, cooldown := 2 },
+          { stateId := "SMASH_MOVE", weight := 1, repeatType := .cannotRepeat } ] },
+      { id := "RAND", isRandomBranch := true, randomBranches := [
+          { stateId := "VULNERABLE_SPORES_MOVE", weight := 1, repeatType := .cannotRepeat, cooldown := 3 },
+          { stateId := "FRAIL_SPORES_MOVE", weight := 1, repeatType := .cannotRepeat, cooldown := 2 },
+          { stateId := "SMASH_MOVE", weight := 1, repeatType := .cannotRepeat } ] },
+      { id := "VULNERABLE_SPORES_MOVE", followUpId := "RAND" },
+      { id := "FRAIL_SPORES_MOVE", followUpId := "RAND" },
+      { id := "SMASH_MOVE", followUpId := "RAND" } ]
+  , moves := [
+      { moveId := "VULNERABLE_SPORES_MOVE", effect := EffectM.applyPowerAsc .allAllies (mkVulnerablePower 2) (AscensionVal.const 2) },
+      { moveId := "FRAIL_SPORES_MOVE", effect := (do
+        EffectM.attackAsc .allAllies { threshold := 9, ascVal := 9, baseVal := 8 } 1 DamageProps.monsterMove true
+        EffectM.applyPowerAsc .allAllies (mkFrailPower 2) (AscensionVal.const 2)) },
+      { moveId := "SMASH_MOVE", effect := EffectM.attackAsc .allAllies { threshold := 9, ascVal := 12, baseVal := 11 } 1 DamageProps.monsterMove true } ] },
   { id := "FUZZY_WURM_CRAWLER"
   , initialStateId := "FIRST_ACID_GOOP"
   , nodes := [
@@ -70,6 +97,53 @@ def act1MonsterDefs : List MonsterDef := [
       { moveId := "FIRST_ACID_GOOP", effect := (EffectM.attackAsc .allAllies { threshold := 9, baseVal := 4, ascVal := 6 } 1 DamageProps.monsterMove true) },
       { moveId := "INHALE", effect := EffectM.applyPower .self (mkStrengthPower 7) (Dec.ofNat 7) },
       { moveId := "ACID_GOOP", effect := (EffectM.attackAsc .allAllies { threshold := 9, baseVal := 4, ascVal := 6 } 1 DamageProps.monsterMove true) } ] },
+  { id := "INKLET"
+  , initialStateId := "JAB_MOVE"
+  , nodes := [
+      { id := "JAB_MOVE", followUpId := "RAND" },
+      { id := "WHIRLWIND_MOVE", followUpId := "JAB_MOVE" },
+      { id := "PIERCING_GAZE_MOVE", followUpId := "JAB_MOVE" },
+      { id := "RAND", isRandomBranch := true, randomBranches := [
+          { stateId := "PIERCING_GAZE_MOVE", weight := 1, repeatType := .cannotRepeat },
+          { stateId := "WHIRLWIND_MOVE", weight := 1, repeatType := .cannotRepeat } ] } ]
+  , moves := [
+      { moveId := "JAB_MOVE", effect := EffectM.attackAsc .allAllies { threshold := 9, ascVal := 4, baseVal := 3 } 1 DamageProps.monsterMove true },
+      { moveId := "WHIRLWIND_MOVE", effect := EffectM.attackAsc .allAllies { threshold := 9, ascVal := 3, baseVal := 2 } 3 DamageProps.monsterMove true },
+      { moveId := "PIERCING_GAZE_MOVE", effect := EffectM.attackAsc .allAllies { threshold := 9, ascVal := 11, baseVal := 10 } 1 DamageProps.monsterMove true } ]
+  , afterAddedToRoom := EffectM.applyPower .self (mkGenPower "SLIPPERY_POWER" .buff .counter .none false) Dec.one },
+  { id := "LEAF_SLIME_M"
+  , initialStateId := "STICKY_SHOT"
+  , nodes := [
+      { id := "STICKY_SHOT", followUpId := "CLUMP_SHOT" },
+      { id := "CLUMP_SHOT", followUpId := "STICKY_SHOT" } ]
+  , moves := [
+      { moveId := "STICKY_SHOT", effect := EffectM.addGeneratedCardsToPlayers "SLIMED" [(.discard, .bottom, .const 2)] },
+      { moveId := "CLUMP_SHOT", effect := EffectM.attackAsc .allAllies { threshold := 9, ascVal := 9, baseVal := 8 } 1 DamageProps.monsterMove true } ] },
+  { id := "LEAF_SLIME_S"
+  , initialStateId := "RAND"
+  , nodes := [
+      { id := "TACKLE_MOVE", followUpId := "RAND" },
+      { id := "GOOP_MOVE", followUpId := "RAND" },
+      { id := "RAND", isRandomBranch := true, randomBranches := [
+          { stateId := "TACKLE_MOVE", weight := 1, repeatType := .cannotRepeat },
+          { stateId := "GOOP_MOVE", weight := 1, repeatType := .cannotRepeat } ] } ]
+  , moves := [
+      { moveId := "TACKLE_MOVE", effect := EffectM.attackAsc .allAllies { threshold := 9, ascVal := 4, baseVal := 3 } 1 DamageProps.monsterMove true },
+      { moveId := "GOOP_MOVE", effect := EffectM.addGeneratedCardsToPlayers "SLIMED" [(.discard, .bottom, .const 1)] } ] },
+  { id := "MAWLER"
+  , initialStateId := "CLAW_MOVE"
+  , nodes := [
+      { id := "CLAW_MOVE", followUpId := "RAND" },
+      { id := "RIP_AND_TEAR_MOVE", followUpId := "RAND" },
+      { id := "ROAR_MOVE", followUpId := "RAND" },
+      { id := "RAND", isRandomBranch := true, randomBranches := [
+          { stateId := "RIP_AND_TEAR_MOVE", weight := 1, repeatType := .cannotRepeat },
+          { stateId := "ROAR_MOVE", weight := 1, repeatType := .useOnlyOnce },
+          { stateId := "CLAW_MOVE", weight := 1, repeatType := .cannotRepeat } ] } ]
+  , moves := [
+      { moveId := "CLAW_MOVE", effect := EffectM.attackAsc .allAllies { threshold := 9, ascVal := 5, baseVal := 4 } 2 DamageProps.monsterMove true },
+      { moveId := "RIP_AND_TEAR_MOVE", effect := EffectM.attackAsc .allAllies { threshold := 9, ascVal := 16, baseVal := 14 } 1 DamageProps.monsterMove true },
+      { moveId := "ROAR_MOVE", effect := EffectM.applyPowerAsc .allAllies (mkVulnerablePower 3) (AscensionVal.const 3) } ] },
   { id := "NIBBIT"
   , initialStateId := "BUTT_MOVE"
   , startEmpty := true
@@ -118,6 +192,35 @@ def act1MonsterDefs : List MonsterDef := [
         EffectM.attackAsc .allAllies { threshold := 9, ascVal := 8, baseVal := 7 } 1 DamageProps.monsterMove true
         EffectM.gainBlockAsc .self (AscensionVal.const 5) BlockProps.monsterMove) },
       { moveId := "LASH", effect := (EffectM.attackAsc .allAllies { threshold := 9, ascVal := 13, baseVal := 12 } 1 DamageProps.monsterMove true) } ] },
+  { id := "SNAPPING_JAXFRUIT"
+  , initialStateId := "ENERGY_ORB_MOVE"
+  , nodes := [
+      { id := "ENERGY_ORB_MOVE", followUpId := "ENERGY_ORB_MOVE" } ]
+  , moves := [
+      { moveId := "ENERGY_ORB_MOVE", effect := (do
+        EffectM.attackAsc .allAllies { threshold := 9, ascVal := 4, baseVal := 3 } 1 DamageProps.monsterMove true
+        EffectM.applyPower .self (mkStrengthPower 2) (Dec.ofNat 2)) } ] },
+  { id := "TRACKER_RUBY_RAIDER"
+  , initialStateId := "TRACK_MOVE"
+  , nodes := [
+      { id := "TRACK_MOVE", followUpId := "HOUNDS_MOVE" },
+      { id := "HOUNDS_MOVE", followUpId := "HOUNDS_MOVE" } ]
+  , moves := [
+      { moveId := "TRACK_MOVE", effect := EffectM.applyPowerAsc .allAllies (mkFrailPower 2) (AscensionVal.const 2) },
+      { moveId := "HOUNDS_MOVE", effect := (do
+        let hits ← EffectM.evalAscensionVal { threshold := 9, ascVal := 9, baseVal := 8 }
+        EffectM.attackAsc .allAllies (AscensionVal.const 1) hits.toNat DamageProps.monsterMove true) } ] },
+  { id := "TWIG_SLIME_M"
+  , initialStateId := "STICKY_SHOT_MOVE"
+  , nodes := [
+      { id := "POKEY_POUNCE_MOVE", followUpId := "RAND" },
+      { id := "STICKY_SHOT_MOVE", followUpId := "RAND" },
+      { id := "RAND", isRandomBranch := true, randomBranches := [
+          { stateId := "POKEY_POUNCE_MOVE", weight := 1, repeatType := .canRepeatXTimes 2 },
+          { stateId := "STICKY_SHOT_MOVE", weight := 1, repeatType := .cannotRepeat } ] } ]
+  , moves := [
+      { moveId := "POKEY_POUNCE_MOVE", effect := EffectM.attackAsc .allAllies { threshold := 9, ascVal := 12, baseVal := 11 } 1 DamageProps.monsterMove true },
+      { moveId := "STICKY_SHOT_MOVE", effect := EffectM.addGeneratedCardsToPlayers "SLIMED" [(.discard, .bottom, .const 1)] } ] },
   { id := "TWIG_SLIME_S"
   , initialStateId := "TACKLE_MOVE"
   , nodes := [
@@ -150,7 +253,26 @@ def act1MonsterDefs : List MonsterDef := [
         EffectM.attackAsc .allAllies { threshold := 9, ascVal := 9, baseVal := 8 } 1 DamageProps.monsterMove true
         EffectM.applyPowerAsc .allAllies (mkGenPower "TANGLED_POWER" .debuff .counter .none false) (AscensionVal.const 1)) },
       { moveId := "SWIPE_MOVE", effect := (EffectM.attackAsc .allAllies { threshold := 9, ascVal := 7, baseVal := 6 } 2 DamageProps.monsterMove true) },
-      { moveId := "CHOMP_MOVE", effect := (EffectM.attackAsc .allAllies { threshold := 9, ascVal := 18, baseVal := 16 } 1 DamageProps.monsterMove true) } ] }
+      { moveId := "CHOMP_MOVE", effect := (EffectM.attackAsc .allAllies { threshold := 9, ascVal := 18, baseVal := 16 } 1 DamageProps.monsterMove true) } ] },
+  { id := "WRIGGLER"
+  , initialStateId := "INIT_MOVE"
+  , nodes := [
+      { id := "INIT_MOVE", isConditionalBranch := true
+        slotBranches :=
+          [ ("wriggler1", "NASTY_BITE_MOVE")
+          , ("wriggler2", "WRIGGLE_MOVE")
+          , ("wriggler3", "NASTY_BITE_MOVE")
+          , ("wriggler4", "WRIGGLE_MOVE") ]
+        fallbackId := "NASTY_BITE_MOVE" },
+      { id := "SPAWNED_MOVE", followUpId := "INIT_MOVE" },
+      { id := "NASTY_BITE_MOVE", followUpId := "WRIGGLE_MOVE" },
+      { id := "WRIGGLE_MOVE", followUpId := "NASTY_BITE_MOVE" } ]
+  , moves := [
+      { moveId := "SPAWNED_MOVE", effect := pure () },
+      { moveId := "NASTY_BITE_MOVE", effect := EffectM.attackAsc .allAllies { threshold := 9, ascVal := 7, baseVal := 6 } 1 DamageProps.monsterMove true },
+      { moveId := "WRIGGLE_MOVE", effect := (do
+        EffectM.addGeneratedCardsToPlayers "INFECTION" [(.discard, .bottom, .const 1)]
+        EffectM.applyPower .self (mkStrengthPower 2) (Dec.ofNat 2)) } ] }
 ]
 
 end Sts2Model.Content

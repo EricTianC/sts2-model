@@ -540,7 +540,10 @@ def endEnemyTurn (cs : CombatState) (reg : BehaviorRegistry)
         match pr.combatState with
         | none => pr
         | some st => { pr with combatState := some { st with turnNumber := st.turnNumber + 1 } }) cs
-    let cs2 := { cs1 with currentSide := .player, roundNumber := cs1.roundNumber + 1 }
+    let csCleared : CombatState := { cs1 with
+      enemies := cs1.enemies.map fun (c : Creature) =>
+        { c with monster := c.monster.map fun (m : MonsterInfo) => { m with spawnedThisTurn := false } } }
+    let cs2 := { csCleared with currentSide := .player, roundNumber := csCleared.roundNumber + 1 }
     prepareSideTurn cs2 reg .player modSubscribers
 
 /-- Execute a single `GameAction` deterministically on `(CombatState, ActionExecutorState)`.

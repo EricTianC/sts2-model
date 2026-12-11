@@ -120,6 +120,7 @@ inductive HookEffect where
   | procurePotion (player : PlayerId) (potionId : ModelId)
   | upgradeRandomDrawCards (player : PlayerId) (count : Nat)
   | gainMaxHp (target : CreatureId) (amount : Dec)
+  | afflictCard (player : PlayerId) (card : CardInstanceId) (affliction : AfflictionInstance)
   deriving Repr, DecidableEq
 
 /-- Hooks that can re-enter card-pile commands run these steps at their listener's position. -/
@@ -151,6 +152,7 @@ inductive DamageReceivedEffect where
   | damageEnemies (dealer : CreatureId) (amount : Dec) (props : ValueProp)
   | updateRelicData (owner : PlayerId) (relic : ModelId) (patches : List (String × Option InternalVal))
   | drawCards (player : PlayerId) (count : Nat)
+  | stunAndStripStrength (powerId : PowerInstanceId) (followUp : Option String := none)
 
 inductive ArrowDislodgeEffect where
   | gainBlock (owner : CreatureId) (amount : Dec)
@@ -184,6 +186,17 @@ inductive TurnStartChoiceEffect where
   | discardAndDrawAny (player : PlayerId)
   deriving Repr, DecidableEq
 
+/-- Spawn specification for monsters added dynamically mid-combat (e.g., `INFESTED_POWER`). -/
+structure SpawnMonsterSpec where
+  modelId       : ModelId
+  minHpBase     : Nat
+  maxHpBase     : Nat
+  minHpAsc      : Nat
+  maxHpAsc      : Nat
+  initialMoveId : String
+  slotName      : String := ""
+  deriving Repr, DecidableEq
+
 inductive AfterDeathEffect where
   | modifyCardEnergyCost (player : PlayerId) (card : CardInstanceId) (modifier : LocalCostModifier)
   | increaseCardDataNatAndRemovePower (player : PlayerId) (card : CardInstanceId)
@@ -191,6 +204,9 @@ inductive AfterDeathEffect where
       (powerOwner : CreatureId) (powerId : PowerInstanceId)
   | gainEnergy (player : PlayerId) (amount : Nat)
   | drawCards (player : PlayerId) (count : Nat)
+  | enterReviveState (ownerId : CreatureId) (powerId : PowerInstanceId)
+      (revivingKey : String) (followUp : Option String := none)
+  | spawnMonsters (side : CombatSide) (specs : List SpawnMonsterSpec)
   deriving Repr, DecidableEq
 
 inductive PreventDeathEffect where
@@ -254,6 +270,8 @@ inductive AfterAttackEffect where
 structure HookBehavior where
   initPowerData : CombatState → Creature → InternalData → InternalData := fun _ _ d => d
   onModifyPowerData : PowerInstance → Int → InternalData := fun p _ => p.internalData
+  onPowerAppliedAfflictAll : Option AfflictionInstance := none
+  onPowerAppliedEnsurePower : Option (ModelId × Int × PowerType × PowerStackType × Bool) := none
   afterModifyBlockForPlay : ListenerCtx → CardPlay → List (String × Option InternalVal) := fun _ _ => []
   modifyAttackHitCount : ListenerCtx → Option CardInstance → Nat → Nat := fun _ _ count => count
   afterAttack : ListenerCtx → CombatState → AttackResolution → List AfterAttackEffect := fun _ _ _ => []
@@ -414,6 +432,7 @@ structure HookBehavior where
   shouldPlayerResetEnergy : ListenerCtx → Player → Bool := fun _ _ => true
   shouldCreatureBeRemovedFromCombatAfterDeath : ListenerCtx → Creature → Bool := fun _ _ => true
   shouldPowerBeRemovedOnDeath : ListenerCtx → PowerInstance → Bool := fun _ _ => true
+  shouldOtherPowerBeRemovedOnDeath : ListenerCtx → PowerInstance → Bool := fun _ _ => true
   shouldOwnerDeathTriggerFatal : ListenerCtx → CombatState → Bool := fun _ _ => true
   afterCombatRoomEntered : ListenerCtx → CombatState → List HookEffect := fun _ _ => []
   beforeCombatStart : ListenerCtx → CombatState → List HookEffect := fun _ _ => []

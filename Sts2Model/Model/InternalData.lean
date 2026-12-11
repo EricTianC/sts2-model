@@ -190,6 +190,10 @@ def venerableTeaSetArmed : String := "venerableTeaSet.armed"
 def bookOfFiveRingsCardsAdded : String := "bookOfFiveRings.cardsAdded"
 def giryaLifts : String := "girya.lifts"
 def lastingCandyRewardsSeen : String := "lastingCandy.rewardsSeen"
+def slowCardsPlayed : String := "slow.cardsPlayed"
+def illusionReviving : String := "illusion.reviving"
+def illusionFollowUp : String := "illusion.followUp"
+def clearAfflictionOnRemove : String := "power.clearAfflictionOnRemove"
 
 end InternalKey
 

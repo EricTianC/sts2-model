@@ -252,26 +252,35 @@ def growOrRevivePet (cs : CombatState) (pet : Creature) (amount : Dec) : CombatS
     cs.updateCreature pet.id fun c => { c with maxHp := hp, currentHp := hp, isHittableFlag := true }
 
 private def shouldRemovePowerOnDeath (reg : BehaviorRegistry) (c : Creature) (p : PowerInstance) : Bool :=
-  let ctx : ListenerCtx :=
-    { ref := .power c.id p.instanceId p.modelId, ownerId := some c.id, amount := p.amount
-      amountOnTurnStart := p.amountOnTurnStart }
-  (reg p.modelId).shouldPowerBeRemovedOnDeath ctx p
+  let selfCtx : ListenerCtx :=
+    { ref := .power c.id p.instanceId p.modelId, ownerId := some c.id
+    , amount := p.amount, amountOnTurnStart := p.amountOnTurnStart
+    , internalData := p.internalData }
+  (reg p.modelId).shouldPowerBeRemovedOnDeath selfCtx p &&
+    c.powers.all fun listener =>
+      let ctx : ListenerCtx :=
+        { ref := .power c.id listener.instanceId listener.modelId, ownerId := some c.id
+        , amount := listener.amount, amountOnTurnStart := listener.amountOnTurnStart
+        , internalData := listener.internalData }
+      (reg listener.modelId).shouldOtherPowerBeRemovedOnDeath ctx p
 
 /-- Clean up powers whose lifecycle is modeled after death callbacks.
-    Retained pets also become unhittable until resummoned. -/
+    Retained pets and reviving illusions also preserve non-excluded powers. -/
 def finalizeDamageDeath (cs : CombatState) (reg : BehaviorRegistry) (r : DamageResult) : CombatState :=
   if !r.wasTargetKilled then cs
   else match cs.findCreature r.receiverId with
     | some creature =>
         if !creature.isDead then cs
         else
+          let keepOnDeath := creature.petOwnerId.isSome ||
+            !shouldCreatureBeRemovedFromCombatAfterDeath cs reg creature []
           let detached := removePowers cs creature fun p =>
-            if creature.petOwnerId.isSome then shouldRemovePowerOnDeath reg creature p
+            if keepOnDeath then shouldRemovePowerOnDeath reg creature p
             else match p.modelId.entry with
               | "VIGOR_POWER" | "AIM_POWER" | "QUIETUS_POWER" | "GIGANTIFICATION_POWER" | "SKITTISH_POWER"
               | "TUNE_POWER" | "FREE_CARD_POWER" | "DARK_EMBRACE_POWER" | "SPEEDSTER_POWER"
               | "CORROSIVE_WAVE_POWER" | "POISON_POWER" | "ACCELERANT_POWER" | "SHRINK_POWER"
-              | "NOXIOUS_FUMES_POWER" | "ENVENOM_POWER" | "CONCOCT_POWER"
+              | "NOXIOUS_FUMES_POWER" | "ENVENOM_POWER" | "CONCOCT_POWER" | "INFESTED_POWER"
               | "AUTOMATION_POWER" | "CACOPHONY_POWER" | "PANACHE_POWER" | "CONFUSED_POWER" | "SUCK_POWER" => true
               | "SWORD_SAGE_POWER" => shouldRemovePowerOnDeath reg creature p
               | _ => false
@@ -406,6 +415,38 @@ def releaseArrowsOnDeath (cs : CombatState) (reg : BehaviorRegistry) (target : C
     else s
     removePower released target p.instanceId) cs
 
+def enterMonsterReviveState (cs : CombatState) (oid : CreatureId) (pid : PowerInstanceId)
+    (revKey : String) (followUp : Option String) : CombatState :=
+  let patched := cs.patchPowerData oid pid [(revKey, some (.bool true))]
+  patched.updateCreature oid fun c =>
+    { c with monster := c.monster.map fun m =>
+        { m with
+          nextMoveId := "REVIVE_MOVE"
+          stunFollowUp := some (followUp.getD (m.stateLog.getLast?.getD m.currentMoveId))
+          intendsToAttack := false } }
+
+def spawnEncounterMonsters (cs : CombatState) (side : CombatSide)
+    (specs : List SpawnMonsterSpec) : CombatState :=
+  let startId := cs.allCreatures.foldl (fun n c => max n c.id) cs.nextInstanceId + 1
+  let (rev, nextId, rng') := specs.foldl (fun (acc, cid, rng) spec =>
+    let (lo, hi) := if cs.ascensionLevel ≥ 8 then (spec.minHpAsc, spec.maxHpAsc) else (spec.minHpBase, spec.maxHpBase)
+    let span := hi + 1 - lo
+    let (hp, nextRng) := if span ≤ 1 then (lo, rng) else let (off, r) := rng.nextInt span; (lo + off, r)
+    let c : Creature :=
+      { id := cid, modelId := spec.modelId, side := side
+      , currentHp := hp, maxHp := hp
+      , monster := some
+          { modelId := spec.modelId
+          , currentMoveId := spec.initialMoveId
+          , slotName := spec.slotName
+          , spawnedThisTurn := (cs.currentSide == side) } }
+    (c :: acc, cid + 1, nextRng)) ([], startId, cs.rng)
+  let spawned := rev.reverse
+  match side with
+  | .enemy => { cs with enemies := cs.enemies ++ spawned, nextInstanceId := max cs.nextInstanceId nextId, rng := rng' }
+  | .player => { cs with allies := cs.allies ++ spawned, nextInstanceId := max cs.nextInstanceId nextId, rng := rng' }
+  | .none => cs
+
 /-- Native `AfterDeath` for confirmed deaths, before clearing the dead creature's powers.
     Shrink follows the original applier through stacks and is not removed on a player's death. -/
 def dispatchConfirmedDeath (cs : CombatState) (reg : BehaviorRegistry) (target : CreatureId)
@@ -427,10 +468,9 @@ def dispatchConfirmedDeath (cs : CombatState) (reg : BehaviorRegistry) (target :
   | some dead =>
       if !dead.isDead then afterShrink
       else
-        let wasRemovalPrevented := !shouldCreatureBeRemovedFromCombatAfterDeath afterShrink reg dead subs
         let fatalEligible := shouldOwnerDeathTriggerFatal afterShrink reg dead
         runSnapshotHooks (snapshotCombatListeners afterShrink subs) afterShrink fun state ref =>
-          let effects := (reg ref.modelId).afterDeath (resolveListenerCtx state ref) state dead wasRemovalPrevented fatalEligible
+          let effects := (reg ref.modelId).afterDeath (resolveListenerCtx state ref) state dead false fatalEligible
           effects.foldl (fun s eff =>
             match eff with
             | .modifyCardEnergyCost pid cid modifier =>
@@ -453,7 +493,11 @@ def dispatchConfirmedDeath (cs : CombatState) (reg : BehaviorRegistry) (target :
             | .gainEnergy pid amount =>
                 gainPlayerEnergy s reg pid (Dec.ofNat amount) subs
             | .drawCards pid count =>
-                resolveDraw onDraw s reg pid count subs) state
+                resolveDraw onDraw s reg pid count subs
+            | .enterReviveState oid pid revKey followUp =>
+                enterMonsterReviveState s oid pid revKey followUp
+            | .spawnMonsters side specs =>
+                spawnEncounterMonsters s side specs) state
 
 /-- `CreatureCmd.Escape`: dislodge before removal, even for a dead applier.
     Escape clears powers without death reactions and detaches the still-living creature. -/
@@ -507,6 +551,26 @@ def healWithHooks (cs : CombatState) (reg : BehaviorRegistry) (targetId : Creatu
   let healed := heal cs targetId amount
   if Dec.zero < amount then dispatchCurrentHpChanged healed reg targetId amount subs else healed
 
+/-- Install the one-shot `STUNNED` move without adding an entry to the normal AI roll log.
+    A pending stun cannot be replaced before it performs. -/
+def stunMonster (cs : CombatState) (targetId : CreatureId) (followUp : String) : CombatState :=
+  cs.updateCreature targetId fun c =>
+    if !c.isAlive || c.isStunned then c
+    else { c with monster := c.monster.map fun m =>
+      { m with nextMoveId := "STUNNED", stunFollowUp := some followUp, intendsToAttack := false } }
+
+def shouldStripPowerForPlow (powerId : PowerInstanceId) (p : PowerInstance) : Bool :=
+  p.instanceId == powerId || p.modelId == ModelId.mkPower "STRENGTH_POWER" ||
+    (Sts2Model.Catalog.temporaryPowerLink p.modelId.entry).any (·.1 == "STRENGTH_POWER")
+
+def stunAndStripStrength (cs : CombatState) (targetId : CreatureId) (powerId : PowerInstanceId)
+    (followUp : Option String) : CombatState :=
+  let stripped := match cs.findCreature targetId with
+    | none => cs
+    | some live => removePowers cs live (shouldStripPowerForPlow powerId)
+  let fallback := ((stripped.findCreature targetId).bind (·.monster)).elim "" (·.currentMoveId)
+  stunMonster stripped targetId (followUp.getD fallback)
+
 /-- Dispatch `AfterDamageReceived` to the actual receiver, after all results of this
     damage command have been computed. A lethal result only dispatches if the
     receiver is no longer dead. -/
@@ -534,15 +598,8 @@ def dispatchDamageReceived (cs : CombatState) (reg : BehaviorRegistry)
         | .healReceiver amount => healWithHooks s reg target (Dec.ofNat amount) modSubscribers
         | .damageEnemies dealer amount props => onDamageEnemies s dealer amount props
         | .updateRelicData owner relic patches => s.patchRelicData owner relic patches
-        | .drawCards pid count => resolveDraw onDraw s reg pid count modSubscribers) acc
-
-/-- Install the one-shot `STUNNED` move without adding an entry to the normal AI roll log.
-    A pending stun cannot be replaced before it performs. -/
-def stunMonster (cs : CombatState) (targetId : CreatureId) (followUp : String) : CombatState :=
-  cs.updateCreature targetId fun c =>
-    if !c.isAlive || c.isStunned then c
-    else { c with monster := c.monster.map fun m =>
-      { m with nextMoveId := "STUNNED", stunFollowUp := some followUp, intendsToAttack := false } }
+        | .drawCards pid count => resolveDraw onDraw s reg pid count modSubscribers
+        | .stunAndStripStrength powerId followUp => stunAndStripStrength s target powerId followUp) acc
 
 /-- This native hook is still dispatched for the hit that ends combat. -/
 def dispatchBlockBroken (cs : CombatState) (reg : BehaviorRegistry) (targetId : CreatureId)

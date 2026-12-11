@@ -711,6 +711,38 @@ theorem drawCardsBasic_preserves_orbCapacities (cs : CombatState) (reg : Behavio
         · rfl
         · exact drawCardsBasicLoop_preserves_orbCapacities reg pid subs count cs
 
+private theorem stunMonster_preserves_orbCapacities (cs : CombatState)
+    (targetId : CreatureId) (followUp : String) :
+    playerOrbCapacities (stunMonster cs targetId followUp) = playerOrbCapacities cs := by
+  unfold stunMonster
+  exact orbCapacities_of_players (updateCreature_preserves_players _ _ _)
+
+private theorem stunAndStripStrength_preserves_orbCapacities (cs : CombatState)
+    (targetId : CreatureId) (powerId : PowerInstanceId) (followUp : Option String) :
+    playerOrbCapacities (stunAndStripStrength cs targetId powerId followUp) = playerOrbCapacities cs := by
+  unfold stunAndStripStrength
+  rw [stunMonster_preserves_orbCapacities]
+  cases cs.findCreature targetId with
+  | none => rfl
+  | some live => exact removePowers_preserves_orbCapacities _ _ _
+
+private theorem enterMonsterReviveState_preserves_orbCapacities (cs : CombatState)
+    (oid : CreatureId) (pid : PowerInstanceId) (revKey : String) (followUp : Option String) :
+    playerOrbCapacities (enterMonsterReviveState cs oid pid revKey followUp) = playerOrbCapacities cs := by
+  unfold enterMonsterReviveState
+  rw [orbCapacities_of_players (updateCreature_preserves_players _ _ _)]
+  unfold CombatState.patchPowerData
+  split
+  · rfl
+  · exact orbCapacities_of_players (updateCreature_preserves_players _ _ _)
+
+private theorem spawnEncounterMonsters_preserves_orbCapacities (cs : CombatState)
+    (side : CombatSide) (specs : List SpawnMonsterSpec) :
+    playerOrbCapacities (spawnEncounterMonsters cs side specs) = playerOrbCapacities cs := by
+  unfold spawnEncounterMonsters
+  dsimp only
+  cases side <;> rfl
+
 private theorem dispatchDamageReceived_preserves_orbCapacities (cs : CombatState) (reg : BehaviorRegistry)
     (result : DamageResult) (dealerId : Option CreatureId) (cardSource : Option CardInstance)
     (subs : List (ModId × ModelId))
@@ -740,6 +772,7 @@ private theorem dispatchDamageReceived_preserves_orbCapacities (cs : CombatState
       | damageEnemies => exact hDmg _ _ _ _
       | updateRelicData => exact patchRelicData_preserves_orbCapacities _ _ _ _
       | drawCards => exact drawCardsBasic_preserves_orbCapacities _ _ _ _ _
+      | stunAndStripStrength powerId followUp => exact stunAndStripStrength_preserves_orbCapacities _ _ _ _
     · rfl
 
 /-- The remaining allowance bounds each after-Osty computation, before any batch receipts are settled. -/
@@ -851,10 +884,9 @@ private theorem dispatchConfirmedDeath_preserves_orbCapacities (cs : CombatState
     | some dead =>
         if !dead.isDead then afterShrink
         else
-          let wasRemovalPrevented := !shouldCreatureBeRemovedFromCombatAfterDeath afterShrink reg dead subs
           let fatalEligible := shouldOwnerDeathTriggerFatal afterShrink reg dead
           runSnapshotHooks (snapshotCombatListeners afterShrink subs) afterShrink fun state ref =>
-            let effects := (reg ref.modelId).afterDeath (resolveListenerCtx state ref) state dead wasRemovalPrevented fatalEligible
+            let effects := (reg ref.modelId).afterDeath (resolveListenerCtx state ref) state dead false fatalEligible
             effects.foldl (fun s eff =>
               match eff with
               | .modifyCardEnergyCost pid cid modifier =>
@@ -877,7 +909,11 @@ private theorem dispatchConfirmedDeath_preserves_orbCapacities (cs : CombatState
               | .gainEnergy pid amount =>
                   gainPlayerEnergy s reg pid (Dec.ofNat amount) subs
               | .drawCards pid count =>
-                  resolveDraw none s reg pid count subs) state) =
+                  resolveDraw none s reg pid count subs
+              | .enterReviveState oid pid revKey followUp =>
+                  enterMonsterReviveState s oid pid revKey followUp
+              | .spawnMonsters side specs =>
+                  spawnEncounterMonsters s side specs) state) =
     playerOrbCapacities cs
   cases afterShrink.findCreature target with
   | none => exact hAfterShrink
@@ -908,6 +944,10 @@ private theorem dispatchConfirmedDeath_preserves_orbCapacities (cs : CombatState
                   exact gainPlayerEnergy_preserves_orbCapacities _ _ _ _ _
               | drawCards pid count =>
                   exact drawCardsBasic_preserves_orbCapacities _ _ _ _ _
+              | enterReviveState oid pid revKey followUp =>
+                  exact enterMonsterReviveState_preserves_orbCapacities _ _ _ _ _
+              | spawnMonsters side specs =>
+                  exact spawnEncounterMonsters_preserves_orbCapacities _ _ _
             · rfl
           _ = playerOrbCapacities cs := hAfterShrink
 
@@ -1950,5 +1990,26 @@ theorem girya_afterCombatRoomEntered_applies_lifts_strength (ctx : ListenerCtx) 
     simp [giryaBehavior]
     rw [hLifts]
     simp [hNe, hPlayer]
+
+theorem randomBranch_cannotRepeat_excludes_last (t : RandomBranchTarget) (stateLog : List StateId)
+    (hRep : t.repeatType = .cannotRepeat) (hLast : stateLog.getLast? = some t.stateId) :
+    t.activeWeight stateLog = 0 := by
+  unfold RandomBranchTarget.activeWeight
+  split
+  · rfl
+  · simp [hRep, hLast]
+
+theorem randomBranch_useOnlyOnce_excludes_seen (t : RandomBranchTarget) (stateLog : List StateId)
+    (hRep : t.repeatType = .useOnlyOnce) (hSeen : stateLog.contains t.stateId = true) :
+    t.activeWeight stateLog = 0 := by
+  unfold RandomBranchTarget.activeWeight
+  rw [hRep, hSeen]
+  simp
+
+theorem randomBranch_cooldown_excludes_recent (t : RandomBranchTarget) (stateLog : List StateId)
+    (hPos : t.cooldown > 0) (hRecent : (stateLog.reverse.take t.cooldown).contains t.stateId = true) :
+    t.activeWeight stateLog = 0 := by
+  have hMem : t.stateId ∈ List.take t.cooldown stateLog.reverse := List.contains_iff_mem.mp hRecent
+  simp [RandomBranchTarget.activeWeight, hPos, hMem]
 
 end Sts2Proofs

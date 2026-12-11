@@ -994,7 +994,8 @@ def execEnemyTurnHeadless (env : EffectEnv) (cs : CombatState) (stepIdx : Nat :=
         let (csEnemyStart, outcome) := runSideTurnStartLifecycle csSide (env.behaviorReg csSide) .enemy []
         if !csEnemyStart.isInProgress then return (csEnemyStart, postHist, postAttrs, postStream, outcome)
         else
-          let livingEnemyIds := (csEnemyStart.enemies.filter (·.isAlive)).map (·.id)
+          let livingEnemyIds := (csEnemyStart.enemies.filter fun c =>
+            (c.isAlive || c.monster.any (·.nextMoveId == "REVIVE_MOVE")) && !c.monster.any (·.spawnedThisTurn)).map (·.id)
           let (csAfterMonsters, mHist, mAttrs, stream', moveOutcome) ←
             livingEnemyIds.foldlM (fun acc@(s, hAcc, aAcc, strm, _) eid => do
               if !s.isInProgress then return acc
@@ -1002,7 +1003,30 @@ def execEnemyTurnHeadless (env : EffectEnv) (cs : CombatState) (stepIdx : Nat :=
                 match s.findCreature eid with
                 | none => return acc
                 | some enemy =>
-                    if enemy.isDead then return acc
+                    let revivingMove := enemy.monster.any (·.nextMoveId == "REVIVE_MOVE")
+                    if (enemy.isDead && !revivingMove) || enemy.monster.any (·.spawnedThisTurn) then return acc
+                    else if revivingMove then
+                      let modelId := (enemy.monster.map (·.modelId)).getD enemy.modelId
+                      let mi := enemy.monster.getD { modelId := modelId }
+                      let baseInit := (env.monsterBlueprint modelId).elim mi.currentMoveId (·.stateMachine.initialStateId)
+                      let cleared := s.updateCreature eid fun c =>
+                        { c with
+                          powers := c.powers.map fun p =>
+                            { p with internalData := p.internalData.erase InternalKey.illusionReviving }
+                          monster := c.monster.map fun m =>
+                            { m with
+                              currentMoveId := "REVIVE_MOVE"
+                              nextMoveId := mi.stunFollowUp.getD baseInit
+                              stunFollowUp := none
+                              intendsToAttack := false } }
+                      let healed := healWithHooks cleared (env.behaviorReg cleared) eid
+                        (Dec.ofNat (enemy.maxHp - enemy.currentHp)) []
+                      let targets := healed.allCreatures.filterMap fun c => if c.isPlayer then some c.id else none
+                      let moveEntry := CombatHistoryEntryEx.monsterPerformedMove
+                        healed.roundNumber .enemy eid modelId "REVIVE_MOVE" targets
+                      let (checked, outcome) :=
+                        checkWinCondition (checkAllPlayersDead healed) (env.behaviorReg healed)
+                      return (checked, hAcc ++ [moveEntry], aAcc, strm, outcome)
                     else
                       let modelId := (enemy.monster.map (·.modelId)).getD enemy.modelId
                       match env.monsterBlueprint modelId with
