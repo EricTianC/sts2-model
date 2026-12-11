@@ -67,7 +67,7 @@ private def meatOnTheBoneBehavior : HookBehavior :=
           else []
       | none => [] }
 
-private def ownerSideStartRelic (effect : Player → List HookEffect) (firstOnly : Bool := false) : HookBehavior :=
+def ownerSideStartRelic (effect : Player → List HookEffect) (firstOnly : Bool := false) : HookBehavior :=
   { afterSideTurnStart := fun ctx cs _ participants =>
       match ctx.playerId.bind cs.findPlayer with
       | some p =>
@@ -116,6 +116,39 @@ def divineRightBehavior : HookBehavior :=
 def songBowBehavior : HookBehavior :=
   combatRoomPowerRelic (ModelId.mkPower "AIM_POWER") (amount := 6)
 
+def powerCellBehavior : HookBehavior :=
+  { beforeSideTurnStartPile := fun ctx cs _ participants =>
+      match ctx.playerId.bind cs.findPlayer with
+      | some p =>
+          if participants.contains p.creatureId && p.combatState.any (·.turnNumber ≤ 1) then
+            [.moveZeroCostDrawToHand p.playerId 2]
+          else []
+      | none => [] }
+
+def distinctPoolSideStartRelic (entriesFor : Player → Bool → List String) (count : Nat) : HookBehavior :=
+  { afterSideTurnStartPile := fun ctx cs _ participants =>
+      match ctx.playerId.bind cs.findPlayer with
+      | some p =>
+          if participants.contains p.creatureId && p.combatState.any (·.turnNumber ≤ 1) then
+            let entries := entriesFor p (cs.players.length > 1)
+            if entries.isEmpty then [] else [.generateDistinctFromList p.playerId entries count .hand .bottom]
+          else []
+      | none => [] }
+
+def distinctPoolBeforeDrawRelic (entriesFor : Player → Bool → List String) (count : Nat) : HookBehavior :=
+  { beforeHandDraw := fun ctx cs player =>
+      if ctx.playerId == some player.playerId && player.combatState.any (·.turnNumber ≤ 1) then
+        let entries := entriesFor player (cs.players.length > 1)
+        if entries.isEmpty then [] else [.generateDistinctFromList entries count .hand .bottom]
+      else [] }
+
+def symbioticVirusBehavior : HookBehavior :=
+  openingRelicEffect (fun pid => .channelOrb pid .dark 1)
+
+def exerciseMatBehavior : HookBehavior :=
+  ownerSideStartRelic (fun p =>
+    [.applyPowerById p.creatureId (ModelId.mkPower "STRETCH_POWER") 6 .buff false (some p.creatureId)]) true
+
 def openingRelicEntries : List (String × (CombatState → HookBehavior)) :=
   [ ("VAJRA", fun _ => combatRoomPowerRelic (ModelId.mkPower "STRENGTH_POWER") true)
   , ("ODDLY_SMOOTH_STONE", fun _ => combatRoomPowerRelic (ModelId.mkPower "DEXTERITY_POWER") true)
@@ -155,6 +188,10 @@ def openingRelicEntries : List (String × (CombatState → HookBehavior)) :=
   , ("INFUSED_CORE", fun _ => infusedCoreBehavior)
   , ("BOUND_PHYLACTERY", fun _ => boundPhylacteryBehavior)
   , ("PHYLACTERY_UNBOUND", fun _ => phylacteryUnboundBehavior)
+  , ("POWER_CELL", fun _ => powerCellBehavior)
+  , ("SYMBIOTIC_VIRUS", fun _ => symbioticVirusBehavior)
+  , ("EXERCISE_MAT", fun _ => exerciseMatBehavior)
+  , ("FENCING_MANUAL", fun _ => HookBehavior.neutral) -- AfterSideTurnStart Forge 10 in Mechanics/Regent.lean:forgeAfterSideTurnStart
   ]
 
 end Sts2Model.Content

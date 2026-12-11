@@ -147,8 +147,10 @@ def prepareSideTurn (cs : CombatState) (reg : BehaviorRegistry) (side : CombatSi
       | some ids => ids
       | none => (cs.getTeammatesOf side).map (·.id)
     let before := runSnapshotHooks (snapshotCombatListeners prepared modSubscribers) prepared fun s ref =>
-      let effects := (reg ref.modelId).beforeSideTurnStart (resolveListenerCtx s ref) s side participants
-      executeHookEffects s reg effects modSubscribers
+      let ctx := resolveListenerCtx s ref
+      let hook := reg ref.modelId
+      let next := executeHookEffects s reg (hook.beforeSideTurnStart ctx s side participants) modSubscribers
+      executeCardPileHookSteps next reg (hook.beforeSideTurnStartPile ctx next side participants) modSubscribers
     let cleared := participants.foldl (fun s cid =>
       (s.findCreature cid).elim s fun c =>
         clearTurnStartBlock.clearCreatureTurnStartBlock s reg side c modSubscribers) before
@@ -249,6 +251,18 @@ private def runBeforeHandDraw (cs : CombatState) (reg : BehaviorRegistry)
                         state := finishGeneratedCard (fun _ => reg) withRng.allocInstanceId.2 card (some pid) pile pos mods
                       else state := withRng
                     else state := withRng
+          | .generateDistinctFromList entries count pile pos =>
+              if state.isInProgress && !entries.isEmpty && count > 0 then
+                let some genRng := state.combatCardGenerationRng | throw "missing combat card generation RNG"
+                let (picked, nextRng) := Rng.takeRandom entries count genRng
+                let mut allocated := { state with combatCardGenerationRng := some nextRng }
+                let mut cards : Array CardInstance := #[]
+                for entry in picked do
+                  if let some card := makeCardFromReg reg entry pid allocated.nextInstanceId then
+                    cards := cards.push card
+                    allocated := allocated.allocInstanceId.2
+                state := cards.foldl (fun current card =>
+                  finishGeneratedCard (fun _ => reg) current card (some pid) pile pos mods) allocated
           | .cloneStoredCard template count pile pos =>
               state := count.fold (fun _ _ s =>
                 if !s.isInProgress then s
@@ -545,9 +559,12 @@ def runSideTurnStartLifecycle (cs : CombatState) (reg : BehaviorRegistry) (side 
     let cs1 :=
       if cs.isEnding || isCombatEnding cs reg modSubscribers then cs
       else runSnapshotHooks (snapshotCombatListeners cs modSubscribers) cs fun state ref =>
-        let effects := (reg ref.modelId).afterSideTurnStart (resolveListenerCtx state ref) state side participants
+        let ctx := resolveListenerCtx state ref
+        let hook := reg ref.modelId
+        let effects := hook.afterSideTurnStart ctx state side participants
         let next := executeHookEffects state reg effects modSubscribers
-        forgeAfterSideTurnStart next reg ref participants modSubscribers
+        let afterPile := executeCardPileHookSteps next reg (hook.afterSideTurnStartPile ctx next side participants) modSubscribers
+        forgeAfterSideTurnStart afterPile reg ref participants modSubscribers
     let late :=
       if cs1.isEnding || isCombatEnding cs1 reg modSubscribers then cs1
       else runSnapshotHooks (snapshotCombatListeners cs1 modSubscribers) cs1 fun state ref =>
@@ -574,7 +591,8 @@ def beginCombat (cs : CombatState) (rs : RunState)
     Except String (CombatState × CombatOutcome) := do
   let cs := { cs with
     combatEnergyCostsRng := some (cs.combatEnergyCostsRng.getD rs.rngSet.combatEnergyCosts)
-    combatCardSelectionRng := some (cs.combatCardSelectionRng.getD rs.rngSet.combatCardSelection) }
+    combatCardSelectionRng := some (cs.combatCardSelectionRng.getD rs.rngSet.combatCardSelection)
+    combatCardGenerationRng := some (cs.combatCardGenerationRng.getD rs.rngSet.combatCardGeneration) }
   let opening := runCombatOpeningHooks cs rs registry afterCreatureAdded
   let start := prepareSideTurn opening (registry opening) .player
   let ready ← start.players.foldlM (fun s p => setupPlayerTurn s (registry s) p.playerId) start

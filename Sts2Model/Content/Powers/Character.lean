@@ -410,6 +410,16 @@ private def showOffBehavior : HookBehavior :=
       | _ => []
   , afterSideTurnEnd := fun ctx _ _ participants => removeAtOwnerTurnEnd ctx participants }
 
+def conductorsBatonPowerBehavior : HookBehavior :=
+  { modifyDamageMultiplicative := fun ctx target _ props _ _ =>
+      if props.isPoweredAttack && target.any (fun t => ctx.ownerId == some t.id) then
+        Dec.ofScaled 75 2
+      else Dec.one
+    afterSideTurnStart := fun ctx _ _ participants =>
+      match ctx.ref with
+      | .power owner iid _ => if participants.contains owner then [.removePower owner iid] else []
+      | _ => [] }
+
 def characterPowerEntries : List (String × (CombatState → HookBehavior)) :=
   [ ("DIE_FOR_YOU_POWER", dieForYouBehavior)
   , ("SIC_EM_POWER", fun _ => sicEmBehavior)
@@ -449,6 +459,7 @@ def characterPowerEntries : List (String × (CombatState → HookBehavior)) :=
   , ("ENNUI_POWER", fun _ => ennuiBehavior)
   , ("MYTHIC_FORM_POWER", fun _ => mythicFormBehavior)
   , ("SHOW_OFF_POWER", fun _ => showOffBehavior)
+  , ("CONDUCTORS_BATON_POWER", fun _ => conductorsBatonPowerBehavior)
   ]
 
 end Sts2Model.Content

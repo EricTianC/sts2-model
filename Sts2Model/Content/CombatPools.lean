@@ -246,6 +246,8 @@ private def matchesPoolFilter (lookupDef : String → Option CardDef) (filter : 
   | .all => true
   | .cardType kind => (lookupDef entry).any (·.cardType == kind)
   | .hasTag tag => (lookupDef entry).any (·.tags.contains tag)
+  | .hasAnyTag tags => (lookupDef entry).any fun d => d.tags.any tags.contains
+  | .hasKeyword kw => (lookupDef entry).any (·.keywords.contains kw)
   | .zeroCanonicalEnergy => (lookupDef entry).any (fun d => d.baseCost == 0 && !d.costsX)
   | .excludeEntry excluded => entry != excluded
 

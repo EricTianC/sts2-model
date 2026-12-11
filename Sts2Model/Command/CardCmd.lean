@@ -370,7 +370,41 @@ def executeCardPileHookSteps (cs : CombatState) (reg : BehaviorRegistry) (steps 
         | none => s
         | some card =>
             let (s1, play) := resolveCardPlayCount s reg card { cardId := cid, playerId := pid } modSubscribers
-            play.playCount.fold (fun _ _ acc => gainPlayerEnergy acc reg pid (Dec.ofNat amount) modSubscribers) s1) cs
+            play.playCount.fold (fun _ _ acc => gainPlayerEnergy acc reg pid (Dec.ofNat amount) modSubscribers) s1
+    | .moveZeroCostDrawToHand pid count =>
+        if !s.isInProgress || s.isEnding || isCombatEnding s reg modSubscribers then s
+        else match s.combatCardSelectionRng, s.findPlayer pid with
+        | some rng0, some player =>
+            if !(s.findCreature player.creatureId).any Creature.isAlive then s
+            else match player.combatState with
+            | none => s
+            | some pcs =>
+                let zeroCost := pcs.piles.draw.filter fun c =>
+                  !c.energyCost.costsX && c.energyCost.getWithModifiers c.isCanonical CostModifiers.localOnly == 0
+                let (innate, nonInnate) := zeroCost.partition (·.hasKeyword .innate)
+                let (shufNonInnate, rng1) := Rng.unstableShuffle (nonInnate.mergeSort stableCombatCardOrder) rng0
+                let (shufInnate, rng2) := Rng.unstableShuffle (innate.mergeSort stableCombatCardOrder) rng1
+                let chosen := (shufNonInnate ++ shufInnate).take count
+                let withRng := { s with combatCardSelectionRng := some rng2 }
+                chosen.foldl (fun acc card =>
+                  acc.updatePlayer pid fun p =>
+                    { p with combatState := p.combatState.map fun st =>
+                        { st with piles := (moveExistingCardToHand st.piles card.instanceId).1 } }) withRng
+        | _, _ => s
+    | .generateDistinctFromList pid entries count pile pos =>
+        if !s.isInProgress || s.isEnding || isCombatEnding s reg modSubscribers || entries.isEmpty || count == 0 then s
+        else match s.combatCardGenerationRng with
+        | none => s
+        | some genRng => Id.run do
+            let (picked, nextRng) := Rng.takeRandom entries count genRng
+            let mut allocated := { s with combatCardGenerationRng := some nextRng }
+            let mut cards : Array CardInstance := #[]
+            for entry in picked do
+              if let some card := makeCardFromReg reg entry pid allocated.nextInstanceId then
+                cards := cards.push card
+                allocated := allocated.allocInstanceId.2
+            return cards.foldl (fun current card =>
+              finishGeneratedCard (fun _ => reg) current card (some pid) pile pos modSubscribers) allocated) cs
 
 /-- The `CardCmd.Discard` batch opens once, then moves and notifies for each instance
     in order. A mid-batch win suppresses later moves and new dispatches, not the

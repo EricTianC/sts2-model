@@ -15,6 +15,7 @@ import Sts2Model.Content.Monsters.Verify
 import Sts2Model.Content.Enchantments
 import Sts2Model.Content.Monsters.Hooks
 import Sts2Model.Content.CombatPools
+import Sts2Model.Content.Characters.Verify
 
 namespace Sts2Model.Content
 
@@ -26,13 +27,25 @@ open Sts2Model.Combat
 def powerEntries : List (String × (CombatState → HookBehavior)) :=
   corePowerEntries ++ combatPowerEntries ++ characterPowerEntries
 
-def relicEntries : List (String × (CombatState → HookBehavior)) :=
-  openingRelicEntries ++ combatRelicEntries ++ cardFlowRelicEntries
+private theorem nodup_append_of_check {xs ys : List String}
+    (hx : xs.Nodup) (hy : ys.Nodup)
+    (hdisj : xs.all (fun x => !ys.contains x) = true) : (xs ++ ys).Nodup := by
+  refine List.nodup_append.mpr ⟨hx, hy, ?_⟩
+  intro a ha b hb hab
+  subst hab
+  have h := List.all_eq_true.mp hdisj a ha
+  simp at h
+  exact h hb
 
-theorem powerEntries_nodup : (powerEntries.map Prod.fst).Nodup :=
-  nodup_of_sortStr _ (by decide)
-theorem relicEntries_nodup : (relicEntries.map Prod.fst).Nodup :=
-  nodup_of_sortStr _ (by decide)
+theorem powerEntries_nodup : (powerEntries.map Prod.fst).Nodup := by
+  unfold powerEntries
+  rw [List.map_append, List.map_append, List.append_assoc]
+  have hCore : (corePowerEntries.map Prod.fst).Nodup := nodup_of_sortStr _ (by decide)
+  have hCombat : (combatPowerEntries.map Prod.fst).Nodup := nodup_of_sortStr _ (by decide)
+  have hChar : (characterPowerEntries.map Prod.fst).Nodup := nodup_of_sortStr _ (by decide)
+  have h23 : (combatPowerEntries.map Prod.fst ++ characterPowerEntries.map Prod.fst).Nodup :=
+    nodup_append_of_check hCombat hChar (by decide)
+  exact nodup_append_of_check hCore h23 (by decide)
 theorem cardHookEntries_nodup : (cardHookEntries.map Prod.fst).Nodup := by decide
 theorem enchantmentEntries_nodup : (enchantmentEntries.map Prod.fst).Nodup := by decide
 theorem monsterHookEntries_nodup : (monsterHookEntries.map Prod.fst).Nodup := by decide
@@ -45,14 +58,6 @@ private def lookupPowerFast (k : String) : Option (CombatState → HookBehavior)
 @[implemented_by lookupPowerFast]
 def lookupPowerBehavior (k : String) : Option (CombatState → HookBehavior) :=
   powerEntries.lookup k
-
-private def relicMap : Std.HashMap String (CombatState → HookBehavior) :=
-  Std.HashMap.ofList relicEntries
-private def lookupRelicFast (k : String) : Option (CombatState → HookBehavior) := relicMap[k]?
-
-@[implemented_by lookupRelicFast]
-def lookupRelicBehavior (k : String) : Option (CombatState → HookBehavior) :=
-  relicEntries.lookup k
 
 private def cardHookMap : Std.HashMap String (CombatState → HookBehavior) :=
   Std.HashMap.ofList cardHookEntries
@@ -115,6 +120,35 @@ def lookupCardDef (k : String) : Option CardDef :=
   | none => match lookupCardDefPool tokensCards k with
   | some d => some d
   | none => lookupCardDefPool specialCards k
+
+private def poolRelicEntries : List (String × (CombatState → HookBehavior)) :=
+  let pool := vanillaCombatCardPool lookupCardDef
+  [ ("BIG_HAT", fun _ => distinctPoolSideStartRelic (fun p mp => pool .character p mp (.hasKeyword .ethereal)) 2)
+  , ("ORANGE_DOUGH", fun _ => distinctPoolSideStartRelic (fun p mp => pool .colorless p mp .all) 2)
+  , ("OCARINA", fun _ => distinctPoolBeforeDrawRelic (fun p mp => pool .allCharacters p mp (.hasAnyTag [.wah, .cho, .ki])) 1)
+  ]
+
+def relicEntries : List (String × (CombatState → HookBehavior)) :=
+  openingRelicEntries ++ poolRelicEntries ++ combatRelicEntries ++ cardFlowRelicEntries
+
+theorem relicEntries_nodup : (relicEntries.map Prod.fst).Nodup :=
+  nodup_of_sortStr _ (by decide)
+
+theorem allCharacterStarterRelics_modeled :
+    allCharacterPoolData.all (fun d => d.startingRelics.all (fun m => (relicEntries.map Prod.fst).contains m.entry)) = true := by
+  decide
+
+theorem allCharacterClassRelics_modeled :
+    allCharacterPoolData.all (fun d => d.relicPoolRows.all (fun r => (relicEntries.map Prod.fst).contains r.1)) = true := by
+  decide
+
+private def relicMap : Std.HashMap String (CombatState → HookBehavior) :=
+  Std.HashMap.ofList relicEntries
+private def lookupRelicFast (k : String) : Option (CombatState → HookBehavior) := relicMap[k]?
+
+@[implemented_by lookupRelicFast]
+def lookupRelicBehavior (k : String) : Option (CombatState → HookBehavior) :=
+  relicEntries.lookup k
 
 private def potionEntries : List (String × PotionProgram) :=
   allPotionDefs.map fun p => (p.id, p.program)

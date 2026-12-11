@@ -3,12 +3,14 @@
   Reference: `reference/sts2/MegaCrit.Sts2.Core.Models.Relics/*.cs`
 -/
 import Sts2Model.Content.Relics.Combat
+import Sts2Model.Mechanics.Melody
 
 namespace Sts2Model.Content
 
 open Sts2Model.Core
 open Sts2Model.Model
 open Sts2Model.Hook
+open Sts2Model.Mechanics
 
 private def ownSideDiscardRelic (effect : CreatureId → HookEffect) : HookBehavior :=
   { afterCardDiscarded := fun ctx state card =>
@@ -242,6 +244,26 @@ private def boneFluteBehavior : HookBehavior :=
           else []
       | _, _ => [] }
 
+def conductorsBatonBehavior : HookBehavior :=
+  let clear := fun (ctx : ListenerCtx) =>
+    if ctx.internalData.getBoolD InternalKey.conductorsBatonTriggered false then
+      ctx.playerId.elim [] fun pid =>
+        [.updateRelicData pid ctx.ref.modelId [(InternalKey.conductorsBatonTriggered, none)]]
+    else []
+  { beforeSideTurnStart := fun ctx _ _ participants =>
+      if ctx.ownerId.any participants.contains then clear ctx else []
+    afterCombatEnd := fun ctx _ => clear ctx
+    afterCardPlayed := fun ctx cs card _ =>
+      match ctx.ownerId, ctx.playerId with
+      | some owner, some pid =>
+          if cs.isInProgress && card.ownerId == pid &&
+              !ctx.internalData.getBoolD InternalKey.conductorsBatonTriggered false &&
+              melodiesThisTurn cs pid ≥ 3 then
+            [ .updateRelicData pid ctx.ref.modelId [(InternalKey.conductorsBatonTriggered, some (.bool true))]
+            , .applyPowerById owner (ModelId.mkPower "CONDUCTORS_BATON_POWER") 1 .buff false (some owner) false .single ]
+          else []
+      | _, _ => [] }
+
 def cardFlowRelicEntries : List (String × (CombatState → HookBehavior)) :=
   [ ("TINGSHA", fun _ =>
       ownSideDiscardRelic fun owner => .damageRandomEnemy (some owner) (Dec.ofNat 3) DamageProps.nonCardUnpowered)
@@ -286,6 +308,8 @@ def cardFlowRelicEntries : List (String × (CombatState → HookBehavior)) :=
   , ("HELICAL_DART", fun _ => helicalDartBehavior)
   , ("PEN_NIB", penNibBehavior)
   , ("BONE_FLUTE", fun _ => boneFluteBehavior)
+  , ("BOOKMARK", fun _ => HookBehavior.neutral) -- AfterFlush handled in Combat/TurnLoop.lean:runAfterFlush
+  , ("CONDUCTORS_BATON", fun _ => conductorsBatonBehavior)
   ]
 
 end Sts2Model.Content

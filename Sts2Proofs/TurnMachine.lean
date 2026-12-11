@@ -592,6 +592,42 @@ private theorem releaseArrowsOnDeath_preserves_orbCapacities (cs : CombatState) 
         · rfl
   · rfl
 
+private theorem patchRelicData_preserves_orbCapacities (cs : CombatState) (pid : PlayerId)
+    (mid : ModelId) (patches : List (String × Option InternalVal)) :
+    playerOrbCapacities (cs.patchRelicData pid mid patches) = playerOrbCapacities cs := by
+  unfold CombatState.patchRelicData
+  split
+  · rfl
+  · exact updatePlayer_preserves_orbCapacities cs pid _ (fun _ => ⟨rfl, rfl⟩)
+
+theorem dispatchCurrentHpChanged_preserves_orbCapacities (cs : CombatState) (reg : BehaviorRegistry)
+    (target : CreatureId) (delta : Dec) (subs : List (ModId × ModelId)) :
+    playerOrbCapacities (dispatchCurrentHpChanged cs reg target delta subs) = playerOrbCapacities cs := by
+  unfold dispatchCurrentHpChanged
+  split
+  · rfl
+  · split
+    · rfl
+    · apply foldl_preserves_orbCapacities
+      intro s ref
+      split
+      · apply foldl_preserves_orbCapacities
+        intro st eff
+        cases eff with
+        | applyPowerById => exact applyPower_preserves_orbCapacities _ _ _ _ _ _ _
+        | updateRelicData => exact patchRelicData_preserves_orbCapacities _ _ _ _
+      · rfl
+
+theorem healWithHooks_preserves_orbCapacities (cs : CombatState) (reg : BehaviorRegistry)
+    (targetId : CreatureId) (amount : Dec) (subs : List (ModId × ModelId)) :
+    playerOrbCapacities (healWithHooks cs reg targetId amount subs) = playerOrbCapacities cs := by
+  unfold healWithHooks
+  dsimp only
+  split
+  · rw [dispatchCurrentHpChanged_preserves_orbCapacities]
+    exact orbCapacities_of_players (updateCreature_preserves_players _ _ _)
+  · exact orbCapacities_of_players (updateCreature_preserves_players _ _ _)
+
 private theorem dispatchDamageReceived_preserves_orbCapacities (cs : CombatState) (reg : BehaviorRegistry)
     (result : DamageResult) (dealerId : Option CreatureId) (cardSource : Option CardInstance)
     (subs : List (ModId × ModelId))
@@ -617,7 +653,7 @@ private theorem dispatchDamageReceived_preserves_orbCapacities (cs : CombatState
         apply updatePlayer_preserves_orbCapacities
         intro p
         exact ⟨rfl, rfl⟩
-      | healReceiver => rfl
+      | healReceiver => exact healWithHooks_preserves_orbCapacities _ _ _ _ _
       | damageEnemies => exact hDmg _ _ _ _
     · rfl
 
@@ -816,10 +852,11 @@ private theorem applyPreventDeathEffect_preserves_orbCapacities (cs : CombatStat
             { p with potions := p.potions.zipIdx.map fun (opt, idx) => if idx == slotIdx then none else opt }) =
           playerOrbCapacities s := fun s => updatePlayer_preserves_orbCapacities s pid _ (fun _ => ⟨rfl, rfl⟩)
       split
-      · rw [orbCapacities_of_players (updateCreature_preserves_players _ _ _), hBase]
+      · rw [healWithHooks_preserves_orbCapacities, hBase]
       · calc
-          _ = playerOrbCapacities ((cs.updatePlayer pid fun p =>
-                { p with potions := p.potions.zipIdx.map fun (opt, idx) => if idx == slotIdx then none else opt }).updateCreature targetId _) := by
+          _ = playerOrbCapacities (healWithHooks (cs.updatePlayer pid fun p =>
+                { p with potions := p.potions.zipIdx.map fun (opt, idx) => if idx == slotIdx then none else opt })
+                reg targetId _ subs) := by
               apply foldl_preserves_orbCapacities
               intro state ref
               split
@@ -836,11 +873,11 @@ private theorem applyPreventDeathEffect_preserves_orbCapacities (cs : CombatStat
                       · try rw [orbCapacities_of_players (updateCreature_preserves_players _ _ _)]
                         exact applyPower_preserves_orbCapacities _ _ _ _ _ _ _
                     · exact applyPower_preserves_orbCapacities _ _ _ _ _ _ _
-                | heal => rfl
+                | heal => exact healWithHooks_preserves_orbCapacities _ _ _ _ _
                 | _ => rfl
               · rfl
           _ = playerOrbCapacities cs := by
-              rw [orbCapacities_of_players (updateCreature_preserves_players _ _ _), hBase]
+              rw [healWithHooks_preserves_orbCapacities, hBase]
 
 private theorem tryPreventDeath_preserves_orbCapacities (fuel : Nat) (cs : CombatState) (reg : BehaviorRegistry)
     (targetId : CreatureId) (force : Bool) (subs : List (ModId × ModelId)) :
@@ -933,7 +970,9 @@ theorem dispatchHpLost_preserves_orbCapacities (cs : CombatState) (reg : Behavio
   unfold dispatchHpLost
   split
   · rfl
-  · split
+  · dsimp only
+    rw [dispatchCurrentHpChanged_preserves_orbCapacities]
+    split
     · rfl
     · refine foldl_preserves_orbCapacities _ ?_ _ _
       intro state ref
@@ -1629,5 +1668,30 @@ theorem songBow_afterCombatRoomEntered (ctx : ListenerCtx) (cs : CombatState) (o
     songBowBehavior.afterCombatRoomEntered ctx cs =
       [.applyPowerById oid (ModelId.mkPower "AIM_POWER") 6 .buff false (some oid)] := by
   simp [songBowBehavior, combatRoomPowerRelic, hOwner]
+
+theorem redSkull_noop_outside_combat (ctx : ListenerCtx) (cs : CombatState)
+    (c : Creature) (delta : Dec) (hStopped : cs.isInProgress = false) :
+    redSkullBehavior.afterCurrentHpChanged ctx cs c delta = [] := by
+  simp [redSkullBehavior, hStopped]
+
+theorem symbioticVirus_turn2_noop (ctx : ListenerCtx) (cs : CombatState)
+    (side : CombatSide) (participants : List CreatureId)
+    (p : Player) (pcs : PlayerCombatState)
+    (hPlayer : ctx.playerId.bind cs.findPlayer = some p)
+    (hCombat : p.combatState = some pcs)
+    (late : 1 < pcs.turnNumber) :
+    symbioticVirusBehavior.afterSideTurnStart ctx cs side participants = [] := by
+  have hNotLe : ¬ pcs.turnNumber ≤ 1 := Nat.not_le.mpr late
+  simp [symbioticVirusBehavior, openingRelicEffect, ownerSideStartRelic, hPlayer, hCombat, hNotLe]
+
+theorem exerciseMat_turn2_noop (ctx : ListenerCtx) (cs : CombatState)
+    (side : CombatSide) (participants : List CreatureId)
+    (p : Player) (pcs : PlayerCombatState)
+    (hPlayer : ctx.playerId.bind cs.findPlayer = some p)
+    (hCombat : p.combatState = some pcs)
+    (late : 1 < pcs.turnNumber) :
+    exerciseMatBehavior.afterSideTurnStart ctx cs side participants = [] := by
+  have hNotLe : ¬ pcs.turnNumber ≤ 1 := Nat.not_le.mpr late
+  simp [exerciseMatBehavior, ownerSideStartRelic, hPlayer, hCombat, hNotLe]
 
 end Sts2Proofs

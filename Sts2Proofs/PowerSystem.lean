@@ -242,4 +242,24 @@ theorem doomBehavior_triggers_only_on_enemy_side
     subst hEq
     rfl
 
+/-- Ruined Helmet doubles positive Strength received once per combat, ignoring non-positive Strength and already-used states. -/
+theorem ruinedHelmet_doubles_positive_strength_once (ctx : ListenerCtx) (pow : PowerInstance)
+    (target : Creature) (amt : Dec) (applier : Option Creature)
+    (hStr : pow.modelId = ModelId.mkPower "STRENGTH_POWER")
+    (hOwner : ctx.ownerId = some target.id) :
+    (Dec.zero < amt → ctx.internalData.getBoolD InternalKey.ruinedHelmetUsed false = false →
+      ruinedHelmetBehavior.tryModifyPowerAmountReceived ctx pow target amt applier =
+        (true, Dec.mul amt (Dec.ofNat 2))) ∧
+    (¬ (Dec.zero < amt) →
+      ruinedHelmetBehavior.tryModifyPowerAmountReceived ctx pow target amt applier = (false, amt)) ∧
+    (ctx.internalData.getBoolD InternalKey.ruinedHelmetUsed false = true →
+      ruinedHelmetBehavior.tryModifyPowerAmountReceived ctx pow target amt applier = (false, amt)) := by
+  refine ⟨?_, ?_, ?_⟩
+  · intro hPos hUnused
+    simp [ruinedHelmetBehavior, hStr, hOwner, hPos, hUnused]
+  · intro hNonPos
+    simp [ruinedHelmetBehavior, hStr, hOwner, hNonPos]
+  · intro hUsed
+    simp [ruinedHelmetBehavior, hStr, hOwner, hUsed]
+
 end Sts2Proofs

@@ -480,4 +480,72 @@ theorem shrink_ignores_unpowered (ctx : ListenerCtx) (dealer victim : Option Cre
     shrinkBehavior.modifyDamageMultiplicative ctx victim damage props dealer card = Dec.one := by
   simp [shrinkBehavior, h]
 
+/-- Paper Phrog raises Vulnerable's powered attack multiplier from 1.5 to 1.75
+    when attacking someone else, preserves 1.5 on self-damage, and ignores unpowered hits. -/
+theorem vulnerable_with_paper_phrog_powered_and_unpowered (cs : CombatState) (ctx : ListenerCtx)
+    (targetC dealerC : Creature) (dealerP : Player) (dmg : Dec) (props : ValueProp)
+    (card : Option CardInstance) (oid : CreatureId)
+    (hOwner : ctx.ownerId = some oid)
+    (hTarget : targetC.id = oid)
+    (hDealerPid : dealerC.playerId = some dealerP.playerId)
+    (hFindPlayer : cs.findPlayer dealerP.playerId = some dealerP)
+    (hPhrog : dealerP.relics.any (fun r => !r.isMelted && r.modelId == ModelId.mkRelic "PAPER_PHROG") = true) :
+    (props.isPoweredAttack = true → dealerP.creatureId ≠ targetC.id →
+      (vulnerableBehavior cs).modifyDamageMultiplicative ctx (some targetC) dmg props (some dealerC) card =
+        Dec.ofScaled 175 2) ∧
+    (props.isPoweredAttack = true → dealerP.creatureId = targetC.id →
+      (vulnerableBehavior cs).modifyDamageMultiplicative ctx (some targetC) dmg props (some dealerC) card =
+        Dec.ofScaled 15 1) ∧
+    (props.isPoweredAttack = false →
+      (vulnerableBehavior cs).modifyDamageMultiplicative ctx (some targetC) dmg props (some dealerC) card =
+        Dec.one) := by
+  refine ⟨?_, ?_, ?_⟩
+  · intro hp hNe
+    have hNeOid : dealerP.creatureId ≠ oid := hTarget ▸ hNe
+    simp [vulnerableBehavior, hOwner, hTarget, hp, hDealerPid, hFindPlayer, hPhrog, hNeOid]
+  · intro hp hEq
+    simp [vulnerableBehavior, hOwner, hTarget, hp, hDealerPid, hFindPlayer, hEq]
+  · intro hp
+    simp [vulnerableBehavior, hOwner, hTarget, hp]
+
+/-- Undying Sigil halves powered attack damage from another creature only when the
+    attacker's current HP is at or below its Doom stacks. -/
+theorem undyingSigil_requires_powered_doomed_other (ctx : ListenerCtx)
+    (targetC dealerC : Creature) (dmg : Dec) (props : ValueProp) (card : Option CardInstance)
+    (oid : CreatureId) (hOwner : ctx.ownerId = some oid) (hTarget : targetC.id = oid) :
+    (props.isPoweredAttack = true → dealerC.id ≠ oid →
+      (dealerC.currentHp : Int) ≤ dealerC.getPowerAmount (ModelId.mkPower "DOOM_POWER") →
+      undyingSigilBehavior.modifyDamageMultiplicative ctx (some targetC) dmg props (some dealerC) card =
+        Dec.ofScaled 5 1) ∧
+    (props.isPoweredAttack = false →
+      undyingSigilBehavior.modifyDamageMultiplicative ctx (some targetC) dmg props (some dealerC) card =
+        Dec.one) ∧
+    (dealerC.getPowerAmount (ModelId.mkPower "DOOM_POWER") < (dealerC.currentHp : Int) →
+      undyingSigilBehavior.modifyDamageMultiplicative ctx (some targetC) dmg props (some dealerC) card =
+        Dec.one) := by
+  refine ⟨?_, ?_, ?_⟩
+  · intro hp hNe hDoom
+    simp [undyingSigilBehavior, hOwner, hTarget, hp, hNe, hDoom]
+  · intro hp
+    simp [undyingSigilBehavior, hOwner, hTarget, hp]
+  · intro hNotDoom
+    have hLe : ¬ (dealerC.currentHp : Int) ≤ dealerC.getPowerAmount (ModelId.mkPower "DOOM_POWER") :=
+      Int.not_le.mpr hNotDoom
+    simp [undyingSigilBehavior, hOwner, hTarget, hLe]
+
+/-- Conductors Baton Power lowers incoming powered attack damage to 0.75x and ignores unpowered hits. -/
+theorem conductorsBatonPower_powered_and_unpowered (ctx : ListenerCtx)
+    (targetC : Creature) (dealer : Option Creature) (dmg : Dec) (props : ValueProp)
+    (card : Option CardInstance) (oid : CreatureId)
+    (hOwner : ctx.ownerId = some oid) (hTarget : targetC.id = oid) :
+    (props.isPoweredAttack = true →
+      conductorsBatonPowerBehavior.modifyDamageMultiplicative ctx (some targetC) dmg props dealer card =
+        Dec.ofScaled 75 2) ∧
+    (props.isPoweredAttack = false →
+      conductorsBatonPowerBehavior.modifyDamageMultiplicative ctx (some targetC) dmg props dealer card =
+        Dec.one) := by
+  constructor
+  · intro hp; simp [conductorsBatonPowerBehavior, hOwner, hTarget, hp]
+  · intro hp; simp [conductorsBatonPowerBehavior, hp]
+
 end Sts2Proofs

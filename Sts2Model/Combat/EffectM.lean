@@ -225,6 +225,8 @@ inductive CombatCardPoolFilter where
   | all
   | cardType (kind : CardType)
   | hasTag (tag : CardTag)
+  | hasAnyTag (tags : List CardTag)
+  | hasKeyword (kw : CardKeyword)
   | zeroCanonicalEnergy
   | excludeEntry (entry : String)
   deriving Repr, DecidableEq
@@ -1175,21 +1177,26 @@ def loseAllBlock (tgt : EffectTarget) : EffectM Unit := do
 
 def heal (tgt : EffectTarget) (amt : Dec) : EffectM Unit := do
   let tids ← resolveTargets tgt
-  modifyCombat fun cs => tids.foldl (fun s tid => Sts2Model.Command.heal s tid amt) cs
+  let ctx ← getCtx
+  modifyCombat fun cs => tids.foldl (fun s tid => healWithHooks s (ctx.behaviorReg s) tid amt) cs
 
 def healMaxHpPercent (tgt : EffectTarget) (percent : Dec) : EffectM Unit := do
   let tids ← resolveTargets tgt
+  let ctx ← getCtx
   let scale := Dec.ofScaled percent.mantissa (percent.scale + 2)
   modifyCombat fun cs =>
-    tids.foldl (fun s tid => s.updateCreature tid fun c =>
-      c.healInternal (Dec.mul (Dec.ofNat c.maxHp) scale)) cs
+    tids.foldl (fun s tid =>
+      let healAmt := (s.findCreature tid).elim Dec.zero fun c => Dec.mul (Dec.ofNat c.maxHp) scale
+      healWithHooks s (ctx.behaviorReg s) tid healAmt) cs
 
 def healMaxHpPercentMin (tgt : EffectTarget) (percent minHeal : Dec) : EffectM Unit := do
   let tids ← resolveTargets tgt
+  let ctx ← getCtx
   let scale := Dec.ofScaled percent.mantissa (percent.scale + 2)
   modifyCombat fun cs =>
-    tids.foldl (fun s tid => s.updateCreature tid fun c =>
-      c.healInternal (Dec.max minHeal (Dec.mul (Dec.ofNat c.maxHp) scale))) cs
+    tids.foldl (fun s tid =>
+      let healAmt := (s.findCreature tid).elim Dec.zero fun c => Dec.max minHeal (Dec.mul (Dec.ofNat c.maxHp) scale)
+      healWithHooks s (ctx.behaviorReg s) tid healAmt) cs
 
 def tripleChosenBlockUnpowered : EffectM Unit := do
   let ctx ← getCtx
@@ -1200,7 +1207,13 @@ def tripleChosenBlockUnpowered : EffectM Unit := do
 
 def gainMaxHp (tgt : EffectTarget) (amt : Dec) : EffectM Unit := do
   let tids ← resolveTargets tgt
-  modifyCombat fun cs => tids.foldl (fun s tid => Sts2Model.Command.gainMaxHp s tid amt) cs
+  let ctx ← getCtx
+  modifyCombat fun cs => tids.foldl (fun s tid =>
+    let beforeHp := (s.findCreature tid).elim 0 (·.currentHp)
+    let next := Sts2Model.Command.gainMaxHp s tid amt
+    let healed := (next.findCreature tid).elim 0 (·.currentHp) - beforeHp
+    if healed > 0 then dispatchCurrentHpChanged next (ctx.behaviorReg next) tid (Dec.ofNat healed)
+    else next) cs
 
 def loseMaxHp (tgt : EffectTarget) (amt : Dec) : EffectM Unit := do
   if amt < Dec.zero then return ()
@@ -2415,7 +2428,8 @@ def triggerHittableEnemyDoomKill : EffectM Unit := do
   if !cs.isInProgress || cs.isEnding || isCombatEnding cs reg then return ()
   let doomed := (cs.hittableEnemies.filter fun c => c.isAlive && isCreatureDoomed c).map (·.id)
   if !doomed.isEmpty then
-    setCombat (doomed.foldl (fun acc cid => (Sts2Model.Command.kill acc (ctx.behaviorReg acc) cid false []).1) cs)
+    let killed := doomed.foldl (fun acc cid => (Sts2Model.Command.kill acc (ctx.behaviorReg acc) cid false []).1) cs
+    setCombat (Sts2Model.Command.dispatchAfterDiedToDoom killed (ctx.behaviorReg killed) doomed)
 
 def forge (amt : Dec) : EffectM Unit := do
   let ctx ← getCtx

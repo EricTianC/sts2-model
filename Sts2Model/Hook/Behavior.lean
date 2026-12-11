@@ -124,6 +124,9 @@ inductive CardPileHookStep where
   | generateInHand (player : PlayerId) (entry : String)
   | cloneToHand (card : CardInstance)
   | gainEnergyByPlayCount (player : PlayerId) (card : CardInstanceId) (amount : Nat)
+  | moveZeroCostDrawToHand (player : PlayerId) (count : Nat)
+  | generateDistinctFromList (player : PlayerId) (entries : List String) (count : Nat)
+      (pile : PileType := .hand) (position : CardPilePosition := .bottom)
   deriving Repr, DecidableEq
 
 /-- Effects at a completed shuffle, before a pending draw or autoplay reserves a card. -/
@@ -160,6 +163,8 @@ inductive BeforeHandDrawEffect where
       (position : CardPilePosition := .bottom) (requireOngoing : Bool := false)
   | generateRandomFromList (entries : List String) (count : Nat) (upgradedCount : Nat := 0)
       (pile : PileType := .hand) (position : CardPilePosition := .bottom)
+  | generateDistinctFromList (entries : List String) (count : Nat)
+      (pile : PileType := .hand) (position : CardPilePosition := .bottom)
   | cloneStoredCard (template : CardInstance) (count : Nat) (pile : PileType := .hand)
       (position : CardPilePosition := .bottom)
   | moveCardToHand (player : PlayerId) (card : CardInstanceId)
@@ -175,6 +180,23 @@ inductive AfterDeathEffect where
 inductive PreventDeathEffect where
   | consumePotionAndHealMaxHpPercent (pid : PlayerId) (slotIdx : Nat) (potionId : ModelId)
       (percent : Dec) (minHeal : Dec)
+  deriving Repr, DecidableEq
+
+inductive ModifyPowerReceivedPostEffect where
+  | decrementPower (ownerId : CreatureId) (instId : PowerInstanceId)
+  | updateRelicData (owner : PlayerId) (relic : ModelId) (patches : List (String × Option InternalVal))
+  deriving Repr, DecidableEq
+
+inductive CurrentHpChangedEffect where
+  | applyPowerById (targetId : CreatureId) (powerId : ModelId) (amount : Int)
+      (powerType : PowerType := .buff) (allowNegative : Bool := false)
+      (applier : Option CreatureId := some targetId)
+      (stackType : PowerStackType := .counter)
+  | updateRelicData (owner : PlayerId) (relic : ModelId) (patches : List (String × Option InternalVal))
+  deriving Repr, DecidableEq
+
+inductive AfterDiedToDoomEffect where
+  | heal (target : CreatureId) (amount : Dec)
   deriving Repr, DecidableEq
 
 inductive AutoPhaseAction where
@@ -339,6 +361,9 @@ structure HookBehavior where
   tryModifyPowerAmountReceived :
     ListenerCtx → PowerInstance → Creature → Dec → Option Creature → Bool × Dec :=
     fun _ _ _ amt _ => (false, amt)
+  afterModifyingPowerAmountReceived :
+    ListenerCtx → PowerInstance → Option ModifyPowerReceivedPostEffect :=
+    fun _ _ => none
   shouldPlay : ListenerCtx → CombatState → CardInstance → AutoPlayType → Bool := fun _ _ _ _ => true
   shouldDie : ListenerCtx → Creature → Bool := fun _ _ => true
   shouldDieLate : ListenerCtx → Creature → Bool := fun _ _ => true
@@ -364,8 +389,12 @@ structure HookBehavior where
   afterCombatVictory : ListenerCtx → CombatState → List HookEffect := fun _ _ => []
   beforeSideTurnStart : ListenerCtx → CombatState → CombatSide → List CreatureId → List HookEffect :=
     fun _ _ _ _ => []
+  beforeSideTurnStartPile : ListenerCtx → CombatState → CombatSide → List CreatureId → List CardPileHookStep :=
+    fun _ _ _ _ => []
   afterBlockCleared : ListenerCtx → CombatState → Creature → List HookEffect := fun _ _ _ => []
   afterSideTurnStart : ListenerCtx → CombatState → CombatSide → List CreatureId → List HookEffect :=
+    fun _ _ _ _ => []
+  afterSideTurnStartPile : ListenerCtx → CombatState → CombatSide → List CreatureId → List CardPileHookStep :=
     fun _ _ _ _ => []
   afterSideTurnStartLate : ListenerCtx → CombatState → CombatSide → List CreatureId → List HookEffect :=
     fun _ _ _ _ => []
@@ -390,6 +419,10 @@ structure HookBehavior where
   afterDamageGiven : ListenerCtx → CombatState → DamageResult → Option CreatureId →
     Option CardInstance → Option DamageGivenEffect := fun _ _ _ _ _ => none
   afterDeath : ListenerCtx → CombatState → Creature → Bool → Bool → List AfterDeathEffect := fun _ _ _ _ _ => []
+  afterDiedToDoom : ListenerCtx → CombatState → List (Creature × Bool) → List AfterDiedToDoomEffect :=
+    fun _ _ _ => []
+  afterCurrentHpChanged : ListenerCtx → CombatState → Creature → Dec → List CurrentHpChangedEffect :=
+    fun _ _ _ _ => []
   afterPreventingDeath : ListenerCtx → CombatState → Creature → Option PreventDeathEffect := fun _ _ _ => none
   afterTakingExtraTurn : ListenerCtx → Player → List HookEffect := fun _ _ => []
   afterBlockBroken : ListenerCtx → Creature → Option Creature → Option BlockBrokenEffect :=

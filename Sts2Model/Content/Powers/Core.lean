@@ -52,7 +52,8 @@ def vulnerableBehavior (cs : CombatState) : HookBehavior :=
           if t.id == oid && props.isPoweredAttack then
             let baseMul := Dec.ofScaled 15 1 -- 1.5m
             let hasPaperPhrog := match dealer.bind (·.playerId.bind cs.findPlayer) with
-              | some p => p.relics.any fun r => !r.isMelted && r.modelId == ModelId.mkRelic "PAPER_PHROG"
+              | some p => p.creatureId != t.id &&
+                  p.relics.any fun r => !r.isMelted && r.modelId == ModelId.mkRelic "PAPER_PHROG"
               | none   => false
             if hasPaperPhrog then Dec.ofScaled 175 2 else baseMul
           else Dec.one
@@ -142,7 +143,11 @@ def artifactBehavior : HookBehavior :=
              ctx.amount > 0 then
             (true, Dec.zero)
           else (false, amt)
-      | none => (false, amt) }
+      | none => (false, amt)
+    afterModifyingPowerAmountReceived := fun ctx _ =>
+      match ctx.ref with
+      | .power oid instId _ => some (.decrementPower oid instId)
+      | _ => none }
 
 def barricadeBehavior : HookBehavior :=
   { HookBehavior.neutral with

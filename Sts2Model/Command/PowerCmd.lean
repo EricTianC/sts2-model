@@ -123,15 +123,22 @@ def decrementPowerById (cs : CombatState) (targetId : CreatureId) (instId : Powe
       let updated := withPowerAmount power (PowerInstance.clampAmount (power.amount - 1))
       finishPowerAmountChange (setLivePowerAmount cs owner updated) owner updated (-1)
 
-/-- Decrement all Artifact stacks triggered during `ModifyPowerAmountReceived` (`ArtifactPower.cs` line 40). -/
-private def consumeTriggeredModifiers (cs : CombatState) (mods : List ListenerRef) : CombatState :=
+/-- Run `AfterModifyingPowerAmountReceived` callbacks (falling back to Artifact decrement). -/
+private def consumeTriggeredModifiers (cs : CombatState) (reg : BehaviorRegistry)
+    (pow : PowerInstance) (mods : List ListenerRef) : CombatState :=
   mods.foldl (fun acc ref =>
-    match ref with
-    | .power ownerId instId mid =>
-        if mid == ModelId.mkPower "ARTIFACT_POWER" then
-          decrementPowerWithoutHooks acc ownerId instId
-        else acc
-    | _ => acc) cs
+    match (reg ref.modelId).afterModifyingPowerAmountReceived (resolveListenerCtx acc ref) pow with
+    | some (.decrementPower ownerId instId) =>
+        decrementPowerWithoutHooks acc ownerId instId
+    | some (.updateRelicData pid mid patches) =>
+        acc.patchRelicData pid mid patches
+    | none =>
+        match ref with
+        | .power ownerId instId mid =>
+            if mid == ModelId.mkPower "ARTIFACT_POWER" then
+              decrementPowerWithoutHooks acc ownerId instId
+            else acc
+        | _ => acc) cs
 
 private abbrev LinkedStat := PowerInstance → Option (CombatState → Dec → CombatState)
 
@@ -165,7 +172,7 @@ private def modifyPowerAmountCore (cs : CombatState) (reg : BehaviorRegistry)
               | none => offset
             let received := modifyPowerAmountReceived cs reg pow target offset1 applier modSubscribers
             let offset2 := received.1
-            let cs1 := consumeTriggeredModifiers cs received.2
+            let cs1 := consumeTriggeredModifiers cs reg pow received.2
             let deltaInt :=
               if isFixedSingle pow then 0 else offset2.truncate
             let newAmount := PowerInstance.clampAmount (pow.amount + deltaInt)
@@ -228,7 +235,7 @@ private def applyPowerCore (cs : CombatState) (reg : BehaviorRegistry)
               -- `Temporary*Power.BeforeApplied` sees the already-modified amount,
               -- and its linked stat is applied before the temporary power is installed.
               let followed := runLinkedStat (linked template) csAlloc scaled
-              let cs1 := consumeTriggeredModifiers followed recvMods
+              let cs1 := consumeTriggeredModifiers followed reg template recvMods
               let rawInt := if isFixedSingle template then
                   if scaled.truncate == 0 then 0 else 1
                 else scaled.truncate
@@ -294,15 +301,22 @@ def tickDownDuration (cs : CombatState) (targetId : CreatureId) (instId : PowerI
       else
         decrementPowerById cs targetId instId
 
-private theorem consumeTriggeredModifiers_preserves_players (cs : CombatState) (refs : List ListenerRef) :
-    (consumeTriggeredModifiers cs refs).players = cs.players := by
-  induction refs generalizing cs with
-  | nil => rfl
-  | cons ref _ ih =>
-    unfold consumeTriggeredModifiers at *
-    rw [List.foldl_cons, ih]
-    cases ref <;> dsimp only <;> try rfl
-    simp only [apply_ite, decrementPowerWithoutHooks, CombatState.updateCreature, ite_self]
+private theorem patchRelicData_preserves_orbCapacities (cs : CombatState) (pid : PlayerId)
+    (mid : ModelId) (patches : List (String × Option InternalVal)) :
+    playerOrbCapacities (cs.patchRelicData pid mid patches) = playerOrbCapacities cs := by
+  unfold CombatState.patchRelicData CombatState.updatePlayer playerOrbCapacities
+  split
+  · rfl
+  · dsimp only
+    rw [List.map_map]
+    congr 1
+    funext p
+    dsimp only [Function.comp_def]
+    split <;> rfl
+
+private theorem decrementPowerWithoutHooks_preserves_players (cs : CombatState)
+    (targetId : CreatureId) (instId : PowerInstanceId) :
+    (decrementPowerWithoutHooks cs targetId instId).players = cs.players := rfl
 
 private theorem adjustBladeReplay_preserves_orbCapacities (cs : CombatState) (pid : PlayerId)
     (delta : Int) (eligible : CardInstance → Bool) :
@@ -379,10 +393,28 @@ private theorem installPower_preserves_orbCapacities (cs : CombatState) (owner :
   split <;> dsimp only <;> split <;> dsimp only <;>
     (try rw [afterPowerAmountChanged_preserves_orbCapacities]) <;> rfl
 
-private theorem consumeTriggeredModifiers_preserves_orbCapacities (cs : CombatState) (refs : List ListenerRef) :
-    playerOrbCapacities (consumeTriggeredModifiers cs refs) = playerOrbCapacities cs := by
-  unfold playerOrbCapacities
-  rw [consumeTriggeredModifiers_preserves_players]
+private theorem consumeTriggeredModifiers_preserves_orbCapacities (cs : CombatState)
+    (reg : BehaviorRegistry) (pow : PowerInstance) (refs : List ListenerRef) :
+    playerOrbCapacities (consumeTriggeredModifiers cs reg pow refs) = playerOrbCapacities cs := by
+  induction refs generalizing cs with
+  | nil => rfl
+  | cons ref _ ih =>
+    unfold consumeTriggeredModifiers at *
+    rw [List.foldl_cons, ih]
+    cases hEff : (reg ref.modelId).afterModifyingPowerAmountReceived (resolveListenerCtx cs ref) pow with
+    | some eff =>
+        cases eff with
+        | decrementPower ownerId instId =>
+            unfold playerOrbCapacities
+            rw [decrementPowerWithoutHooks_preserves_players]
+        | updateRelicData pid mid patches =>
+            exact patchRelicData_preserves_orbCapacities _ _ _ _
+    | none =>
+        cases ref <;> dsimp only <;> try rfl
+        split
+        · unfold playerOrbCapacities
+          rw [decrementPowerWithoutHooks_preserves_players]
+        · rfl
 
 private theorem runLinkedStat_preserves_orbCapacities (next : Option (CombatState → Dec → CombatState))
     (h : ∀ f, next = some f → ∀ s d, playerOrbCapacities (f s d) = playerOrbCapacities s)
@@ -415,7 +447,7 @@ private theorem modifyPowerAmountCore_preserves_orbCapacities (cs : CombatState)
       · rfl
       · dsimp only
         rw [finishPowerAmountChange_preserves_orbCapacities, runLinkedStat_preserves_orbCapacities]
-        · exact consumeTriggeredModifiers_preserves_orbCapacities _ _
+        · exact consumeTriggeredModifiers_preserves_orbCapacities _ _ _ _
         · intro f hf s d
           exact h _ f (stackLinkedStat_eq_some hf) s d
 

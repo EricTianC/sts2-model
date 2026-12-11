@@ -248,6 +248,82 @@ private def pocketwatchBehavior : HookBehavior :=
         [ .setRelicCounter pid ctx.ref.modelId 0
         , .updateRelicData pid ctx.ref.modelId [(InternalKey.pocketwatchPlayedLastTurn, none)] ] }
 
+def brimstoneBehavior : HookBehavior :=
+  { afterSideTurnStart := fun ctx cs _ participants =>
+      match ctx.ownerId.bind cs.findCreature with
+      | some owner =>
+          if participants.contains owner.id then
+            [.applyPowerById owner.id (ModelId.mkPower "STRENGTH_POWER") 2 .buff true (some owner.id)] ++
+              ((cs.getOpponentsOf owner.side).filter Creature.isAlive).map fun opp =>
+                .applyPowerById opp.id (ModelId.mkPower "STRENGTH_POWER") 1 .buff true none
+          else []
+      | none => [] }
+
+private def redSkullDelta (ctx : ListenerCtx) (cs : CombatState) :
+    Option (CreatureId × PlayerId × Int × Option InternalVal) := do
+  let oid ← ctx.ownerId
+  let pid ← ctx.playerId
+  let owner ← cs.findCreature oid
+  let aboveHalf := Dec.mul (Dec.ofNat owner.maxHp) (Dec.ofScaled 5 1) < Dec.ofNat owner.currentHp
+  let applied := ctx.internalData.getBoolD InternalKey.redSkullStrengthApplied false
+  if aboveHalf && applied then
+    some (oid, pid, -3, none)
+  else if !aboveHalf && !applied then
+    some (oid, pid, 3, some (.bool true))
+  else none
+
+def redSkullBehavior : HookBehavior :=
+  let strId := ModelId.mkPower "STRENGTH_POWER"
+  { afterCombatRoomEntered := fun ctx cs =>
+      match redSkullDelta ctx cs with
+      | some (oid, pid, amt, nextVal) =>
+          [ .applyPowerById oid strId amt .buff true (some oid)
+          , .updateRelicData pid ctx.ref.modelId [(InternalKey.redSkullStrengthApplied, nextVal)] ]
+      | none => []
+    afterCurrentHpChanged := fun ctx cs _ _ =>
+      if !cs.isInProgress then []
+      else match redSkullDelta ctx cs with
+      | some (oid, pid, amt, nextVal) =>
+          [ .applyPowerById oid strId amt .buff true (some oid)
+          , .updateRelicData pid ctx.ref.modelId [(InternalKey.redSkullStrengthApplied, nextVal)] ]
+      | none => []
+    afterCombatEnd := fun ctx _ =>
+      if ctx.internalData.getBoolD InternalKey.redSkullStrengthApplied false then
+        ctx.playerId.elim [] fun pid =>
+          [.updateRelicData pid ctx.ref.modelId [(InternalKey.redSkullStrengthApplied, none)]]
+      else [] }
+
+def ruinedHelmetBehavior : HookBehavior :=
+  { tryModifyPowerAmountReceived := fun ctx pow target amt _ =>
+      if pow.modelId == ModelId.mkPower "STRENGTH_POWER" && ctx.ownerId == some target.id &&
+          Dec.zero < amt && !ctx.internalData.getBoolD InternalKey.ruinedHelmetUsed false then
+        (true, Dec.mul amt (Dec.ofNat 2))
+      else (false, amt)
+    afterModifyingPowerAmountReceived := fun ctx _ =>
+      ctx.playerId.map fun pid =>
+        .updateRelicData pid ctx.ref.modelId [(InternalKey.ruinedHelmetUsed, some (.bool true))]
+    afterCombatEnd := fun ctx _ =>
+      if ctx.internalData.getBoolD InternalKey.ruinedHelmetUsed false then
+        ctx.playerId.elim [] fun pid =>
+          [.updateRelicData pid ctx.ref.modelId [(InternalKey.ruinedHelmetUsed, none)]]
+      else [] }
+
+def bookRepairKnifeBehavior : HookBehavior :=
+  { afterDiedToDoom := fun ctx _ creatures =>
+      let count := creatures.countP fun (c, fatal) => c.side == .enemy && fatal
+      if count == 0 then []
+      else ctx.ownerId.elim [] fun owner => [.heal owner (Dec.ofNat (3 * count))] }
+
+def undyingSigilBehavior : HookBehavior :=
+  { modifyDamageMultiplicative := fun ctx target _ props dealer _ =>
+      match ctx.ownerId, target, dealer with
+      | some owner, some t, some d =>
+          if props.isPoweredAttack && t.id == owner && d.id != owner &&
+              (d.currentHp : Int) ≤ d.getPowerAmount (ModelId.mkPower "DOOM_POWER") then
+            Dec.ofScaled 5 1
+          else Dec.one
+      | _, _, _ => Dec.one }
+
 def combatRelicEntries : List (String × (CombatState → HookBehavior)) :=
   [ ("SELF_FORMING_CLAY", fun _ => selfFormingClayBehavior)
   , ("LAVA_LAMP", fun _ => lavaLampBehavior)
@@ -287,6 +363,13 @@ def combatRelicEntries : List (String × (CombatState → HookBehavior)) :=
   , ("METRONOME", fun _ => metronomeBehavior)
   , ("THUMBSCREW", fun _ => thumbscrewBehavior)
   , ("POCKETWATCH", fun _ => pocketwatchBehavior)
+  , ("BRIMSTONE", fun _ => brimstoneBehavior)
+  , ("PAPER_PHROG", fun _ => HookBehavior.neutral) -- ModifyVulnerableMultiplier in Powers/Core.lean:vulnerableBehavior
+  , ("PAPER_KRANE", fun _ => HookBehavior.neutral) -- ModifyWeakMultiplier in Powers/Core.lean:weakBehavior
+  , ("RED_SKULL", fun _ => redSkullBehavior)
+  , ("RUINED_HELMET", fun _ => ruinedHelmetBehavior)
+  , ("BOOK_REPAIR_KNIFE", fun _ => bookRepairKnifeBehavior)
+  , ("UNDYING_SIGIL", fun _ => undyingSigilBehavior)
   ]
 
 end Sts2Model.Content

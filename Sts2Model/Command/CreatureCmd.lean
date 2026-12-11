@@ -422,6 +422,34 @@ def escapeCreature (cs : CombatState) (reg : BehaviorRegistry) (target : Creatur
 def heal (cs : CombatState) (targetId : CreatureId) (amount : Dec) : CombatState :=
   cs.updateCreature targetId (fun c => c.healInternal amount)
 
+/-- Dispatch `Hook.AfterCurrentHpChanged` to live run/combat listeners. -/
+def dispatchCurrentHpChanged (cs : CombatState) (reg : BehaviorRegistry) (target : CreatureId)
+    (delta : Dec) (subs : List (ModId × ModelId) := []) : CombatState :=
+  if Dec.eqVal delta Dec.zero then cs
+  else match cs.findCreature target with
+    | none => cs
+    | some creature =>
+        let refs := snapshotRunListeners { players := cs.players } (some cs) [] subs
+        refs.foldl (fun s ref =>
+          if containsRunDeckListener s ref || containsListener s ref then
+            let effects := (reg ref.modelId).afterCurrentHpChanged (resolveListenerCtx s ref) s creature delta
+            effects.foldl (fun st eff =>
+              match eff with
+              | .applyPowerById tid pId amt pType allowNeg applier stackType =>
+                  let tmpl : PowerInstance :=
+                    { instanceId := 0, modelId := pId, ownerId := tid, powerType := pType
+                    , stackType, allowNegative := allowNeg }
+                  (applyPower st reg tmpl tid (Dec.ofInt amt) applier subs).1
+              | .updateRelicData pid mid patches =>
+                  st.patchRelicData pid mid patches) s
+          else s) cs
+
+/-- Heal `targetId` and emit `Hook.AfterCurrentHpChanged` when `amount > 0`. -/
+def healWithHooks (cs : CombatState) (reg : BehaviorRegistry) (targetId : CreatureId)
+    (amount : Dec) (subs : List (ModId × ModelId) := []) : CombatState :=
+  let healed := heal cs targetId amount
+  if Dec.zero < amount then dispatchCurrentHpChanged healed reg targetId amount subs else healed
+
 /-- Dispatch `AfterDamageReceived` to the actual receiver, after all results of this
     damage command have been computed. A lethal result only dispatches if the
     receiver is no longer dead. -/
@@ -445,7 +473,7 @@ def dispatchDamageReceived (cs : CombatState) (reg : BehaviorRegistry)
             (modifyPowerAmount s reg target instId (Dec.ofInt (-1)) none modSubscribers).1
         | .impaledHit id => stepImpaledHit s reg target id source modSubscribers
         | .setRelicCounter owner relic value => s.setRelicCounter owner relic value
-        | .healReceiver amount => heal s target (Dec.ofNat amount)
+        | .healReceiver amount => healWithHooks s reg target (Dec.ofNat amount) modSubscribers
         | .damageEnemies dealer amount props => onDamageEnemies s dealer amount props) acc
 
 /-- Install the one-shot `STUNNED` move without adding an entry to the normal AI roll log.
@@ -500,8 +528,8 @@ def applyPreventDeathEffect (cs : CombatState) (reg : BehaviorRegistry) (targetI
       let consumed := cs.updatePlayer pid fun p =>
         { p with potions := p.potions.zipIdx.map fun (opt, idx) => if idx == slotIdx then none else opt }
       let scale := Dec.ofScaled percent.mantissa (percent.scale + 2)
-      let healed := consumed.updateCreature targetId fun c =>
-        c.healInternal (Dec.max minHeal (Dec.mul (Dec.ofNat c.maxHp) scale))
+      let healAmt := Dec.max minHeal (Dec.mul (Dec.ofNat ((consumed.findCreature targetId).elim 0 (·.maxHp))) scale)
+      let healed := healWithHooks consumed reg targetId healAmt subs
       if !(healed.findCreature targetId).any Creature.isAlive then healed
       else
         let potion : PotionInstance := { modelId := potionId }
@@ -522,7 +550,7 @@ def applyPreventDeathEffect (cs : CombatState) (reg : BehaviorRegistry) (targetI
                         { c with powers := c.powers.map fun p =>
                             if p.instanceId == power.instanceId then { p with skipNextDurationTick := true } else p }
                   else next
-              | .heal cid amount => heal s cid amount
+              | .heal cid amount => healWithHooks s reg cid amount subs
               | _ => s) state
           else state) healed
 
@@ -593,16 +621,17 @@ def dealHpLossReactionDamage (cs : CombatState) (reg : BehaviorRegistry) (dealer
 def dispatchHpLost (cs : CombatState) (reg : BehaviorRegistry) (target : CreatureId) (lost : Nat)
     (subs : List (ModId × ModelId)) : CombatState :=
   if lost == 0 then cs else
-    match cs.findCreature target with
-    | none => cs
-    | some creature =>
-        let refs := snapshotRunListeners { players := cs.players } (some cs) [] subs
-        refs.foldl (fun s ref =>
-          if containsRunDeckListener s ref || containsListener s ref then
-            match (reg ref.modelId).afterHpLostDamageEnemies (resolveListenerCtx s ref) s creature lost with
-            | none => s
-            | some (dealer, amount) => dealHpLossReactionDamage s reg dealer amount subs
-          else s) cs
+    let afterDmg := match cs.findCreature target with
+      | none => cs
+      | some creature =>
+          let refs := snapshotRunListeners { players := cs.players } (some cs) [] subs
+          refs.foldl (fun s ref =>
+            if containsRunDeckListener s ref || containsListener s ref then
+              match (reg ref.modelId).afterHpLostDamageEnemies (resolveListenerCtx s ref) s creature lost with
+              | none => s
+              | some (dealer, amount) => dealHpLossReactionDamage s reg dealer amount subs
+            else s) cs
+    dispatchCurrentHpChanged afterDmg reg target (Dec.ofInt (-(lost : Int))) subs
 
 def finishDamage (hit : CombatState × List DamageResult) (reg : BehaviorRegistry)
     (dealerId : Option CreatureId) (source : Option CardInstance)

@@ -405,6 +405,9 @@ Lean 的暂停态同时保存外层剩余程序和内层选择；例如 `Survivo
 | `damage_block_hp_conservation` | 存活生物受 `dmg ≤ Creature.statCap` 伤害时严格满足 `blocked + res.unblockedDamage + res.overkillDamage = dmg`，且准确扣减 `block` 与 `currentHp` |
 | `osty_redirection_conservation` | Osty 与 Necrobinder 本体均存活且 `unblocked ≤ Creature.statCap` 时，Osty 承伤与溢出转伤满足 `res1.unblockedDamage + res2.unblockedDamage + res2.overkillDamage = unblocked` |
 | `vulnerable_factor_bounds` / `vulnerable_damage_ge_unvulnerable` / `vulnerable_damage_strictly_gt_for_ge_two` | 易伤 `×1.5` 与 Paper Phrog `×1.75` 对非负伤害严格单调；且对任意整数基础伤害 `n ≥ 2`，易伤截断后整数伤害严格更高 |
+| `vulnerable_with_paper_phrog_powered_and_unpowered` | `PAPER_PHROG` 仅对持有者的非自身动力攻击将 Vulnerable 乘数升为 `1.75`，自伤保持 `1.5`，非动力攻击跳过（`1.0`） |
+| `undyingSigil_requires_powered_doomed_other` | `UNDYING_SIGIL` 仅当其他单位以动力攻击袭击持有者且攻击者 `currentHp ≤ DOOM_POWER` 时将伤害减半（`0.5`） |
+| `conductorsBatonPower_powered_and_unpowered` | `CONDUCTORS_BATON_POWER` 仅对持有者受到的动力攻击乘 `0.75`，非动力攻击不生效（`1.0`） |
 
 ### 2.2 Hook 快照与 Modding 安全性 — [Sts2Proofs/HookSafety.lean](../Sts2Proofs/HookSafety.lean)
 
@@ -459,6 +462,7 @@ Lean 的暂停态同时保存外层剩余程序和内层选择；例如 `Survivo
 | [`thornsBehavior_ignores_unpowered_attacks`](../Sts2Proofs/PowerSystem.lean#L203) | 无动力攻击不触发 Thorns |
 | [`poisonBehavior_schedules_live_instance`](../Sts2Proofs/PowerSystem.lean#L212) | 参与者的 Poison 钩子按实例派发，不预计算单次扣血 |
 | [`doomBehavior_triggers_only_on_enemy_side`](../Sts2Proofs/PowerSystem.lean#L228) | 模型 Hook 只在敌侧回合末发出处决指令 |
+| `ruinedHelmet_doubles_positive_strength_once` | `RUINED_HELMET` 每场战斗仅对持有者首次收到的正 `STRENGTH_POWER` 翻倍，非正增量与已触发后均不变 |
 
 ### 2.5 回合状态机与怪物 AI — [Sts2Proofs/TurnMachine.lean](../Sts2Proofs/TurnMachine.lean)
 
@@ -475,7 +479,7 @@ Lean 的暂停态同时保存外层剩余程序和内层选择；例如 `Survivo
 | `win_loss_mutually_exclusive` | 胜利与失败严格互斥 |
 | `monster_stateMachine_terminates` | 具备良序等级函数 `rank` 的无环 `MonsterStateMachine` 必然在有限步内停机于 `MoveState` |
 | `orb_turn_end_passives_preserve_capacity` | 回合末球被动保持各玩家球槽容量 |
-| `dispatchHpLost_preserves_orbCapacities` | 生命损失与 `tryPreventDeath` / `applyPreventDeathEffect` 死亡阻止回调均不改变各玩家球槽容量 |
+| `dispatchCurrentHpChanged_preserves_orbCapacities` / `healWithHooks_preserves_orbCapacities` / `dispatchHpLost_preserves_orbCapacities` | `AfterCurrentHpChanged`、带钩子治疗、生命损失及 `tryPreventDeath` / `applyPreventDeathEffect` 均不改变各玩家球槽容量 |
 | `dislodgePlayerArrows_preserves_orbCapacities` | 主动拔箭及其回调不改变任何玩家的球槽容量 |
 | `escapeCreature_preserves_orbCapacities` | 逃跑前回收箭槽并执行回调，不改变任何玩家的球槽容量 |
 | `escapeCreature_not_targetable` | 已逃跑的活体不再能被活动战斗实体查询找到 |
@@ -494,6 +498,8 @@ Lean 的暂停态同时保存外层剩余程序和内层选择；例如 `Survivo
 | `crackedCore_turn2_noop` | `CRACKED_CORE` 在持有者第 2 回合起不再额外充入 Lightning 球 |
 | `divineRight_afterCombatRoomEntered` | `DIVINE_RIGHT` 在进入战斗房时为持有者授予 3 点星辰 |
 | `songBow_afterCombatRoomEntered` | `SONG_BOW` 在进入战斗房时对持有者施加 6 层 `AIM_POWER` |
+| `redSkull_noop_outside_combat` | `RED_SKULL` 在非战斗进行中（如战后治疗回血）触发 `AfterCurrentHpChanged` 恒不修改力量或标志 |
+| `symbioticVirus_turn2_noop` / `exerciseMat_turn2_noop` | `SYMBIOTIC_VIRUS` 与 `EXERCISE_MAT` 在第 2 回合起的侧回合开始回调恒返回空效应列表 |
 
 ### 2.6 PRNG 与多人确定性 — [Sts2Proofs/Determinism.lean](../Sts2Proofs/Determinism.lean)
 
@@ -579,8 +585,8 @@ Lean 的暂停态同时保存外层剩余程序和内层选择；例如 `Survivo
   分池计数（`ironcladCards_length = 90`、`silentCards_length = 91`、`defectCards_length = 91`、`necrobinderCards_length = 91`、`regentCards_length = 91`、`foolCards_length = 90`、`colorlessCards_length = 66`、`tokensCards_length = 39`、`specialCards_length = 68`）、`allCardDefs_length` (`= 717`) 与 `allCardDefs_nodup`。
 - [Sts2Model/Content/Potions/Verify.lean](../Sts2Model/Content/Potions/Verify.lean) · [Potions/Hooks.lean](../Sts2Model/Content/Potions/Hooks.lean) · [Monsters/Verify.lean](../Sts2Model/Content/Monsters/Verify.lean):
   `allPotionDefs_length` (`= 68`)、`allPotionDefs_nodup`、`potionHookEntries_nodup`、`allMonsterDefs_length` (`= 28`)、`allMonsterDefs_nodup`、`allMonsterDefs_wellFormed`。
-- [Sts2Model/Content/Characters/Verify.lean](../Sts2Model/Content/Characters/Verify.lean):
-  `allCharacterPoolData_length` (`= 6`)、`allCharacterPoolData_nodup`、`ironcladPotionPool_nativeOrder`、`silentPotionPool_nativeOrder`、`defectPotionPool_nativeOrder`、`necrobinderPotionPool_nativeOrder`、`regentPotionPool_nativeOrder`、`foolPotionPool_nativeOrder` 及 6 个角色的 `RewardCardRows_nodup` / `allCharacterRelicPools_valid` / `allCharacterClassPotions_valid`。
+- [Sts2Model/Content/Characters/Verify.lean](../Sts2Model/Content/Characters/Verify.lean) · [Content/Registry.lean](../Sts2Model/Content/Registry.lean):
+  `allCharacterPoolData_length` (`= 6`)、`allCharacterPoolData_nodup`、`ironcladPotionPool_nativeOrder`、`silentPotionPool_nativeOrder`、`defectPotionPool_nativeOrder`、`necrobinderPotionPool_nativeOrder`、`regentPotionPool_nativeOrder`、`foolPotionPool_nativeOrder`、6 个角色的 `RewardCardRows_nodup` / `allCharacterRelicPools_valid` / `allCharacterClassPotions_valid`，以及 `powerEntries_nodup`、`relicEntries_nodup`、`allCharacterStarterRelics_modeled`、`allCharacterClassRelics_modeled`。
 - [contrib/examples/ModTemplates.lean](../contrib/examples/ModTemplates.lean) / [ReplayAnalyzerExample.lean](../contrib/examples/ReplayAnalyzerExample.lean)（归档示例）:
   `modBloodthirst_unpowered_safe`、`modAegisWard_caps_at_five`、`late_vulnerable_counterfactual_witness` 等。
 
@@ -612,7 +618,7 @@ Lean 的暂停态同时保存外层剩余程序和内层选择；例如 `Survivo
 | `cards` | [cards.tsv](../Sts2Tests/Data/cards.tsv) | **833**（`TIER2_EFFECTS` 85 · `TIER2_CARD` 748） | 卡牌、全量 68 药水与怪物 `EffectM` 执行、付费归堆、Sly 弃牌嵌套续体与缺程序严格拒绝 |
 | `replay` | [replay.tsv](../Sts2Tests/Data/replay.tsv) | **151**（`TIMELINE_SEEK` 60 · `TRACE_JSON` 91） | 多人协战回放、关键帧 `seek`、FNV-1a 校验和与 `schemaVersion = 1` TraceCodec 编解码 |
 | `run` | [run.tsv](../Sts2Tests/Data/run.tsv) | **117**（`EXPEDITION` 117） | 普通房间、跨战永久牌与命名流、全 6 角色奖励/商店报价/遗物袋、药水满槽与遗物获得 |
-| **合计** | `Sts2Tests/Data/*.tsv` | **2,460** | **外加 211 项 `Sts2Tests` 单元/见证/通关测试（含 `sample_trace_export_verify`、`PotionTests` 7 项与 `CharacterTests` 6 项套组）** |
+| **合计** | `Sts2Tests/Data/*.tsv` | **2,460** | **外加 227 项 `Sts2Tests` 单元/见证/通关测试（含 `sample_trace_export_verify`、`PotionTests` 7 项、`CharacterTests` 6 项与 `ClassRelicTests` 16 项套组）** |
 
 全量 68 药水溯源要点：`FAIRY_IN_A_BOTTLE` 标为 `PotionUsage.automatic`，通过 `afterPreventingDeath` 按精确槽位移除自身并按 `max(30% MaxHp, 1)` 治疗及触发 `AfterPotionUsed`（`force = true` 必杀绕过）；`AMBERGRIS` 通过 `EXTRA_TURN_POWER` 的 `shouldTakeExtraTurn` 与 `afterTakingExtraTurn`（递减层数）兑现额外回合；`ENTROPIC_BREW` 遍历空余药水栏按 `vanillaOutOfCombatPotionPool` 与每玩家 `nonCombatGenerationRng` 生成并遵守 `Sozu`；选牌/选牌堆/生成选一药水（`ATTACK_POTION`、`SKILL_POTION`、`POWER_POTION`、`COLORLESS_POTION`、`ASHWATER`、`DROPLET_OF_PRECOGNITION`、`GAMBLERS_BREW`、`LIQUID_MEMORIES`、`TOUCH_OF_INSANITY`）及 `DISTILLED_CHAOS` 统一经 `execUsePotionResumable` 与 `awaitChoice` 暂停恢复。
 

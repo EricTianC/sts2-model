@@ -212,7 +212,7 @@ private def executeHookEffectOne (acc : CombatState) (reg : BehaviorRegistry) (e
       (summonOsty acc reg pid amount modSubscribers).1
   | .setRelicCounter pid mid value => acc.setRelicCounter pid mid value
   | .updateRelicData pid mid patches => acc.patchRelicData pid mid patches
-  | .heal cid amount => heal acc cid amount
+  | .heal cid amount => healWithHooks acc reg cid amount modSubscribers
   | .addCombatCardDamage pid cid delta =>
       modifyCardInPiles acc pid cid (·.addCombatBaseDamage delta)
   | .modifyCardEnergyCost pid cid modifier =>
