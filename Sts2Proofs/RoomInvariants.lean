@@ -467,4 +467,15 @@ theorem generateActRooms_doubleBoss_distinct
   simp only [↓reduceIte] at hBoss ⊢
   exact applyDoubleBoss_distinct spec _ _ b hBoss hCand
 
+theorem monsterGold_rng_consumption (share : MonsterGoldShare) (rng : Rng) :
+    (rollMonsterGold share rng).2.counter = rng.counter + (if share = .none then 0 else 1) := by
+  cases share <;> simp [rollMonsterGold, Rng.nextInt_counter]
+
+theorem monsterGold_bounds (share : MonsterGoldShare) (rng : Rng) (gold : Nat)
+    (h : (rollMonsterGold share rng).1 = some gold) :
+    (share = .half ∧ 5 ≤ gold ∧ gold ≤ 10) ∨ (share = .full ∧ 10 ≤ gold ∧ gold ≤ 20) := by
+  have half := Rng.nextInt_lt rng (show 0 < 6 by decide)
+  have full := Rng.nextInt_lt rng (show 0 < 11 by decide)
+  cases share <;> simp [rollMonsterGold] at h ⊢ <;> omega
+
 end Sts2Proofs

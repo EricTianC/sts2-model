@@ -670,3 +670,11 @@ Lean 的暂停态同时保存外层剩余程序和内层选择；例如 `Survivo
 - `PhantasmalGardener.cs:36–50,93–152`、`SkittishPower.cs:56–87` 对应四槽差异开局与首次卡牌伤害格挡。`SkulkingColony.cs:37–103`、`HardenedShellPower.cs:37–87` 对应双冲撞、惯性强化和双方回合开始前分别重置的 HP 损失上限。
 - `SoulFysh.cs:50–74,120–218` 对应 Beckon 随机入抽牌堆、Dread 额外入手、弃牌堆生成与无实体循环。`WaterfallGiant.cs:69–99,204–325` 和 `SteamEruptionPower.cs:15–40` 对应蒸汽累积、压力炮递增、死亡时重设生命并强制换招、保存蒸汽值并在下一次行动引爆。
 - [行为测试](../Sts2Tests/UnderdocksWave3A2Tests.lean) 通过出牌、伤害、敌方回合及 Trace 快照检查以上行为。
+
+### Underdocks Wave 3A-3
+
+- [幕选择与抽签](../Sts2Model/Content/Encounters/Underdocks.lean) 的 `selectFirstAct` 对照 `ModelDb.cs:303–345` 和 `ActModel.cs:564–591`，仅执行索引 0 的选择。单人首次发现已解锁的 Underdocks 时跳过抽样，多人或测试模式按池抽取，只有 Overgrowth 时仍消耗一次 RNG。`underdocksActSpec` 对照 `Acts/Underdocks.cs:15–48,68–112` 和 `ActModel.cs:339–395,430–456`，使用共享事件及 Epoch 门控。调用 `generateActRooms` 生成普通、精英、Boss、古神与事件队列。Boss 首见顺序为 Waterfall Giant、Soul Fysh、Lagavulin Matriarch，首局没有额外换位。
+- 20 个 `EncounterSpec` 按原版顺序登记 4 个弱敌、10 个普通、3 个精英和 3 个 Boss。`underdocksEncounterRoster_exact` 双向检查全部 `AllPossibleMonsters` 与 22 个怪物 ID 的一致性。`generateUnderdocksEncounterMembers` 依据各同名遭遇的 `GenerateMonsters` 生成开场队列。特别是 `SeapunkNormal.cs:20` 先生成 Calcified Cultist，`GremlinMercNormal.cs:48` 和 `LivingFogNormal.cs:33` 不提前加入召唤物。
+- `EncounterModel.cs:255–268`、`CorpseSlugsNormal.cs:19`、`CorpseSlugsWeak.cs:21`、`CorpseSlug.cs:93–110,138–148` 与 `TwoTailedRatsNormal.cs:28–43`、`TwoTailedRat.cs:117–144` 对应每组从遭遇独立流抽一次起始偏移并循环分配招式。`ToadpolesWeak.cs:15`、`Toadpole.cs:69–85` 对应前后排固定开局。`PhantasmalGardenersElite.cs:36` 对应四个具名槽位。`Expedition.startUnderdocksEncounter` 调用 `prepareSpawnEntries` 逐个从 Niche 抽取去重生命值，使用怪物的 `MinInitialHp` 与 `MaxInitialHp`，包括 `LagavulinMatriarch.cs:49` 的 Dread 加成。
+- [战斗结算](../Sts2Model/Run/Expedition.lean) 与 [金币抽取](../Sts2Model/Run/Rewards.lean) 对照 `GremlinMerc.cs:136–146`、`SurprisePower.cs:24–40`、`GremlinMercNormal.cs:53–69`、`CombatRoom.cs:232`、`EncounterModel.cs:65–102`、`RewardsSet.cs:225–230` 和 `GoldReward.cs:69–73`。普通 A0 原生奖励中，胖地精逃走时从已记录的 Heist 转移判断是否带走赃款。带走时无普通金币且不消耗该次 Rewards，空手逃走抽 5–10 金，未逃走抽 10–20 金。规则由遭遇传入，未声明规则的逃跑仍拒收。其他进阶的原生随机奖励沿用既有范围限制，调用方可直接传入已确定的奖励。
+- [RoomInvariants](../Sts2Proofs/RoomInvariants.lean) 中 `monsterGold_rng_consumption` 和 `monsterGold_bounds` 分别证明金币 RNG 步数与区间。[16 项端到端测试](../Sts2Tests/UnderdocksWave3A3Tests.lean) 覆盖上述分支，包括启动全部 20 个遭遇并完成首个敌方回合，以及出牌打完佣兵战斗后的奖励领取。
