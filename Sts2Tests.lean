@@ -17,6 +17,7 @@ import Sts2Tests.OvergrowthWave2ATests
 import Sts2Tests.OvergrowthWave2BTests
 import Sts2Tests.OvergrowthWave2CTests
 import Sts2Tests.HiveWave3B1Tests
+import Sts2Tests.HiveWave3B2Tests
 import Sts2Tests.SilentHarness
 import Sts2Tests.VectorEval
 import Sts2Tests.WitnessTests

@@ -70,7 +70,11 @@ private def afterPowerRemoved (cs : CombatState) (owner : Creature)
     -- listener nor any currently modeled null-breaker listener can act on this creature.
     cs.updateCreature owner.id (fun current => current.loseBlockInternal (Dec.ofNat Creature.statCap))
   else match power.internalData.getStr? InternalKey.clearAfflictionOnRemove with
-    | some entry => owner.playerId.elim cs fun pid => clearPlayerAffliction cs pid (ModelId.mkAffliction entry)
+    | some entry =>
+        let affId := ModelId.mkAffliction entry
+        match owner.playerId with
+        | some pid => clearPlayerAffliction cs pid affId
+        | none => cs.players.foldl (fun s p => clearPlayerAffliction s p.playerId affId) cs
     | none => cs
 
 /-- First combat-pile insertion, before generated-card reactions. A clone already copies Replay. -/
@@ -115,7 +119,9 @@ private def withPowerAmount (p : PowerInstance) (amount : Int) : PowerInstance :
       else p.stackType }
 
 private def isFixedSingle (p : PowerInstance) : Bool :=
-  p.stackType == .single && p.modelId != ModelId.mkPower "SHRINK_POWER"
+  p.stackType == .single &&
+    p.modelId != ModelId.mkPower "SHRINK_POWER" &&
+    p.modelId != ModelId.mkPower "REATTACH_POWER"
 
 private def decrementPowerWithoutHooks (cs : CombatState) (targetId : CreatureId) (instId : PowerInstanceId) : CombatState :=
   cs.updateCreature targetId fun c =>
@@ -280,6 +286,10 @@ private def applyPowerCore (cs : CombatState) (reg : BehaviorRegistry)
                 else if template.modelId == ModelId.mkPower "PLOW_POWER" && target.side == .enemy &&
                     cs0.players.length > 1 then
                   Dec.mul amt2 (Dec.ofNat cs0.players.length)
+                else if (template.modelId == ModelId.mkPower "REATTACH_POWER" ||
+                    template.modelId == ModelId.mkPower "FLUTTER_POWER") &&
+                    target.side == .enemy && cs0.players.length > 1 then
+                  Dec.mul (Dec.mul amt2 (Dec.ofNat cs0.players.length)) (Dec.ofScaled 12 1)
                 else amt2
               -- `Temporary*Power.BeforeApplied` sees the already-modified amount,
               -- and its linked stat is applied before the temporary power is installed.
@@ -439,6 +449,15 @@ private theorem applyEnsurePower_preserves_orbCapacities (cs : CombatState) (tar
   dsimp only
   split <;> rfl
 
+private theorem foldl_clearPlayerAffliction_preserves_orbCapacities (ps : List Player)
+    (s : CombatState) (affId : ModelId) :
+    playerOrbCapacities (ps.foldl (fun st p => clearPlayerAffliction st p.playerId affId) s) =
+      playerOrbCapacities s := by
+  induction ps generalizing s with
+  | nil => rfl
+  | cons _ rest ih =>
+      rw [List.foldl_cons, ih, clearPlayerAffliction_preserves_orbCapacities]
+
 private theorem afterPowerRemoved_preserves_orbCapacities (cs : CombatState)
     (owner : Creature) (power : PowerInstance) :
     playerOrbCapacities (afterPowerRemoved cs owner power) = playerOrbCapacities cs := by
@@ -453,7 +472,7 @@ private theorem afterPowerRemoved_preserves_orbCapacities (cs : CombatState)
       | none => rfl
       | some entry =>
           cases owner.playerId with
-          | none => rfl
+          | none => exact foldl_clearPlayerAffliction_preserves_orbCapacities _ _ _
           | some pid => exact clearPlayerAffliction_preserves_orbCapacities _ _ _
 
 private theorem finishPowerAmountChange_preserves_orbCapacities (cs : CombatState)
@@ -695,6 +714,15 @@ theorem applyPower_minionPower_sets_secondary_enemy_cmd (cs : CombatState) (reg 
       rw [hModel, beq_self_eq_true, Bool.or_true] at hSec
       exact hSec
 
+private theorem foldl_clearPlayerAffliction_preserves_enemies (ps : List Player)
+    (s : CombatState) (affId : ModelId) :
+    (ps.foldl (fun st p => clearPlayerAffliction st p.playerId affId) s).enemies = s.enemies := by
+  induction ps generalizing s with
+  | nil => rfl
+  | cons _ rest ih =>
+      rw [List.foldl_cons, ih]
+      rfl
+
 theorem afterPowerRemoved_preserves_enemies_powers (s : CombatState)
     (owner : Creature) (p : PowerInstance) :
     (afterPowerRemoved s owner p).enemies.map (fun cr => (cr.id, cr.powers)) =
@@ -714,7 +742,10 @@ theorem afterPowerRemoved_preserves_enemies_powers (s : CombatState)
       · rfl
     · cases p.internalData.getStr? InternalKey.clearAfflictionOnRemove with
       | none => rfl
-      | some _ => cases owner.playerId <;> rfl
+      | some _ =>
+          cases owner.playerId with
+          | some _ => rfl
+          | none => simp only [foldl_clearPlayerAffliction_preserves_enemies]
 
 theorem removePowers_keeps_protected_and_strips_others_cmd (cs : CombatState)
     (c : Creature) (keep : List ModelId) (hMem : c ∈ cs.enemies) :

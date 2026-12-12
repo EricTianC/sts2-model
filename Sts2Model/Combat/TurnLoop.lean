@@ -446,7 +446,10 @@ private def runAfterSideTurnEnd (cs : CombatState) (reg : BehaviorRegistry)
     let ctx := resolveListenerCtx s ref
     let next := executeHookEffects s reg (hook.afterSideTurnEnd ctx s side participants) modSubscribers
     executeCardPileHookSteps next reg (hook.afterSideTurnEndPile ctx s side participants) modSubscribers
-  checkWinCondition (checkAllPlayersDead next) reg modSubscribers
+  let late := runSnapshotHooks (snapshotCombatListeners next modSubscribers) next fun s ref =>
+    let effects := (reg ref.modelId).afterSideTurnEndLate (resolveListenerCtx s ref) s side participants
+    executeHookEffects s reg effects modSubscribers
+  checkWinCondition (checkAllPlayersDead late) reg modSubscribers
 
 /-- `CombatManager.EndPlayerTurnPhaseOneInternal`: all end-in-hand effects have
     completed before any player's `BeforeFlush`. Take a new listener snapshot per player. -/

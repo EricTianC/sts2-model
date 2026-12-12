@@ -338,4 +338,20 @@ theorem removePowers_keeps_protected_and_strips_others (cs : CombatState)
       c'.powers = c.powers.filter (fun p => keep.contains p.modelId) :=
   removePowers_keeps_protected_and_strips_others_cmd cs c keep hMem
 
+/-- `ReattachPower.ShouldAllowHitting` prevents targeting/powers on its owner while reviving
+    and allows hitting otherwise (`ReattachPower.cs:79-90`). -/
+theorem reattach_blocks_hitting_while_reviving_and_allows_otherwise (ctx : ListenerCtx) (c : Creature) :
+    (ctx.ownerId = some c.id → ctx.internalData.getBoolD InternalKey.reattachReviving false = true →
+      reattachBehavior.shouldAllowHitting ctx c = false) ∧
+    ((ctx.ownerId ≠ some c.id ∨ ctx.internalData.getBoolD InternalKey.reattachReviving false = false) →
+      reattachBehavior.shouldAllowHitting ctx c = true) := by
+  constructor
+  · intro hOwner hRev
+    simp [reattachBehavior, hOwner, hRev]
+  · intro hOr
+    rcases hOr with hNe | hNotRev
+    · have hBeq : (ctx.ownerId == some c.id) = false := beq_false_of_ne hNe
+      simp [reattachBehavior, hBeq]
+    · simp [reattachBehavior, hNotRev]
+
 end Sts2Proofs

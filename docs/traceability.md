@@ -648,3 +648,15 @@ Lean 的暂停态同时保存外层剩余程序和内层选择；例如 `Survivo
 - [Monsters/Underdocks.lean](../Sts2Model/Content/Monsters/Underdocks.lean) 对应 `reference/sts2/MegaCrit.Sts2.Core.Models.Monsters/` 下的 `CorpseSlug.cs:87`、`FossilStalker.cs:45`、`GasBomb.cs:53`、`HauntedShip.cs:41`、`LivingFog.cs:61`、`PunchConstruct.cs:71`、`SewerClam.cs:29`、`SludgeSpinner.cs:38`、`Toadpole.cs:69` 和 `TwoTailedRat.cs:117`。遭遇分配的开局招式由生成器传入怪物初始状态。
 - [Powers/Underdocks.lean](../Sts2Model/Content/Powers/Underdocks.lean) 对应 `RavenousPower.cs:24` 的死亡触发顺序，以及 `SmoggyPower.cs:22`、`:39`、`:47` 和 `:64` 的技能污染、入场、清除与出牌判定。
 - [UnderdocksWave3A1Tests.lean](../Sts2Tests/UnderdocksWave3A1Tests.lean) 覆盖招式循环、进阶阈值、范围击杀、卡牌替换、炸弹召唤与爆炸，以及鼠群预告、召唤计数和 Trace 往返。
+
+### Act 2 Hive：怪物与能力（Wave 3B-2）
+
+[Act2.lean](../Sts2Model/Content/Monsters/Act2.lean) 与 [Hive.lean](../Sts2Model/Content/Powers/Hive.lean) 的行为由 [HiveWave3B2Tests.lean](../Sts2Tests/HiveWave3B2Tests.lean) 覆盖；`hiveRoster_matches_act2` 和 `allHiveMonsters_modeled` 核证 26 个 ID 与幕目录一致且全部注册。
+
+| 原版 `MegaCrit.Sts2.Core.Models.*` | 行为与证明 |
+|---|---|
+| `Powers/SurroundedPower.cs:46–119`、`CrabRagePower.cs:31–40` | 卡牌、药水和死亡改变朝向；背击倍率见 `surrounded_backAttack_multiplier_matches_facing`。 |
+| `Monsters/DecimillipedeSegment.cs:123–178`、`Powers/ReattachPower.cs:30–108` | 分节生命去重、死亡待机、再接合与最后一节的致命奖励；见 `setMonsterMoveImmediate_sets_move_and_preserves_orbCapacities`、`reattach_blocks_hitting_while_reviving_and_allows_otherwise`。 |
+| `Powers/PersonalHivePower.cs:23–42`、`VitalSparkPower.cs:25–98` | 有动力攻击向攻击者的抽牌堆插入晕眩；棱镜的技能污染随能力增长、移除而清除。 |
+| `Monsters/KnowledgeDemon.cs:137–200`、`Powers/SlothPower.cs:22–51`、`DisintegrationPower.cs:19–26` | 每名玩家独立选择；出牌上限见 `sloth_blocks_play_at_limit`，解体在回合结束晚期结算。 |
+| `Monsters/ThievingHopper.cs:189–235`、`Powers/SwipePower.cs:50–78`、`FlutterPower.cs:27–56` | 四级偷牌优先序、死亡归还与逃跑丢失、振翅减伤和眩晕后的行动。 |

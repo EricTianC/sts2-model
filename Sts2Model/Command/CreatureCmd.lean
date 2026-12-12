@@ -69,6 +69,54 @@ def drawCardsBasic (cs : CombatState) (reg : BehaviorRegistry) (pid : PlayerId)
     (subs : List (ModId × ModelId)) : CombatState :=
   (onDraw.getD (fun s p n => drawCardsBasic s reg p n subs)) cs pid count
 
+def addGeneratedCardBasicOne (cs : CombatState) (reg : BehaviorRegistry) (pid : PlayerId)
+    (entry : String) (pile : PileType) (pos : CardPilePosition)
+    (subs : List (ModId × ModelId)) : CombatState :=
+  if !cs.isInProgress || cs.isEnding || isCombatEnding cs reg subs || !pile.isCombatPile then cs
+  else match cs.findPlayer pid with
+    | none => cs
+    | some player =>
+        if !(cs.findCreature player.creatureId).any Creature.isAlive then cs
+        else match player.combatState, (reg (ModelId.mkCard entry)).instantiateCard.map (· pid cs.nextInstanceId) with
+          | some pcs, some card =>
+              let allocated := cs.allocInstanceId.2
+              let recorded := allocated.recordHistory (.cardGenerated allocated.roundNumber allocated.currentSide card.modelId none)
+              let dest := if pile == .hand && pcs.piles.hand.length ≥ PlayerPiles.maxCardsInHand then .discard else pile
+              let cards := pcs.piles.getPile dest
+              let (rngState, inserted) :=
+                match pos with
+                | .top => (recorded, card :: cards)
+                | .random =>
+                    let (index, nextRng) := (recorded.shuffleRng.getD recorded.rng).nextInt (cards.length + 1)
+                    let rs := if recorded.shuffleRng.isSome then { recorded with shuffleRng := some nextRng }
+                              else { recorded with rng := nextRng }
+                    (rs, cards.insertIdx index card)
+                | _ => (recorded, cards ++ [card])
+              rngState.updatePlayer pid fun p =>
+                { p with combatState := p.combatState.map fun st =>
+                    { st with piles := st.piles.setPile dest inserted } }
+          | _, _ => cs
+
+def addGeneratedCardsBasicLoop (reg : BehaviorRegistry) (pid : PlayerId)
+    (entry : String) (pile : PileType) (pos : CardPilePosition)
+    (subs : List (ModId × ModelId)) : Nat → CombatState → CombatState
+  | 0, state => state
+  | n + 1, state =>
+      addGeneratedCardsBasicLoop reg pid entry pile pos subs n
+        (addGeneratedCardBasicOne state reg pid entry pile pos subs)
+
+def addGeneratedCardsBasic (cs : CombatState) (reg : BehaviorRegistry) (pid : PlayerId)
+    (entry : String) (pile : PileType) (pos : CardPilePosition) (count : Nat)
+    (subs : List (ModId × ModelId) := []) : CombatState :=
+  addGeneratedCardsBasicLoop reg pid entry pile pos subs count cs
+
+@[inline] def resolveGenerate
+    (onGenerate : Option (CombatState → PlayerId → String → PileType → CardPilePosition → Nat → CombatState))
+    (cs : CombatState) (reg : BehaviorRegistry) (pid : PlayerId) (entry : String)
+    (pile : PileType) (pos : CardPilePosition) (count : Nat)
+    (subs : List (ModId × ModelId)) : CombatState :=
+  (onGenerate.getD (fun s p e pi po n => addGeneratedCardsBasic s reg p e pi po n subs)) cs pid entry pile pos count
+
 /-- Stage 1 of `damageSingleTargetCore`: PreBlock redirection (Wuppy). -/
 def damagePreBlockStage (cs : CombatState) (reg : BehaviorRegistry)
     (originalTarget : Creature) (originalTargetId : CreatureId)
@@ -276,6 +324,7 @@ def finalizeDamageDeath (cs : CombatState) (reg : BehaviorRegistry) (r : DamageR
             !shouldCreatureBeRemovedFromCombatAfterDeath cs reg creature []
           let detached := removePowers cs creature fun p =>
             if keepOnDeath then shouldRemovePowerOnDeath reg creature p
+            else if (p.internalData.getStr? InternalKey.clearAfflictionOnRemove).isSome then true
             else match p.modelId.entry with
               | "VIGOR_POWER" | "AIM_POWER" | "QUIETUS_POWER" | "GIGANTIFICATION_POWER" | "SKITTISH_POWER"
               | "TUNE_POWER" | "FREE_CARD_POWER" | "DARK_EMBRACE_POWER" | "SPEEDSTER_POWER"
@@ -445,6 +494,22 @@ def enterMonsterReviveState (cs : CombatState) (oid : CreatureId) (pid : PowerIn
           stunMoveId := none
           intendsToAttack := false } }
 
+def setMonsterMoveImmediate (cs : CombatState) (oid : CreatureId) (moveId : String)
+    (followUp : Option String := none) : CombatState :=
+  cs.updateCreature oid fun c =>
+    { c with monster := c.monster.map fun m =>
+        { m with
+          currentMoveId := moveId
+          nextMoveId := moveId
+          stunFollowUp := followUp
+          stunMoveId := none
+          intendsToAttack := false } }
+
+def returnStolenDeckCard (cs : CombatState) (targetCid : CreatureId) (card : CardInstance) : CombatState :=
+  match (cs.findCreature targetCid).bind (·.playerId) with
+  | none => cs
+  | some pid => cs.updatePlayer pid fun p => { p with deck := p.deck ++ [card] }
+
 def spawnEncounterMonstersWithIds (cs : CombatState) (side : CombatSide)
     (specs : List SpawnMonsterSpec) : CombatState × List CreatureId :=
   let startId := cs.allCreatures.foldl (fun n c => max n c.id) cs.nextInstanceId + 1
@@ -530,7 +595,17 @@ def dispatchConfirmedDeath (cs : CombatState) (reg : BehaviorRegistry) (target :
                   m.stateLog.getLast?.getD m.currentMoveId
                 stunMonster s tid (followUp.getD fallback)
             | .applyPower tid power amount applier =>
-                (applyPower s reg power tid amount applier subs).1) state
+                (applyPower s reg power tid amount applier subs).1
+            | .gainBlock tid amt props =>
+                (gainBlock s reg tid amt props none subs).1
+            | .removePower oid instId =>
+                removePower s oid instId
+            | .updatePowerData oid instId patches =>
+                s.patchPowerData oid instId patches
+            | .setMonsterMove oid moveId followUp =>
+                setMonsterMoveImmediate s oid moveId followUp
+            | .returnStolenDeckCard tid card =>
+                returnStolenDeckCard s tid card) state
 
 /-- `CreatureCmd.Escape`: dislodge before removal, even for a dead applier.
     Escape clears powers without death reactions and detaches the still-living creature. -/
@@ -603,7 +678,9 @@ def dispatchDamageReceived (cs : CombatState) (reg : BehaviorRegistry)
     (result : DamageResult) (dealerId : Option CreatureId) (source : Option CardInstance)
     (modSubscribers : List (ModId × ModelId))
     (onDamageEnemies : CombatState → CreatureId → Dec → ValueProp → CombatState := fun s _ _ _ => s)
-    (onDraw : Option (CombatState → PlayerId → Nat → CombatState) := none) : CombatState :=
+    (onDraw : Option (CombatState → PlayerId → Nat → CombatState) := none)
+    (onGenerate : Option (CombatState → PlayerId → String → PileType → CardPilePosition → Nat → CombatState) := none) :
+    CombatState :=
   if result.wasTargetKilled && (cs.findCreature result.receiverId).any Creature.isDead then cs
   else
     runSnapshotHooks (snapshotCombatListeners cs modSubscribers) cs fun acc ref =>
@@ -629,7 +706,9 @@ def dispatchDamageReceived (cs : CombatState) (reg : BehaviorRegistry)
         | .stunWithMove stunMoveId followUp =>
             let fallback := ((s.findCreature target).bind (·.monster)).elim "" fun m =>
               m.stateLog.getLast?.getD m.currentMoveId
-            stunMonster s target (followUp.getD fallback) stunMoveId) acc
+            stunMonster s target (followUp.getD fallback) stunMoveId
+        | .addGeneratedCards pid entry pile pos count =>
+            resolveGenerate onGenerate s reg pid entry pile pos count modSubscribers) acc
 
 /-- This native hook is still dispatched for the hit that ends combat. -/
 def dispatchBlockBroken (cs : CombatState) (reg : BehaviorRegistry) (targetId : CreatureId)
@@ -736,13 +815,14 @@ def settleDamageResults (hit : CombatState × List DamageResult) (reg : Behavior
     (modSubscribers : List (ModId × ModelId))
     (afterHpLost : CombatState → CreatureId → Nat → CombatState)
     (onDamageEnemies : CombatState → CreatureId → Dec → ValueProp → CombatState := fun s _ _ _ => s)
-    (onDraw : Option (CombatState → PlayerId → Nat → CombatState) := none) :
+    (onDraw : Option (CombatState → PlayerId → Nat → CombatState) := none)
+    (onGenerate : Option (CombatState → PlayerId → String → PileType → CardPilePosition → Nat → CombatState) := none) :
     CombatState × List DamageResult :=
   let givenAndReceived := hit.2.foldl (fun s r =>
     let s := if r.wasBlockBroken then dispatchBlockBroken s reg r.receiverId dealerId modSubscribers else s
     let reacted := afterHpLost s r.receiverId r.unblockedDamage
     let next := dispatchDamageGiven reacted reg r dealerId source modSubscribers
-    dispatchDamageReceived next reg r dealerId source modSubscribers onDamageEnemies onDraw) hit.1
+    dispatchDamageReceived next reg r dealerId source modSubscribers onDamageEnemies onDraw onGenerate) hit.1
   let afterDeath := hit.2.foldl (fun state result =>
     if result.wasTargetKilled then
       let (checked, allowDie) := tryPreventDeath 10 state reg result.receiverId false modSubscribers
@@ -790,11 +870,13 @@ def dispatchHpLost (cs : CombatState) (reg : BehaviorRegistry) (target : Creatur
 def finishDamage (hit : CombatState × List DamageResult) (reg : BehaviorRegistry)
     (dealerId : Option CreatureId) (source : Option CardInstance)
     (modSubscribers : List (ModId × ModelId))
-    (onDraw : Option (CombatState → PlayerId → Nat → CombatState) := none) : CombatState × List DamageResult :=
+    (onDraw : Option (CombatState → PlayerId → Nat → CombatState) := none)
+    (onGenerate : Option (CombatState → PlayerId → String → PileType → CardPilePosition → Nat → CombatState) := none) :
+    CombatState × List DamageResult :=
   settleDamageResults hit reg dealerId source modSubscribers
     (fun s receiver lost => dispatchHpLost s reg receiver lost modSubscribers)
     (fun s dealer amt props => dealReactionDamageToEnemies s reg dealer amt props modSubscribers)
-    onDraw
+    onDraw onGenerate
 
 /-- Resolve single-target damage without re-dispatching `BeforeDamageReceived`. -/
 def damageSingleTargetCore (cs : CombatState) (reg : BehaviorRegistry)
@@ -802,10 +884,11 @@ def damageSingleTargetCore (cs : CombatState) (reg : BehaviorRegistry)
     (dealerId : Option CreatureId) (cardSource : Option CardInstance)
     (hookType : ModifyDamageHookType := ModifyDamageHookType.all)
     (modSubscribers : List (ModId × ModelId) := []) (cardPlay : Option CardPlay := none)
-    (onDraw : Option (CombatState → PlayerId → Nat → CombatState) := none) :
+    (onDraw : Option (CombatState → PlayerId → Nat → CombatState) := none)
+    (onGenerate : Option (CombatState → PlayerId → String → PileType → CardPilePosition → Nat → CombatState) := none) :
     CombatState × List DamageResult :=
   finishDamage (resolveDamageHit cs reg originalTargetId amount props dealerId cardSource hookType modSubscribers
-    (fun _ _ _ => none) false cardPlay) reg dealerId cardSource modSubscribers onDraw
+    (fun _ _ _ => none) false cardPlay) reg dealerId cardSource modSubscribers onDraw onGenerate
 
 /-- Resolve one hit up through recording results, without the batch's after callbacks. -/
 def damageHitWithBeforeReceived (cs : CombatState) (reg : BehaviorRegistry)
@@ -814,7 +897,8 @@ def damageHitWithBeforeReceived (cs : CombatState) (reg : BehaviorRegistry)
     (hookType : ModifyDamageHookType := ModifyDamageHookType.all)
     (modSubscribers : List (ModId × ModelId) := []) (dealerAlreadyChecked : Bool := false)
     (cardPlay : Option CardPlay := none)
-    (onDraw : Option (CombatState → PlayerId → Nat → CombatState) := none) :
+    (onDraw : Option (CombatState → PlayerId → Nat → CombatState) := none)
+    (onGenerate : Option (CombatState → PlayerId → String → PileType → CardPilePosition → Nat → CombatState) := none) :
     CombatState × List DamageResult :=
   resolveDamageHit cs reg originalTargetId amount props dealerId cardSource hookType modSubscribers
     (dealerAlreadyChecked := dealerAlreadyChecked) (cardPlay := cardPlay) fun target modifiedAmt dealer =>
@@ -823,7 +907,7 @@ def damageHitWithBeforeReceived (cs : CombatState) (reg : BehaviorRegistry)
     else some (effects.foldl (fun acc eff =>
       match eff with
       | .dealDamage rDealer rTarget rAmt rProps =>
-          (damageSingleTargetCore acc reg rTarget rAmt rProps rDealer none .all modSubscribers none onDraw).1
+          (damageSingleTargetCore acc reg rTarget rAmt rProps rDealer none .all modSubscribers none onDraw onGenerate).1
       | _ => acc) cs)
 
 /-- Single-target damage with before and after callbacks. -/
@@ -832,10 +916,11 @@ def damageSingleTarget (cs : CombatState) (reg : BehaviorRegistry)
     (dealerId : Option CreatureId) (cardSource : Option CardInstance)
     (hookType : ModifyDamageHookType := ModifyDamageHookType.all)
     (modSubscribers : List (ModId × ModelId) := []) (cardPlay : Option CardPlay := none)
-    (onDraw : Option (CombatState → PlayerId → Nat → CombatState) := none) :
+    (onDraw : Option (CombatState → PlayerId → Nat → CombatState) := none)
+    (onGenerate : Option (CombatState → PlayerId → String → PileType → CardPilePosition → Nat → CombatState) := none) :
     CombatState × List DamageResult :=
   finishDamage (damageHitWithBeforeReceived cs reg originalTargetId amount props
-    dealerId cardSource hookType modSubscribers false cardPlay onDraw) reg dealerId cardSource modSubscribers onDraw
+    dealerId cardSource hookType modSubscribers false cardPlay onDraw onGenerate) reg dealerId cardSource modSubscribers onDraw onGenerate
 
 /-- Damage multiple targets sequentially. Ref: `CreatureCmd.Damage`. -/
 def damage (cs : CombatState) (reg : BehaviorRegistry)
@@ -843,15 +928,16 @@ def damage (cs : CombatState) (reg : BehaviorRegistry)
     (dealerId : Option CreatureId := none) (cardSource : Option CardInstance := none)
     (hookType : ModifyDamageHookType := ModifyDamageHookType.all)
     (modSubscribers : List (ModId × ModelId) := []) (cardPlay : Option CardPlay := none)
-    (onDraw : Option (CombatState → PlayerId → Nat → CombatState) := none) :
+    (onDraw : Option (CombatState → PlayerId → Nat → CombatState) := none)
+    (onGenerate : Option (CombatState → PlayerId → String → PileType → CardPilePosition → Nat → CombatState) := none) :
     CombatState × List DamageResult :=
   if (dealerId.bind cs.findCreature).any Creature.isDead then
     (cs, targetIds.map (emptyDamageResult · props))
   else
     let (state, revResults) := targetIds.foldl (fun (accState, accRes) tid =>
-      let (s', rs) := damageHitWithBeforeReceived accState reg tid amount props dealerId cardSource hookType modSubscribers true cardPlay onDraw
+      let (s', rs) := damageHitWithBeforeReceived accState reg tid amount props dealerId cardSource hookType modSubscribers true cardPlay onDraw onGenerate
       (s', rs.reverseAux accRes)) (cs, [])
-    finishDamage (state, revResults.reverse) reg dealerId cardSource modSubscribers onDraw
+    finishDamage (state, revResults.reverse) reg dealerId cardSource modSubscribers onDraw onGenerate
 
 /-- Ref: `CreatureCmd.LoseBlock`. -/
 def loseBlock (cs : CombatState) (reg : BehaviorRegistry) (targetId : CreatureId) (amount : Dec)

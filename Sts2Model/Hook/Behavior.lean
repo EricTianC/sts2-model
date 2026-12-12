@@ -157,6 +157,7 @@ inductive DamageReceivedEffect where
   | stunAndStripStrength (powerId : PowerInstanceId) (followUp : Option String := none)
   | updatePowerData (ownerId : CreatureId) (instId : PowerInstanceId) (patches : List (String × Option InternalVal))
   | stunWithMove (stunMoveId : Option String) (followUp : Option String := none)
+  | addGeneratedCards (pid : PlayerId) (entry : String) (pile : PileType) (pos : CardPilePosition) (count : Nat)
 
 inductive ArrowDislodgeEffect where
   | gainBlock (owner : CreatureId) (amount : Dec)
@@ -217,6 +218,11 @@ inductive AfterDeathEffect where
   | stunMonster (target : CreatureId) (followUp : Option String := none)
   | applyPower (target : CreatureId) (power : PowerInstance) (amount : Dec)
       (applier : Option CreatureId)
+  | gainBlock (targetId : CreatureId) (amount : Dec) (props : ValueProp)
+  | removePower (ownerId : CreatureId) (instId : PowerInstanceId)
+  | updatePowerData (ownerId : CreatureId) (instId : PowerInstanceId) (patches : List (String × Option InternalVal))
+  | setMonsterMove (ownerId : CreatureId) (moveId : String) (followUp : Option String := none)
+  | returnStolenDeckCard (targetCid : CreatureId) (card : CardInstance)
   deriving Repr, DecidableEq
 
 inductive PreventDeathEffect where
@@ -359,6 +365,8 @@ structure HookBehavior where
   afterCardPlayedAutoPlay : ListenerCtx → CombatState → CardInstance → CardPlay → Except String AfterCardPlayedAutoPlay :=
     fun _ _ _ _ => .ok .none
   afterCardPlayedLate : ListenerCtx → CombatState → CardInstance → CardPlay → List HookEffect := fun _ _ _ _ => []
+  beforePotionUsed : ListenerCtx → CombatState → PlayerId → PotionInstance → Option CreatureId → List HookEffect :=
+    fun _ _ _ _ _ => []
   afterPotionUsed : ListenerCtx → CombatState → PlayerId → PotionInstance → Option CreatureId → List HookEffect :=
     fun _ _ _ _ _ => []
   shouldProcurePotion : ListenerCtx → CombatState → PotionInstance → Player → Bool := fun _ _ _ _ => true
@@ -471,6 +479,8 @@ structure HookBehavior where
   afterSideTurnEnd : ListenerCtx → CombatState → CombatSide → List CreatureId → List HookEffect :=
     fun _ _ _ _ => []
   afterSideTurnEndPile : ListenerCtx → CombatState → CombatSide → List CreatureId → List CardPileHookStep :=
+    fun _ _ _ _ => []
+  afterSideTurnEndLate : ListenerCtx → CombatState → CombatSide → List CreatureId → List HookEffect :=
     fun _ _ _ _ => []
   beforeDamageReceived : ListenerCtx → CombatState → Creature → Dec → ValueProp → Option Creature → List HookEffect :=
     fun _ _ _ _ _ _ => []

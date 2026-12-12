@@ -197,6 +197,9 @@ def clearAfflictionOnRemove : String := "power.clearAfflictionOnRemove"
 def tenderCardsPlayed : String := "tender.cardsPlayed"
 def curlUpCardId : String := "curlUp.cardId"
 def imbalancedOffBalance : String := "imbalanced.offBalance"
+def surroundedFacingLeft : String := "surrounded.facingLeft"
+def reattachReviving : String := "reattach.reviving"
+def slothCardsPlayed : String := "sloth.cardsPlayed"
 
 end InternalKey
 

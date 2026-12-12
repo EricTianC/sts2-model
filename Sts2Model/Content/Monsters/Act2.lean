@@ -1,5 +1,5 @@
 /-
-  Unified Act2 monster definitions (17 monsters, sorted strictly by ID).
+  Unified Act2 monster definitions (26 monsters, sorted strictly by ID).
 -/
 import Sts2Model.Content.Types
 
@@ -18,6 +18,34 @@ private def toughEggAfterAdded : EffectM Unit := do
 private def toughEggMinionAfterAdded : EffectM Unit := do
   toughEggAfterAdded
   EffectM.applyPower .self mkMinionPower Dec.one
+
+private def mkDecimillipedeSegment (id : String) : MonsterDef :=
+  { id := id
+  , initialStateId := "WRITHE_MOVE"
+  , shouldDisappearFromDoom := false
+  , nodes := [
+      { id := "WRITHE_MOVE", followUpId := "CONSTRICT_MOVE" },
+      { id := "CONSTRICT_MOVE", followUpId := "BULK_MOVE" },
+      { id := "BULK_MOVE", followUpId := "WRITHE_MOVE" },
+      { id := "DEAD_MOVE", followUpId := "REATTACH_MOVE" },
+      { id := "REATTACH_MOVE", followUpId := "RAND", mustPerformOnce := true },
+      { id := "RAND", isRandomBranch := true, randomBranches := [
+          { stateId := "WRITHE_MOVE", weight := 1, repeatType := .cannotRepeat },
+          { stateId := "BULK_MOVE", weight := 1, repeatType := .cannotRepeat },
+          { stateId := "CONSTRICT_MOVE", weight := 1, repeatType := .cannotRepeat } ] } ]
+  , moves := [
+      { moveId := "WRITHE_MOVE", effect := EffectM.attackAsc .allAllies { threshold := 9, ascVal := 6, baseVal := 5 } 2 DamageProps.monsterMove true },
+      { moveId := "BULK_MOVE", effect := (do
+        EffectM.attackAsc .allAllies { threshold := 9, ascVal := 7, baseVal := 6 } 1 DamageProps.monsterMove true
+        EffectM.applyPower .self (mkStrengthPower 2) (Dec.ofNat 2)) },
+      { moveId := "CONSTRICT_MOVE", effect := (do
+        EffectM.attackAsc .allAllies { threshold := 9, ascVal := 9, baseVal := 8 } 1 DamageProps.monsterMove true
+        EffectM.applyPower .allAllies (mkWeakPower 1) Dec.one) },
+      { moveId := "DEAD_MOVE", effect := pure () },
+      { moveId := "REATTACH_MOVE", effect := EffectM.reattachActor } ]
+  , afterAddedToRoom := (do
+      EffectM.dedupEvenActorMaxHp 40 46 46 52 8
+      EffectM.applyPower .self (mkGenPower "REATTACH_POWER" .buff .single .none false) (Dec.ofNat 25)) }
 
 def act2MonsterDefs : List MonsterDef := [
   { id := "BOWLBUG_EGG"
@@ -72,6 +100,52 @@ def act2MonsterDefs : List MonsterDef := [
       { moveId := "CLAMP_MOVE", effect := EffectM.attackAsc .allAllies { threshold := 9, ascVal := 9, baseVal := 8 } 2 DamageProps.monsterMove true },
       { moveId := "SCREECH_MOVE", effect := EffectM.addGeneratedCardsToPlayers "DAZED" [(.discard, .bottom, .const 3)] } ]
   , afterAddedToRoom := EffectM.applyPower .self (mkArtifactPower 2) (Dec.ofNat 2) },
+  { id := "CRUSHER"
+  , initialStateId := "THRASH_MOVE"
+  , shouldDisappearFromDoom := false
+  , nodes := [
+      { id := "THRASH_MOVE", followUpId := "ENLARGING_STRIKE_MOVE" },
+      { id := "ENLARGING_STRIKE_MOVE", followUpId := "BUG_STING_MOVE" },
+      { id := "BUG_STING_MOVE", followUpId := "ADAPT_MOVE" },
+      { id := "ADAPT_MOVE", followUpId := "GUARDED_STRIKE_MOVE" },
+      { id := "GUARDED_STRIKE_MOVE", followUpId := "THRASH_MOVE" } ]
+  , moves := [
+      { moveId := "THRASH_MOVE", effect := EffectM.attackAsc .allAllies { threshold := 9, ascVal := 14, baseVal := 12 } 1 DamageProps.monsterMove true },
+      { moveId := "ENLARGING_STRIKE_MOVE", effect := EffectM.attackAsc .allAllies (AscensionVal.const 4) 1 DamageProps.monsterMove true },
+      { moveId := "BUG_STING_MOVE", effect := (do
+        EffectM.attackAsc .allAllies { threshold := 9, ascVal := 7, baseVal := 6 } 2 DamageProps.monsterMove true
+        EffectM.applyPower .allAllies (mkWeakPower 2) (Dec.ofNat 2)
+        EffectM.applyPower .allAllies (mkFrailPower 2) (Dec.ofNat 2)) },
+      { moveId := "ADAPT_MOVE", effect := EffectM.applyPowerAsc .self (mkStrengthPower 2) { threshold := 9, ascVal := 3, baseVal := 2 } },
+      { moveId := "GUARDED_STRIKE_MOVE", effect := (do
+        EffectM.attackAsc .allAllies { threshold := 9, ascVal := 14, baseVal := 12 } 1 DamageProps.monsterMove true
+        EffectM.gainBlock .self (Dec.ofNat 18) BlockProps.monsterMove) } ]
+  , afterAddedToRoom := (do
+      EffectM.applyPower .self (mkGenPower "BACK_ATTACK_LEFT_POWER" .buff .single .none false) Dec.one
+      EffectM.applyPower .self (mkGenPower "CRAB_RAGE_POWER" .buff .single .none false) Dec.one
+      if (← EffectM.isDreadMode) then
+        EffectM.applyPower .self (mkPlatingPower 14) (Dec.ofNat 14)) },
+  mkDecimillipedeSegment "DECIMILLIPEDE_SEGMENT_BACK",
+  mkDecimillipedeSegment "DECIMILLIPEDE_SEGMENT_FRONT",
+  mkDecimillipedeSegment "DECIMILLIPEDE_SEGMENT_MIDDLE",
+  { id := "ENTOMANCER"
+  , initialStateId := "BEES_MOVE"
+  , nodes := [
+      { id := "BEES_MOVE", followUpId := "SPEAR_MOVE" },
+      { id := "SPEAR_MOVE", followUpId := "PHEROMONE_SPIT_MOVE" },
+      { id := "PHEROMONE_SPIT_MOVE", followUpId := "BEES_MOVE" } ]
+  , moves := [
+      { moveId := "BEES_MOVE", effect :=
+        EffectM.attackAscHits .allAllies (AscensionVal.const 3) { threshold := 9, ascVal := 8, baseVal := 7 } DamageProps.monsterMove true },
+      { moveId := "SPEAR_MOVE", effect := EffectM.attackAsc .allAllies { threshold := 9, ascVal := 20, baseVal := 18 } 1 DamageProps.monsterMove true },
+      { moveId := "PHEROMONE_SPIT_MOVE", effect := (do
+        let amt ← EffectM.getActorPowerAmount (ModelId.mkPower "PERSONAL_HIVE_POWER")
+        if amt ≤ 0 || amt ≥ 3 then
+          EffectM.applyPower .self (mkStrengthPower 2) (Dec.ofNat 2)
+        else
+          EffectM.applyPower .self (mkGenPower "PERSONAL_HIVE_POWER" .buff .counter .none false) Dec.one
+          EffectM.applyPower .self (mkStrengthPower 1) Dec.one) } ]
+  , afterAddedToRoom := EffectM.applyPower .self (mkGenPower "PERSONAL_HIVE_POWER" .buff .counter .none false) Dec.one },
   { id := "EXOSKELETON"
   , initialStateId := "INIT_MOVE"
   , nodes := [
@@ -103,6 +177,61 @@ def act2MonsterDefs : List MonsterDef := [
       { moveId := "TENDERIZING_GOOP_MOVE", effect := EffectM.applyPower .allAllies (mkGenPower "TENDER_POWER" .debuff .counter .none false) Dec.one },
       { moveId := "BITE_MOVE", effect := EffectM.attackAsc .allAllies { threshold := 9, ascVal := 19, baseVal := 17 } 1 DamageProps.monsterMove true },
       { moveId := "PUNCTURE_MOVE", effect := EffectM.attackAsc .allAllies { threshold := 9, ascVal := 8, baseVal := 7 } 3 DamageProps.monsterMove true } ] },
+  { id := "INFESTED_PRISM"
+  , initialStateId := "JAB_MOVE"
+  , nodes := [
+      { id := "JAB_MOVE", followUpId := "JAB_MOVE_2" },
+      { id := "JAB_MOVE_2", followUpId := "WHIRLWIND_MOVE" },
+      { id := "WHIRLWIND_MOVE", followUpId := "PULSATE_MOVE" },
+      { id := "PULSATE_MOVE", followUpId := "JAB_MOVE" } ]
+  , moves := [
+      { moveId := "JAB_MOVE", effect := EffectM.attackAsc .allAllies { threshold := 9, ascVal := 17, baseVal := 15 } 1 DamageProps.monsterMove true },
+      { moveId := "JAB_MOVE_2", effect := EffectM.attackAsc .allAllies { threshold := 9, ascVal := 17, baseVal := 15 } 1 DamageProps.monsterMove true },
+      { moveId := "WHIRLWIND_MOVE", effect := EffectM.attackAsc .allAllies { threshold := 9, ascVal := 6, baseVal := 5 } 3 DamageProps.monsterMove true },
+      { moveId := "PULSATE_MOVE", effect := (do
+        EffectM.attackAsc .allAllies { threshold := 9, ascVal := 10, baseVal := 8 } 1 DamageProps.monsterMove true
+        EffectM.applyPower .allAllies (mkVulnerablePower 1) Dec.one
+        EffectM.applyPowerAsc .self (mkGenPower "VITAL_SPARK_POWER" .buff .counter .none false) { threshold := 9, ascVal := 3, baseVal := 2 }) } ]
+  , afterAddedToRoom := EffectM.applyPowerAsc .self (mkGenPower "VITAL_SPARK_POWER" .buff .counter .none false) { threshold := 9, ascVal := 3, baseVal := 2 } },
+  { id := "KNOWLEDGE_DEMON"
+  , initialStateId := "CURSE_OF_KNOWLEDGE_MOVE"
+  , nodes := [
+      { id := "CURSE_OF_KNOWLEDGE_MOVE", followUpId := "SLAP_MOVE" },
+      { id := "SLAP_MOVE", followUpId := "KNOWLEDGE_OVERWHELMING_MOVE" },
+      { id := "KNOWLEDGE_OVERWHELMING_MOVE", followUpId := "PONDER_MOVE" },
+      { id := "PONDER_MOVE", followUpId := "CURSE_OF_KNOWLEDGE_BRANCH" },
+      { id := "CURSE_OF_KNOWLEDGE_BRANCH", isConditionalBranch := true
+        condBranches := [(.escalationLt 3, "CURSE_OF_KNOWLEDGE_MOVE")]
+        fallbackId := "SLAP_MOVE" } ]
+  , moves := [
+      { moveId := "CURSE_OF_KNOWLEDGE_MOVE", effect := (do
+        let counter ← EffectM.getActorEscalation
+        if counter ≥ 3 then
+          EffectM.fail s!"missing CurseOfKnowledge set at index {counter}"
+        let dread ← EffectM.isDreadMode
+        let disintAmt := (if dread then 8 else 6) + counter
+        let cs0 ← EffectM.getCombat
+        for ally in cs0.allies do
+          if ally.isAlive then
+            if let some pid := ally.playerId then
+              let idx ← EffectM.consumeNextPlayerChoiceIndex pid 2
+              let (powTmpl, amt) : PowerInstance × Nat :=
+                if idx == 0 then (mkGenPower "DISINTEGRATION_POWER" .debuff .counter .none false, disintAmt)
+                else if counter == 0 then (mkGenPower "MIND_ROT_POWER" .debuff .counter .none false, 1)
+                else if counter == 1 then (mkGenPower "SLOTH_POWER" .debuff .counter .none false, 3)
+                else (mkGenPower "WASTE_AWAY_POWER" .debuff .counter .none false, 1)
+              EffectM.withCtx (fun c => { c with powerApplier := some ally.id })
+                (EffectM.applyPower (.creature ally.id) powTmpl (Dec.ofNat amt))
+        let csNow ← EffectM.getCombat
+        if csNow.isInProgress && !csNow.isEnding then
+          EffectM.incrementActorEscalation) },
+      { moveId := "SLAP_MOVE", effect := EffectM.attackAsc .allAllies { threshold := 9, ascVal := 18, baseVal := 17 } 1 DamageProps.monsterMove true },
+      { moveId := "KNOWLEDGE_OVERWHELMING_MOVE", effect := EffectM.attackAsc .allAllies { threshold := 9, ascVal := 9, baseVal := 8 } 3 DamageProps.monsterMove true },
+      { moveId := "PONDER_MOVE", effect := (do
+        EffectM.attackAsc .allAllies { threshold := 9, ascVal := 13, baseVal := 11 } 1 DamageProps.monsterMove true
+        let cs ← EffectM.getCombat
+        EffectM.heal .self (Dec.ofNat (30 * cs.players.length))
+        EffectM.applyPowerAsc .self (mkStrengthPower 2) { threshold := 9, ascVal := 3, baseVal := 2 }) } ] },
   { id := "LOUSE_PROGENITOR"
   , initialStateId := "WEB_CANNON_MOVE"
   , nodes := [
@@ -163,6 +292,33 @@ def act2MonsterDefs : List MonsterDef := [
   , moves := [
       { moveId := "SLAM_MOVE", effect := EffectM.attackAsc .allAllies { threshold := 9, ascVal := 17, baseVal := 16 } 1 DamageProps.monsterMove true } ]
   , afterAddedToRoom := parafrightAfterAdded },
+  { id := "ROCKET"
+  , initialStateId := "CALCULATING_MOVE"
+  , shouldDisappearFromDoom := false
+  , nodes := [
+      { id := "CALCULATING_MOVE", followUpId := "PRECISE_SMASH_MOVE" },
+      { id := "PRECISE_SMASH_MOVE", followUpId := "CHARGE_UP_MOVE" },
+      { id := "PRECISE_SMASH_MOVE_2", followUpId := "" },
+      { id := "CHARGE_UP_MOVE", followUpId := "ROCKET_CLAW_MOVE" },
+      { id := "ROCKET_CLAW_MOVE", followUpId := "RECHARGE_MOVE" },
+      { id := "RECHARGE_MOVE", followUpId := "CALCULATING_MOVE" } ]
+  , moves := [
+      { moveId := "CALCULATING_MOVE", effect := EffectM.attackAsc .allAllies { threshold := 9, ascVal := 4, baseVal := 3 } 1 DamageProps.monsterMove true },
+      { moveId := "PRECISE_SMASH_MOVE", effect := EffectM.attackAsc .allAllies { threshold := 9, ascVal := 20, baseVal := 18 } 1 DamageProps.monsterMove true },
+      { moveId := "PRECISE_SMASH_MOVE_2", effect := EffectM.attackAsc .allAllies { threshold := 9, ascVal := 20, baseVal := 18 } 1 DamageProps.monsterMove true },
+      { moveId := "CHARGE_UP_MOVE", effect := EffectM.applyPowerAsc .self (mkStrengthPower 2) { threshold := 9, ascVal := 3, baseVal := 2 } },
+      { moveId := "ROCKET_CLAW_MOVE", effect := (do
+        let dread ← EffectM.isDreadMode
+        EffectM.attackAsc .allAllies
+          { threshold := 9, ascVal := if dread then 40 else 35, baseVal := if dread then 36 else 31 }
+          1 DamageProps.monsterMove true) },
+      { moveId := "RECHARGE_MOVE", effect := pure () } ]
+  , afterAddedToRoom := (do
+      EffectM.applyPower .allAllies (mkGenPower "SURROUNDED_POWER" .debuff .single .none false) Dec.one
+      EffectM.applyPower .self (mkGenPower "BACK_ATTACK_RIGHT_POWER" .buff .single .none false) Dec.one
+      EffectM.applyPower .self (mkGenPower "CRAB_RAGE_POWER" .buff .single .none false) Dec.one
+      if (← EffectM.isDreadMode) then
+        EffectM.applyPower .self (mkPlatingPower 14) (Dec.ofNat 14)) },
   { id := "SLUMBERING_BEETLE"
   , initialStateId := "SNORE_MOVE"
   , nodes := [
@@ -232,6 +388,23 @@ def act2MonsterDefs : List MonsterDef := [
       { moveId := "HARDENING_STRIKE_MOVE", effect := (do
         EffectM.attackAsc .allAllies { threshold := 9, ascVal := 7, baseVal := 6 } 1 DamageProps.monsterMove true
         EffectM.gainBlockAsc .self { threshold := 9, ascVal := 7, baseVal := 6 } BlockProps.monsterMove) } ] },
+  { id := "THIEVING_HOPPER"
+  , initialStateId := "THIEVERY_MOVE"
+  , nodes := [
+      { id := "THIEVERY_MOVE", followUpId := "FLUTTER_MOVE" },
+      { id := "FLUTTER_MOVE", followUpId := "HAT_TRICK_MOVE" },
+      { id := "HAT_TRICK_MOVE", followUpId := "NAB_MOVE" },
+      { id := "NAB_MOVE", followUpId := "ESCAPE_MOVE" },
+      { id := "ESCAPE_MOVE", followUpId := "ESCAPE_MOVE" } ]
+  , moves := [
+      { moveId := "THIEVERY_MOVE", effect := (do
+        EffectM.stealCardFromOpponents (ModelId.mkPower "SWIPE_POWER")
+        EffectM.attackAsc .allAllies { threshold := 9, ascVal := 19, baseVal := 17 } 1 DamageProps.monsterMove true) },
+      { moveId := "FLUTTER_MOVE", effect := EffectM.applyPower .self (mkGenPower "FLUTTER_POWER" .buff .counter .none false) (Dec.ofNat 5) },
+      { moveId := "HAT_TRICK_MOVE", effect := EffectM.attackAsc .allAllies { threshold := 9, ascVal := 23, baseVal := 21 } 1 DamageProps.monsterMove true },
+      { moveId := "NAB_MOVE", effect := EffectM.attackAsc .allAllies { threshold := 9, ascVal := 16, baseVal := 14 } 1 DamageProps.monsterMove true },
+      { moveId := "ESCAPE_MOVE", effect := EffectM.escapeActor } ]
+  , afterAddedToRoom := EffectM.applyPower .self (mkGenPower "ESCAPE_ARTIST_POWER" .buff .counter .none false) (Dec.ofNat 5) },
   { id := "TOUGH_EGG"
   , initialStateId := "HATCH_MOVE"
   , nodes := [

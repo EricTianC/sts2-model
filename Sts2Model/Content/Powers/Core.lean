@@ -295,6 +295,28 @@ private def confusedBehavior : HookBehavior :=
         [.randomizeDrawnCardCost card.ownerId card.instanceId]
       else [] }
 
+def reattachBehavior : HookBehavior :=
+  { shouldAllowHitting := fun ctx c =>
+      !(ctx.ownerId == some c.id && ctx.internalData.getBoolD InternalKey.reattachReviving false)
+  , shouldCreatureBeRemovedFromCombatAfterDeath := fun ctx c => ctx.ownerId != some c.id
+  , shouldPowerBeRemovedOnDeath := fun _ _ => false
+  , shouldOwnerDeathTriggerFatal := fun ctx cs =>
+      cs.enemies.all fun e => ctx.ownerId == some e.id || !e.hasPower (ModelId.mkPower "REATTACH_POWER") || e.isDead
+  , afterDeath := fun ctx cs dead wasRemovalPrevented _ =>
+      match ctx.ref with
+      | .power owner instId _ =>
+          if !wasRemovalPrevented && owner == dead.id then
+            let allOthersDead := cs.enemies.all fun e =>
+              e.id == owner || !e.hasPower (ModelId.mkPower "REATTACH_POWER") || e.isDead
+            if !allOthersDead || !dead.isDead then
+              [.updatePowerData owner instId [(InternalKey.reattachReviving, some (.bool true))]] ++
+                (if dead.monster.any (fun m => m.modelId.entry.startsWith "DECIMILLIPEDE_SEGMENT_") then
+                  [.setMonsterMove owner "DEAD_MOVE" none]
+                 else [])
+            else []
+          else []
+      | _ => [] }
+
 def corePowerEntries : List (String × (CombatState → HookBehavior)) :=
   [ ("STRENGTH_POWER", fun _ => strengthBehavior)
   , ("DEXTERITY_POWER", dexterityBehavior)
@@ -322,11 +344,7 @@ def corePowerEntries : List (String × (CombatState → HookBehavior)) :=
   , ("MINION_POWER", fun _ =>
       { shouldPowerBeRemovedOnDeath := fun _ _ => false
       , shouldOwnerDeathTriggerFatal := fun _ _ => false })
-  , ("REATTACH_POWER", fun _ =>
-      { shouldCreatureBeRemovedFromCombatAfterDeath := fun ctx c => ctx.ownerId != some c.id
-      , shouldPowerBeRemovedOnDeath := fun _ _ => false
-      , shouldOwnerDeathTriggerFatal := fun ctx cs =>
-          cs.enemies.all fun e => ctx.ownerId == some e.id || !e.hasPower (ModelId.mkPower "REATTACH_POWER") || e.isDead })
+  , ("REATTACH_POWER", fun _ => reattachBehavior)
   , ("NO_ENERGY_GAIN_POWER", fun _ => noEnergyGainBehavior)
   , ("NO_DRAW_POWER", fun _ => noDrawBehavior)
   , ("CONFUSED_POWER", fun _ => confusedBehavior)

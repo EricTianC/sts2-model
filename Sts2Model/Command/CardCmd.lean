@@ -187,7 +187,6 @@ private def unsupportedReplacementHook (cs : CombatState) (owner : CreatureId)
     let triggers : Bool := match entry with
       | "HEX_POWER" | "RINGING_POWER" => c.id == owner
       | "TANGLED_POWER" => c.id == owner && card.cardType == .attack
-      | "VITAL_SPARK_POWER" => card.cardType == .skill
       | "SOULBOUND_POWER" => card.modelId == ModelId.mkCard "SOUL" && power.applierId.all (· == owner)
       | _ => false
     if triggers then some entry else none
@@ -806,5 +805,19 @@ def playCard (cs : CombatState) (reg : BehaviorRegistry) (pid : PlayerId)
                 | .ok observed =>
                     if (observed.findCreature player.creatureId).any Creature.isDead then (observed, true)
                     else ((movePlayedCard observed reg playInfo modSubscribers).1, true)
+
+/-- Generate and insert `count` cards into `pid`'s `pile` with full `afterCardEnteredCombat` / `afterCardGenerated` hooks. -/
+def addGeneratedCardsFull (behaviorReg : CombatState → BehaviorRegistry) (cs : CombatState)
+    (pid : PlayerId) (entry : String) (pile : PileType) (pos : CardPilePosition)
+    (count : Nat) (modSubscribers : List (ModId × ModelId) := []) : CombatState :=
+  -- PersonalHivePower.cs:29–37 adds one card at a time; its hooks can allocate other IDs.
+  Id.run do
+    let mut state := cs
+    for _ in [:count] do
+      let reg := behaviorReg state
+      if !state.isInProgress || state.isEnding || isCombatEnding state reg modSubscribers then break
+      if let some card := makeCardFromReg reg entry pid state.nextInstanceId then
+        state := finishGeneratedCard behaviorReg state.allocInstanceId.2 card none pile pos modSubscribers
+    return state
 
 end Sts2Model.Command

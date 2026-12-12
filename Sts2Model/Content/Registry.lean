@@ -28,7 +28,7 @@ open Sts2Model.Hook
 open Sts2Model.Combat
 
 def powerEntries : List (String × (CombatState → HookBehavior)) :=
-  corePowerEntries ++ combatPowerEntries ++ characterPowerEntries ++ hivePowerEntries
+  corePowerEntries ++ combatPowerEntries ++ characterPowerEntries ++ hivePowerEntries ++ underdocksPowerEntries
 
 private theorem nodup_append_of_check {xs ys : List String}
     (hx : xs.Nodup) (hy : ys.Nodup)
@@ -42,6 +42,8 @@ private theorem nodup_append_of_check {xs ys : List String}
 
 theorem powerEntries_nodup : (powerEntries.map Prod.fst).Nodup := by
   unfold powerEntries
+  rw [List.map_append]
+  refine nodup_append_of_check ?_ (nodup_of_sortStr _ (by decide)) (by decide)
   rw [List.map_append, List.map_append, List.map_append, List.append_assoc, List.append_assoc]
   have hCore : (corePowerEntries.map Prod.fst).Nodup := nodup_of_sortStr _ (by decide)
   have hCombat : (combatPowerEntries.map Prod.fst).Nodup := nodup_of_sortStr _ (by decide)
@@ -59,13 +61,11 @@ theorem potionHookEntries_nodup : (potionHookEntries.map Prod.fst).Nodup := by d
 
 private def powerMap : Std.HashMap String (CombatState → HookBehavior) :=
   Std.HashMap.ofList powerEntries
-    |>.insertMany underdocksPowerEntries
 private def lookupPowerFast (k : String) : Option (CombatState → HookBehavior) := powerMap[k]?
 
 @[implemented_by lookupPowerFast]
 def lookupPowerBehavior (k : String) : Option (CombatState → HookBehavior) :=
   powerEntries.lookup k
-    |>.orElse (fun _ => underdocksPowerEntries.lookup k)
 
 private def cardHookMap : Std.HashMap String (CombatState → HookBehavior) :=
   Std.HashMap.ofList cardHookEntries
@@ -199,18 +199,13 @@ def lookupPotionProgram (k : String) : Option PotionProgram :=
 private def monsterBlueprintEntries : List (String × MonsterBlueprint) :=
   allMonsterDefs.map fun m => (m.id, m.toBlueprint)
 
-private def underdocksBlueprintEntries : List (String × MonsterBlueprint) :=
-  underdocksMonsterDefs.map fun m => (m.id, m.toBlueprint)
-
 private def monsterMap : Std.HashMap String MonsterBlueprint :=
   Std.HashMap.ofList monsterBlueprintEntries
-    |>.insertMany underdocksBlueprintEntries
 private def lookupMonsterFast (k : String) : Option MonsterBlueprint := monsterMap[k]?
 
 @[implemented_by lookupMonsterFast]
 def lookupMonsterBlueprintByEntry (k : String) : Option MonsterBlueprint :=
   monsterBlueprintEntries.lookup k
-    |>.orElse (fun _ => underdocksBlueprintEntries.lookup k)
 
 /-- Instantiate any vanilla `CardDef` (all 717 cards) into a mutable `CardInstance`. -/
 def instantiateCard (entry : String) (owner : PlayerId) (id : CardInstanceId) : Option CardInstance :=
@@ -307,9 +302,5 @@ private def approximateCardEffect (card : CardInstance) : Option CardPlaySpec :=
 def exploratoryVanillaEffectEnv : EffectEnv :=
   { vanillaEffectEnv with cardEffect := fun card =>
       (vanillaCardEffect card).orElse fun _ => approximateCardEffect card }
-
-theorem registeredPowerEntries_nodup :
-    (powerEntries.map Prod.fst ++ underdocksPowerEntries.map Prod.fst).Nodup :=
-  nodup_append_of_check powerEntries_nodup (nodup_of_sortStr _ (by decide)) (by decide)
 
 end Sts2Model.Content

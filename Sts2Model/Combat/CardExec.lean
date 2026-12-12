@@ -838,15 +838,23 @@ def execUsePotionResumable (env : EffectEnv) (cs : CombatState) (pid : PlayerId)
         | some (pot, prog, target) =>
             let csConsumed := cs.updatePlayer pid fun p =>
               { p with potions := p.potions.zipIdx.map fun (opt, idx) => if idx == slotIdx then none else opt }
+            let beforeRefs := snapshotRunListeners { players := csConsumed.players } (some csConsumed)
+            let csBefore := beforeRefs.foldl (fun state ref =>
+              if containsRunDeckListener state ref || containsListener state ref then
+                let reg := env.behaviorReg state
+                let effects := (reg ref.modelId).beforePotionUsed
+                  (resolveListenerCtx state ref) state pid pot target
+                executeHookEffects state reg effects
+              else state) csConsumed
             let recipient := match prog.targetType with
               | .anyPlayer | .anyAlly | .self =>
-                  target.bind (cs.findCreature ·) |>.bind (·.playerId)
+                  target.bind (csBefore.findCreature ·) |>.bind (·.playerId)
               | _ => some pid
             let applier := if prog.powerFromTarget then target else none
             let ctx := env.toEffectCtx recipient player.creatureId target none none applier stepIdx (some pid)
             runCardTasks env pid stepIdx deferAutomatic cardWorkLimit
               [.runPotionEffect pid pot target ctx prog.effect]
-              { combat := csConsumed, accepted := true, stream := choiceStream, sync := sync }
+              { combat := csBefore, accepted := true, stream := choiceStream, sync := sync }
         | none => rejected
 
 /-- Execute using a potion at `slotIdx` headlessly (synchronous wrapper over `execUsePotionResumable`). -/
@@ -1030,8 +1038,13 @@ def execEnemyTurnHeadless (env : EffectEnv) (cs : CombatState) (stepIdx : Nat :=
         let (csEnemyStart, outcome) := runSideTurnStartLifecycle csSide (env.behaviorReg csSide) .enemy []
         if !csEnemyStart.isInProgress then return (csEnemyStart, postHist, postAttrs, postStream, outcome)
         else
+          let canActDead (cs : CombatState) (c : Creature) : Bool :=
+            c.monster.any fun m =>
+              m.nextMoveId == "REVIVE_MOVE" ||
+              (!shouldCreatureBeRemovedFromCombatAfterDeath cs (env.behaviorReg cs) c [] &&
+                (m.nextMoveId == "DEAD_MOVE" || m.currentMoveId == "DEAD_MOVE"))
           let livingEnemyIds := (csEnemyStart.enemies.filter fun c =>
-            (c.isAlive || c.monster.any (·.nextMoveId == "REVIVE_MOVE")) && !c.monster.any (·.spawnedThisTurn)).map (·.id)
+            (c.isAlive || canActDead csEnemyStart c) && !c.monster.any (·.spawnedThisTurn)).map (·.id)
           let (csAfterMonsters, mHist, mAttrs, stream', moveOutcome) ←
             livingEnemyIds.foldlM (fun acc@(s, hAcc, aAcc, strm, _) eid => do
               if !s.isInProgress then return acc
@@ -1040,7 +1053,7 @@ def execEnemyTurnHeadless (env : EffectEnv) (cs : CombatState) (stepIdx : Nat :=
                 | none => return acc
                 | some enemy =>
                     let revivingMove := enemy.monster.any (·.nextMoveId == "REVIVE_MOVE")
-                    if (enemy.isDead && !revivingMove) || enemy.monster.any (·.spawnedThisTurn) then return acc
+                    if (enemy.isDead && !canActDead s enemy) || enemy.monster.any (·.spawnedThisTurn) then return acc
                     else if revivingMove then
                       let modelId := (enemy.monster.map (·.modelId)).getD enemy.modelId
                       let mi := enemy.monster.getD { modelId := modelId }

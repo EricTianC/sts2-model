@@ -454,8 +454,10 @@ def execSingleHitWithAttribution (behaviorReg : CombatState → BehaviorRegistry
           if inCommittedBatch then
             damageHitWithBeforeReceived cs reg tid amount props dealerCid cardSource hookType [] true cardPlay
               (onDraw := some (fun s pid n => (drawCards s (behaviorReg s) pid n false []).1))
+              (onGenerate := some (fun s pid entry pile pos n => addGeneratedCardsFull behaviorReg s pid entry pile pos n))
           else damageSingleTarget cs reg tid amount props dealerCid cardSource hookType [] cardPlay
             (onDraw := some (fun s pid n => (drawCards s (behaviorReg s) pid n false []).1))
+            (onGenerate := some (fun s pid entry pile pos n => addGeneratedCardsFull behaviorReg s pid entry pile pos n))
         let (hist, attr) := describeDamageHit cs csAfter reg stepIdx dealerCid target amount props
           cardSource hookType results cardPlay
         (csAfter, results, hist, [attr])
@@ -986,7 +988,8 @@ private def resolveDamageOp (behaviorReg : CombatState → BehaviorRegistry) (cs
               let settled :=
                 if committed then
                   (finishDamage (s, batch) (behaviorReg s) (some actorCid) cardSource []
-                    (onDraw := some (fun st pid n => (drawCards st (behaviorReg st) pid n false []).1))).1
+                    (onDraw := some (fun st pid n => (drawCards st (behaviorReg st) pid n false []).1))
+                    (onGenerate := some (fun st pid entry pile pos n => addGeneratedCardsFull behaviorReg st pid entry pile pos n))).1
                 else s
               hitLoop k settled (if keepResults then batch :: accRes else accRes) hs ats
   let (csFinal, revRes, revHist, revAttrs) := hitLoop hits cs0 [] [] []
@@ -2706,6 +2709,108 @@ def spawnMonstersInLastFreeSlots (slotOrder : List String) (count : Nat) (spec :
     let some slot := slots.find? (fun s => !occupants.any fun c => c.monster.any (·.slotName == s))
       | break
     spawnMonster { spec with slotName := slot } afterAdded
+
+def incrementActorEscalation : EffectM Unit := do
+  let ctx ← getCtx
+  modifyCombat fun cs =>
+    cs.updateCreature ctx.actorCid fun c =>
+      { c with monster := c.monster.map fun m => { m with escalation := m.escalation + 1 } }
+
+def consumeNextPlayerChoiceIndex (pid : PlayerId) (optionCount : Nat) : EffectM Nat :=
+  fun _ st =>
+    let rec takeFirst : ChoiceStream → Option (ChoiceResult × ChoiceStream)
+      | [] => none
+      | (p, cid, res) :: rest =>
+          if p == pid then some (res, rest)
+          else (takeFirst rest).map fun (r, tail) => (r, (p, cid, res) :: tail)
+    match takeFirst st.stream with
+    | some (.index idx, rest) =>
+        if idx < optionCount then .done idx { st with stream := rest }
+        else .fail s!"missing or invalid player choice for player {pid}" st
+    | _ => .fail s!"missing or invalid player choice for player {pid}" st
+
+def dedupEvenActorMaxHp (minBase maxBase minAsc maxAsc : Nat) (ascThreshold : Nat := 8) : EffectM Unit := do
+  let ctx ← getCtx
+  let cs ← getCombat
+  let some actor := cs.findCreature ctx.actorCid | fail s!"missing actor {ctx.actorCid}"
+  let (rawMin, rawMax) := if cs.ascensionLevel ≥ ascThreshold then (minAsc, maxAsc) else (minBase, maxBase)
+  let scaleHp (hp : Nat) : Nat :=
+    if cs.players.length ≤ 1 then hp else (hp * cs.players.length * 12) / 10
+  let minCap := scaleHp rawMin
+  let maxCap := scaleHp rawMax
+  let mates := (cs.getTeammatesOf actor.side).filter (·.id != actor.id)
+  let mut hp := if actor.maxHp % 2 == 1 then actor.maxHp + 1 else actor.maxHp
+  -- Each collision rules out one teammate's HP. Never silently accept a duplicate.
+  for _ in [:mates.length + 1] do
+    if !mates.any (·.maxHp == hp) then
+      setCombat (setMaxAndCurrentHp cs ctx.actorCid (Dec.ofNat hp))
+      return ()
+    hp := if hp + 2 > maxCap then minCap else hp + 2
+  fail s!"no distinct HP available for actor {ctx.actorCid}"
+
+def reattachActor : EffectM Unit := do
+  let ctx ← getCtx
+  let cs ← getCombat
+  if !cs.isInProgress || cs.isEnding then return ()
+  let reattachId := ModelId.mkPower "REATTACH_POWER"
+  if !cs.enemies.any (fun e => e.id != ctx.actorCid && e.hasPower reattachId && e.isAlive) then return ()
+  let some actor := cs.findCreature ctx.actorCid | fail s!"missing actor {ctx.actorCid}"
+  let some pow := actor.getPower reattachId | fail s!"missing Reattach power on {ctx.actorCid}"
+  let cleared := cs.patchPowerData ctx.actorCid pow.instanceId [(InternalKey.reattachReviving, none)]
+  setCombat (healWithHooks cleared (ctx.behaviorReg cleared) ctx.actorCid (Dec.ofInt pow.amount))
+
+def stealCardFromOpponents (swipePowerId : ModelId) : EffectM Unit := do
+  let ctx ← getCtx
+  let cs0 ← getCombat
+  let isImbued (c : CardInstance) : Bool :=
+    c.enchantment.any (·.modelId == ModelId.mkEnchantment "IMBUED")
+  let priorities : List (CardInstance → Bool) :=
+    [ fun c => !isImbued c && c.rarity == .uncommon
+    , fun c => !isImbued c && (c.rarity == .common || c.rarity == .rare || c.rarity == .event)
+    , fun c => !isImbued c && c.rarity == .basic
+    , fun c => c.rarity == .ancient || isImbued c ]
+  let some actor := cs0.findCreature ctx.actorCid | fail s!"missing actor {ctx.actorCid}"
+  let mut state := cs0
+  let mut stolenEntries := #[]
+  for target in cs0.getOpponentsOf actor.side do
+    if target.isDead then continue
+    let some pid := target.playerId | continue
+    let some player := state.findPlayer pid | fail s!"missing player {pid}"
+    let some pcs := player.combatState | fail s!"missing combat state for player {pid}"
+    let pool := (pcs.piles.draw ++ pcs.piles.discard).filter fun c =>
+      c.deckVersionId.isSome && c.rarity != .quest
+    -- ThievingHopper.cs:199–212 keeps the full pool when no priority matches.
+    let candidates := (priorities.findSome? fun pred =>
+      let hits := pool.filter pred
+      if hits.isEmpty then none else some hits).getD pool
+    match sampleCombatCard state candidates with
+    | .error msg => fail msg
+    | .ok (_, none) => continue
+    | .ok (next, some chosen) =>
+        let some original := player.deck.find? (fun c => some c.instanceId == chosen.deckVersionId)
+          | fail s!"missing deck version for stolen card {chosen.instanceId}"
+        state := next.updatePlayer pid fun p =>
+          { p with
+            deck := p.deck.filter (·.instanceId != original.instanceId)
+            combatState := some { pcs with piles := (removeCardFromCombat pcs.piles chosen.instanceId).1 } }
+        stolenEntries := stolenEntries.push (target.id, original)
+  setCombat state
+  for (targetCid, stored) in stolenEntries do
+    let s ← getCombat
+    let tmpl : PowerInstance :=
+      { instanceId := 0
+      , modelId := swipePowerId
+      , ownerId := ctx.actorCid
+      , targetId := some targetCid
+      , powerType := .buff
+      , stackType := .single
+      , instanceType := .instanced
+      , storedCard := some stored }
+    let (next, applied) := Sts2Model.Command.applyPower s (ctx.behaviorReg s) tmpl ctx.actorCid Dec.one
+      (some ctx.actorCid) [] ctx.cardSource
+    setCombat next
+    if let some _ := applied then
+      emitHistory [.powerReceived next.roundNumber next.currentSide swipePowerId ctx.actorCid (some ctx.actorCid) 1]
 
 def applyOpaque (delta : OpaqueStateDelta) : EffectM Unit :=
   modifyCombat (fun cs => applyOpaqueDelta cs delta)

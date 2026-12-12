@@ -772,6 +772,56 @@ private theorem spawnEncounterMonsters_preserves_orbCapacities (cs : CombatState
   dsimp only
   cases side <;> rfl
 
+private theorem addGeneratedCardBasicOne_preserves_orbCapacities (cs : CombatState) (reg : BehaviorRegistry)
+    (pid : PlayerId) (entry : String) (pile : PileType) (pos : CardPilePosition)
+    (subs : List (ModId × ModelId)) :
+    playerOrbCapacities (addGeneratedCardBasicOne cs reg pid entry pile pos subs) = playerOrbCapacities cs := by
+  unfold addGeneratedCardBasicOne
+  split
+  · rfl
+  · cases cs.findPlayer pid with
+    | none => rfl
+    | some player =>
+        dsimp only
+        split
+        · rfl
+        · cases player.combatState <;>
+          cases (reg (ModelId.mkCard entry)).instantiateCard.map (· pid cs.nextInstanceId) <;>
+          try rfl
+          · dsimp only
+            cases pos with
+            | random =>
+                dsimp only
+                rw [updatePlayer_preserves_orbCapacities _ _ _ (fun p => by cases p.combatState <;> simp)]
+                split <;> rfl
+            | top | bottom | none =>
+                exact updatePlayer_preserves_orbCapacities _ _ _ (fun p => by cases p.combatState <;> simp)
+
+private theorem addGeneratedCardsBasic_preserves_orbCapacities (cs : CombatState) (reg : BehaviorRegistry)
+    (pid : PlayerId) (entry : String) (pile : PileType) (pos : CardPilePosition) (count : Nat)
+    (subs : List (ModId × ModelId)) :
+    playerOrbCapacities (addGeneratedCardsBasic cs reg pid entry pile pos count subs) = playerOrbCapacities cs := by
+  unfold addGeneratedCardsBasic
+  induction count generalizing cs with
+  | zero => rfl
+  | succ n ih =>
+      unfold addGeneratedCardsBasicLoop
+      rw [ih, addGeneratedCardBasicOne_preserves_orbCapacities]
+
+private theorem setMonsterMoveImmediate_preserves_orbCapacities (cs : CombatState)
+    (oid : CreatureId) (moveId : String) (followUp : Option String := none) :
+    playerOrbCapacities (setMonsterMoveImmediate cs oid moveId followUp) = playerOrbCapacities cs := by
+  unfold setMonsterMoveImmediate
+  exact orbCapacities_of_players (updateCreature_preserves_players _ _ _)
+
+private theorem returnStolenDeckCard_preserves_orbCapacities (cs : CombatState)
+    (targetCid : CreatureId) (card : CardInstance) :
+    playerOrbCapacities (returnStolenDeckCard cs targetCid card) = playerOrbCapacities cs := by
+  unfold returnStolenDeckCard
+  cases (cs.findCreature targetCid).bind (·.playerId) with
+  | none => rfl
+  | some pid => exact updatePlayer_preserves_orbCapacities _ pid _ (fun _ => ⟨rfl, rfl⟩)
+
 private theorem dispatchDamageReceived_preserves_orbCapacities (cs : CombatState) (reg : BehaviorRegistry)
     (result : DamageResult) (dealerId : Option CreatureId) (cardSource : Option CardInstance)
     (subs : List (ModId × ModelId))
@@ -804,6 +854,8 @@ private theorem dispatchDamageReceived_preserves_orbCapacities (cs : CombatState
       | stunAndStripStrength powerId followUp => exact stunAndStripStrength_preserves_orbCapacities _ _ _ _
       | updatePowerData oid instId patches => exact patchPowerData_preserves_orbCapacities _ _ _ _
       | stunWithMove stunMoveId followUp => exact stunMonster_preserves_orbCapacities _ _ _ _
+      | addGeneratedCards pid entry pile pos count =>
+          exact addGeneratedCardsBasic_preserves_orbCapacities _ _ _ _ _ _ _ _
     · rfl
 
 /-- The remaining allowance bounds each after-Osty computation, before any batch receipts are settled. -/
@@ -952,7 +1004,17 @@ private theorem dispatchConfirmedDeath_preserves_orbCapacities (cs : CombatState
                     m.stateLog.getLast?.getD m.currentMoveId
                   stunMonster s tid (followUp.getD fallback)
               | .applyPower tid power amount applier =>
-                  (applyPower s reg power tid amount applier subs).1) state) =
+                  (applyPower s reg power tid amount applier subs).1
+              | .gainBlock tid amt props =>
+                  (gainBlock s reg tid amt props none subs).1
+              | .removePower oid instId =>
+                  removePower s oid instId
+              | .updatePowerData oid instId patches =>
+                  s.patchPowerData oid instId patches
+              | .setMonsterMove oid moveId followUp =>
+                  setMonsterMoveImmediate s oid moveId followUp
+              | .returnStolenDeckCard tid card =>
+                  returnStolenDeckCard s tid card) state) =
     playerOrbCapacities cs
   cases afterShrink.findCreature target with
   | none => exact hAfterShrink
@@ -991,6 +1053,17 @@ private theorem dispatchConfirmedDeath_preserves_orbCapacities (cs : CombatState
                   exact stunMonster_preserves_orbCapacities _ _ _ none
               | applyPower tid power amount applier =>
                   exact applyPower_preserves_orbCapacities _ _ _ _ _ _ _
+              | gainBlock tid amt props =>
+                  apply orbCapacities_of_players
+                  exact gainBlock_preserves_players _ _ _ _ _ _ _
+              | removePower oid instId =>
+                  exact removePower_preserves_orbCapacities _ _ _
+              | updatePowerData oid instId patches =>
+                  exact patchPowerData_preserves_orbCapacities _ _ _ _
+              | setMonsterMove oid moveId followUp =>
+                  exact setMonsterMoveImmediate_preserves_orbCapacities _ _ _ _
+              | returnStolenDeckCard tid card =>
+                  exact returnStolenDeckCard_preserves_orbCapacities _ _ _
             · rfl
           _ = playerOrbCapacities cs := hAfterShrink
 
@@ -2178,5 +2251,59 @@ theorem imbalanced_afterDamageGiven_branches_on_model (ctx : ListenerCtx) (cs : 
     simp [imbalancedBehavior, hRef, hDealer, hBlk, hFind, hMon, hNe]
   · intro hUnblk
     simp [imbalancedBehavior, hRef, hDealer, hUnblk]
+
+/-- `SurroundedPower.ModifyDamageMultiplicative` applies `1.5` iff the dealer holds
+    the opposite `BackAttack*Power` from `SurroundedPower`'s current facing (`SurroundedPower.cs:46-72`). -/
+theorem surrounded_backAttack_multiplier_matches_facing (ctx : ListenerCtx)
+    (target d : Creature) (amt : Dec) (props : ValueProp) (cardSource : Option CardInstance)
+    (hOwner : ctx.ownerId = some target.id) :
+    (ctx.internalData.getBoolD InternalKey.surroundedFacingLeft false = false →
+      surroundedBehavior.modifyDamageMultiplicative ctx (some target) amt props (some d) cardSource =
+        if d.hasPower (ModelId.mkPower "BACK_ATTACK_LEFT_POWER") then Dec.ofScaled 15 1 else Dec.one) ∧
+    (ctx.internalData.getBoolD InternalKey.surroundedFacingLeft false = true →
+      surroundedBehavior.modifyDamageMultiplicative ctx (some target) amt props (some d) cardSource =
+        if d.hasPower (ModelId.mkPower "BACK_ATTACK_RIGHT_POWER") then Dec.ofScaled 15 1 else Dec.one) := by
+  constructor
+  · intro hFace
+    simp [surroundedBehavior, hOwner, hFace]
+  · intro hFace
+    simp [surroundedBehavior, hOwner, hFace]
+
+/-- `SlothPower.ShouldPlay` forbids playing owner cards once `slothCardsPlayed ≥ Amount`
+    and permits them strictly below `Amount` (`SlothPower.cs:22-29`). -/
+theorem sloth_blocks_play_at_limit (ctx : ListenerCtx) (cs : CombatState)
+    (card : CardInstance) (autoPlay : AutoPlayType) (p : Player)
+    (hFind : cs.findPlayer card.ownerId = some p) (hOwner : ctx.ownerId = some p.creatureId) :
+    ((ctx.internalData.getNatD InternalKey.slothCardsPlayed 0 : Int) ≥ ctx.amount →
+      slothBehavior.shouldPlay ctx cs card autoPlay = false) ∧
+    ((ctx.internalData.getNatD InternalKey.slothCardsPlayed 0 : Int) < ctx.amount →
+      slothBehavior.shouldPlay ctx cs card autoPlay = true) := by
+  constructor
+  · intro hGe
+    have hLt : ¬ ((ctx.internalData.getNatD InternalKey.slothCardsPlayed 0 : Int) < ctx.amount) := by omega
+    simp [slothBehavior, hFind, hOwner, hLt]
+  · intro hLt
+    simp [slothBehavior, hFind, hOwner, hLt]
+
+/-- `setMonsterMoveImmediate` installs `moveId` as both current and pending move, clears
+    `stunMoveId`, and preserves all player orb capacities (`MonsterModel.SetMoveImmediate`). -/
+theorem setMonsterMoveImmediate_sets_move_and_preserves_orbCapacities (cs : CombatState)
+    (oid : CreatureId) (moveId : String) (followUp : Option String) (c : Creature) (m : MonsterInfo)
+    (hMem : c ∈ cs.enemies) (hId : c.id = oid) (hMon : c.monster = some m) :
+    (∃ c' ∈ (setMonsterMoveImmediate cs oid moveId followUp).enemies,
+      c'.id = oid ∧
+      c'.monster = some { m with
+        currentMoveId := moveId
+        nextMoveId := moveId
+        stunFollowUp := followUp
+        stunMoveId := none
+        intendsToAttack := false }) ∧
+    playerOrbCapacities (setMonsterMoveImmediate cs oid moveId followUp) = playerOrbCapacities cs := by
+  constructor
+  · unfold setMonsterMoveImmediate CombatState.updateCreature
+    refine ⟨_, List.mem_map.mpr ⟨c, hMem, rfl⟩, ?_, ?_⟩
+    · simp [hId]
+    · simp [hId, hMon]
+  · exact setMonsterMoveImmediate_preserves_orbCapacities cs oid moveId followUp
 
 end Sts2Proofs

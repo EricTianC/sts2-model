@@ -1,5 +1,5 @@
 /-
-  Kernel-verified Monster catalog & blueprint well-formedness proofs (60 monsters).
+  Kernel-verified Monster catalog & blueprint well-formedness proofs (79 monsters).
 -/
 import Sts2Model.Core.SortedList
 import Sts2Model.Content.Monsters.Act1
@@ -13,7 +13,7 @@ namespace Sts2Model.Content
 open Sts2Model.Core
 
 def monsterGroups : List (List MonsterDef) :=
-  [act1MonsterDefs, act2MonsterDefs, act3MonsterDefs, genericMonsterDefs]
+  [act1MonsterDefs, act2MonsterDefs, act3MonsterDefs, genericMonsterDefs, underdocksMonsterDefs]
 
 def allMonsterDefs : List MonsterDef :=
   monsterGroups.flatten
@@ -23,11 +23,21 @@ private theorem act2Monsters_sorted : isStrictlySorted (act2MonsterDefs.map (·.
 private theorem act3Monsters_sorted : isStrictlySorted (act3MonsterDefs.map (·.id)) = true := by decide
 private theorem genericMonsters_sorted : isStrictlySorted (genericMonsterDefs.map (·.id)) = true := by decide
 
-theorem allMonsterDefs_length : allMonsterDefs.length = 60 := by decide
+private theorem underdocksMonsters_sorted : isStrictlySorted (underdocksMonsterDefs.map (·.id)) = true := by decide
+
+theorem allMonsterDefs_length : allMonsterDefs.length = 79 := by decide
 
 theorem allMonsterDefs_nodup : (allMonsterDefs.map (·.id)).Nodup := by
   have h := nodup_flatten_of_sortedDisjoint (monsterGroups.map (fun g => g.map (·.id)))
-    (by intro p hp; simp only [monsterGroups, List.map_cons, List.map_nil, List.mem_cons, List.not_mem_nil, or_false] at hp; rcases hp with rfl | rfl | rfl | rfl; exact act1Monsters_sorted; exact act2Monsters_sorted; exact act3Monsters_sorted; exact genericMonsters_sorted)
+    (by
+      intro p hp
+      simp only [monsterGroups, List.map_cons, List.map_nil, List.mem_cons, List.not_mem_nil, or_false] at hp
+      rcases hp with rfl | rfl | rfl | rfl | rfl
+      · exact act1Monsters_sorted
+      · exact act2Monsters_sorted
+      · exact act3Monsters_sorted
+      · exact genericMonsters_sorted
+      · exact underdocksMonsters_sorted)
     (by decide)
   simpa [allMonsterDefs, List.map_flatten] using h
 
@@ -98,17 +108,39 @@ theorem underdocksWave3A1_length : underdocksMonsterDefs.length = 10 := by decid
 theorem underdocksWave3A1_wellFormed :
     underdocksMonsterDefs.all monsterDefWellFormed = true := by decide
 
-theorem registeredMonsterDefs_nodup :
-    ((allMonsterDefs ++ underdocksMonsterDefs).map (·.id)).Nodup := by
-  rw [List.map_append, List.nodup_append]
-  refine ⟨allMonsterDefs_nodup, nodup_of_sortStr _ (by decide), ?_⟩
-  intro id fromBase duplicate fromWave same
-  subst duplicate
-  have disjoint : (allMonsterDefs.map (·.id)).all
-      (fun entry => !(underdocksMonsterDefs.map (·.id)).contains entry) = true := by decide
-  have absent := List.all_eq_true.mp disjoint id fromBase
-  change !(underdocksMonsterDefs.map (·.id)).contains id = true at absent
-  rw [List.contains_iff_mem.mpr fromWave] at absent
-  contradiction
+def hiveRosterIds : List String :=
+  [ "BOWLBUG_EGG"
+  , "BOWLBUG_NECTAR"
+  , "BOWLBUG_ROCK"
+  , "BOWLBUG_SILK"
+  , "CHOMPER"
+  , "CRUSHER"
+  , "DECIMILLIPEDE_SEGMENT_BACK"
+  , "DECIMILLIPEDE_SEGMENT_FRONT"
+  , "DECIMILLIPEDE_SEGMENT_MIDDLE"
+  , "ENTOMANCER"
+  , "EXOSKELETON"
+  , "HUNTER_KILLER"
+  , "INFESTED_PRISM"
+  , "KNOWLEDGE_DEMON"
+  , "LOUSE_PROGENITOR"
+  , "MYTE"
+  , "OVICOPTER"
+  , "PARAFRIGHT"
+  , "ROCKET"
+  , "SLUMBERING_BEETLE"
+  , "SPINY_TOAD"
+  , "THE_INSATIABLE"
+  , "THE_OBSCURA"
+  , "THIEVING_HOPPER"
+  , "TOUGH_EGG"
+  , "TUNNELER" ]
+
+theorem hiveRosterIds_length : hiveRosterIds.length = 26 := by decide
+
+theorem allHiveMonsters_modeled :
+    hiveRosterIds.all (fun id => allMonsterDefs.any (·.id == id)) = true := by decide
+
+theorem hiveRoster_matches_act2 : act2MonsterDefs.map (·.id) = hiveRosterIds := by decide
 
 end Sts2Model.Content
