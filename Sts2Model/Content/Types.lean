@@ -63,6 +63,10 @@ inductive MonsterBranchCond where
   | hasPower (powerEntry : String)
   | powerDataBool (powerEntry : String) (key : String)
   | livingTeammatesLe (maxCount : Nat)
+  | movesPerformedGe (count : Nat)
+  | escalationLt (count : Nat)
+  | freeEnemySlot (slots : List String)
+  | noTeammateNextMove (moveId : String)
   deriving Repr, DecidableEq
 
 def MonsterBranchCond.eval (cs : CombatState) (owner : Creature) : MonsterBranchCond → Bool
@@ -70,6 +74,28 @@ def MonsterBranchCond.eval (cs : CombatState) (owner : Creature) : MonsterBranch
   | .hasPower entry => owner.hasPower (ModelId.mkPower entry)
   | .powerDataBool entry key => (owner.getPower (ModelId.mkPower entry)).any (·.internalData.getBoolD key false)
   | .livingTeammatesLe maxCount => ((cs.getTeammatesOf owner.side).filter Creature.isAlive).length ≤ maxCount
+  | .movesPerformedGe count => owner.monster.any (fun m => m.movesPerformed ≥ count)
+  | .escalationLt count => owner.monster.any (fun m => m.escalation < count)
+  | .freeEnemySlot slots => slots.any fun slot =>
+      !cs.enemies.any (fun c => c.isAlive && c.monster.any (·.slotName == slot))
+  | .noTeammateNextMove moveId =>
+      !(cs.getTeammatesOf owner.side).any fun c =>
+        c.id != owner.id && c.isAlive && c.monster.any fun m =>
+          (if m.nextMoveId == "" then m.currentMoveId else m.nextMoveId) == moveId
+
+/-- A declarative pair of non-negative rational weights compiled to single precision. -/
+structure DynamicMonsterBranch where
+  target : RandomBranchTarget
+  conditions : List MonsterBranchCond
+  weight : Nat × Nat
+  otherwiseWeight : Nat × Nat := (0, 1)
+  deriving Repr, DecidableEq
+
+def DynamicMonsterBranch.weightFor (branch : DynamicMonsterBranch)
+    (cs : CombatState) (owner : Creature) : Float32 :=
+  let (num, den) := if branch.conditions.all (MonsterBranchCond.eval cs owner)
+    then branch.weight else branch.otherwiseWeight
+  num.toFloat32 / den.toFloat32
 
 /-- Structural node definition for a monster AI state machine. -/
 structure MonsterNodeDef where
@@ -78,6 +104,7 @@ structure MonsterNodeDef where
   isRandomBranch      : Bool := false
   randomTargets       : List (String × Nat) := []
   randomBranches      : List RandomBranchTarget := []
+  dynamicBranches     : List DynamicMonsterBranch := []
   isConditionalBranch : Bool := false
   slotBranches        : List (String × String) := []
   condBranches        : List (MonsterBranchCond × String) := []
@@ -94,6 +121,7 @@ structure MonsterDef where
   nodes                   : List MonsterNodeDef
   moves                   : List MonsterMove
   afterAddedToRoom        : EffectM Unit := pure ()
+  preRollMoves            : Bool := false
 
 def MonsterDef.toBlueprint (m : MonsterDef) : MonsterBlueprint :=
   let initId := if m.startEmpty then "" else m.initialStateId
@@ -111,16 +139,20 @@ def MonsterDef.toBlueprint (m : MonsterDef) : MonsterBlueprint :=
                     (n.slotBranches.map fun (slot, tid) => fun _ owner => (owner.monster.any (·.slotName == slot), tid)) ++
                     (n.condBranches.map fun (cond, tid) => fun cs owner => (cond.eval cs owner, tid))
                   .conditionalBranch branches n.fallbackId
+                else if !n.dynamicBranches.isEmpty then
+                  .dynamicRandomBranch (n.dynamicBranches.map fun branch => (branch.target, branch.weightFor))
                 else if n.isRandomBranch then
                   let targets :=
                     if !n.randomBranches.isEmpty then n.randomBranches
                     else n.randomTargets.map fun (tid, w) => { stateId := tid, weight := w }
                   .randomBranch targets
                 else .move n.followUpId true n.mustPerformOnce
-              some { id := n.id, kind := kind, shouldAppearInLogs := !n.isRandomBranch && !n.isConditionalBranch } }
+              some { id := n.id, kind := kind, shouldAppearInLogs :=
+                !n.isRandomBranch && !n.isConditionalBranch && n.dynamicBranches.isEmpty } }
   , moveEffects := fun mid => m.moves.find? (·.moveId == mid)
   , afterAddedToRoom := m.afterAddedToRoom
-  , shouldDisappearFromDoom := m.shouldDisappearFromDoom }
+  , shouldDisappearFromDoom := m.shouldDisappearFromDoom
+  , preRollMoves := m.preRollMoves || m.nodes.any (!·.dynamicBranches.isEmpty) }
 
 /-- Pure kernel-decidable structural well-formedness check for `MonsterDef`. -/
 def monsterDefWellFormed (m : MonsterDef) : Bool :=
@@ -131,6 +163,9 @@ def monsterDefWellFormed (m : MonsterDef) : Bool :=
     if n.isConditionalBranch then
       let targets := n.slotBranches.map Prod.snd ++ n.condBranches.map Prod.snd
       !targets.isEmpty && targets.all hasNode && hasNode n.fallbackId
+    else if !n.dynamicBranches.isEmpty then
+      n.dynamicBranches.all fun b =>
+        hasNode b.target.stateId && b.weight.2 > 0 && b.otherwiseWeight.2 > 0
     else if n.isRandomBranch then
       let targets :=
         if !n.randomBranches.isEmpty then n.randomBranches.map (fun t => (t.stateId, t.weight))

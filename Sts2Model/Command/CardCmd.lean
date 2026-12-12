@@ -187,8 +187,6 @@ private def unsupportedReplacementHook (cs : CombatState) (owner : CreatureId)
     let triggers : Bool := match entry with
       | "HEX_POWER" | "RINGING_POWER" => c.id == owner
       | "TANGLED_POWER" => c.id == owner && card.cardType == .attack
-      -- The current selection-based transformations come from a Skill already started this turn.
-      | "SMOGGY_POWER" => c.id == owner && card.cardType == .skill
       | "VITAL_SPARK_POWER" => card.cardType == .skill
       | "SOULBOUND_POWER" => card.modelId == ModelId.mkCard "SOUL" && power.applierId.all (· == owner)
       | _ => false
@@ -664,7 +662,7 @@ def captureCardPlayObservers (cs : CombatState) (reg : BehaviorRegistry) (card :
 def startCardSegment (cs : CombatState) (reg : BehaviorRegistry) (card : CardInstance)
     (play : CardPlay) (subs : List (ModId × ModelId) := []) : CombatState × CardPlay :=
   let (started, play) := captureCardPlayObservers cs reg card play subs
-  (started.recordHistory (.cardPlayStarted started.turnStamp play card.tags), play)
+  (started.recordHistory (.cardPlayStarted started.turnStamp { play with kind := card.cardType } card.tags), play)
 
 inductive CardEnchantmentReceipt where
   | block (owner : CreatureId) (amount : Int)

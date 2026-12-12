@@ -212,8 +212,8 @@ private theorem rollMoveFuel_loop_terminates (sm : MonsterStateMachine) (rank : 
       sm.nodes curId = some node →
       (MonsterStateMachine.isMoveNode node = false → rank curId < fuel) →
       (MonsterStateMachine.isMoveNode node = true → 0 < fuel ∧
-        ∀ tNode, sm.nodes (let tid := (sm.stepTransition cs owner node rng).1; if tid == "" then sm.initialStateId else tid) = some tNode →
-          MonsterStateMachine.isMoveNode tNode = false → rank (let tid := (sm.stepTransition cs owner node rng).1; if tid == "" then sm.initialStateId else tid) + 1 < fuel) →
+        ∀ tid tNode, (sm.stepTransition cs owner node rng).1 = some tid → sm.nodes tid = some tNode →
+          MonsterStateMachine.isMoveNode tNode = false → rank tid + 1 < fuel) →
       (MonsterStateMachine.rollMoveFuel.loop sm cs owner fuel curId rng).isSome = true := by
   intro fuel
   induction fuel with
@@ -227,9 +227,10 @@ private theorem rollMoveFuel_loop_terminates (sm : MonsterStateMachine) (rank : 
       unfold MonsterStateMachine.rollMoveFuel.loop
       rw [hNode]
       dsimp only
-      have hExists := hwf.allTargetsExist curId node hNode cs owner rng
-      dsimp only at hExists
-      rcases hExists with ⟨targetNode, hTarget⟩
+      obtain ⟨tid, targetNode, hStep, hTarget⟩ := hwf.allTargetsExist curId node hNode cs owner rng
+      rw [show sm.stepTransition cs owner node rng =
+        (some tid, (sm.stepTransition cs owner node rng).2) from Prod.ext hStep rfl]
+      dsimp only [Option.bind]
       rw [hTarget]
       dsimp only
       cases hTMov : MonsterStateMachine.isMoveNode targetNode with
@@ -239,17 +240,46 @@ private theorem rollMoveFuel_loop_terminates (sm : MonsterStateMachine) (rank : 
           · intro _
             cases hCurMov : MonsterStateMachine.isMoveNode node with
             | false =>
-                have hDec := hwf.branchDecreases curId node hNode cs owner rng targetNode hTarget hTMov hCurMov
+                have hDec := hwf.branchDecreases curId node hNode cs owner rng tid targetNode hStep hTarget hTMov hCurMov
                 have hR := hRankFalse hCurMov
-                simp only [MonsterStateMachine.stepTransition] at hDec hR ⊢
                 omega
             | true =>
-                have hR := (hRankTrue hCurMov).2 targetNode hTarget hTMov
-                simp only [MonsterStateMachine.stepTransition] at hR ⊢
+                have hR := (hRankTrue hCurMov).2 tid targetNode hStep hTarget hTMov
                 omega
           · intro hContra
             rw [hTMov] at hContra
             cases hContra
+
+/-- The Float32 selector can only return a listed move. -/
+theorem dynamicMonsterSelection_mem (targets : List (StateId × Float32)) (roll : Float32)
+    (chosen : StateId) (h : MonsterStateMachine.selectDynamicTarget targets roll = some chosen) :
+    chosen ∈ targets.map Prod.fst := by
+  induction targets generalizing roll with
+  | nil => simp [MonsterStateMachine.selectDynamicTarget] at h
+  | cons target rest ih =>
+      rcases target with ⟨id, weight⟩
+      simp only [MonsterStateMachine.selectDynamicTarget] at h
+      split at h
+      · cases h
+        exact List.mem_cons_self
+      · exact List.mem_cons_of_mem _ (ih _ h)
+
+/-- A native weighted roll advances the AI stream once, even at a zero-weight boundary. -/
+theorem dynamicMonsterTransition_consumesOne (sm : MonsterStateMachine) (cs : CombatState)
+    (owner : Creature) (rng : Rng) (id : StateId)
+    (targets : List (RandomBranchTarget × (CombatState → Creature → Float32))) :
+    (sm.stepTransition cs owner { id, kind := .dynamicRandomBranch targets } rng).2.counter =
+      rng.counter + 1 := by
+  simp [MonsterStateMachine.stepTransition, Rng.nextDouble]
+
+/-- A recorded start is visible by card type regardless of the card's current pile. -/
+theorem startedCardTypeThisTurn_of_record (cs : CombatState) (stamp : CombatTurnStamp)
+    (play : CardPlay) (tags : List CardTag) (h : cs.matchesTurnStamp stamp = true) :
+    (cs.recordHistory (.cardPlayStarted stamp play tags)).startedCardTypeThisTurn
+      play.playerId play.kind = true := by
+  simp [CombatState.startedCardTypeThisTurn, CombatState.recordHistory,
+    CombatState.matchesTurnStamp, CombatState.findPlayer] at h ⊢
+  exact Or.inr h
 
 /-- Every well-formed acyclic `MonsterStateMachine` terminates on a valid `MoveState`
     within `maxRank + 2` steps. Ref: `MonsterMoveStateMachine.cs`. -/
@@ -264,9 +294,8 @@ theorem monster_stateMachine_terminates (sm : MonsterStateMachine) (rank : State
     · intro _; have := hBound sm.currentStateId; omega
     · intro _; constructor
       · omega
-      · intro tNode _ _
-        have hb := hBound (let tid := (sm.stepTransition cs owner curNode rng).1; if tid == "" then sm.initialStateId else tid)
-        dsimp only at hb ⊢
+      · intro tid _ _ _ _
+        have hb := hBound tid
         omega
   unfold MonsterStateMachine.rollMoveFuel
   rw [hCur]
@@ -917,7 +946,13 @@ private theorem dispatchConfirmedDeath_preserves_orbCapacities (cs : CombatState
               | .enterReviveState oid pid revKey followUp =>
                   enterMonsterReviveState s oid pid revKey followUp
               | .spawnMonsters side specs =>
-                  spawnEncounterMonsters s side specs) state) =
+                  spawnEncounterMonsters s side specs
+              | .stunMonster tid followUp =>
+                  let fallback := ((s.findCreature tid).bind (·.monster)).elim "" fun m =>
+                    m.stateLog.getLast?.getD m.currentMoveId
+                  stunMonster s tid (followUp.getD fallback)
+              | .applyPower tid power amount applier =>
+                  (applyPower s reg power tid amount applier subs).1) state) =
     playerOrbCapacities cs
   cases afterShrink.findCreature target with
   | none => exact hAfterShrink
@@ -952,6 +987,10 @@ private theorem dispatchConfirmedDeath_preserves_orbCapacities (cs : CombatState
                   exact enterMonsterReviveState_preserves_orbCapacities _ _ _ _ _
               | spawnMonsters side specs =>
                   exact spawnEncounterMonsters_preserves_orbCapacities _ _ _
+              | stunMonster tid followUp =>
+                  exact stunMonster_preserves_orbCapacities _ _ _ none
+              | applyPower tid power amount applier =>
+                  exact applyPower_preserves_orbCapacities _ _ _ _ _ _ _
             · rfl
           _ = playerOrbCapacities cs := hAfterShrink
 
@@ -1998,23 +2037,19 @@ theorem girya_afterCombatRoomEntered_applies_lifts_strength (ctx : ListenerCtx) 
 theorem randomBranch_cannotRepeat_excludes_last (t : RandomBranchTarget) (stateLog : List StateId)
     (hRep : t.repeatType = .cannotRepeat) (hLast : stateLog.getLast? = some t.stateId) :
     t.activeWeight stateLog = 0 := by
-  unfold RandomBranchTarget.activeWeight
-  split
-  · rfl
-  · simp [hRep, hLast]
+  simp [RandomBranchTarget.activeWeight, RandomBranchTarget.isEligible, hRep, hLast]
 
 theorem randomBranch_useOnlyOnce_excludes_seen (t : RandomBranchTarget) (stateLog : List StateId)
     (hRep : t.repeatType = .useOnlyOnce) (hSeen : stateLog.contains t.stateId = true) :
     t.activeWeight stateLog = 0 := by
-  unfold RandomBranchTarget.activeWeight
-  rw [hRep, hSeen]
-  simp
+  have hMem : t.stateId ∈ stateLog := List.contains_iff_mem.mp hSeen
+  simp [RandomBranchTarget.activeWeight, RandomBranchTarget.isEligible, hRep, hMem]
 
 theorem randomBranch_cooldown_excludes_recent (t : RandomBranchTarget) (stateLog : List StateId)
     (hPos : t.cooldown > 0) (hRecent : (stateLog.reverse.take t.cooldown).contains t.stateId = true) :
     t.activeWeight stateLog = 0 := by
   have hMem : t.stateId ∈ List.take t.cooldown stateLog.reverse := List.contains_iff_mem.mp hRecent
-  simp [RandomBranchTarget.activeWeight, hPos, hMem]
+  simp [RandomBranchTarget.activeWeight, RandomBranchTarget.isEligible, hPos, hMem]
 
 /-- Back-to-back kills while a revived monster already queues `"DISTRACT_MOVE"` keep `"DISTRACT_MOVE"`
     as `stunFollowUp` rather than looping on `"REVIVE_MOVE"`. -/

@@ -2693,7 +2693,8 @@ def spawnMonster (spec : SpawnMonsterSpec) (afterAdded : EffectM Unit := pure ()
         powerApplier := none }) afterAdded
 
 def spawnMonstersInLastFreeSlots (slotOrder : List String) (count : Nat) (spec : SpawnMonsterSpec)
-    (afterAdded : EffectM Unit := pure ()) : EffectM Unit := do
+    (afterAdded : EffectM Unit := pure ()) (fromEnd : Bool := true) : EffectM Unit := do
+  let slots := if fromEnd then slotOrder.reverse else slotOrder
   for _ in [:count] do
     let ctx ← getCtx
     let cs ← getCombat
@@ -2702,7 +2703,7 @@ def spawnMonstersInLastFreeSlots (slotOrder : List String) (count : Nat) (spec :
     let side := (cs.findCreature ctx.actorCid).elim .enemy (·.side)
     let occupants := (cs.getTeammatesOf side).filter fun c =>
       c.isAlive || !shouldCreatureBeRemovedFromCombatAfterDeath cs reg c []
-    let some slot := slotOrder.reverse.find? (fun s => !occupants.any fun c => c.monster.any (·.slotName == s))
+    let some slot := slots.find? (fun s => !occupants.any fun c => c.monster.any (·.slotName == s))
       | break
     spawnMonster { spec with slotName := slot } afterAdded
 

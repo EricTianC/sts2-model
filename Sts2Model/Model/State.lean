@@ -209,6 +209,13 @@ def cardFinishedThisTurn (cs : CombatState) (player : PlayerId) (card : CardInst
         played.playerId == player && played.cardId == card && cs.matchesTurnStamp turn
     | _ => false
 
+/-- A started play retains its type after the card is transformed or removed. -/
+def startedCardTypeThisTurn (cs : CombatState) (player : PlayerId) (kind : CardType) : Bool :=
+  cs.history.any fun
+    | .cardPlayStarted turn played _ =>
+        played.playerId == player && played.kind == kind && cs.matchesTurnStamp turn
+    | _ => false
+
 /-- A completed play of the given type, including actual auto-plays. -/
 def finishedCardTypeThisTurn (cs : CombatState) (player : PlayerId) (kind : CardType) : Bool :=
   cs.history.any fun

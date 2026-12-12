@@ -174,6 +174,10 @@ def encodeCreature (c : Creature) : WireCreature :=
   , monsterNextMoveId := (c.monster.map (·.nextMoveId)).filter (· != "")
   , monsterStunFollowUp := c.monster.bind (·.stunFollowUp)
   , monsterStunMoveId := c.monster.bind (·.stunMoveId)
+  , monsterMovesPerformed := c.monster.elim 0 (·.movesPerformed)
+  , monsterSlotName := c.monster.elim "" (·.slotName)
+  , monsterIntendsToAttack := c.monster.any (·.intendsToAttack)
+  , monsterSpawnedThisTurn := c.monster.any (·.spawnedThisTurn)
   , monsterEscalation := c.monster.bind fun m =>
       if c.modelId == ModelId.mkMonster "AEONGLASS" || m.escalation != 0 then some m.escalation else none }
 

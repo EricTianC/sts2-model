@@ -5,6 +5,7 @@ import Sts2Tests.OvergrowthWave2ATests
 import Sts2Tests.OvergrowthWave2BTests
 import Sts2Tests.HiveWave3B1Tests
 import Sts2Tests.Corpus
+import Sts2Tests.UnderdocksWave3A1Tests
 
 namespace Sts2Tests.CombatDomain
 
@@ -14,6 +15,7 @@ def unitTests : List (String × Bool) :=
     Sts2Tests.OvergrowthWave2ATests.allOvergrowthWave2ATests ++
     Sts2Tests.OvergrowthWave2BTests.allOvergrowthWave2BTests ++
     Sts2Tests.HiveWave3B1Tests.allHiveWave3B1Tests
+    ++ Sts2Tests.UnderdocksWave3A1Tests.allUnderdocksWave3A1Tests
 
 def corpus : Sts2Tests.Corpus.CorpusSpec := Sts2Tests.Corpus.combatCorpus
 

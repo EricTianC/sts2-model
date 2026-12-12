@@ -6,6 +6,7 @@ import Sts2Model.Content.Monsters.Act1
 import Sts2Model.Content.Monsters.Act2
 import Sts2Model.Content.Monsters.Act3
 import Sts2Model.Content.Monsters.Generic
+import Sts2Model.Content.Monsters.Underdocks
 
 namespace Sts2Model.Content
 
@@ -91,5 +92,23 @@ theorem hiveWave3B1RosterIds_length : hiveWave3B1RosterIds.length = 17 := by dec
 
 theorem allHiveWave3B1Monsters_modeled :
     hiveWave3B1RosterIds.all (fun id => allMonsterDefs.any (·.id == id)) = true := by decide
+
+theorem underdocksWave3A1_length : underdocksMonsterDefs.length = 10 := by decide
+
+theorem underdocksWave3A1_wellFormed :
+    underdocksMonsterDefs.all monsterDefWellFormed = true := by decide
+
+theorem registeredMonsterDefs_nodup :
+    ((allMonsterDefs ++ underdocksMonsterDefs).map (·.id)).Nodup := by
+  rw [List.map_append, List.nodup_append]
+  refine ⟨allMonsterDefs_nodup, nodup_of_sortStr _ (by decide), ?_⟩
+  intro id fromBase duplicate fromWave same
+  subst duplicate
+  have disjoint : (allMonsterDefs.map (·.id)).all
+      (fun entry => !(underdocksMonsterDefs.map (·.id)).contains entry) = true := by decide
+  have absent := List.all_eq_true.mp disjoint id fromBase
+  change !(underdocksMonsterDefs.map (·.id)).contains id = true at absent
+  rw [List.contains_iff_mem.mpr fromWave] at absent
+  contradiction
 
 end Sts2Model.Content

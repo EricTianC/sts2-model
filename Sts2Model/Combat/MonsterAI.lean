@@ -30,21 +30,24 @@ structure RandomBranchTarget where
   cooldown   : Nat := 0
   deriving Repr, DecidableEq, Inhabited
 
-def RandomBranchTarget.activeWeight (stateLog : List StateId) (t : RandomBranchTarget) : Nat :=
-  if t.cooldown > 0 && (stateLog.reverse.take t.cooldown).contains t.stateId then 0
+def RandomBranchTarget.isEligible (stateLog : List StateId) (t : RandomBranchTarget) : Bool :=
+  if t.cooldown > 0 && (stateLog.reverse.take t.cooldown).contains t.stateId then false
   else match t.repeatType with
-    | .useOnlyOnce => if stateLog.contains t.stateId then 0 else t.weight
-    | .cannotRepeat => if stateLog.getLast? == some t.stateId then 0 else t.weight
+    | .useOnlyOnce => !stateLog.contains t.stateId
+    | .cannotRepeat => stateLog.getLast? != some t.stateId
     | .canRepeatXTimes k =>
-        if k > 0 && stateLog.length ≥ k && (stateLog.reverse.take k).all (· == t.stateId) then 0
-        else t.weight
-    | .canRepeatForever => t.weight
+        !(k > 0 && stateLog.length ≥ k && (stateLog.reverse.take k).all (· == t.stateId))
+    | .canRepeatForever => true
+
+def RandomBranchTarget.activeWeight (stateLog : List StateId) (t : RandomBranchTarget) : Nat :=
+  if t.isEligible stateLog then t.weight else 0
 
 /-- Monster state node kinds. Ref: `Core.MonsterMoves.MonsterMoveStateMachine/*.cs`. -/
 inductive MonsterStateKind where
   | move (followUpId : StateId) (canTransitionAway : Bool := true) (mustPerformOnce : Bool := false)
   | conditionalBranch (branches : List (CombatState → Creature → Bool × StateId)) (fallbackId : StateId)
   | randomBranch (targets : List RandomBranchTarget)
+  | dynamicRandomBranch (targets : List (RandomBranchTarget × (CombatState → Creature → Float32)))
 
 /-- Named node in a monster move state machine. -/
 structure MonsterNode where
@@ -70,20 +73,28 @@ def selectWeightedTarget (targets : List (StateId × Nat)) (roll : Nat) : StateI
         if rem < w then sid else go (rem - w) rest
   go roll targets
 
+/-- Consume one sample and scan in native Float32 subtraction order, retaining zero weights. -/
+def selectDynamicTarget (targets : List (StateId × Float32)) (roll : Float32) : Option StateId :=
+  match targets with
+  | [] => none
+  | (sid, weight) :: rest =>
+      let remaining := roll - weight
+      if remaining ≤ 0 then some sid else selectDynamicTarget rest remaining
+
 /-- Evaluate one transition step out of a branch or move node. -/
 def stepTransition (sm : MonsterStateMachine) (cs : CombatState) (owner : Creature)
-    (node : MonsterNode) (rng : Rng) : StateId × Rng :=
+    (node : MonsterNode) (rng : Rng) : Option StateId × Rng :=
+  let resolve (sid : StateId) := if sid == "" then sm.initialStateId else sid
   match node.kind with
   | .move followUp _ _ =>
-      let nextId := if followUp == "" then sm.initialStateId else followUp
-      (nextId, rng)
+      (some (resolve followUp), rng)
   | .conditionalBranch branches fallbackId =>
       let rec pick : List (CombatState → Creature → Bool × StateId) → StateId
         | [] => fallbackId
         | fn :: rest =>
             let (cond, tid) := fn cs owner
             if cond then tid else pick rest
-      (pick branches, rng)
+      (some (resolve (pick branches)), rng)
   | .randomBranch targets =>
       let filtered := targets.filterMap fun t =>
         let w := t.activeWeight sm.stateLog
@@ -91,10 +102,16 @@ def stepTransition (sm : MonsterStateMachine) (cs : CombatState) (owner : Creatu
       let weighted := if !filtered.isEmpty then filtered else targets.map fun t => (t.stateId, t.weight)
       let totalW := weighted.foldl (fun acc (_, w) => acc + w) 0
       if totalW == 0 then
-        (sm.initialStateId, rng)
+        (some sm.initialStateId, rng)
       else
         let (roll, rng') := rng.nextInt totalW
-        (selectWeightedTarget weighted roll, rng')
+        (some (resolve (selectWeightedTarget weighted roll)), rng')
+  | .dynamicRandomBranch targets =>
+      let weighted := targets.map fun (target, weight) =>
+        (target.stateId, if target.isEligible sm.stateLog then weight cs owner else 0)
+      let maxWeight := weighted.foldl (fun sum (_, weight) => sum + weight) (0 : Float32)
+      let (sample, rng') := rng.nextDouble
+      (selectDynamicTarget weighted (sample * maxWeight.toFloat).toFloat32, rng')
 
 def isMoveNode (n : MonsterNode) : Bool :=
   match n.kind with
@@ -121,14 +138,9 @@ def rollMoveFuel (fuel : Nat) (sm : MonsterStateMachine) (cs : CombatState)
               | none => none
               | some n =>
                   let (nextId, r') := sm.stepTransition cs owner n r
-                  let targetId := if nextId == "" then sm.initialStateId else nextId
-                  match sm.nodes targetId with
-                  | none => none
-                  | some targetNode =>
-                      if isMoveNode targetNode then
-                        some (targetId, r')
-                      else
-                        loop k' targetId r'
+                  nextId.bind fun targetId =>
+                    (sm.nodes targetId).bind fun targetNode =>
+                      if isMoveNode targetNode then some (targetId, r') else loop k' targetId r'
         match loop fuel sm.currentStateId rng with
         | none => none
         | some (finalMoveId, r') =>
@@ -145,23 +157,17 @@ def rollMoveFuel (fuel : Nat) (sm : MonsterStateMachine) (cs : CombatState)
 structure WellFormed (sm : MonsterStateMachine) (rank : StateId → Nat) : Prop where
   allTargetsExist : ∀ sid node, sm.nodes sid = some node →
     ∀ cs owner rng,
-      let (nid, _) := sm.stepTransition cs owner node rng
-      let tid := if nid == "" then sm.initialStateId else nid
-      ∃ targetNode, sm.nodes tid = some targetNode
+      ∃ tid targetNode, (sm.stepTransition cs owner node rng).1 = some tid ∧ sm.nodes tid = some targetNode
   branchDecreases : ∀ sid node, sm.nodes sid = some node →
     ∀ cs owner rng,
-      let (nid, _) := sm.stepTransition cs owner node rng
-      let tid := if nid == "" then sm.initialStateId else nid
-      ∀ targetNode, sm.nodes tid = some targetNode →
+      ∀ tid targetNode, (sm.stepTransition cs owner node rng).1 = some tid → sm.nodes tid = some targetNode →
         isMoveNode targetNode = false →
         isMoveNode node = false →
         rank tid < rank sid
   moveTargetsHaveBoundedRank : ∀ sid node, sm.nodes sid = some node →
     isMoveNode node = true →
     ∀ cs owner rng,
-      let (nid, _) := sm.stepTransition cs owner node rng
-      let tid := if nid == "" then sm.initialStateId else nid
-      ∃ targetNode, sm.nodes tid = some targetNode
+      ∃ tid targetNode, (sm.stepTransition cs owner node rng).1 = some tid ∧ sm.nodes tid = some targetNode
 
 end MonsterStateMachine
 end Sts2Model.Combat

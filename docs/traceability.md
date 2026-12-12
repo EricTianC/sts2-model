@@ -642,3 +642,9 @@ Lean 的暂停态同时保存外层剩余程序和内层选择；例如 `Survivo
 `CardEnergyCost.GetWithModifiers` 与 `Hook.ModifyEnergyCostInCombat` 在 `CARD_COST` 回归中核验了原版一个极易写错的边界：
 - 先叠加局地费用修饰，当结果暂时降为负数（`originalCost < 0`）时，原版 `reference/sts2/MegaCrit.Sts2.Core.Hooks/Hook.cs:1626` 直接早返回原值，**跳过所有战斗内全局 `ModifyEnergyCostInCombat` 加费钩子**；
 - 最终外层再以 `max 0` 截断为非负费用（[Sts2Model/Hook/Pipeline.lean](../Sts2Model/Hook/Pipeline.lean)）。
+
+### Underdocks Wave 3A-1
+
+- [Monsters/Underdocks.lean](../Sts2Model/Content/Monsters/Underdocks.lean) 对应 `reference/sts2/MegaCrit.Sts2.Core.Models.Monsters/` 下的 `CorpseSlug.cs:87`、`FossilStalker.cs:45`、`GasBomb.cs:53`、`HauntedShip.cs:41`、`LivingFog.cs:61`、`PunchConstruct.cs:71`、`SewerClam.cs:29`、`SludgeSpinner.cs:38`、`Toadpole.cs:69` 和 `TwoTailedRat.cs:117`。遭遇分配的开局招式由生成器传入怪物初始状态。
+- [Powers/Underdocks.lean](../Sts2Model/Content/Powers/Underdocks.lean) 对应 `RavenousPower.cs:24` 的死亡触发顺序，以及 `SmoggyPower.cs:22`、`:39`、`:47` 和 `:64` 的技能污染、入场、清除与出牌判定。
+- [UnderdocksWave3A1Tests.lean](../Sts2Tests/UnderdocksWave3A1Tests.lean) 覆盖招式循环、进阶阈值、范围击杀、卡牌替换、炸弹召唤与爆炸，以及鼠群预告、召唤计数和 Trace 往返。
