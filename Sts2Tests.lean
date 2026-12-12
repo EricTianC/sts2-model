@@ -32,3 +32,4 @@ import Sts2Tests.UnderdocksWave3A1Tests
 import Sts2Tests.UnderdocksWave3A2Tests
 import Sts2Tests.UnderdocksWave3A3Tests
 import Sts2Tests.HiveWave3B3Tests
+import Sts2Tests.GloryWave3C1Tests
