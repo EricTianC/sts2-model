@@ -1,4 +1,4 @@
-/- Underdocks Wave 3A-1. Move IDs and action order follow the corresponding native MonsterModel. -/
+/- Underdocks monsters. Move IDs and action order follow the corresponding native MonsterModel. -/
 import Sts2Model.Content.Types
 
 namespace Sts2Model.Content
@@ -28,7 +28,7 @@ private def gasBombSpawn : SpawnMonsterSpec :=
   , minHpBase := 7, maxHpBase := 7, minHpAsc := 8, maxHpAsc := 8
   , initialMoveId := "EXPLODE_MOVE" }
 
-private def gasBombKill : EffectM Unit := do
+private def killAfterExplosion : EffectM Unit := do
   let ctx ← EffectM.getCtx
   let cs ← EffectM.getCombat
   if (cs.findCreature ctx.actorCid).any Creature.isAlive then
@@ -70,6 +70,39 @@ private def ratCallForBackup : EffectM Unit := do
 private def uniformBranch (id : String) (repeatType : MoveRepeatType) : DynamicMonsterBranch :=
   { target := { stateId := id, repeatType }, conditions := [], weight := (1, 1) }
 
+private def stealGold : EffectM Unit := do
+  let cs ← EffectM.getCombat
+  if cs.isBlitz then return ()
+  let actor := (← EffectM.getCtx).actorCid
+  let some merc := cs.findCreature actor | EffectM.fail "missing Gremlin Merc"
+  for power in merc.powers do
+    if power.modelId == ModelId.mkPower "THIEVERY_POWER" then
+      let state ← EffectM.getCombat
+      let some target := power.targetId.bind state.findCreature | EffectM.fail "missing Thievery target"
+      let some player := target.playerId.bind state.findPlayer | EffectM.fail "missing Thievery player"
+      if target.isAlive && player.gold > 0 then
+        let amount := min power.amount.toNat player.gold
+        let stolen := power.internalData.getNatD "stolenGold" 0 + amount
+        let paid := state.updatePlayer player.playerId fun p => { p with gold := p.gold - amount }
+        EffectM.setCombat (paid.patchPowerData actor power.instanceId [("stolenGold", some (.nat stolen))])
+
+private def mercAttack (id : String) (base asc hits : Nat) (after : EffectM Unit) : MonsterMove :=
+  { moveId := id, isAttackIntent := true, effect := do
+      EffectM.attackAsc .allAllies { threshold := 8, baseVal := base, ascVal := asc } hits
+      stealGold
+      after }
+
+private def steam := mkGenPower "STEAM_ERUPTION_POWER" .buff .counter .none false
+
+private def boostSteam : EffectM Unit := do
+  EffectM.applyPower .self steam (Dec.ofNat (if ← EffectM.isDreadMode then 4 else 3))
+
+private def setSteamPhase (active : Bool) (damage : Nat := 0) : EffectM Unit := do
+  let actor := (← EffectM.getCtx).actorCid
+  EffectM.modifyCombat fun cs => cs.updateCreature actor fun c =>
+    { c with monster := c.monster.map fun m =>
+      { m with shouldDisappearFromDoom := !active, escalation := damage } }
+
 def underdocksMonsterDefs : List MonsterDef :=
   [ { id := "CORPSE_SLUG"
     , initialStateId := "WHIP_SLAP_MOVE", preRollMoves := true
@@ -101,8 +134,23 @@ def underdocksMonsterDefs : List MonsterDef :=
   , { id := "GAS_BOMB"
     , initialStateId := "EXPLODE_MOVE"
     , nodes := [{ id := "EXPLODE_MOVE", followUpId := "EXPLODE_MOVE" }]
-    , moves := [attackMove "EXPLODE_MOVE" 8 9 (afterAttack := gasBombKill)]
+    , moves := [attackMove "EXPLODE_MOVE" 8 9 (afterAttack := killAfterExplosion)]
     , afterAddedToRoom := gasBombEntry }
+  , { id := "GREMLIN_MERC"
+    , initialStateId := "GIMME_MOVE"
+    , nodes :=
+        [{ id := "GIMME_MOVE", followUpId := "DOUBLE_SMASH_MOVE" },
+         { id := "DOUBLE_SMASH_MOVE", followUpId := "HEHE_MOVE" },
+         { id := "HEHE_MOVE", followUpId := "GIMME_MOVE" }]
+    , moves :=
+        [mercAttack "GIMME_MOVE" 7 8 2 (pure ()),
+         mercAttack "DOUBLE_SMASH_MOVE" 6 7 2 (applyToPlayers (mkWeakPower 2) 2),
+         mercAttack "HEHE_MOVE" 8 9 1 (EffectM.applyPower .self (mkStrengthPower 2) (Dec.ofNat 2))]
+    , afterAddedToRoom := do
+        EffectM.applyPower .self (mkGenPower "SURPRISE_POWER" .buff .single .none false) Dec.one
+        let theft := mkGenPower "THIEVERY_POWER" .buff .counter .instanced false
+        for p in (← EffectM.getCombat).players do
+          EffectM.applyPower .self { theft with targetId := some p.creatureId } (Dec.ofNat 20) }
   , { id := "HAUNTED_SHIP"
     , initialStateId := "HAUNT_MOVE"
     , nodes :=
@@ -114,6 +162,32 @@ def underdocksMonsterDefs : List MonsterDef :=
             applyToPlayers (mkWeakPower 3) 3
             EffectM.addGeneratedCardsToPlayers "DAZED" [(.discard, .bottom, .const 5)] },
          attackMove "SWIPE_MOVE" 13 14, attackMove "STOMP_MOVE" 4 5 3] }
+  , { id := "LAGAVULIN_MATRIARCH"
+    , initialStateId := "SLEEP_MOVE"
+    , nodes :=
+        [{ id := "SLEEP_MOVE", followUpId := "SLEEP_BRANCH" },
+         { id := "SLEEP_BRANCH", isConditionalBranch := true
+         , condBranches := [(.hasPower "ASLEEP_POWER", "SLEEP_MOVE")], fallbackId := "SLASH_MOVE" },
+         { id := "SLASH_MOVE", followUpId := "DISEMBOWEL_MOVE" },
+         { id := "DISEMBOWEL_MOVE", followUpId := "SLASH2_MOVE" },
+         { id := "SLASH2_MOVE", followUpId := "SOUL_SIPHON_MOVE" },
+         { id := "SOUL_SIPHON_MOVE", followUpId := "SLASH_MOVE" }]
+    , moves :=
+        [{ moveId := "SLEEP_MOVE" }, attackMove "SLASH_MOVE" 19 21, attackMove "DISEMBOWEL_MOVE" 9 10 2,
+         { moveId := "SLASH2_MOVE", isAttackIntent := true, effect := do
+             let bonus : Int := if ← EffectM.isDreadMode then 2 else 0
+             let val : AscensionVal := { threshold := 9, baseVal := 12 + bonus, ascVal := 14 + bonus }
+             EffectM.attackAsc .allAllies val
+             EffectM.gainBlockAsc .self { val with threshold := 8 } },
+         { moveId := "SOUL_SIPHON_MOVE", effect := do
+             let amount := Dec.ofInt (if ← EffectM.isDreadMode then -3 else -2)
+             for stat in [mkStrengthPower 0, mkDexterityPower 0] do
+               for c in (← EffectM.getCombat).allCreatures do
+                 if c.isPlayer then EffectM.applyPower (.creature c.id) stat amount
+             EffectM.applyPower .self (mkStrengthPower 2) (Dec.ofNat 2) }]
+    , afterAddedToRoom := do
+        EffectM.applyPower .self (mkPlatingPower 12) (Dec.ofNat 12)
+        EffectM.applyPower .self (mkGenPower "ASLEEP_POWER" .buff .counter .none false) (Dec.ofNat 3) }
   , { id := "LIVING_FOG"
     , initialStateId := "ADVANCED_GAS_MOVE"
     , nodes :=
@@ -128,6 +202,26 @@ def underdocksMonsterDefs : List MonsterDef :=
                1 gasBombSpawn gasBombEntry (fromEnd := false)
              EffectM.attackAsc .allAllies { threshold := 9, baseVal := 5, ascVal := 6 } },
          attackMove "SUPER_GAS_BLAST_MOVE" 8 9] }
+  , { id := "PHANTASMAL_GARDENER"
+    , initialStateId := "INIT_MOVE"
+    , nodes :=
+        [{ id := "INIT_MOVE", isConditionalBranch := true
+         , slotBranches := [("first", "FLAIL_MOVE"), ("second", "BITE_MOVE"),
+                            ("third", "LASH_MOVE"), ("fourth", "ENLARGE_MOVE")]
+         , fallbackId := "INVALID_SLOT" },
+         { id := "INVALID_SLOT" },
+         { id := "BITE_MOVE", followUpId := "LASH_MOVE" },
+         { id := "LASH_MOVE", followUpId := "FLAIL_MOVE" },
+         { id := "FLAIL_MOVE", followUpId := "ENLARGE_MOVE" },
+         { id := "ENLARGE_MOVE", followUpId := "BITE_MOVE" }]
+    , moves :=
+        [attackMove "BITE_MOVE" 5 5, attackMove "LASH_MOVE" 7 7, attackMove "FLAIL_MOVE" 1 1 3,
+         { moveId := "ENLARGE_MOVE", effect := EffectM.applyPowerAsc .self (mkStrengthPower 2)
+             { threshold := 9, baseVal := 2, ascVal := 3 } },
+         { moveId := "INVALID_SLOT", effect := EffectM.fail "invalid Phantasmal Gardener slot" }]
+    , afterAddedToRoom := EffectM.applyPowerAsc .self
+        (mkGenPower "SKITTISH_POWER" .buff .counter .none false)
+        { threshold := 8, baseVal := 6, ascVal := 7 } }
   , { id := "PUNCH_CONSTRUCT"
     , initialStateId := "READY_MOVE"
     , nodes :=
@@ -149,6 +243,22 @@ def underdocksMonsterDefs : List MonsterDef :=
          { moveId := "PRESSURIZE_MOVE", effect := EffectM.applyPower .self (mkStrengthPower 4) (Dec.ofNat 4) }]
     , afterAddedToRoom := EffectM.applyPowerAsc .self (mkPlatingPower 8)
         { threshold := 8, baseVal := 8, ascVal := 9 } }
+  , { id := "SKULKING_COLONY"
+    , initialStateId := "ZOOM_MOVE"
+    , nodes :=
+        [{ id := "ZOOM_MOVE", followUpId := "ZOOM_MOVE_2" },
+         { id := "ZOOM_MOVE_2", followUpId := "INERTIA_MOVE" },
+         { id := "INERTIA_MOVE", followUpId := "PIERCING_STABS_MOVE" },
+         { id := "PIERCING_STABS_MOVE", followUpId := "ZOOM_MOVE" }]
+    , moves :=
+        [attackMove "ZOOM_MOVE" 14 16, attackMove "ZOOM_MOVE_2" 14 16,
+         attackMove "INERTIA_MOVE" 9 11 (afterAttack := EffectM.applyPowerAsc .self (mkStrengthPower 2)
+           { threshold := 9, baseVal := 2, ascVal := 4 }),
+         attackMove "PIERCING_STABS_MOVE" 7 8 2]
+    , afterAddedToRoom := do
+        let n := (← EffectM.getCombat).players.length
+        EffectM.applyPower .self (mkGenPower "HARDENED_SHELL_POWER" .buff .counter .none false)
+          (Dec.ofNat (if n > 1 then 22 * n else 20)) }
   , { id := "SLUDGE_SPINNER"
     , initialStateId := "OIL_SPRAY_MOVE"
     , nodes :=
@@ -162,6 +272,50 @@ def underdocksMonsterDefs : List MonsterDef :=
         [attackMove "OIL_SPRAY_MOVE" 8 9 (afterAttack := applyToPlayers (mkWeakPower 1) 1),
          attackMove "SLAM_MOVE" 11 12,
          attackMove "RAGE_MOVE" 6 7 (afterAttack := EffectM.applyPower .self (mkStrengthPower 3) (Dec.ofNat 3))] }
+  , { id := "SNEAKY_GREMLIN"
+    , initialStateId := "SPAWNED_MOVE"
+    , nodes :=
+        [{ id := "SPAWNED_MOVE", followUpId := "TACKLE_MOVE" },
+         { id := "TACKLE_MOVE", followUpId := "TACKLE_MOVE" }]
+    , moves :=
+        [{ moveId := "SPAWNED_MOVE" }, attackMove "TACKLE_MOVE" 9 10] }
+  , { id := "SOUL_FYSH"
+    , initialStateId := "BECKON_MOVE"
+    , nodes :=
+        [{ id := "BECKON_MOVE", followUpId := "DE_GAS_MOVE" },
+         { id := "DE_GAS_MOVE", followUpId := "GAZE_MOVE" },
+         { id := "GAZE_MOVE", followUpId := "FADE_MOVE" },
+         { id := "FADE_MOVE", followUpId := "SCREAM_MOVE" },
+         { id := "SCREAM_MOVE", followUpId := "BECKON_MOVE" }]
+    , moves :=
+        [{ moveId := "BECKON_MOVE", requiresShuffleRng := true, effect := do
+             let hand := if ← EffectM.isDreadMode then 1 else 0
+             EffectM.addGeneratedCardsToPlayers "BECKON"
+               [(.draw, .random, .const 1), (.hand, .bottom, .const hand), (.discard, .bottom, .const 1)] },
+         attackMove "DE_GAS_MOVE" 16 18,
+         attackMove "GAZE_MOVE" 7 8 (afterAttack :=
+           EffectM.addGeneratedCardsToPlayers "BECKON" [(.discard, .bottom, .const 1)]),
+         { moveId := "FADE_MOVE", effect := EffectM.applyPower .self (mkIntangiblePower 2) (Dec.ofNat 2) },
+         attackMove "SCREAM_MOVE" 13 15 (afterAttack := applyToPlayers (mkVulnerablePower 3) 3)] }
+  , { id := "TERROR_EEL"
+    , initialStateId := "CRASH_MOVE"
+    , nodes :=
+        [{ id := "CRASH_MOVE", followUpId := "THRASH_MOVE" },
+         { id := "THRASH_MOVE", followUpId := "CRASH_MOVE" },
+         { id := "STUN_MOVE", followUpId := "TERROR_MOVE" },
+         { id := "TERROR_MOVE", followUpId := "CRASH_MOVE" }]
+    , moves :=
+        [attackMove "CRASH_MOVE" 16 18,
+         attackMove "THRASH_MOVE" 3 4 3 (EffectM.applyPower .self
+           (mkGenPower "VIGOR_POWER" .buff .counter .none false) (Dec.ofNat 6)),
+         { moveId := "STUN_MOVE" },
+         { moveId := "TERROR_MOVE", effect := applyToPlayers (mkVulnerablePower 99) 99 }]
+    , afterAddedToRoom := do
+        let cs ← EffectM.getCombat
+        let base := Dec.ofNat (if cs.ascensionLevel ≥ 8 then 75 else 70)
+        let scaled := if cs.players.length > 1 then
+          (base.mul (Dec.ofNat cs.players.length)).mul (Dec.ofScaled 11 1) else base
+        EffectM.applyPower .self (mkGenPower "SHRIEK_POWER" .debuff .counter .none true) scaled }
   , { id := "TOADPOLE"
     , initialStateId := "WHIRL_MOVE"
     , nodes :=
@@ -196,6 +350,45 @@ def underdocksMonsterDefs : List MonsterDef :=
          { moveId := "SCREECH_MOVE", effect := do
             ratCountRegularMove
             applyToPlayers (mkFrailPower 1) 1 },
-         { moveId := callForBackupId, effect := ratCallForBackup }] } ]
+         { moveId := callForBackupId, effect := ratCallForBackup }] }
+  , { id := "WATERFALL_GIANT"
+    , initialStateId := "PRESSURIZE_MOVE"
+    , nodes :=
+        [{ id := "PRESSURIZE_MOVE", followUpId := "STOMP_MOVE" },
+         { id := "STOMP_MOVE", followUpId := "RAM_MOVE" },
+         { id := "RAM_MOVE", followUpId := "SIPHON_MOVE" },
+         { id := "SIPHON_MOVE", followUpId := "PRESSURE_GUN_MOVE" },
+         { id := "PRESSURE_GUN_MOVE", followUpId := "PRESSURE_UP_MOVE" },
+         { id := "PRESSURE_UP_MOVE", followUpId := "STOMP_MOVE" },
+         { id := "ABOUT_TO_BLOW_MOVE", followUpId := "EXPLODE_MOVE", mustPerformOnce := true },
+         { id := "EXPLODE_MOVE", followUpId := "EXPLODE_MOVE" }]
+    , moves :=
+        [{ moveId := "PRESSURIZE_MOVE", effect := do
+             EffectM.applyPowerAsc .self steam { threshold := 9, baseVal := 15, ascVal := 20 }
+             setSteamPhase true },
+         attackMove "STOMP_MOVE" 15 16 (afterAttack := do
+           applyToPlayers (mkWeakPower 1) 1
+           boostSteam),
+         attackMove "RAM_MOVE" 10 11 (afterAttack := boostSteam),
+         { moveId := "SIPHON_MOVE", effect := do
+             let cs ← EffectM.getCombat
+             EffectM.heal .self (Dec.ofNat ((if cs.ascensionLevel ≥ 8 then 15 else 10) * cs.players.length))
+             boostSteam },
+         { moveId := "PRESSURE_GUN_MOVE", isAttackIntent := true, effect := do
+             let bonus := Int.ofNat (5 * (← EffectM.getActorEscalation))
+             EffectM.attackAsc .allAllies { threshold := 9, baseVal := 20 + bonus, ascVal := 23 + bonus }
+             EffectM.incrementActorEscalation
+             boostSteam },
+         attackMove "PRESSURE_UP_MOVE" 13 14 (afterAttack := boostSteam),
+         { moveId := "ABOUT_TO_BLOW_MOVE", effect := do
+             let amount ← EffectM.getActorPowerAmount steam.modelId
+             if amount ≤ 0 then EffectM.fail "missing Steam Eruption"
+             EffectM.removePower .self steam.modelId
+             setSteamPhase false amount.toNat },
+         { moveId := "EXPLODE_MOVE", isAttackIntent := true, effect := do
+             let amount ← EffectM.getActorEscalation
+             if amount == 0 then EffectM.fail "missing stored Steam Eruption damage"
+             EffectM.attack .allAllies (Dec.ofNat amount)
+             killAfterExplosion }] } ]
 
 end Sts2Model.Content
