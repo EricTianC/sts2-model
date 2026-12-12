@@ -112,6 +112,7 @@ import Sts2Model.Content.Encounters.Acts
 import Sts2Model.Content.Encounters.Overgrowth
 
 import Sts2Model.Catalog.Verify
+import Sts2Model.Content.Encounters.Underdocks
 
 namespace Sts2Model
 
