@@ -240,13 +240,25 @@ def rollPotionCandidate (pool : List RewardPotionCandidate) (rng : Rng) :
     return (candidate, picked.2)
   else throw s!"missing potion candidates for {repr rarity}"
 
+/-- A0 monster-room gold proportions represented by the native encounter rules.
+    RewardsSet.cs:225–230 omits the reward entirely at zero, before population. -/
+inductive MonsterGoldShare where
+  | full | half | none
+  deriving Repr, DecidableEq
+
+def rollMonsterGold (share : MonsterGoldShare) (rng : Rng) : Option Nat × Rng :=
+  match share with
+  | .none => (none, rng)
+  | .half => let (n, r) := rng.nextInt 6; (some (5 + n), r)
+  | .full => let (n, r) := rng.nextInt 11; (some (10 + n), r)
+
 /-- `RewardsSet.WithRewardsFromRoom` rolls the drop first; population then happens in
     gold, potion, card order on the same player Rewards stream. Scope: ordinary A0
     monster rooms and bosses, no replacements or extras. Final bosses have no defaults. -/
 def rollStandardCombatRewards (upgradeSpec : CardUpgradeLookup)
     (pool : StandardCombatRewardPools) (actIndex : Nat)
     (room : RoomType) (potionOdds : PotionRewardOdds) (rarityOdds : CardRarityOddsF32) (rng : Rng)
-    (forcePotion : Bool := false) : Except String RolledCombatRewards := do
+    (forcePotion : Bool := false) (share : MonsterGoldShare := .full) : Except String RolledCombatRewards := do
   unless actIndex < 3 && !rarityOdds.isScarcity &&
       (room == .monster || room == .elite || room == .boss) do
     throw "unmodeled standard combat reward context"
@@ -254,17 +266,20 @@ def rollStandardCombatRewards (upgradeSpec : CardUpgradeLookup)
     return { potionOdds, rarityOdds, rewardsRng := rng }
   unless validOrderedPotionPool pool.potions do throw "invalid ordered potion reward pool"
   let (drops, potionOdds, afterDrop) := potionOdds.roll room rng forcePotion
-  let (minGold, span, kind) : Nat × Nat × CardRarityOddsType :=
-    if room == .boss then (100, 1, .bossEncounter)
-    else if room == .elite then (35, 11, .eliteEncounter)
-    else (10, 11, .regularEncounter)
-  let (offset, afterGold) := afterDrop.nextInt span
+  let (gold, afterGold, kind) : Option Nat × Rng × CardRarityOddsType :=
+    if room == .monster then
+      let (gold, next) := rollMonsterGold share afterDrop
+      (gold, next, .regularEncounter)
+    else if room == .elite then
+      let (offset, next) := afterDrop.nextInt 11
+      (some (35 + offset), next, .eliteEncounter)
+    else (some 100, (afterDrop.nextInt 1).2, .bossEncounter)
   let (potion, afterPotion) ← if drops then do
     let (potion, next) ← rollPotionCandidate pool.potions afterGold
     pure (some potion.modelId, next)
   else pure (none, afterGold)
   let (cards, rarityOdds, rewardsRng) ← rollStandardCombatCards upgradeSpec pool.cards actIndex kind rarityOdds afterPotion
-  return { gold := some (minGold + offset), potion, cards, potionOdds, rarityOdds, rewardsRng }
+  return { gold, potion, cards, potionOdds, rarityOdds, rewardsRng }
 
 theorem lastBoss_doesNotRollDefaults (upgradeSpec : CardUpgradeLookup)
     (pool : StandardCombatRewardPools) (odds : PotionRewardOdds)

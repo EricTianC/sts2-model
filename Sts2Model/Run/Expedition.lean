@@ -61,11 +61,29 @@ private def select (r : ExpeditionReward) (idx : Nat) : Except String Expedition
       pure offer
 end ExpeditionReward
 
+/-- Escape rule for encounters where the carrier receives a power per stolen amount.
+    Escape clears powers, so inspect the recorded transfer, not the detached creature. -/
+structure EscapeGoldRule where
+  carrier : ModelId
+  transferPower : ModelId
+  deriving Repr, DecidableEq
+
+def EscapeGoldRule.share (rule : EscapeGoldRule) (cs : CombatState) : Except String MonsterGoldShare := do
+  let some escaped := cs.escapedCreatures.find? (·.modelId == rule.carrier) | return .full
+  let transferred := cs.history.any fun
+    | .powerReceived _ power target _ amount =>
+        power == rule.transferPower && target == escaped.id && amount > Dec.zero
+    | _ => false
+  if transferred then return .none
+  unless cs.historyComplete do throw "missing escape reward history"
+  return .half
+
 /-- Resolved enemies and offers. Only `defaultBossRewards` represents native boss drops;
     `rewards` holds other resolved rewards, including explicit extras on a last-act boss. -/
 structure ExpeditionEncounter where
   id : ModelId
   enemies : List Creature
+  escapeGoldRule : Option EscapeGoldRule := none
   rewards : List ExpeditionReward := []
   resumeParent : Bool := false
   defaultBossRewards : List ExpeditionReward := []
@@ -124,6 +142,8 @@ structure Expedition where
   maxHp : Nat
   actCount : Nat
   phase : ExpeditionPhase := .map
+  isBlitz : Bool := false
+  escapeGoldRule : Option EscapeGoldRule := none
   parentRooms : List RoomType := []
   combat : Option CombatState := none
   encounter : Option ModelId := none
@@ -206,7 +226,7 @@ private def resolved (s : Expedition) : Expedition :=
   let doneAct := s.nav.runState.currentRoom == .boss && s.nav.currentCoord == lastBoss
   { s.setRoom .map with
     phase := if doneAct then .nextAct else .map
-    parentRooms := [], encounter := none, rewards := [], resumeParent := false
+    parentRooms := [], encounter := none, escapeGoldRule := none, rewards := [], resumeParent := false
     merchantStock := none, usedRestSite := false, usedRestOptions := [] }
 
 private def resumeParentRoom (s : Expedition) (room : RoomType) (rest : List RoomType) : Expedition :=
@@ -275,7 +295,7 @@ private def toCardRarityOddsType : RewardCardOfferKind → CardRarityOddsType
   | .bossEncounter => .bossEncounter
 
 private def resolveCombatRewards (env : EffectEnv) (s : Expedition) (p : Player)
-    (rng : Option Rng) (escaped : Bool) (extraCardRewards : List PlayerId) :
+    (rng : Option Rng) (cs : CombatState) :
     Except String (RunNavigationState × Option RelicGrabBag × List ExpeditionReward × List RelicInstance × Option Rng) := do
   let some pool := s.standardRewardPools |
     let (offers, relics, next) ← populateCardRewards env.runRelic env.upgradeSpec p s.rewards rng
@@ -284,8 +304,11 @@ private def resolveCombatRewards (env : EffectEnv) (s : Expedition) (p : Player)
   if rs.currentRoom == .boss && rs.currentActIndex == 2 then
     return (s.nav, s.personalRelicBag, [], p.relics, rng)
   -- `EncounterModel.CalculateGoldProportion` changes the ordinary gold range after escapes.
-  if (rs.currentRoom == .monster || rs.currentRoom == .elite) && escaped then
-    throw "unmodeled gold share after enemy escape"
+  let share ← if (rs.currentRoom == .monster || rs.currentRoom == .elite) &&
+      !cs.escapedCreatures.isEmpty then do
+    let some rule := s.escapeGoldRule | throw "unmodeled gold share after enemy escape"
+    rule.share cs
+  else pure MonsterGoldShare.full
   let some stream := rng | throw "missing player Rewards RNG"
   let activePoolCards :=
     if p.isActiveForHooks && p.relics.any (fun r => !r.isMelted && (env.runRelic r.modelId).addColorlessToCardRewards) then
@@ -294,7 +317,7 @@ private def resolveCombatRewards (env : EffectEnv) (s : Expedition) (p : Player)
   let effPool : StandardCombatRewardPools := { pool with cards := activePoolCards }
   let force := p.isActiveForHooks && p.relics.any fun r => !r.isMelted && (env.runRelic r.modelId).forcePotionReward
   let rolled ← rollStandardCombatRewards env.upgradeSpec effPool rs.currentActIndex rs.currentRoom s.nav.potionOdds
-    s.nav.rarityOdds stream force
+    s.nav.rarityOdds stream force share
   let mut curOdds := rolled.rarityOdds
   let mut curRng := rolled.rewardsRng
   let mut sharedBag := s.nav.grabBag
@@ -340,7 +363,7 @@ private def resolveCombatRewards (env : EffectEnv) (s : Expedition) (p : Player)
     if personalBag.isSome then personalBag := some bag1
     curRng := afterRelicRng
     offers := offers ++ [.independent (.relic mid)]
-  let extraCount := extraCardRewards.countP (· == p.playerId)
+  let extraCount := cs.extraCardRewards.countP (· == p.playerId)
   for _ in [:extraCount] do
     let (extraCards, nextOdds, nextRng) ←
       rollStandardCombatCards env.upgradeSpec activePoolCards rs.currentActIndex baseKind curOdds curRng
@@ -392,7 +415,7 @@ private def acceptCombat (env : EffectEnv) (s : Expedition) (cs : CombatState)
     let won := outcome == .victory
     let rngs := s.nav.rngsFor p.playerId
     let (nav, personalBag, rewards, relics, next) ← if won then
-        resolveCombatRewards env s p rngs.rewards (!cs.escapedCreatures.isEmpty) cs.extraCardRewards
+        resolveCombatRewards env s p rngs.rewards cs
       else pure (s.nav, s.personalRelicBag, [], p.relics, rngs.rewards)
     let rewards := if won then rewards ++ (cs.returnedGoldFor p.playerId).map
         (fun amount => ExpeditionReward.independent (.gold amount)) else rewards
@@ -459,7 +482,7 @@ private def startEncounter (env : EffectEnv) (s : Expedition) (e : ExpeditionEnc
   let cs : CombatState :=
     { allies := [pc], enemies := e.enemies, players := [{ p with gold := rs.gold, nonCombatGenerationRng := ncg, combatState := some pCombat }]
       modifiers := rs.modifiers, badges := rs.badges, runModels := rs.runModels
-      dominion := rs.dominion, ascensionLevel := rs.ascensionLevel, isDread := rs.isDread
+      dominion := rs.dominion, ascensionLevel := rs.ascensionLevel, isDread := rs.isDread, isBlitz := s.isBlitz
       totalFloors := rs.totalFloors, nextInstanceId := afterDeckId
       rng := rs.rngSet.combatTargets, shuffleRng := some shuffle, monsterAiRng := some rs.rngSet.monsterAi
       combatEnergyCostsRng := some rs.rngSet.combatEnergyCosts
@@ -472,6 +495,7 @@ private def startEncounter (env : EffectEnv) (s : Expedition) (e : ExpeditionEnc
   let s' :=
     { s with
       encounter := some e.id
+      escapeGoldRule := e.escapeGoldRule
       rewards := rewards
       resumeParent := e.resumeParent
       choiceSync := res.sync
