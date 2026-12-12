@@ -49,6 +49,7 @@ structure MonsterInfo where
   slotName         : String := ""
   escalation       : Nat := 0
   movesPerformed   : Nat := 0
+  lastSpawned      : Option String := none
   stateLog         : List String := []
   spawnedThisTurn  : Bool := false
   shouldDisappearFromDoom : Bool := true

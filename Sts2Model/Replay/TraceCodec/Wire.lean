@@ -276,6 +276,7 @@ structure WirePower where
   darkEmbraceEtherealCount : Nat := 0
   drawsUntilTrigger : Option Nat := none
   stolenGold : Option Nat := none
+  stolenStats : List (Nat × Int × Nat) := []
   damageReceivedThisTurn : Option Nat := none
   playsUntilTrigger : Option Nat := none
   deriving Repr, DecidableEq, Inhabited
@@ -297,6 +298,7 @@ instance : ToJson WirePower where
     (if p.darkEmbraceEtherealCount != 0 then [("darkEmbraceEtherealCount", toJson p.darkEmbraceEtherealCount)] else []) ++
     (p.drawsUntilTrigger.elim [] fun left => [("drawsUntilTrigger", toJson left)]) ++
     (p.stolenGold.elim [] fun n => [("stolenGold", toJson n)]) ++
+    (if p.stolenStats.isEmpty then [] else [("stolenStats", toJson p.stolenStats)]) ++
     (p.damageReceivedThisTurn.elim [] fun n => [("damageReceivedThisTurn", toJson n)]) ++
     (p.playsUntilTrigger.elim [] fun left => [("playsUntilTrigger", toJson left)]))
 
@@ -319,11 +321,12 @@ instance : FromJson WirePower where
     let darkEmbraceEtherealCount ← getFieldD j "darkEmbraceEtherealCount" 0
     let drawsUntilTrigger ← getFieldOpt j "drawsUntilTrigger"
     let stolenGold ← getFieldOpt j "stolenGold"
+    let stolenStats ← getFieldD j "stolenStats" []
     let damageReceivedThisTurn ← getFieldOpt j "damageReceivedThisTurn"
     let playsUntilTrigger ← getFieldOpt j "playsUntilTrigger"
     .ok { instanceId := iid, modelEntry := ent, applierId := applier, targetId := target, powerType := pt, stackType := st,
           allowNegative := an, amount := amt, impaled, yahTriggered := yah, skittishTriggered, lullabyTriggered,
-          darkEmbraceEtherealCount, drawsUntilTrigger, playsUntilTrigger, stolenGold, damageReceivedThisTurn }
+          darkEmbraceEtherealCount, drawsUntilTrigger, playsUntilTrigger, stolenGold, stolenStats, damageReceivedThisTurn }
 
 def cardKeywordNames : List (String × CardKeyword) :=
   [ ("none", .none), ("exhaust", .exhaust), ("ethereal", .ethereal), ("innate", .innate)
@@ -564,6 +567,7 @@ structure WireCreature where
   monsterStunMoveId : Option String := none
   monsterEscalation : Option Nat := none
   monsterMovesPerformed : Nat := 0
+  monsterLastSpawned : Option String := none
   monsterSlotName : String := ""
   monsterIntendsToAttack : Bool := false
   monsterSpawnedThisTurn : Bool := false
@@ -587,6 +591,7 @@ instance : ToJson WireCreature where
     ++ (c.monsterStunFollowUp.toList.map fun mv => ("monsterStunFollowUp", toJson mv))
     ++ (c.monsterStunMoveId.toList.map fun mv => ("monsterStunMoveId", toJson mv))
     ++ (c.monsterEscalation.toList.map fun n => ("monsterEscalation", toJson n))
+    ++ (c.monsterLastSpawned.toList.map fun entry => ("monsterLastSpawned", toJson entry))
     ++ (if c.monsterMovesPerformed == 0 then [] else [("monsterMovesPerformed", toJson c.monsterMovesPerformed)])
     ++ (if c.monsterSlotName == "" then [] else [("monsterSlotName", toJson c.monsterSlotName)])
     ++ (if c.monsterIntendsToAttack then [("monsterIntendsToAttack", toJson true)] else [])
@@ -610,6 +615,7 @@ instance : FromJson WireCreature where
     let recover ← getFieldOpt j "monsterStunFollowUp"
     let stunMove ← getFieldOpt j "monsterStunMoveId"
     let escalation ← getFieldOpt j "monsterEscalation"
+    let lastSpawned ← getFieldOpt j "monsterLastSpawned"
     let movesPerformed ← getFieldD j "monsterMovesPerformed" 0
     let slotName ← getFieldD j "monsterSlotName" ""
     let intendsToAttack ← getFieldD j "monsterIntendsToAttack" false
@@ -619,6 +625,7 @@ instance : FromJson WireCreature where
         , petOwnerId := petOwner
         , monsterMoveId := mm, monsterStateLog := mlog
         , monsterNextMoveId := next, monsterStunFollowUp := recover, monsterStunMoveId := stunMove
+        , monsterLastSpawned := lastSpawned
         , monsterEscalation := escalation, monsterMovesPerformed := movesPerformed, monsterSlotName := slotName
         , monsterIntendsToAttack := intendsToAttack, monsterSpawnedThisTurn := spawnedThisTurn }
 
@@ -728,6 +735,8 @@ structure WireCombatSnapshot where
   nextInstanceId : Nat := 1000
   ascensionLevel : Option Nat := none
   rng            : WireRng := {}
+  monsterAiRng : Option WireRng := none
+  shuffleRng : Option WireRng := none
   combatEnergyCostsRng : Option WireRng := none
   combatCardSelectionRng    : Option WireRng := none
   combatOrbsRng             : Option WireRng := none
@@ -757,6 +766,8 @@ instance : ToJson WireCombatSnapshot where
     , ("allies", toJson c.allies)
     , ("enemies", toJson c.enemies)
     , ("players", toJson c.players) ] ++
+    (c.monsterAiRng.elim [] fun rng => [("monsterAiRng", toJson rng)]) ++
+    (c.shuffleRng.elim [] fun rng => [("shuffleRng", toJson rng)]) ++
     (c.combatEnergyCostsRng.elim [] fun rng => [("combatEnergyCostsRng", toJson rng)]) ++
     (c.combatCardSelectionRng.elim [] fun rng => [("combatCardSelectionRng", toJson rng)]) ++
     (c.combatOrbsRng.elim [] fun rng => [("combatOrbsRng", toJson rng)]) ++
@@ -778,6 +789,8 @@ instance : FromJson WireCombatSnapshot where
     let nid ← getFieldD j "nextInstanceId" 1000
     let asc ← getFieldOpt j "ascensionLevel"
     let rng ← getFieldD j "rng" {}
+    let monsterAiRng ← getFieldOpt j "monsterAiRng"
+    let shuffleRng ← getFieldOpt j "shuffleRng"
     let combatEnergyCostsRng ← getFieldOpt j "combatEnergyCostsRng"
     let combatCardSelectionRng ← getFieldOpt j "combatCardSelectionRng"
     let combatOrbsRng ← getFieldOpt j "combatOrbsRng"
@@ -793,7 +806,7 @@ instance : FromJson WireCombatSnapshot where
     let historyStartsAtCombatStart ← getFieldD j "historyStartsAtCombatStart" false
     .ok { combatId := cid, roundNumber := rn, currentSide := cs, isInProgress := ip
         , isEnding := ie, nextInstanceId := nid, ascensionLevel := asc
-        , rng := rng, combatEnergyCostsRng, allies := al, enemies := en, escapedCreatures := escaped, returnedGold, isBlitz, players := pl
+        , rng := rng, monsterAiRng, shuffleRng, combatEnergyCostsRng, allies := al, enemies := en, escapedCreatures := escaped, returnedGold, isBlitz, players := pl
         , combatCardSelectionRng, combatOrbsRng, combatCardGenerationRng, combatPotionGenerationRng, nicheRng
         , historyStartsAtCombatStart }
 
