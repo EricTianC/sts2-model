@@ -91,6 +91,9 @@ structure CombatState where
   turnReady        : List PlayerTurnReadyState := []
   ascensionLevel   : Nat := 0
   isDread          : Bool := false
+  isBlitz : Bool := false
+  deathEffectError : Option String := none
+  returnedGold : List (PlayerId × Nat) := []
   extraCardRewards : List PlayerId := []
   /-- Independent run streams; legacy v1 traces may omit them. -/
   shuffleRng        : Option Rng := none
@@ -106,6 +109,12 @@ structure CombatState where
   deriving Repr, DecidableEq, Inhabited
 
 namespace CombatState
+
+def recordReturnedGold (cs : CombatState) (pid : PlayerId) (amount : Nat) : CombatState :=
+  { cs with returnedGold := cs.returnedGold ++ [(pid, amount)] }
+
+def returnedGoldFor (cs : CombatState) (pid : PlayerId) : List Nat :=
+  cs.returnedGold.filterMap fun (owner, amount) => if owner == pid then some amount else none
 
 def allCreatures (cs : CombatState) : List Creature :=
   cs.allies ++ cs.enemies

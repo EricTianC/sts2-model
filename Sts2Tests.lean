@@ -29,3 +29,4 @@ import Sts2Tests.Replay
 import Sts2Tests.Run
 import Sts2Tests.Main
 import Sts2Tests.UnderdocksWave3A1Tests
+import Sts2Tests.UnderdocksWave3A2Tests

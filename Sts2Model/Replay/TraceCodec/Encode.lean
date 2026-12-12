@@ -106,6 +106,8 @@ def encodePower (p : PowerInstance) : WirePower :=
   , lullabyTriggered := p.internalData.getBoolD InternalKey.lullabyTriggered false
   , darkEmbraceEtherealCount := p.internalData.getNatD InternalKey.darkEmbraceEtherealCount 0
   , drawsUntilTrigger := p.internalData.getNat? InternalKey.drawsUntilTrigger
+  , stolenGold := p.internalData.getNat? "stolenGold"
+  , damageReceivedThisTurn := p.internalData.getNat? "damageReceivedThisTurn"
   , playsUntilTrigger := p.internalData.getNat? InternalKey.playsUntilTrigger }
 
 private def encodeLocalCost (m : LocalCostModifier) : WireLocalCost :=
@@ -240,6 +242,7 @@ def encodeCombatSnapshot (cs : CombatState) : WireCombatSnapshot :=
   , nicheRng := cs.nicheRng.map encodeRng
   , allies := cs.allies.map encodeCreature
   , enemies := cs.enemies.map encodeCreature
+  , returnedGold := cs.returnedGold, isBlitz := cs.isBlitz
   , escapedCreatures := cs.escapedCreatures.map encodeCreature
   , players := cs.players.map encodePlayer }
 

@@ -146,6 +146,7 @@ inductive ShuffleHookEffect where
 
 /-- State changes that run after a damage result has been resolved. -/
 inductive DamageReceivedEffect where
+  | removePower (id : PowerInstanceId)
   | applyBuff (id : ModelId) (amount : Dec)
   | decrementPower (id : PowerInstanceId)
   | impaledHit (power : PowerInstanceId)
@@ -206,6 +207,10 @@ structure SpawnMonsterSpec where
   deriving Repr, DecidableEq
 
 inductive AfterDeathEffect where
+  | setMaxAndCurrentHp (target : CreatureId) (amount : Nat)
+  | spawnPair (first second : SpawnMonsterSpec) (firstPowers : List (PowerInstance × Nat))
+      (applier : CreatureId) (multiplayerFactor : Dec)
+  | returnGold (player : PlayerId) (amount : Nat)
   | modifyCardEnergyCost (player : PlayerId) (card : CardInstanceId) (modifier : LocalCostModifier)
   | increaseCardDataNatAndRemovePower (player : PlayerId) (card : CardInstanceId)
       (deckVersion : Option CardInstanceId) (key : String) (delta : Nat)

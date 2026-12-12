@@ -839,6 +839,7 @@ private theorem dispatchDamageReceived_preserves_orbCapacities (cs : CombatState
       apply foldl_preserves_orbCapacities
       intro next effect
       cases effect with
+      | removePower => exact removePower_preserves_orbCapacities _ _ _
       | applyBuff => exact applyPower_preserves_orbCapacities _ _ _ _ _ _ _
       | decrementPower id =>
         exact modifyPowerAmount_preserves_orbCapacities next reg result.receiverId id (Dec.ofInt (-1)) none subs
@@ -997,6 +998,11 @@ private theorem dispatchConfirmedDeath_preserves_orbCapacities (cs : CombatState
                   resolveDraw none s reg pid count subs
               | .enterReviveState oid pid revKey followUp =>
                   enterMonsterReviveState s oid pid revKey followUp
+              | .setMaxAndCurrentHp tid amount =>
+                  s.updateCreature tid (·.setMaxAndCurrentHpInternal (Dec.ofNat amount))
+              | .returnGold pid amount => s.recordReturnedGold pid amount
+              | .spawnPair first second powers applier factor =>
+                  spawnPair s reg first second powers applier factor subs
               | .spawnMonsters side specs =>
                   spawnEncounterMonsters s side specs
               | .stunMonster tid followUp =>
@@ -1047,6 +1053,19 @@ private theorem dispatchConfirmedDeath_preserves_orbCapacities (cs : CombatState
                   exact drawCardsBasic_preserves_orbCapacities _ _ _ _ _
               | enterReviveState oid pid revKey followUp =>
                   exact enterMonsterReviveState_preserves_orbCapacities _ _ _ _ _
+              | returnGold => rfl
+              | setMaxAndCurrentHp => rfl
+              | spawnPair first second powers applier factor =>
+                  dsimp only
+                  unfold spawnPair
+                  split
+                  · rfl
+                  · dsimp only
+                    change playerOrbCapacities (powers.foldl _ _) = playerOrbCapacities st
+                    rw [foldl_preserves_orbCapacities, spawnEncounterMonsters_preserves_orbCapacities]
+                    · rfl
+                    · intro state pair
+                      exact applyPower_preserves_orbCapacities _ _ _ _ _ _ _
               | spawnMonsters side specs =>
                   exact spawnEncounterMonsters_preserves_orbCapacities _ _ _
               | stunMonster tid followUp =>

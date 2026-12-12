@@ -660,3 +660,13 @@ Lean 的暂停态同时保存外层剩余程序和内层选择；例如 `Survivo
 | `Powers/PersonalHivePower.cs:23–42`、`VitalSparkPower.cs:25–98` | 有动力攻击向攻击者的抽牌堆插入晕眩；棱镜的技能污染随能力增长、移除而清除。 |
 | `Monsters/KnowledgeDemon.cs:137–200`、`Powers/SlothPower.cs:22–51`、`DisintegrationPower.cs:19–26` | 每名玩家独立选择；出牌上限见 `sloth_blocks_play_at_limit`，解体在回合结束晚期结算。 |
 | `Monsters/ThievingHopper.cs:189–235`、`Powers/SwipePower.cs:50–78`、`FlutterPower.cs:27–56` | 四级偷牌优先序、死亡归还与逃跑丢失、振翅减伤和眩晕后的行动。 |
+
+### Underdocks Wave 3A-2
+
+- [怪物名录](../Sts2Model/Content/Monsters/Verify.lean) 的 `allUnderdocksMonsters_modeled` 对照 `Acts/Underdocks.cs:68–94` 的 20 个遭遇、各自的 `AllPossibleMonsters` 和召唤路径核证 22 个不同 ID。四个既有 ID 仍由 Act1 提供。本波不装配遭遇。
+- [怪物](../Sts2Model/Content/Monsters/Underdocks.lean) 与 [能力](../Sts2Model/Content/Powers/Underdocks.lean) 对照 `GremlinMerc.cs:37–146`、`ThieveryPower.cs:15–29`、`SurprisePower.cs:18–45`、`HeistPower.cs:15–28`、`SneakyGremlin.cs:21–69` 和 `FatGremlin.cs:50–79`。佣兵攻击按 A8 提升，Blitz 跳过偷金。每位玩家各有偷金实例，胖地精死亡产生按玩家归属的独立返还奖励，逃跑不触发。遭遇自身的逃跑金币比例见 `GremlinMercNormal.cs:53–65`，留给遭遇装配。
+- `CombatState.cs:240–253`、`Creature.cs:371–391`、`MultiplayerScalingModel.cs:32–39` 对应 [死亡召唤](../Sts2Model/Command/CreatureCmd.lean)。先后创建胖地精、潜行地精，两次以原敌方队列排除重复 HP 并消耗 Niche，按相反次序入场。缺流经 [CardExec](../Sts2Model/Combat/CardExec.lean) 拒收。返还奖励在 [Expedition](../Sts2Model/Run/Expedition.lean) 胜利结算时加入，`returnedGold_recipient` 和 `returnedGold_other` 证明归属与隔离。
+- `LagavulinMatriarch.cs:49–73,131–132,172–254` 和 `AsleepPower.cs:21–56` 对应自然醒与未格挡伤害惊醒、移除镀层、眩晕后斩击及 Dread 增量。`TerrorEel.cs:35–45,65–117` 和 `ShriekPower.cs:15–33` 对应半血阈值眩晕、恐吓与活力。
+- `PhantasmalGardener.cs:36–50,93–152`、`SkittishPower.cs:56–87` 对应四槽差异开局与首次卡牌伤害格挡。`SkulkingColony.cs:37–103`、`HardenedShellPower.cs:37–87` 对应双冲撞、惯性强化和双方回合开始前分别重置的 HP 损失上限。
+- `SoulFysh.cs:50–74,120–218` 对应 Beckon 随机入抽牌堆、Dread 额外入手、弃牌堆生成与无实体循环。`WaterfallGiant.cs:69–99,204–325` 和 `SteamEruptionPower.cs:15–40` 对应蒸汽累积、压力炮递增、死亡时重设生命并强制换招、保存蒸汽值并在下一次行动引爆。
+- [行为测试](../Sts2Tests/UnderdocksWave3A2Tests.lean) 通过出牌、伤害、敌方回合及 Trace 快照检查以上行为。

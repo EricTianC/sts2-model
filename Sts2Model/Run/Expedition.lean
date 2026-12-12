@@ -394,6 +394,8 @@ private def acceptCombat (env : EffectEnv) (s : Expedition) (cs : CombatState)
     let (nav, personalBag, rewards, relics, next) ← if won then
         resolveCombatRewards env s p rngs.rewards (!cs.escapedCreatures.isEmpty) cs.extraCardRewards
       else pure (s.nav, s.personalRelicBag, [], p.relics, rngs.rewards)
+    let rewards := if won then rewards ++ (cs.returnedGoldFor p.playerId).map
+        (fun amount => ExpeditionReward.independent (.gold amount)) else rewards
     let rs' := { rs with
       gold := p.gold
       players := [{ p with relics, nonCombatGenerationRng := none, combatState := none }]

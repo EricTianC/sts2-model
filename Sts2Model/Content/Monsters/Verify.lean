@@ -1,5 +1,5 @@
 /-
-  Kernel-verified Monster catalog & blueprint well-formedness proofs (79 monsters).
+  Kernel-verified Monster catalog & blueprint well-formedness proofs (87 monsters).
 -/
 import Sts2Model.Core.SortedList
 import Sts2Model.Content.Monsters.Act1
@@ -25,7 +25,7 @@ private theorem genericMonsters_sorted : isStrictlySorted (genericMonsterDefs.ma
 
 private theorem underdocksMonsters_sorted : isStrictlySorted (underdocksMonsterDefs.map (·.id)) = true := by decide
 
-theorem allMonsterDefs_length : allMonsterDefs.length = 79 := by decide
+theorem allMonsterDefs_length : allMonsterDefs.length = 87 := by decide
 
 theorem allMonsterDefs_nodup : (allMonsterDefs.map (·.id)).Nodup := by
   have h := nodup_flatten_of_sortedDisjoint (monsterGroups.map (fun g => g.map (·.id)))
@@ -103,7 +103,7 @@ theorem hiveWave3B1RosterIds_length : hiveWave3B1RosterIds.length = 17 := by dec
 theorem allHiveWave3B1Monsters_modeled :
     hiveWave3B1RosterIds.all (fun id => allMonsterDefs.any (·.id == id)) = true := by decide
 
-theorem underdocksWave3A1_length : underdocksMonsterDefs.length = 10 := by decide
+theorem underdocksMonsterDefs_length : underdocksMonsterDefs.length = 18 := by decide
 
 theorem underdocksWave3A1_wellFormed :
     underdocksMonsterDefs.all monsterDefWellFormed = true := by decide
@@ -142,5 +142,17 @@ theorem allHiveMonsters_modeled :
     hiveRosterIds.all (fun id => allMonsterDefs.any (·.id == id)) = true := by decide
 
 theorem hiveRoster_matches_act2 : act2MonsterDefs.map (·.id) = hiveRosterIds := by decide
+
+/-- Underdocks.cs:68–94, including the summoned gremlins and gas bomb. -/
+def underdocksRosterIds : List String :=
+  [ "CALCIFIED_CULTIST", "CORPSE_SLUG", "DAMP_CULTIST", "FAT_GREMLIN", "FOSSIL_STALKER"
+  , "GAS_BOMB", "GREMLIN_MERC", "HAUNTED_SHIP", "LAGAVULIN_MATRIARCH", "LIVING_FOG"
+  , "PHANTASMAL_GARDENER", "PUNCH_CONSTRUCT", "SEAPUNK", "SEWER_CLAM", "SKULKING_COLONY"
+  , "SLUDGE_SPINNER", "SNEAKY_GREMLIN", "SOUL_FYSH", "TERROR_EEL", "TOADPOLE"
+  , "TWO_TAILED_RAT", "WATERFALL_GIANT" ]
+
+theorem allUnderdocksMonsters_modeled :
+    underdocksRosterIds.length = 22 ∧ isStrictlySorted underdocksRosterIds = true ∧
+    underdocksRosterIds.all (fun id => allMonsterDefs.any (·.id == id)) = true := by decide
 
 end Sts2Model.Content

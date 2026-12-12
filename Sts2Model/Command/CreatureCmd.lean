@@ -539,6 +539,38 @@ def spawnEncounterMonsters (cs : CombatState) (side : CombatSide)
     (specs : List SpawnMonsterSpec) : CombatState :=
   (spawnEncounterMonstersWithIds cs side specs).1
 
+/-- CombatState.CreateCreature allocates HP before CreatureCmd.Add. Both allocations
+    see the original enemies. The second creature enters before the first. -/
+def rollSpawnPair (cs : CombatState) (first second : SpawnMonsterSpec)
+    (factor : Dec) : Except String (SpawnMonsterSpec × SpawnMonsterSpec × Rng) := do
+  let some rng := cs.nicheRng | throw "missing Niche stream for death spawn"
+  let roll (spec : SpawnMonsterSpec) (r : Rng) : Except String (SpawnMonsterSpec × Rng) := do
+    let (lo, hi) := if cs.ascensionLevel ≥ 8 then (spec.minHpAsc, spec.maxHpAsc)
+      else (spec.minHpBase, spec.maxHpBase)
+    let pool := List.range' lo (hi + 1 - lo)
+    let unused := pool.filter fun hp => !cs.enemies.any (·.maxHp == hp)
+    let (some hp, next) := r.nextItem (if unused.isEmpty then pool else unused)
+      | throw "invalid HP range for death spawn"
+    let scaled := if cs.players.length > 1 then
+        ((Dec.ofNat (hp * cs.players.length)).mul factor).toNat else hp
+    return ({ spec with minHpBase := scaled, maxHpBase := scaled, minHpAsc := scaled, maxHpAsc := scaled }, next)
+  let (a, r) ← roll first rng
+  let (b, r') ← roll second r
+  return (a, b, r')
+
+def spawnPair (cs : CombatState) (reg : BehaviorRegistry) (first second : SpawnMonsterSpec)
+    (powers : List (PowerInstance × Nat)) (applier : CreatureId) (factor : Dec)
+    (subs : List (ModId × ModelId)) : CombatState :=
+  match rollSpawnPair cs first second factor with
+  | .error msg => { cs with deathEffectError := some msg }
+  | .ok (a, b, rng) =>
+      let spawned := spawnEncounterMonsters { cs with nicheRng := some rng } .enemy [a, b]
+      let cid := spawned.nextInstanceId - 2
+      let applied := powers.foldl (fun state (power, amount) =>
+        (applyPower state reg power cid (Dec.ofNat amount) (some applier) subs).1) spawned
+      let (delayed, others) := applied.enemies.partition (·.id == cid)
+      { applied with enemies := others ++ delayed }
+
 /-- Native `AfterDeath` for confirmed deaths, before clearing the dead creature's powers.
     Shrink follows the original applier through stacks and is not removed on a player's death. -/
 def dispatchConfirmedDeath (cs : CombatState) (reg : BehaviorRegistry) (target : CreatureId)
@@ -588,6 +620,11 @@ def dispatchConfirmedDeath (cs : CombatState) (reg : BehaviorRegistry) (target :
                 resolveDraw onDraw s reg pid count subs
             | .enterReviveState oid pid revKey followUp =>
                 enterMonsterReviveState s oid pid revKey followUp
+            | .setMaxAndCurrentHp tid amount =>
+                s.updateCreature tid (·.setMaxAndCurrentHpInternal (Dec.ofNat amount))
+            | .returnGold pid amount => s.recordReturnedGold pid amount
+            | .spawnPair first second powers applier factor =>
+                spawnPair s reg first second powers applier factor subs
             | .spawnMonsters side specs =>
                 spawnEncounterMonsters s side specs
             | .stunMonster tid followUp =>
@@ -693,6 +730,7 @@ def dispatchDamageReceived (cs : CombatState) (reg : BehaviorRegistry)
             let template : PowerInstance :=
               { instanceId := 0, ownerId := target, modelId := power, powerType := .buff, stackType := .counter }
             (applyPower s reg template target amount (some target) modSubscribers).1
+        | .removePower instId => removePower s target instId
         | .decrementPower instId =>
             (modifyPowerAmount s reg target instId (Dec.ofInt (-1)) none modSubscribers).1
         | .impaledHit id => stepImpaledHit s reg target id source modSubscribers
