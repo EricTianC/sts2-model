@@ -1,7 +1,7 @@
 /-
   Unified Act2 monster definitions (26 monsters, sorted strictly by ID).
 -/
-import Sts2Model.Content.Types
+import Sts2Model.Content.Cards.Tokens
 
 namespace Sts2Model.Content
 
@@ -209,22 +209,13 @@ def act2MonsterDefs : List MonsterDef := [
   , moves := [
       { moveId := "CURSE_OF_KNOWLEDGE_MOVE", effect := (do
         let counter ← EffectM.getActorEscalation
-        if counter ≥ 3 then
-          EffectM.fail s!"missing CurseOfKnowledge set at index {counter}"
-        let dread ← EffectM.isDreadMode
-        let disintAmt := (if dread then 8 else 6) + counter
-        let cs0 ← EffectM.getCombat
-        for ally in cs0.allies do
+        let offers ← match knowledgeCurseOffers counter (← EffectM.isDreadMode) with
+          | .ok cards => pure cards
+          | .error msg => EffectM.fail msg
+        for ally in (← EffectM.getCombat).allies do
           if ally.isAlive then
             if let some pid := ally.playerId then
-              let idx ← EffectM.consumeNextPlayerChoiceIndex pid 2
-              let (powTmpl, amt) : PowerInstance × Nat :=
-                if idx == 0 then (mkGenPower "DISINTEGRATION_POWER" .debuff .counter .none false, disintAmt)
-                else if counter == 0 then (mkGenPower "MIND_ROT_POWER" .debuff .counter .none false, 1)
-                else if counter == 1 then (mkGenPower "SLOTH_POWER" .debuff .counter .none false, 3)
-                else (mkGenPower "WASTE_AWAY_POWER" .debuff .counter .none false, 1)
-              EffectM.withCtx (fun c => { c with powerApplier := some ally.id })
-                (EffectM.applyPower (.creature ally.id) powTmpl (Dec.ofNat amt))
+              EffectM.choosePower pid offers
         let csNow ← EffectM.getCombat
         if csNow.isInProgress && !csNow.isEnding then
           EffectM.incrementActorEscalation) },

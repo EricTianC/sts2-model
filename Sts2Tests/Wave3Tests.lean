@@ -10,6 +10,7 @@
 -/
 import Sts2Model
 import Sts2Model.Run.Expedition
+import Sts2Tests.Wave1Tests
 
 namespace Sts2Tests.Wave3Tests
 
@@ -111,19 +112,13 @@ private def checkStrictCoverage688 : Bool :=
     , "BOMBARDMENT", "I_AM_INVINCIBLE", "MONOLOGUE", "VOID_FORM"
     , "ENNUI", "MYTHIC_FORM", "SHOW_OFF"
     , "THE_BALL", "THE_BOMB", "TORIC_TOUGHNESS" ]
-  let strictUnmodeled :=
-    [ "BYRDONIS_EGG", "DOWSING", "GUILTY", "LANTERN_KEY", "SPOILS_MAP"
-    , "AMNESIA", "DISINTEGRATION", "MIND_ROT", "SLOTH", "WASTE_AWAY" ]
   let modeled := (allCardDefs.filter (·.onPlay.isSome)).length ≥ 688
   let unmodeled := (allCardDefs.filter (·.onPlay.isNone)).length ≤ 29
   let silentFull := silentCards.length == 91 && silentCards.all (·.onPlay.isSome)
   let necroFull := necrobinderCards.length == 91 && necrobinderCards.all (·.onPlay.isSome)
   let waveOk := wave3Ids.length == 15 && wave3Ids.all fun id =>
     (lookupCardDef id).any (·.onPlay.isSome)
-  let strictOk := strictUnmodeled.all fun id =>
-    match lookupCardDef id with
-    | some d => d.onPlay.isNone && !d.inheritsEmptyOnPlay
-    | none => false
+  let strictOk := Sts2Tests.Wave1Tests.checkQuestAndKnowledgeCards
   modeled && unmodeled && silentFull && necroFull && waveOk && strictOk
 
 private def checkPowerBackedIroncladColorlessSpecial : Bool :=

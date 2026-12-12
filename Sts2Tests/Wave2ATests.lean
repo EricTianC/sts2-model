@@ -11,6 +11,7 @@
 -/
 import Sts2Model
 import Sts2Model.Run.Expedition
+import Sts2Tests.Wave1Tests
 
 namespace Sts2Tests.Wave2ATests
 
@@ -117,15 +118,9 @@ private def checkWave2ACardsCoverage : Bool :=
     , "BOLAS", "HAND_OF_GREED", "MY_SHINIES", "THRUMMING_HATCHET"
     , "THE_TOWER"
     , "MAUL", "WHISTLE" ]
-  let strictUnmodeled :=
-    [ "BYRDONIS_EGG", "DOWSING", "GUILTY", "LANTERN_KEY", "SPOILS_MAP"
-    , "AMNESIA", "DISINTEGRATION", "MIND_ROT", "SLOTH", "WASTE_AWAY" ]
   let waveOk := wave2aIds.length == 24 && wave2aIds.all fun id =>
     (lookupCardDef id).any (·.onPlay.isSome)
-  let strictOk := strictUnmodeled.all fun id =>
-    match lookupCardDef id with
-    | some d => d.onPlay.isNone && !d.inheritsEmptyOnPlay
-    | none => false
+  let strictOk := Sts2Tests.Wave1Tests.checkQuestAndKnowledgeCards
   waveOk && strictOk
 
 private def checkSelfScalingWave2A : Bool :=

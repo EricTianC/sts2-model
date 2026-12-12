@@ -12,6 +12,7 @@
 -/
 import Sts2Model
 import Sts2Model.Run.Expedition
+import Sts2Tests.Wave1Tests
 
 namespace Sts2Tests.Wave2BTests
 
@@ -117,19 +118,13 @@ private def checkStrictCoverage673 : Bool :=
     , "ANOINTED", "BEAT_DOWN", "CATASTROPHE", "SEEKER_STRIKE"
     , "THE_FOOL", "THE_MAGICIAN", "THE_WORLD"
     , "DEBT", "DEPRECATED_CARD", "ENTHRALLED", "NORMALITY", "REGRET" ]
-  let strictUnmodeled :=
-    [ "BYRDONIS_EGG", "DOWSING", "GUILTY", "LANTERN_KEY", "SPOILS_MAP"
-    , "AMNESIA", "DISINTEGRATION", "MIND_ROT", "SLOTH", "WASTE_AWAY" ]
   let modeled := (allCardDefs.filter (·.onPlay.isSome)).length ≥ 673
   let unmodeled := (allCardDefs.filter (·.onPlay.isNone)).length ≤ 44
   let necroFull := necrobinderCards.length == 91 && necrobinderCards.all (·.onPlay.isSome)
   let silentFull := silentCards.length == 91 && silentCards.all (·.onPlay.isSome)
   let waveOk := wave2bIds.length == 21 && wave2bIds.all fun id =>
     (lookupCardDef id).any (·.onPlay.isSome)
-  let strictOk := strictUnmodeled.all fun id =>
-    match lookupCardDef id with
-    | some d => d.onPlay.isNone && !d.inheritsEmptyOnPlay
-    | none => false
+  let strictOk := Sts2Tests.Wave1Tests.checkQuestAndKnowledgeCards
   modeled && unmodeled && necroFull && silentFull && waveOk && strictOk
 
 private def checkRngSelectionAndOrbsWave2B : Bool :=
