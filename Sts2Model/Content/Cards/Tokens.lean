@@ -8,6 +8,27 @@ namespace Sts2Model.Content
 
 open Sts2Model.Core Sts2Model.Model Sts2Model.Combat Sts2Model.Command Sts2Model.Hook Sts2Model.Mechanics
 
+/-- IChoosable.OnChosen is distinct from CardModel.OnPlay. The monster adjusts
+    Disintegration's base value for each offer before the player chooses. -/
+def knowledgeCurseOffers (cycle : Nat) (dread : Bool) :
+    Except String (List (String × PowerInstance × Nat)) := do
+  let other ← match cycle with
+    | 0 => pure ("MIND_ROT", 1)
+    | 1 => pure ("SLOTH", 3)
+    | 2 => pure ("WASTE_AWAY", 1)
+    | _ => throw s!"missing CurseOfKnowledge set at index {cycle}"
+  return [("DISINTEGRATION", mkGenPower "DISINTEGRATION_POWER" .debuff .counter .none false,
+            (if dread then 8 else 6) + cycle),
+          (other.1, mkGenPower (other.1 ++ "_POWER") .debuff .counter .none false, other.2)]
+
+/-- KnowledgeDemonDominion.cs:26–40. The first draw has a fixed, mandatory choice. -/
+def knowledgeDemonDominionBehavior : HookBehavior :=
+  { beforeHandDraw := fun _ cs player =>
+      if player.combatState.any (·.turnNumber ≤ 1) && (cs.findCreature player.creatureId).any (·.isAlive) then
+        [.choosePower [("SLOTH", mkGenPower "SLOTH_POWER" .debuff .counter .none false, 3),
+                       ("AMNESIA", mkGenPower "AMNESIA_POWER" .debuff .single .none false, 1)]]
+      else [] }
+
 def tokensCardsChunk0 : List CardDef := [
   { id := "AMNESIA"
   , className := "Amnesia"
@@ -15,7 +36,9 @@ def tokensCardsChunk0 : List CardDef := [
   , cardType := .status
   , rarity := .status
   , targetType := .none
-  , maxUpgradeLevel := 0 },
+  , maxUpgradeLevel := 0
+  , inheritsEmptyOnPlay := true
+  , onPlay := some emptyPlaySpec },
   { id := "DEATH"
   , className := "Death"
   , baseCost := 0
@@ -32,7 +55,9 @@ def tokensCardsChunk0 : List CardDef := [
   , cardType := .status
   , rarity := .status
   , targetType := .none
-  , maxUpgradeLevel := 0 },
+  , maxUpgradeLevel := 0
+  , inheritsEmptyOnPlay := true
+  , onPlay := some emptyPlaySpec },
   { id := "FUEL"
   , className := "Fuel"
   , baseCost := 0
@@ -104,7 +129,9 @@ def tokensCardsChunk0 : List CardDef := [
   , cardType := .status
   , rarity := .status
   , targetType := .none
-  , maxUpgradeLevel := 0 },
+  , maxUpgradeLevel := 0
+  , inheritsEmptyOnPlay := true
+  , onPlay := some emptyPlaySpec },
   { id := "MINION_DIVE_BOMB"
   , className := "MinionDiveBomb"
   , baseCost := 0
@@ -168,7 +195,9 @@ def tokensCardsChunk0 : List CardDef := [
   , cardType := .status
   , rarity := .status
   , targetType := .none
-  , maxUpgradeLevel := 0 },
+  , maxUpgradeLevel := 0
+  , inheritsEmptyOnPlay := true
+  , onPlay := some emptyPlaySpec },
   { id := "SOUL"
   , className := "Soul"
   , baseCost := 0
@@ -422,7 +451,9 @@ def tokensCardsChunk1 : List CardDef := [
   , cardType := .status
   , rarity := .status
   , targetType := .none
-  , maxUpgradeLevel := 0 },
+  , maxUpgradeLevel := 0
+  , inheritsEmptyOnPlay := true
+  , onPlay := some emptyPlaySpec },
   { id := "WHEEL_OF_FORTUNE"
   , className := "WheelOfFortune"
   , baseCost := 0
@@ -435,5 +466,10 @@ def tokensCardsChunk1 : List CardDef := [
 
 def tokensCards : List CardDef :=
   tokensCardsChunk0 ++ (tokensCardsChunk1)
+
+theorem knowledgeCards_inheritOnPlay :
+    ["AMNESIA", "DISINTEGRATION", "MIND_ROT", "SLOTH", "WASTE_AWAY"].all (fun entry =>
+      tokensCards.any fun card => card.id == entry && card.cardType == .status &&
+        card.maxUpgradeLevel == 0 && card.inheritsEmptyOnPlay && card.onPlay.isSome) = true := by decide
 
 end Sts2Model.Content

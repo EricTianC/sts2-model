@@ -539,23 +539,27 @@ def spawnEncounterMonsters (cs : CombatState) (side : CombatSide)
     (specs : List SpawnMonsterSpec) : CombatState :=
   (spawnEncounterMonstersWithIds cs side specs).1
 
+/-- Creature.SetUniqueMonsterHpValue filters against the current side before scaling.
+    A singleton pool still consumes a Niche draw. -/
+def rollSpawnHp (cs : CombatState) (spec : SpawnMonsterSpec) (factor : Dec) (r : Rng) :
+    Except String (SpawnMonsterSpec × Rng) := do
+  let (lo, hi) := if cs.ascensionLevel ≥ 8 then (spec.minHpAsc, spec.maxHpAsc)
+    else (spec.minHpBase, spec.maxHpBase)
+  let pool := List.range' lo (hi + 1 - lo)
+  let unused := pool.filter fun hp => !cs.enemies.any (·.maxHp == hp)
+  let (some hp, next) := r.nextItem (if unused.isEmpty then pool else unused)
+    | throw "invalid HP range for monster spawn"
+  let scaled := if cs.players.length > 1 then
+      ((Dec.ofNat (hp * cs.players.length)).mul factor).toNat else hp
+  return ({ spec with minHpBase := scaled, maxHpBase := scaled, minHpAsc := scaled, maxHpAsc := scaled }, next)
+
 /-- CombatState.CreateCreature allocates HP before CreatureCmd.Add. Both allocations
     see the original enemies. The second creature enters before the first. -/
 def rollSpawnPair (cs : CombatState) (first second : SpawnMonsterSpec)
     (factor : Dec) : Except String (SpawnMonsterSpec × SpawnMonsterSpec × Rng) := do
   let some rng := cs.nicheRng | throw "missing Niche stream for death spawn"
-  let roll (spec : SpawnMonsterSpec) (r : Rng) : Except String (SpawnMonsterSpec × Rng) := do
-    let (lo, hi) := if cs.ascensionLevel ≥ 8 then (spec.minHpAsc, spec.maxHpAsc)
-      else (spec.minHpBase, spec.maxHpBase)
-    let pool := List.range' lo (hi + 1 - lo)
-    let unused := pool.filter fun hp => !cs.enemies.any (·.maxHp == hp)
-    let (some hp, next) := r.nextItem (if unused.isEmpty then pool else unused)
-      | throw "invalid HP range for death spawn"
-    let scaled := if cs.players.length > 1 then
-        ((Dec.ofNat (hp * cs.players.length)).mul factor).toNat else hp
-    return ({ spec with minHpBase := scaled, maxHpBase := scaled, minHpAsc := scaled, maxHpAsc := scaled }, next)
-  let (a, r) ← roll first rng
-  let (b, r') ← roll second r
+  let (a, r) ← rollSpawnHp cs first factor rng
+  let (b, r') ← rollSpawnHp cs second factor r
   return (a, b, r')
 
 def spawnPair (cs : CombatState) (reg : BehaviorRegistry) (first second : SpawnMonsterSpec)

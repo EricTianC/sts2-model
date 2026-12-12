@@ -176,6 +176,8 @@ inductive BlockBrokenEffect where
   | stunAndRemovePower (followUp : String) (power : PowerInstanceId)
 
 inductive BeforeHandDrawEffect where
+  /-- Fixed choice screen. The chosen card applies a power without entering a pile. -/
+  | choosePower (offers : List (String × PowerInstance × Nat))
   | generate (model : String) (count : Nat) (pile : PileType := .hand) (position : CardPilePosition := .bottom)
   | generateBatch (models : List (String × Nat)) (pile : PileType := .hand)
       (position : CardPilePosition := .bottom) (requireOngoing : Bool := false)

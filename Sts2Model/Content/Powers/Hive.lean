@@ -1,5 +1,5 @@
 /-
-  Act 2 `Hive` monster powers (20 powers, sorted strictly by ID).
+  Act 2 `Hive` monster powers (21 powers, sorted strictly by ID).
   Reference: `reference/sts2/MegaCrit.Sts2.Core.Models.Powers/*.cs`.
 -/
 import Sts2Model.Content.Types
@@ -340,8 +340,22 @@ def wasteAwayBehavior : HookBehavior :=
         Dec.sub amount (Dec.ofInt ctx.amount)
       else amount }
 
+/-- AmnesiaPower.cs:22–44. The penalty applies only to the owner and expires
+    after the player side ends, including when the draw was clamped to zero. -/
+def amnesiaBehavior : HookBehavior :=
+  { modifyHandDraw := fun ctx player count =>
+      if ctx.ownerId == some player.creatureId then Dec.max Dec.zero (Dec.sub count (Dec.ofNat 2))
+      else count
+  , afterPlayerTurnStart := fun ctx _ player => pure <|
+      if ctx.ownerId == some player.creatureId then [.loseEnergy player.playerId 1] else []
+  , afterSideTurnEnd := fun ctx _ side _ =>
+      match ctx.ref with
+      | .power owner instId _ => if side != .enemy then [.removePower owner instId] else []
+      | _ => [] }
+
 def hivePowerEntries : List (String × (CombatState → HookBehavior)) :=
-  [ ("BACK_ATTACK_LEFT_POWER", fun _ => HookBehavior.neutral)
+  [ ("AMNESIA_POWER", fun _ => amnesiaBehavior)
+  , ("BACK_ATTACK_LEFT_POWER", fun _ => HookBehavior.neutral)
   , ("BACK_ATTACK_RIGHT_POWER", fun _ => HookBehavior.neutral)
   , ("CRAB_RAGE_POWER", fun _ => crabRageBehavior)
   , ("CURL_UP_POWER", fun _ => curlUpBehavior)

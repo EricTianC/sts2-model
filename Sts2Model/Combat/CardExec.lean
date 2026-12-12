@@ -152,13 +152,15 @@ instance : Repr PendingCardChoice where
 
 def PendingCardChoice.automatic (p : PendingCardChoice) : Bool :=
   match p.action with
-  | .chooseOfferedCard .. => false
+  | .choosePower .. | .chooseOfferedCard .. => false
   | _ => automaticCardChoice p.candidates p.minimum p.maximum
 
 def PendingCardChoice.accepts (p : PendingCardChoice) (cs : CombatState)
     (pid : PlayerId) (id : Nat) (choice : ChoiceResult) : Bool :=
   !p.automatic && pid == p.chooser && id == p.choiceId &&
   match p.action, choice with
+  | .choosePower offers, .index idx => idx < offers.length
+  | .choosePower .., _ => false
   | .chooseOfferedCard offered _ _, .index idx => idx < offered.length
   | .chooseOfferedCard _ canSkip _, .skipped => canSkip
   | .chooseOfferedCard .., _ => false
@@ -606,6 +608,27 @@ private def runCardTasks (env : EffectEnv) (actionOwner : PlayerId) (stepIdx : N
       else if !inStartChoices then
         let reg := env.behaviorReg cs0
         match pendingEffects with
+        | .choosePower offers :: effTail =>
+            match preparePowerOffers env.cardFactory cs0 pid offers with
+            | .error msg => { r with error := some msg }
+            | .ok (allocated, cards) =>
+                let (sync, id) := r.sync.reserveChoiceId pid
+                let act := CardChoiceAction.choosePower cards
+                let resumeFn := fun (_ : List CardInstanceId) =>
+                  .continueTurnSetup pid baseDraw false effTail pendingRefs none finalize :: rest
+                let pending : PendingCardChoice :=
+                  ⟨pid, pid, id, act, cards.map (·.1.instanceId), 1, 1, n, env.behaviorReg, env.upgradeSpec, resumeFn⟩
+                let ready := { r with combat := allocated, sync }
+                match PlayerChoiceSynchronizer.consumeFromStream pid id ready.stream with
+                | (none, _) => { ready with pending := some pending }
+                | (some (.index idx), remaining) =>
+                    if h : idx < cards.length then
+                      let chosen := [cards[idx].1.instanceId]
+                      let (queue, next) := applyChoiceTask env pid pid act chosen (resumeFn chosen)
+                        { ready with stream := remaining }
+                      runCardTasks env actionOwner stepIdx deferAutomatic n queue next
+                    else { ready with error := some "invalid power choice index" }
+                | _ => { ready with error := some "expected power choice index" }
         | .chooseDistinctFromListToHand entries count canSkip :: effTail =>
             if cs0.isEnding || isCombatEnding cs0 reg [] || entries.isEmpty || count == 0 then
               runCardTasks env actionOwner stepIdx deferAutomatic n
@@ -761,6 +784,10 @@ def PendingCardChoice.selection (p : PendingCardChoice) (cs : CombatState) (stre
     if rest.any (fun (p', i, _) => p' == pid && i == p.choiceId) then
       throw s!"invalid card choice for player {pid}, choice {p.choiceId}"
     match p.action, result with
+    | .choosePower cards, some (.index idx) =>
+        let some (card, _, _) := cards[idx]? | throw "invalid power choice index"
+        return ([card.instanceId], rest)
+    | .choosePower .., _ => throw "expected power choice index"
     | .chooseOfferedCard offered canSkip _, some (.index idx) =>
         if h : idx < offered.length then
           if !canSkip && offered.isEmpty then throw s!"invalid card choice for player {pid}, choice {p.choiceId}"

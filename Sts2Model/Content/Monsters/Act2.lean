@@ -1,11 +1,14 @@
 /-
   Unified Act2 monster definitions (26 monsters, sorted strictly by ID).
 -/
-import Sts2Model.Content.Types
+import Sts2Model.Content.Cards.Tokens
 
 namespace Sts2Model.Content
 
 open Sts2Model.Core Sts2Model.Model Sts2Model.Combat
+
+/-- MultiplayerScalingModel.GetMultiplayerScaling, act index 1. -/
+private def hiveHpFactor : Dec := Dec.ofScaled 12 1
 
 private def parafrightAfterAdded : EffectM Unit :=
   EffectM.applyPower .self (mkGenPower "ILLUSION_POWER" .buff .single .none false) Dec.one
@@ -206,22 +209,13 @@ def act2MonsterDefs : List MonsterDef := [
   , moves := [
       { moveId := "CURSE_OF_KNOWLEDGE_MOVE", effect := (do
         let counter ← EffectM.getActorEscalation
-        if counter ≥ 3 then
-          EffectM.fail s!"missing CurseOfKnowledge set at index {counter}"
-        let dread ← EffectM.isDreadMode
-        let disintAmt := (if dread then 8 else 6) + counter
-        let cs0 ← EffectM.getCombat
-        for ally in cs0.allies do
+        let offers ← match knowledgeCurseOffers counter (← EffectM.isDreadMode) with
+          | .ok cards => pure cards
+          | .error msg => EffectM.fail msg
+        for ally in (← EffectM.getCombat).allies do
           if ally.isAlive then
             if let some pid := ally.playerId then
-              let idx ← EffectM.consumeNextPlayerChoiceIndex pid 2
-              let (powTmpl, amt) : PowerInstance × Nat :=
-                if idx == 0 then (mkGenPower "DISINTEGRATION_POWER" .debuff .counter .none false, disintAmt)
-                else if counter == 0 then (mkGenPower "MIND_ROT_POWER" .debuff .counter .none false, 1)
-                else if counter == 1 then (mkGenPower "SLOTH_POWER" .debuff .counter .none false, 3)
-                else (mkGenPower "WASTE_AWAY_POWER" .debuff .counter .none false, 1)
-              EffectM.withCtx (fun c => { c with powerApplier := some ally.id })
-                (EffectM.applyPower (.creature ally.id) powTmpl (Dec.ofNat amt))
+              EffectM.choosePower pid offers
         let csNow ← EffectM.getCombat
         if csNow.isInProgress && !csNow.isEnding then
           EffectM.incrementActorEscalation) },
@@ -278,7 +272,7 @@ def act2MonsterDefs : List MonsterDef := [
           { modelId := ModelId.mkMonster "TOUGH_EGG"
           , minHpBase := 14, maxHpBase := 18, minHpAsc := 15, maxHpAsc := 19
           , initialMoveId := "HATCH_MOVE" }
-          toughEggMinionAfterAdded },
+          toughEggMinionAfterAdded (nicheScale := some hiveHpFactor) },
       { moveId := "SMASH_MOVE", effect := EffectM.attackAsc .allAllies { threshold := 9, ascVal := 17, baseVal := 16 } 1 DamageProps.monsterMove true },
       { moveId := "TENDERIZER_MOVE", effect := (do
         EffectM.attackAsc .allAllies { threshold := 9, ascVal := 8, baseVal := 7 } 1 DamageProps.monsterMove true
@@ -382,7 +376,7 @@ def act2MonsterDefs : List MonsterDef := [
           , minHpBase := 21, maxHpBase := 21, minHpAsc := 21, maxHpAsc := 21
           , initialMoveId := "SLAM_MOVE", slotName := "illusion"
           , shouldDisappearFromDoom := false }
-          parafrightAfterAdded },
+          parafrightAfterAdded (some hiveHpFactor) },
       { moveId := "PIERCING_GAZE_MOVE", effect := EffectM.attackAsc .allAllies { threshold := 9, ascVal := 11, baseVal := 10 } 1 DamageProps.monsterMove true },
       { moveId := "SAIL_MOVE", effect := EffectM.applyPower .livingTeammates (mkStrengthPower 3) (Dec.ofNat 3) },
       { moveId := "HARDENING_STRIKE_MOVE", effect := (do
@@ -414,7 +408,7 @@ def act2MonsterDefs : List MonsterDef := [
       { moveId := "HATCH_MOVE", effect := (do
         EffectM.removePower .self (ModelId.mkPower "HATCH_POWER")
         EffectM.removeAllActorPowersExcept [ModelId.mkPower "MINION_POWER", ModelId.mkPower "IMPALED_POWER"]
-        EffectM.setActorMaxAndCurrentHpRange 19 22 20 23 8) },
+        EffectM.setActorMaxAndCurrentHpRange 19 22 20 23 hiveHpFactor) },
       { moveId := "NIBBLE_MOVE", effect := EffectM.attackAsc .allAllies { threshold := 9, ascVal := 5, baseVal := 4 } 1 DamageProps.monsterMove true } ]
   , afterAddedToRoom := toughEggAfterAdded },
   { id := "TUNNELER"

@@ -276,7 +276,7 @@ def applyOneBeforeHandDrawEffect (state : CombatState) (reg : BehaviorRegistry)
                 { pcs with piles := (moveCard pcs.piles cid dest .bottom).1 } }
       else state
   | .removePower ownerId instId => pure (removePowerCommand state reg ownerId (·.instanceId == instId) mods)
-  | .chooseDistinctFromListToHand .. => throw "interactive beforeHandDraw choice requires setupPlayerTurnResumable"
+  | .choosePower .. | .chooseDistinctFromListToHand .. => throw "interactive beforeHandDraw choice requires setupPlayerTurnResumable"
 
 def runBeforeHandDraw (cs : CombatState) (reg : BehaviorRegistry)
     (pid : PlayerId) (mods : List (ModId × ModelId)) : Except String CombatState := do

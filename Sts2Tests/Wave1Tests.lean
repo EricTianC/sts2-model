@@ -8,7 +8,7 @@
   - Regent (2): `CONSTELLATION`, `HEIRLOOM_HAMMER` (`VisualCardPool.IsColorless`)
   - Ironclad (1): `OUTRAGE` (living teammate clones including caster, excluding dead allies)
   - Tokens (3): `JUDGEMENT`, `THE_HERMIT` (`discardOrExhaustCurseHand`), `WHEEL_OF_FORTUNE`
-  - Strict boundary: Quest cards and KnowledgeDemon tokens stay `onPlay := none`.
+  - Strict boundary: Quest cards remain unmodeled. Knowledge Demon choices inherit CardModel.OnPlay.
 -/
 import Sts2Model
 
@@ -101,14 +101,13 @@ private def playerState (cs : CombatState) (pid : PlayerId := 1) : PlayerCombatS
 private def playerPiles (cs : CombatState) (pid : PlayerId := 1) : PlayerPiles :=
   (playerState cs pid).piles
 
-private def checkStrictCoverage : Bool :=
-  let strictUnmodeled :=
-    [ "BYRDONIS_EGG", "DOWSING", "GUILTY", "LANTERN_KEY", "SPOILS_MAP"
-    , "AMNESIA", "DISINTEGRATION", "MIND_ROT", "SLOTH", "WASTE_AWAY" ]
-  strictUnmodeled.all fun id =>
-    match lookupCardDef id with
-    | some d => d.onPlay.isNone && !d.inheritsEmptyOnPlay
-    | none => false
+/-- Shared registry boundary checked by the card coverage waves. -/
+def checkQuestAndKnowledgeCards : Bool :=
+  let quests := ["BYRDONIS_EGG", "DOWSING", "GUILTY", "LANTERN_KEY", "SPOILS_MAP"]
+  let choices := ["AMNESIA", "DISINTEGRATION", "MIND_ROT", "SLOTH", "WASTE_AWAY"]
+  quests.all (fun id => (lookupCardDef id).any fun d => d.onPlay.isNone && !d.inheritsEmptyOnPlay) &&
+    choices.all (fun id => (lookupCardDef id).any fun d =>
+      d.cardType == .status && d.onPlay.isSome && d.inheritsEmptyOnPlay && d.baseCost == -1)
 
 private def checkSpecialWave1 : Bool :=
   let hookCurses := ["BAD_LUCK", "BURN", "DECAY", "DOUBT", "INFECTION", "SHAME", "VOID", "WITHER"]
@@ -405,7 +404,7 @@ private def checkTokensWave1 : Bool :=
   jOk && herCurseOk && herSlyOk && herEmptyOk && wofOk && wofEmptyOk
 
 def allWave1Tests : List (String × Bool) :=
-  [ ("wave1_strict_unmodeled_boundary", checkStrictCoverage)
+  [ ("wave1_strict_unmodeled_boundary", checkQuestAndKnowledgeCards)
   , ("wave1_special_8_hooks_and_dingy_dagger", checkSpecialWave1)
   , ("wave1_necrobinder_4_cards", checkNecrobinderWave1)
   , ("wave1_defect_3_cards", checkDefectWave1)

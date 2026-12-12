@@ -276,6 +276,7 @@ def vanillaBehaviorRegistry (cs : CombatState) : BehaviorRegistry := fun mid =>
     (lookupMonsterHookBehavior mid.entry).elim HookBehavior.neutral (· cs)
   else if mid.category == ModelCategory.potion.slug then
     (lookupPotionHookBehavior mid.entry).elim HookBehavior.neutral (· cs)
+  else if mid == ModelId.mkDominion "KNOWLEDGE_DEMON_DOMINION" then knowledgeDemonDominionBehavior
   else HookBehavior.neutral
 
 /-- Default original-game simulation environment over unified `Content`. -/
