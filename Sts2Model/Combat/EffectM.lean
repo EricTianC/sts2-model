@@ -239,7 +239,22 @@ inductive GeneratedCardCostMod where
   | addEnergyThisTurnOrUntilPlayed (delta : Int)
   deriving Repr, DecidableEq
 
+/-- Allocate the fixed offers in source order. No random generation or pile insertion. -/
+def preparePowerOffers (factory : CardFactory) (cs : CombatState) (pid : PlayerId)
+    (offers : List (String × PowerInstance × Nat)) :
+    Except String (CombatState × List (CardInstance × PowerInstance × Nat)) := do
+  unless 1 ≤ offers.length && offers.length ≤ 3 do throw "invalid power offer count"
+  let mut state := cs
+  let mut cards := []
+  for (entry, power, amount) in offers do
+    let (id, next) := state.allocInstanceId
+    let some card := factory entry pid id | throw s!"unknown choice card: {entry}"
+    state := next
+    cards := (card, power, amount) :: cards
+  return (state, cards.reverse)
+
 inductive CardChoiceAction where
+  | choosePower (offers : List (CardInstance × PowerInstance × Nat))
   | discardHand
   | exhaustHand
   | discardOrExhaustCurseHand
@@ -262,11 +277,12 @@ def CardChoiceAction.cancelsOtherPlays : CardChoiceAction → Bool
       .pickFromHand _ | .storeInPower .. => true
   | .moveFromPile origin _ _ _ => origin == .hand
   | .transformFromPile origin _ _ => origin == .hand
-  | .exhaustFromPile _ | .chooseOfferedCard .. => false
+  | .exhaustFromPile _ | .choosePower .. | .chooseOfferedCard .. => false
 
 def CardChoiceAction.candidates (reg : BehaviorRegistry) (upgradeSpec : CardUpgradeLookup)
     (action : CardChoiceAction) (cs : CombatState) (pid : PlayerId) : List CardInstanceId :=
   match action with
+  | .choosePower offers => offers.map (·.1.instanceId)
   | .chooseOfferedCard offered _ _ => offered.map (·.instanceId)
   | _ =>
     let (pile, filter) := match action with
@@ -281,7 +297,7 @@ def CardChoiceAction.candidates (reg : BehaviorRegistry) (upgradeSpec : CardUpgr
       | .pickFromHand filter => (.hand, filter)
       | .transformFromPile origin _ _ => (origin, .all)
       | .storeInPower .. => (.hand, .all)
-      | .chooseOfferedCard .. => (.hand, .all)
+      | .choosePower .. | .chooseOfferedCard .. => (.hand, .all)
     let cards := ((cs.findPlayer pid).bind (·.combatState)).elim [] (·.piles.getPile pile)
     cards.filterMap fun card => if filter.matches cs reg upgradeSpec card then some card.instanceId else none
 
@@ -647,6 +663,17 @@ def applyCardChoice (cs : CombatState) (behaviorReg : CombatState → BehaviorRe
                     [CombatHistoryEntryEx.powerReceived cs.roundNumber cs.currentSide powerId
                       player.creatureId (some player.creatureId) amount]
                   .ok (next, hist)
+  | .choosePower offers => do
+      let [cid] := ids | throw "expected one power choice"
+      let some (card, power, amount) := offers.find? (·.1.instanceId == cid)
+        | throw "invalid power choice"
+      let some player := cs.findPlayer pid | throw "missing power choice player"
+      let owner := player.creatureId
+      let (next, applied) := applyPower cs reg power owner (Dec.ofNat amount) (some owner) [] (some card)
+      let history := if applied.isSome then
+          [CombatHistoryEntryEx.powerReceived cs.roundNumber cs.currentSide power.modelId owner (some owner) (Int.ofNat amount)]
+        else []
+      return (next, history)
   | .chooseOfferedCard offered _ freeThisTurn =>
       match ids.head? with
       | none => .ok (cs, [])
@@ -2728,6 +2755,20 @@ def consumeNextPlayerChoiceIndex (pid : PlayerId) (optionCount : Nat) : EffectM 
         if idx < optionCount then .done idx { st with stream := rest }
         else .fail s!"missing or invalid player choice for player {pid}" st
     | _ => .fail s!"missing or invalid player choice for player {pid}" st
+
+/-- Blocking choice during an enemy move. Uses the same resolution as a pending turn-start offer. -/
+def choosePower (pid : PlayerId) (offers : List (String × PowerInstance × Nat)) : EffectM Unit := do
+  let ctx ← getCtx
+  let (allocated, cards) ← match preparePowerOffers ctx.cardFactory (← getCombat) pid offers with
+    | .error msg => fail msg
+    | .ok pair => pure pair
+  let index ← consumeNextPlayerChoiceIndex pid cards.length
+  let some (chosen, _, _) := cards[index]? | fail "invalid power choice"
+  match applyCardChoice allocated ctx.behaviorReg ctx.upgradeSpec pid (.choosePower cards) [chosen.instanceId] with
+  | .error msg => fail msg
+  | .ok (next, history) =>
+      modifyCombat fun _ => next
+      emitHistory history
 
 def dedupEvenActorMaxHp (minBase maxBase minAsc maxAsc : Nat) (ascThreshold : Nat := 8) : EffectM Unit := do
   let ctx ← getCtx

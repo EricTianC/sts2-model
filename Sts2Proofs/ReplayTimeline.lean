@@ -558,6 +558,18 @@ theorem pendingCardChoice_chooseOffered_rejects_skip_when_mandatory (p : Pending
     p.accepts cs pid id .skipped = false := by
   simp [PendingCardChoice.accepts, h]
 
+theorem powerChoice_accepts_exactly_in_range (p : PendingCardChoice) (cs : CombatState)
+    (offers : List (CardInstance × PowerInstance × Nat)) (h : p.action = .choosePower offers) (idx : Nat) :
+    p.accepts cs p.chooser p.choiceId (.index idx) = true ↔ idx < offers.length := by
+  simp [PendingCardChoice.accepts, PendingCardChoice.automatic, h]
+
+theorem powerChoice_rejects_pile_and_skip (p : PendingCardChoice) (cs : CombatState)
+    (offers : List (CardInstance × PowerInstance × Nat)) (h : p.action = .choosePower offers)
+    (ids : List CardInstanceId) :
+    p.accepts cs p.chooser p.choiceId (.cards ids) = false ∧
+    p.accepts cs p.chooser p.choiceId .skipped = false := by
+  simp [PendingCardChoice.accepts, h]
+
 theorem pendingCardChoice_rejects_wrong_chooser (p : PendingCardChoice)
     (cs : CombatState) (pid : PlayerId) (id : Nat) (answer : ChoiceResult) (h : pid ≠ p.chooser) :
     p.accepts cs pid id answer = false := by

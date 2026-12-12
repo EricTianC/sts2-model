@@ -95,6 +95,7 @@ inductive ExpeditionCombatInput where
   | discardPotion (slot : Nat)
   | answerCardChoice (player : PlayerId) (choice : Nat) (result : ChoiceResult)
   | endTurn
+  | endTurnWithChoices (choices : ChoiceStream)
   deriving Repr, DecidableEq, Inhabited
 
 inductive ExpeditionAction where
@@ -580,12 +581,14 @@ private def combatInput (env : EffectEnv) (s : Expedition) (input : ExpeditionCo
       let (checked, outcome) := checkWinCondition (checkAllPlayersDead next) (env.behaviorReg next)
       acceptCombat env s checked outcome
   | .answerCardChoice .. => throw "no pending card choice"
-  | .endTurn =>
+  | .endTurn | .endTurnWithChoices _ =>
       if rippleBasinTurnNeedsHistory cs then throw "missing combat history for turn-end Ripple Basin"
       for enemy in cs.enemies do
         let mid := (enemy.monster.map (·.modelId)).getD enemy.modelId
         if enemy.isAlive && (env.monsterBlueprint mid).isNone then throw s!"unmodeled enemy: {mid.entry}"
-      let (next, _, _, _, outcome) ← execEnemyTurnHeadless env cs
+      let choices := match input with | .endTurnWithChoices xs => xs | _ => []
+      let (next, _, _, remaining, outcome) ← execEnemyTurnHeadless env cs 0 choices
+      unless remaining.isEmpty do throw "unused enemy turn choices"
       acceptCombat env s next outcome
 
 private def rewardAt (s : Expedition) (i : Nat) : Except String ExpeditionReward := do
