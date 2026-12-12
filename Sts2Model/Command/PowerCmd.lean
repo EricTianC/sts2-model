@@ -170,12 +170,16 @@ private def stackLinkedStat (next : Option (CombatState → Dec → CombatState)
     (deltaInt : Int) (amount : Dec) (newAmount : Int) : Option (CombatState → Dec → CombatState) :=
   if deltaInt == 0 || Dec.eqVal amount (Dec.ofInt newAmount) then none else next
 
-private def dispatchBeforePowerAmountChanged (cs : CombatState) (reg : BehaviorRegistry)
+/-- PowerCmd.Apply and ModifyAmount notify the snapshot again with the modified
+    amount, before a zero stack is removed. Blocked changes do not trigger it. -/
+private def dispatchPowerAmountData (cs : CombatState) (reg : BehaviorRegistry)
     (pow : PowerInstance) (amount : Dec) (target : Creature) (applier : Option Creature)
-    (cardSource : Option CardInstance) (subs : List (ModId × ModelId)) : CombatState :=
+    (cardSource : Option CardInstance) (subs : List (ModId × ModelId)) (after : Bool := false) : CombatState :=
+  if after && Dec.eqVal amount Dec.zero then cs else
   runSnapshotHooks (snapshotCombatListeners cs subs) cs fun s ref =>
-    let patches := (reg ref.modelId).beforePowerAmountChanged (resolveListenerCtx s ref)
-      pow amount target applier cardSource
+    let hook := reg ref.modelId
+    let notify := bif after then hook.afterPowerAmountChanged else hook.beforePowerAmountChanged
+    let patches := notify (resolveListenerCtx s ref) pow amount target applier cardSource
     if patches.isEmpty then s else
       match ref with
       | .relic pid mid => s.patchRelicData pid mid patches
@@ -195,7 +199,7 @@ private def modifyPowerAmountCore (cs : CombatState) (reg : BehaviorRegistry)
         | none => (cs, 0)
         | some pow =>
             let applier := applierId.bind cs.findCreature
-            let cs0 := dispatchBeforePowerAmountChanged cs reg pow offset target applier cardSource modSubscribers
+            let cs0 := dispatchPowerAmountData cs reg pow offset target applier cardSource modSubscribers
             let offset1 :=
               match applier with
               | some a =>
@@ -216,7 +220,9 @@ private def modifyPowerAmountCore (cs : CombatState) (reg : BehaviorRegistry)
             let cs2 := setLivePowerAmount cs1 target updatedPow
             let recorded := cs2.recordHistory (.powerReceived cs2.turnStamp pow.modelId targetId applierId offset2)
             let linkedState := runLinkedStat linked recorded offset2
-            (finishPowerAmountChange linkedState target updatedPow deltaInt, newAmount)
+            let notified := dispatchPowerAmountData linkedState reg updatedPow
+              (if offset2.truncate == 0 then Dec.zero else offset2) target applier cardSource modSubscribers true
+            (finishPowerAmountChange notified target updatedPow deltaInt, newAmount)
 
 private def applyEnsurePower (cs : CombatState) (target : Creature)
     (spec : ModelId × Int × PowerType × PowerStackType × Bool) : CombatState :=
@@ -230,8 +236,8 @@ private def applyEnsurePower (cs : CombatState) (target : Creature)
     csAlloc.updateCreature target.id fun c => { c with powers := c.powers ++ [extra] }
 
 private def installPower (cs : CombatState) (reg : BehaviorRegistry) (owner : Creature)
-    (power : PowerInstance) (modified : Dec) :
-    CombatState × Option PowerInstance :=
+    (power : PowerInstance) (modified : Dec) (cardSource : Option CardInstance)
+    (subs : List (ModId × ModelId)) : CombatState × Option PowerInstance :=
   let recorded := if Dec.eqVal modified Dec.zero then cs
     else cs.recordHistory (.powerReceived cs.turnStamp power.modelId power.ownerId power.applierId modified)
   if power.shouldRemoveDueToAmount then (recorded, none)
@@ -243,7 +249,9 @@ private def installPower (cs : CombatState) (reg : BehaviorRegistry) (owner : Cr
     let afterEns := match (reg power.modelId).onPowerAppliedEnsurePower with
       | some spec => applyEnsurePower afterAff owner spec
       | none => afterAff
-    (afterPowerAmountChanged afterEns owner power modified.truncate, some power)
+    let changed := afterPowerAmountChanged afterEns owner power modified.truncate
+    (dispatchPowerAmountData changed reg power modified owner (power.applierId.bind cs.findCreature)
+      cardSource subs true, some power)
 
 private def applyPowerCore (cs : CombatState) (reg : BehaviorRegistry)
     (template : PowerInstance) (targetId : CreatureId) (amount : Dec)
@@ -265,7 +273,7 @@ private def applyPowerCore (cs : CombatState) (reg : BehaviorRegistry)
           | none =>
               let (newInstId, csAlloc) := cs.allocInstanceId
               let applier := applierId.bind csAlloc.findCreature
-              let cs0 := dispatchBeforePowerAmountChanged csAlloc reg template amount target applier cardSource modSubscribers
+              let cs0 := dispatchPowerAmountData csAlloc reg template amount target applier cardSource modSubscribers
               let (amt1, _) :=
                 match applier with
                 | some a =>
@@ -310,7 +318,7 @@ private def applyPowerCore (cs : CombatState) (reg : BehaviorRegistry)
                 , skipNextDurationTick :=
                     (target.side == .player && cs1.currentSide == .enemy && template.powerType == .debuff) ||
                     (target.side == .enemy && cs1.currentSide == .enemy && template.modelId == ModelId.mkPower "RITUAL_POWER") }
-              installPower cs1 reg target newPow scaled
+              installPower cs1 reg target newPow scaled cardSource modSubscribers
 
 private def vanillaLinkedStat (reg : BehaviorRegistry) (targetId : CreatureId)
     (applierId : Option CreatureId) (modSubscribers : List (ModId × ModelId))
@@ -507,9 +515,34 @@ theorem removePower_preserves_orbCapacities (cs : CombatState) (target : Creatur
   · rfl
   · exact removePowers_preserves_orbCapacities _ _ _
 
+private theorem dispatchPowerAmountData_preserves_orbCapacities
+    (cs : CombatState) (reg : BehaviorRegistry) (pow : PowerInstance) (amount : Dec)
+    (target : Creature) (applier : Option Creature) (cardSource : Option CardInstance)
+    (subs : List (ModId × ModelId)) (after : Bool) :
+    playerOrbCapacities (dispatchPowerAmountData cs reg pow amount target applier cardSource subs after) =
+      playerOrbCapacities cs := by
+  unfold dispatchPowerAmountData runSnapshotHooks
+  split
+  · rfl
+  generalize snapshotCombatListeners cs subs = refs
+  induction refs generalizing cs with
+  | nil => rfl
+  | cons ref _ ih =>
+      rw [List.foldl_cons, ih]
+      split
+      · dsimp only
+        split
+        · rfl
+        · cases ref with
+          | relic pid mid => exact patchRelicData_preserves_orbCapacities _ _ _ _
+          | power oid iid _ => exact patchPowerData_preserves_orbCapacities _ _ _ _
+          | _ => rfl
+      · rfl
+
 private theorem installPower_preserves_orbCapacities (cs : CombatState) (reg : BehaviorRegistry)
-    (owner : Creature) (power : PowerInstance) (amount : Dec) :
-    playerOrbCapacities (installPower cs reg owner power amount).1 = playerOrbCapacities cs := by
+    (owner : Creature) (power : PowerInstance) (amount : Dec) (cardSource : Option CardInstance)
+    (subs : List (ModId × ModelId)) :
+    playerOrbCapacities (installPower cs reg owner power amount cardSource subs).1 = playerOrbCapacities cs := by
   unfold installPower
   dsimp only
   have hRec : playerOrbCapacities (if Dec.eqVal amount Dec.zero then cs
@@ -519,7 +552,7 @@ private theorem installPower_preserves_orbCapacities (cs : CombatState) (reg : B
   split
   · exact hRec
   · dsimp only
-    rw [afterPowerAmountChanged_preserves_orbCapacities]
+    rw [dispatchPowerAmountData_preserves_orbCapacities, afterPowerAmountChanged_preserves_orbCapacities]
     have hAff : ∀ s, playerOrbCapacities (match (reg power.modelId).onPowerAppliedAfflictAll with
         | some aff => owner.playerId.elim s fun pid => afflictAllPlayerCards s pid aff
         | none => s) = playerOrbCapacities s := by
@@ -579,28 +612,6 @@ private theorem stackLinkedStat_eq_some {next : Option (CombatState → Dec → 
   · contradiction
   · exact h
 
-private theorem dispatchBeforePowerAmountChanged_preserves_orbCapacities
-    (cs : CombatState) (reg : BehaviorRegistry) (pow : PowerInstance) (amount : Dec)
-    (target : Creature) (applier : Option Creature) (cardSource : Option CardInstance)
-    (subs : List (ModId × ModelId)) :
-    playerOrbCapacities (dispatchBeforePowerAmountChanged cs reg pow amount target applier cardSource subs) =
-      playerOrbCapacities cs := by
-  unfold dispatchBeforePowerAmountChanged runSnapshotHooks
-  generalize snapshotCombatListeners cs subs = refs
-  induction refs generalizing cs with
-  | nil => rfl
-  | cons ref _ ih =>
-      rw [List.foldl_cons, ih]
-      split
-      · dsimp only
-        split
-        · rfl
-        · cases ref with
-          | relic pid mid => exact patchRelicData_preserves_orbCapacities _ _ _ _
-          | power oid iid _ => exact patchPowerData_preserves_orbCapacities _ _ _ _
-          | _ => rfl
-      · rfl
-
 private theorem recordHistory_preserves_orbCapacities (cs : CombatState) (e : CombatHistoryEntry) :
     playerOrbCapacities (cs.recordHistory e) = playerOrbCapacities cs := rfl
 
@@ -621,10 +632,11 @@ private theorem modifyPowerAmountCore_preserves_orbCapacities (cs : CombatState)
     · split
       · rfl
       · dsimp only
-        rw [finishPowerAmountChange_preserves_orbCapacities, runLinkedStat_preserves_orbCapacities]
+        rw [finishPowerAmountChange_preserves_orbCapacities, dispatchPowerAmountData_preserves_orbCapacities,
+            runLinkedStat_preserves_orbCapacities]
         · rw [recordHistory_preserves_orbCapacities, setLivePowerAmount_preserves_orbCapacities,
               consumeTriggeredModifiers_preserves_orbCapacities,
-              dispatchBeforePowerAmountChanged_preserves_orbCapacities]
+              dispatchPowerAmountData_preserves_orbCapacities]
         · intro f hf s d
           exact h _ f (stackLinkedStat_eq_some hf) s d
 
@@ -645,7 +657,7 @@ private theorem applyPowerCore_preserves_orbCapacities (cs : CombatState) (reg :
         · exact modifyPowerAmountCore_preserves_orbCapacities _ _ _ _ _ _ _ _ _ h
         · rw [installPower_preserves_orbCapacities, consumeTriggeredModifiers_preserves_orbCapacities,
               runLinkedStat_preserves_orbCapacities _ (h template),
-              dispatchBeforePowerAmountChanged_preserves_orbCapacities]
+              dispatchPowerAmountData_preserves_orbCapacities]
           rfl
 
 private theorem vanillaLinkedStat_preserves_orbCapacities (reg : BehaviorRegistry) (target : CreatureId)
@@ -682,7 +694,8 @@ theorem applyPower_preserves_orbCapacities (cs : CombatState) (reg : BehaviorReg
 
 private theorem installPower_ownerIsSecondaryEnemy (cs : CombatState) (reg : BehaviorRegistry)
     (owner : Creature) (power : PowerInstance) (modified : Dec) (p : PowerInstance)
-    (hp : (installPower cs reg owner power modified).2 = some p) :
+    (cardSource : Option CardInstance) (subs : List (ModId × ModelId))
+    (hp : (installPower cs reg owner power modified cardSource subs).2 = some p) :
     p.ownerIsSecondaryEnemy = power.ownerIsSecondaryEnemy := by
   unfold installPower at hp
   by_cases hRem : power.shouldRemoveDueToAmount = true
@@ -709,7 +722,7 @@ theorem applyPower_minionPower_sets_secondary_enemy_cmd (cs : CombatState) (reg 
     · contradiction
     · rw [hFresh] at hRes
       dsimp only at hRes
-      have hSec := installPower_ownerIsSecondaryEnemy _ _ _ _ _ _ hRes
+      have hSec := installPower_ownerIsSecondaryEnemy _ _ _ _ _ _ _ _ hRes
       dsimp only at hSec
       rw [hModel, beq_self_eq_true, Bool.or_true] at hSec
       exact hSec

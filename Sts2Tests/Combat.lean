@@ -8,6 +8,7 @@ import Sts2Tests.HiveWave3B2Tests
 import Sts2Tests.Corpus
 import Sts2Tests.UnderdocksWave3A1Tests
 import Sts2Tests.UnderdocksWave3A2Tests
+import Sts2Tests.GloryWave3C1Tests
 
 namespace Sts2Tests.CombatDomain
 
@@ -19,7 +20,8 @@ def unitTests : List (String × Bool) :=
     Sts2Tests.HiveWave3B1Tests.allHiveWave3B1Tests ++
     Sts2Tests.UnderdocksWave3A1Tests.allUnderdocksWave3A1Tests ++
     Sts2Tests.HiveWave3B2Tests.allHiveWave3B2Tests ++
-    Sts2Tests.UnderdocksWave3A2Tests.allUnderdocksWave3A2Tests
+    Sts2Tests.UnderdocksWave3A2Tests.allUnderdocksWave3A2Tests ++
+    Sts2Tests.GloryWave3C1Tests.allGloryWave3C1Tests
 
 def corpus : Sts2Tests.Corpus.CorpusSpec := Sts2Tests.Corpus.combatCorpus
 

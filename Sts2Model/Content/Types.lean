@@ -63,6 +63,7 @@ inductive MonsterBranchCond where
   | hasPower (powerEntry : String)
   | powerDataBool (powerEntry : String) (key : String)
   | livingTeammatesLe (maxCount : Nat)
+  | hpBelowHalf
   | movesPerformedGe (count : Nat)
   | escalationLt (count : Nat)
   | freeEnemySlot (slots : List String)
@@ -73,6 +74,7 @@ def MonsterBranchCond.eval (cs : CombatState) (owner : Creature) : MonsterBranch
   | .slotEq slot => owner.monster.any (·.slotName == slot)
   | .hasPower entry => owner.hasPower (ModelId.mkPower entry)
   | .powerDataBool entry key => (owner.getPower (ModelId.mkPower entry)).any (·.internalData.getBoolD key false)
+  | .hpBelowHalf => owner.currentHp < owner.maxHp / 2
   | .livingTeammatesLe maxCount => ((cs.getTeammatesOf owner.side).filter Creature.isAlive).length ≤ maxCount
   | .movesPerformedGe count => owner.monster.any (fun m => m.movesPerformed ≥ count)
   | .escalationLt count => owner.monster.any (fun m => m.escalation < count)

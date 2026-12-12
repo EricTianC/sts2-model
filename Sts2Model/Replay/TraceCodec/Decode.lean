@@ -180,6 +180,10 @@ def decodePower (ownerId : CreatureId) (w : WirePower) : Except String PowerInst
     |> (·.setOptNat InternalKey.playsUntilTrigger
           (if w.modelEntry == "PANACHE_POWER" || w.modelEntry == "WITHERING_PRESENCE_POWER" then
              w.playsUntilTrigger else none))
+  let d ← w.stolenStats.foldlM (fun data (cid, value, scale) => do
+    if (data.get? (toString cid)).isSome || value ≤ 0 || scale > 28 then
+      throw s!"invalid stolen stat for creature {cid}"
+    return data.set (toString cid) (.dec (Dec.ofScaled value scale))) d
   .ok { instanceId := w.instanceId
       , modelId := ModelId.mkPower w.modelEntry
       , ownerId := ownerId
@@ -274,6 +278,7 @@ def decodeCreature (w : WireCreature) : Except String Creature := do
       { modelId := mid, currentMoveId := mv, stateLog := w.monsterStateLog
         nextMoveId := w.monsterNextMoveId.getD "", stunFollowUp := w.monsterStunFollowUp
         stunMoveId := w.monsterStunMoveId
+        lastSpawned := w.monsterLastSpawned
         movesPerformed := w.monsterMovesPerformed
         slotName := w.monsterSlotName
         intendsToAttack := w.monsterIntendsToAttack
@@ -389,6 +394,8 @@ def decodeCombatSnapshot (w : WireCombatSnapshot) (fallbackAsc : Nat := 0) : Exc
       else throw s!"missing {r.modelId.entry} counter for player {p.playerId}"
     return { p with relics }
   validateCombatDeckVersions pl
+  let monsterAiRng ← w.monsterAiRng.mapM decodeRng
+  let shuffleRng ← w.shuffleRng.mapM decodeRng
   let combatEnergyCostsRng ← w.combatEnergyCostsRng.mapM decodeRng
   let combatCardSelectionRng ← w.combatCardSelectionRng.mapM decodeRng
   let combatOrbsRng ← w.combatOrbsRng.mapM decodeRng
@@ -443,6 +450,7 @@ def decodeCombatSnapshot (w : WireCombatSnapshot) (fallbackAsc : Nat := 0) : Exc
       , historyLoadedDuringTurns := if w.historyStartsAtCombatStart then [] else
           pl.filterMap (fun p => p.combatState.map fun pcs => (p.playerId, pcs.turnNumber))
       , rng := rng
+      , monsterAiRng, shuffleRng
       , combatEnergyCostsRng
       , combatCardSelectionRng
       , combatOrbsRng

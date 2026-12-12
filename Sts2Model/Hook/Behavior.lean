@@ -429,6 +429,10 @@ structure HookBehavior where
     ListenerCtx → PowerInstance → Dec → Creature → Option Creature → Option CardInstance →
       List (String × Option InternalVal) :=
     fun _ _ _ _ _ _ => []
+  afterPowerAmountChanged :
+    ListenerCtx → PowerInstance → Dec → Creature → Option Creature → Option CardInstance →
+      List (String × Option InternalVal) :=
+    fun _ _ _ _ _ _ => []
   modifyPowerAmountGivenAdditive :
     ListenerCtx → PowerInstance → Option Creature → Dec → Creature → Dec :=
     fun _ _ _ _ _ => Dec.zero

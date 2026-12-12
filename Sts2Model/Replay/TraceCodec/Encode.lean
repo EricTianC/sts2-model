@@ -107,6 +107,9 @@ def encodePower (p : PowerInstance) : WirePower :=
   , darkEmbraceEtherealCount := p.internalData.getNatD InternalKey.darkEmbraceEtherealCount 0
   , drawsUntilTrigger := p.internalData.getNat? InternalKey.drawsUntilTrigger
   , stolenGold := p.internalData.getNat? "stolenGold"
+  , stolenStats := p.internalData.entries.filterMap fun (key, val) => do
+      let .dec amount := val | none
+      return (← key.toNat?, amount.mantissa, amount.scale)
   , damageReceivedThisTurn := p.internalData.getNat? "damageReceivedThisTurn"
   , playsUntilTrigger := p.internalData.getNat? InternalKey.playsUntilTrigger }
 
@@ -176,6 +179,7 @@ def encodeCreature (c : Creature) : WireCreature :=
   , monsterNextMoveId := (c.monster.map (·.nextMoveId)).filter (· != "")
   , monsterStunFollowUp := c.monster.bind (·.stunFollowUp)
   , monsterStunMoveId := c.monster.bind (·.stunMoveId)
+  , monsterLastSpawned := c.monster.bind (·.lastSpawned)
   , monsterMovesPerformed := c.monster.elim 0 (·.movesPerformed)
   , monsterSlotName := c.monster.elim "" (·.slotName)
   , monsterIntendsToAttack := c.monster.any (·.intendsToAttack)
@@ -234,6 +238,8 @@ def encodeCombatSnapshot (cs : CombatState) : WireCombatSnapshot :=
   , nextInstanceId := cs.nextInstanceId
   , ascensionLevel := some cs.ascensionLevel
   , rng := encodeRng cs.rng
+  , monsterAiRng := cs.monsterAiRng.map encodeRng
+  , shuffleRng := cs.shuffleRng.map encodeRng
   , combatEnergyCostsRng := cs.combatEnergyCostsRng.map encodeRng
   , combatCardSelectionRng := cs.combatCardSelectionRng.map encodeRng
   , combatOrbsRng := cs.combatOrbsRng.map encodeRng

@@ -4,6 +4,7 @@
   Reference: `reference/sts2/MegaCrit.Sts2.Core.Models/PowerModel.cs` (`_internalData`).
 -/
 import Sts2Model.Core.Ids
+import Sts2Model.Core.Dec
 
 namespace Sts2Model.Model
 
@@ -14,6 +15,7 @@ inductive InternalVal where
   | bool (v : Bool)
   | nat (v : Nat)
   | int (v : Int)
+  | dec (v : Dec)
   | str (v : String)
   | optNat (v : Option Nat)
   | natList (v : List Nat)
@@ -70,6 +72,11 @@ def getBoolD (d : InternalData) (k : String) (default : Bool := false) : Bool :=
 
 def setBool (d : InternalData) (k : String) (v : Bool) : InternalData :=
   if v then d.set k (.bool true) else d.erase k
+
+def getDec? (d : InternalData) (k : String) : Option Dec :=
+  match d.get? k with
+  | some (.dec v) => some v
+  | _ => none
 
 def getNat? (d : InternalData) (k : String) : Option Nat :=
   match d.get? k with

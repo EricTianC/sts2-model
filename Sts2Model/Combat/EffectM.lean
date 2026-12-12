@@ -2129,9 +2129,10 @@ def addGeneratedCardsToPlayers (entry : String)
             for _ in [:(amount.eval initial.ascensionLevel).toNat] do
               let reg := ctx.behaviorReg state
               if !state.isInProgress || state.isEnding || isCombatEnding state reg then break
-              if let some card := ctx.cardFactory entry pid state.nextInstanceId then
-                history := history.push (.cardGenerated state.roundNumber state.currentSide pid card.instanceId ctx.effectiveCreator)
-                state := finishGeneratedCard ctx.behaviorReg state.allocInstanceId.2 card ctx.effectiveCreator pile pos
+              let some card := ctx.cardFactory entry pid state.nextInstanceId
+                | return .fail s!"unknown generated card: {entry}" st
+              history := history.push (.cardGenerated state.roundNumber state.currentSide pid card.instanceId ctx.effectiveCreator)
+              state := finishGeneratedCard ctx.behaviorReg state.allocInstanceId.2 card ctx.effectiveCreator pile pos
     return .done () { st with combat := state, history := st.history ++ history.toList }
 
 def addGeneratedCardPlacements (entry : String)
@@ -2705,6 +2706,12 @@ def escapeActor : EffectM Unit := do
   let ctx ← getCtx
   modifyCombat fun cs => escapeCreature cs (ctx.behaviorReg cs) ctx.actorCid
 
+/-- CreatureCmd.cs:624–643 removes confirmed deaths from the native side list.
+    Retained death records must reserve neither a slot nor a unique HP value. -/
+private def spawnOccupants (cs : CombatState) (reg : BehaviorRegistry) (side : CombatSide) :=
+  (cs.getTeammatesOf side).filter fun c =>
+    c.isAlive || !shouldCreatureBeRemovedFromCombatAfterDeath cs reg c []
+
 def spawnMonster (spec : SpawnMonsterSpec) (afterAdded : EffectM Unit := pure ())
     (nicheScale : Option Dec := none) : EffectM Unit := do
   let ctx ← getCtx
@@ -2715,7 +2722,8 @@ def spawnMonster (spec : SpawnMonsterSpec) (afterAdded : EffectM Unit := pure ()
     | none => pure (cs, spec)
     | some factor => do
         let some rng := cs.nicheRng | fail "missing Niche stream for monster spawn"
-        match rollSpawnHp cs spec factor rng with
+        let occupants := spawnOccupants cs (ctx.behaviorReg cs) .enemy
+        match rollSpawnHp { cs with enemies := occupants } spec factor rng with
         | .error msg => fail msg
         | .ok (rolled, next) => pure ({ cs with nicheRng := some next }, rolled)
   let (cs', ids) := spawnEncounterMonstersWithIds cs side [spec]
@@ -2741,8 +2749,7 @@ def spawnMonstersInLastFreeSlots (slotOrder : List String) (count : Nat) (spec :
     if !cs.isInProgress || cs.isEnding then break
     let reg := ctx.behaviorReg cs
     let side := (cs.findCreature ctx.actorCid).elim .enemy (·.side)
-    let occupants := (cs.getTeammatesOf side).filter fun c =>
-      c.isAlive || !shouldCreatureBeRemovedFromCombatAfterDeath cs reg c []
+    let occupants := spawnOccupants cs reg side
     let some slot := slots.find? (fun s => !occupants.any fun c => c.monster.any (·.slotName == s))
       | break
     spawnMonster { spec with slotName := slot } afterAdded nicheScale
