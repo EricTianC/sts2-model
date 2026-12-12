@@ -19,6 +19,7 @@ import Sts2Model.Content.Monsters.Hooks
 import Sts2Model.Content.CombatPools
 import Sts2Model.Content.Characters.Verify
 import Sts2Model.Content.Powers.Underdocks
+import Sts2Model.Content.Powers.Glory
 
 namespace Sts2Model.Content
 
@@ -28,7 +29,7 @@ open Sts2Model.Hook
 open Sts2Model.Combat
 
 def powerEntries : List (String × (CombatState → HookBehavior)) :=
-  corePowerEntries ++ combatPowerEntries ++ characterPowerEntries ++ hivePowerEntries ++ underdocksPowerEntries
+  corePowerEntries ++ combatPowerEntries ++ characterPowerEntries ++ hivePowerEntries ++ underdocksPowerEntries ++ gloryPowerEntries
 
 private theorem nodup_append_of_check {xs ys : List String}
     (hx : xs.Nodup) (hy : ys.Nodup)
@@ -42,6 +43,8 @@ private theorem nodup_append_of_check {xs ys : List String}
 
 theorem powerEntries_nodup : (powerEntries.map Prod.fst).Nodup := by
   unfold powerEntries
+  rw [List.map_append]
+  refine nodup_append_of_check ?_ (nodup_of_sortStr _ (by decide)) (by decide)
   rw [List.map_append]
   refine nodup_append_of_check ?_ (nodup_of_sortStr _ (by decide)) (by decide)
   rw [List.map_append, List.map_append, List.map_append, List.append_assoc, List.append_assoc]

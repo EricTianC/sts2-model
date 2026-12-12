@@ -362,4 +362,41 @@ theorem returnedGold_other (cs : CombatState) (pid other : PlayerId) (n : Nat) (
     (cs.recordReturnedGold pid n).returnedGoldFor other = cs.returnedGoldFor other := by
   simp [CombatState.recordReturnedGold, CombatState.returnedGoldFor, h]
 
+/-- Only a loss applied by the possessor updates its per-player ledger. -/
+theorem possess_records_loss (ctx : ListenerCtx) (stat power : PowerInstance)
+    (target source : Creature) (amount : Dec) (card : Option CardInstance)
+    (owner : ctx.ownerId = some source.id) (player : target.isPlayer = true)
+    (same : power.modelId = stat.modelId) (loss : amount.mantissa < 0) :
+    (possessBehavior stat).afterPowerAmountChanged ctx power amount target (some source) card =
+      [(toString target.id, some (.dec (
+        ((ctx.internalData.getDec? (toString target.id)).getD Dec.zero).sub amount)))] := by
+  simp [possessBehavior, owner, player, same, loss]
+
+theorem possess_ignores_other_applier (ctx : ListenerCtx) (stat power : PowerInstance)
+    (target source : Creature) (amount : Dec) (card : Option CardInstance)
+    (other : ctx.ownerId ≠ some source.id) :
+    (possessBehavior stat).afterPowerAmountChanged ctx power amount target (some source) card = [] := by
+  simp [possessBehavior, other]
+
+/-- Every refund is backed by a recorded recipient and the confirmed death of its owner. -/
+theorem possess_refund_backed (ctx : ListenerCtx) (cs : CombatState) (dead : Creature)
+    (prevented fatal : Bool) (stat template : PowerInstance) (cid : CreatureId)
+    (amount : Dec) (app : Option CreatureId)
+    (refund : AfterDeathEffect.applyPower cid template amount app ∈
+        (possessBehavior stat).afterDeath ctx cs dead prevented fatal) :
+    prevented = false ∧ ctx.ownerId = some dead.id ∧ template = stat ∧ app = none ∧
+      ∃ c ∈ cs.allies, c.id = cid ∧ ctx.internalData.getDec? (toString c.id) = some amount := by
+  simp only [possessBehavior] at refund
+  split at refund
+  · simp at refund
+  · rename_i h
+    simp at h
+    obtain ⟨c, hc, he⟩ := List.mem_filterMap.mp refund
+    cases hval : ctx.internalData.getDec? (toString c.id) with
+    | none => simp only [hval] at he <;> simp at he
+    | some n =>
+      simp only [hval] at he <;> simp at he
+      obtain ⟨rfl, rfl, rfl, rfl⟩ := he
+      exact ⟨h.1, h.2, rfl, rfl, c, hc, rfl, hval⟩
+
 end Sts2Proofs
