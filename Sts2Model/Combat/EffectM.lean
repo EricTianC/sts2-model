@@ -1431,15 +1431,16 @@ def removeAllActorPowersExcept (keep : List ModelId) : EffectM Unit := do
   modifyCombat fun cs =>
     removePowersExcept cs (ctx.behaviorReg cs) ctx.actorCid keep
 
-def setActorMaxAndCurrentHpRange (minBase maxBase minAsc maxAsc : Nat) (ascThreshold : Nat := 8) : EffectM Unit := do
+def setActorMaxAndCurrentHpRange (minBase maxBase minAsc maxAsc : Nat) (factor : Dec)
+    (ascThreshold : Nat := 8) : EffectM Unit := do
   let ctx ← getCtx
-  modifyCombat fun cs =>
-    let (lo, hi) := if cs.ascensionLevel ≥ ascThreshold then (minAsc, maxAsc) else (minBase, maxBase)
-    let span := hi + 1 - lo
-    let rng := cs.nicheRng.getD cs.rng
-    let (hp, nextRng) := if span ≤ 1 then (lo, rng) else let (off, r) := rng.nextInt span; (lo + off, r)
-    let cs1 := if cs.nicheRng.isSome then { cs with nicheRng := some nextRng } else { cs with rng := nextRng }
-    setMaxAndCurrentHp cs1 ctx.actorCid (Dec.ofNat hp)
+  let cs ← getCombat
+  let some rng := cs.nicheRng | fail "missing Niche stream for HP change"
+  let (lo, hi) := if cs.ascensionLevel ≥ ascThreshold then (minAsc, maxAsc) else (minBase, maxBase)
+  let (offset, next) := rng.nextInt (hi + 1 - lo)
+  let hp := lo + offset
+  let amount := if cs.players.length > 1 then (Dec.ofNat (hp * cs.players.length)).mul factor else Dec.ofNat hp
+  setCombat (setMaxAndCurrentHp { cs with nicheRng := some next } ctx.actorCid amount)
 
 def blockNextTurn (source : NextTurnBlock) : EffectM Unit := do
   if ← isCombatEndingM then return ()
@@ -2704,11 +2705,19 @@ def escapeActor : EffectM Unit := do
   let ctx ← getCtx
   modifyCombat fun cs => escapeCreature cs (ctx.behaviorReg cs) ctx.actorCid
 
-def spawnMonster (spec : SpawnMonsterSpec) (afterAdded : EffectM Unit := pure ()) : EffectM Unit := do
+def spawnMonster (spec : SpawnMonsterSpec) (afterAdded : EffectM Unit := pure ())
+    (nicheScale : Option Dec := none) : EffectM Unit := do
   let ctx ← getCtx
   let cs ← getCombat
   if !cs.isInProgress || cs.isEnding then return ()
   let side := (cs.findCreature ctx.actorCid).elim .enemy (·.side)
+  let (cs, spec) ← match nicheScale with
+    | none => pure (cs, spec)
+    | some factor => do
+        let some rng := cs.nicheRng | fail "missing Niche stream for monster spawn"
+        match rollSpawnHp cs spec factor rng with
+        | .error msg => fail msg
+        | .ok (rolled, next) => pure ({ cs with nicheRng := some next }, rolled)
   let (cs', ids) := spawnEncounterMonstersWithIds cs side [spec]
   setCombat cs'
   for newCid in ids do
@@ -2723,7 +2732,8 @@ def spawnMonster (spec : SpawnMonsterSpec) (afterAdded : EffectM Unit := pure ()
         powerApplier := none }) afterAdded
 
 def spawnMonstersInLastFreeSlots (slotOrder : List String) (count : Nat) (spec : SpawnMonsterSpec)
-    (afterAdded : EffectM Unit := pure ()) (fromEnd : Bool := true) : EffectM Unit := do
+    (afterAdded : EffectM Unit := pure ()) (fromEnd : Bool := true)
+    (nicheScale : Option Dec := none) : EffectM Unit := do
   let slots := if fromEnd then slotOrder.reverse else slotOrder
   for _ in [:count] do
     let ctx ← getCtx
@@ -2735,7 +2745,7 @@ def spawnMonstersInLastFreeSlots (slotOrder : List String) (count : Nat) (spec :
       c.isAlive || !shouldCreatureBeRemovedFromCombatAfterDeath cs reg c []
     let some slot := slots.find? (fun s => !occupants.any fun c => c.monster.any (·.slotName == s))
       | break
-    spawnMonster { spec with slotName := slot } afterAdded
+    spawnMonster { spec with slotName := slot } afterAdded nicheScale
 
 def incrementActorEscalation : EffectM Unit := do
   let ctx ← getCtx

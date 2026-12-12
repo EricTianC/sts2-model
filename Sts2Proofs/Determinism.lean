@@ -131,4 +131,23 @@ theorem nextItem_nonempty {α : Type} (x : α) (xs : List α) (r : Rng) :
   rw [List.getElem?_eq_getElem hlt]
   exact ⟨rfl, rfl⟩
 
+theorem rollSpawnHp_consumes_one (cs : CombatState) (spec rolled : SpawnMonsterSpec)
+    (factor : Dec) (rng next : Rng)
+    (h : Sts2Model.Command.rollSpawnHp cs spec factor rng = .ok (rolled, next)) :
+    next.counter = rng.counter + 1 := by
+  unfold Sts2Model.Command.rollSpawnHp at h
+  dsimp only at h
+  split at h
+  · rename_i hp r heq
+    have draw (pool : List Nat) (hr : Rng.nextItem pool rng = (some hp, r)) : r.counter = rng.counter + 1 := by
+      cases pool with
+      | nil => simp [Rng.nextItem] at hr
+      | cons x xs =>
+          have ht := (nextItem_nonempty x xs rng).2
+          rw [hr] at ht
+          exact ht
+    simp only [Except.pure, pure, Except.ok.injEq, Prod.mk.injEq] at h
+    exact h.2 ▸ draw _ heq
+  · contradiction
+
 end Sts2Proofs
