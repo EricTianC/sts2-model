@@ -399,7 +399,10 @@ private def cardWorkLimit : Nat := 2048
 
 private def runCardTasks (env : EffectEnv) (actionOwner : PlayerId) (stepIdx : Nat)
     (deferAutomatic : Bool) : Nat → List CardTask → HeadlessCardResult → HeadlessCardResult
-  | _, [], r => r
+  | _, [], r =>
+      match r.combat.deathEffectError with
+      | some msg => { r with error := some msg, accepted := false }
+      | none => r
   | 0, _ :: _, r => { r with error := some "card effect exceeded the execution limit" }
   | n + 1, .autoPlay [] _ _ _ _ :: rest, r => runCardTasks env actionOwner stepIdx deferAutomatic n rest r
   | n + 1, .autoPlay (card :: cards) type forceExhaust forcedTarget upgradeBeforePlay :: rest, r =>
@@ -465,6 +468,8 @@ private def runCardTasks (env : EffectEnv) (actionOwner : PlayerId) (stepIdx : N
       let st0 : EffectState := { combat := r.combat, stream := r.stream }
       match eff ctx st0 with
       | .done () st' =>
+        if let some msg := st'.combat.deathEffectError then { r with error := some msg, accepted := false }
+        else
           let next :=
             { r with
               combat := st'.combat
@@ -517,6 +522,8 @@ private def runCardTasks (env : EffectEnv) (actionOwner : PlayerId) (stepIdx : N
       let st0 : EffectState := { combat := r.combat, stream := r.stream }
       match eff ctx st0 with
       | .done () st' =>
+        if let some msg := st'.combat.deathEffectError then { r with error := some msg, accepted := false }
+        else
           let next :=
             { r with
               combat := st'.combat
@@ -1027,15 +1034,18 @@ def execEnemyTurnHeadless (env : EffectEnv) (cs : CombatState) (stepIdx : Nat :=
     let (csPost, postHist, postAttrs, postStream) ←
       if cs.currentSide == .player then runAutoPostPlayPhase env cs stepIdx choiceStream
       else pure (cs, [], [], choiceStream)
+    if let some msg := csPost.deathEffectError then throw msg
     let (csPostChecked, postOutcome) := checkWinCondition (checkAllPlayersDead csPost) (env.behaviorReg csPost)
     if !csPostChecked.isInProgress then
       return (csPostChecked, postHist, postAttrs, postStream, postOutcome)
     let reg := env.behaviorReg csPostChecked
     let (csSide, outcome) ← runSideTurnEndLifecycle csPostChecked reg .player []
+    if let some msg := csSide.deathEffectError then throw msg
     if !csSide.isInProgress || csSide.currentSide != .enemy then
       return (csSide, postHist, postAttrs, postStream, outcome)
     else
         let (csEnemyStart, outcome) := runSideTurnStartLifecycle csSide (env.behaviorReg csSide) .enemy []
+        if let some msg := csEnemyStart.deathEffectError then throw msg
         if !csEnemyStart.isInProgress then return (csEnemyStart, postHist, postAttrs, postStream, outcome)
         else
           let canActDead (cs : CombatState) (c : Creature) : Bool :=
@@ -1111,6 +1121,7 @@ def execEnemyTurnHeadless (env : EffectEnv) (cs : CombatState) (stepIdx : Nat :=
                           let moved ← EffectM.runSync (env.toEffectCtx none eid defaultPlayerCid (stepIdx := stepIdx))
                             { combat := sRng, stream := strm } moveEff
                           let sMoved := moved.combat
+                          if let some msg := sMoved.deathEffectError then throw msg
                           let targets := sRng.allCreatures.filterMap fun c => if c.isPlayer then some c.id else none
                           let moveEntry := CombatHistoryEntryEx.monsterPerformedMove
                             sRng.roundNumber .enemy eid modelId moveId targets
@@ -1125,6 +1136,7 @@ def execEnemyTurnHeadless (env : EffectEnv) (cs : CombatState) (stepIdx : Nat :=
             return (csChecked, mHist, mAttrs, stream', outcome)
           else
             let (csEnemyEnd, outcome) ← runSideTurnEndLifecycle csChecked (env.behaviorReg csChecked) .enemy []
+            if let some msg := csEnemyEnd.deathEffectError then throw msg
             if !csEnemyEnd.isInProgress then
               return (csEnemyEnd, mHist, mAttrs, stream', outcome)
             else
@@ -1132,6 +1144,7 @@ def execEnemyTurnHeadless (env : EffectEnv) (cs : CombatState) (stepIdx : Nat :=
               let csReadyPlayers ← csNextRound.players.foldlM (fun acc p =>
                 setupPlayerTurn acc (env.behaviorReg acc) p.playerId 5 []) csNextRound
               let (csPlayerStart, outcome) := runSideTurnStartLifecycle csReadyPlayers (env.behaviorReg csReadyPlayers) .player []
+              if let some msg := csPlayerStart.deathEffectError then throw msg
               if outcome != .ongoing || !csPlayerStart.isInProgress then
                 return (csPlayerStart, mHist, mAttrs, stream', outcome)
               else
@@ -1143,6 +1156,7 @@ def execEnemyTurnHeadless (env : EffectEnv) (cs : CombatState) (stepIdx : Nat :=
                     else return (s, hAcc, aAcc, strm))
                   (csPlayerStart, mHist, mAttrs, stream')
                 let (csFinal, finalOutcome) := checkWinCondition (checkAllPlayersDead csPre) (env.behaviorReg csPre)
+                if let some msg := csFinal.deathEffectError then throw msg
                 return (csFinal, preHist, preAttrs, finalStream, finalOutcome)
 
 /-- Resumable player-turn setup supporting turn-start choices such as `TOOLBOX` and `GAMBLING_CHIP`. -/

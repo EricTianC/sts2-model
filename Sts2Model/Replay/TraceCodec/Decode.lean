@@ -163,7 +163,11 @@ def decodePower (ownerId : CreatureId) (w : WirePower) : Except String PowerInst
   if w.modelEntry == "WITHERING_PRESENCE_POWER" &&
       (w.targetId.isNone || !w.playsUntilTrigger.any (fun n => n > 0 && n ≤ 6)) then
     throw s!"missing target or invalid play counter for Withering Presence power {w.instanceId}"
+  if (w.modelEntry == "THIEVERY_POWER" || w.modelEntry == "HEIST_POWER") && w.targetId.isNone then
+    throw s!"missing theft target for power {w.instanceId}"
   let d := InternalData.empty
+    |> (·.setOptNat "stolenGold" w.stolenGold)
+    |> (·.setOptNat "damageReceivedThisTurn" w.damageReceivedThisTurn)
     |> (fun d => ImpaledArrows.writeTo d (if impaled then w.impaled else none))
     |> (·.setBool InternalKey.yahTriggered w.yahTriggered)
     |> (·.setBool InternalKey.skittishTriggered w.skittishTriggered)
@@ -447,6 +451,7 @@ def decodeCombatSnapshot (w : WireCombatSnapshot) (fallbackAsc : Nat := 0) : Exc
       , nicheRng
       , allies := al
       , enemies := en
+      , returnedGold := w.returnedGold, isBlitz := w.isBlitz
       , escapedCreatures := escaped.map fun c => { c with isHittableFlag := false }
       , players := pl }
 

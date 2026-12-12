@@ -275,6 +275,8 @@ structure WirePower where
   lullabyTriggered : Bool := false
   darkEmbraceEtherealCount : Nat := 0
   drawsUntilTrigger : Option Nat := none
+  stolenGold : Option Nat := none
+  damageReceivedThisTurn : Option Nat := none
   playsUntilTrigger : Option Nat := none
   deriving Repr, DecidableEq, Inhabited
 
@@ -294,6 +296,8 @@ instance : ToJson WirePower where
     (if p.lullabyTriggered then [("lullabyTriggered", toJson true)] else []) ++
     (if p.darkEmbraceEtherealCount != 0 then [("darkEmbraceEtherealCount", toJson p.darkEmbraceEtherealCount)] else []) ++
     (p.drawsUntilTrigger.elim [] fun left => [("drawsUntilTrigger", toJson left)]) ++
+    (p.stolenGold.elim [] fun n => [("stolenGold", toJson n)]) ++
+    (p.damageReceivedThisTurn.elim [] fun n => [("damageReceivedThisTurn", toJson n)]) ++
     (p.playsUntilTrigger.elim [] fun left => [("playsUntilTrigger", toJson left)]))
 
 instance : FromJson WirePower where
@@ -314,10 +318,12 @@ instance : FromJson WirePower where
     let lullabyTriggered ← getFieldD j "lullabyTriggered" false
     let darkEmbraceEtherealCount ← getFieldD j "darkEmbraceEtherealCount" 0
     let drawsUntilTrigger ← getFieldOpt j "drawsUntilTrigger"
+    let stolenGold ← getFieldOpt j "stolenGold"
+    let damageReceivedThisTurn ← getFieldOpt j "damageReceivedThisTurn"
     let playsUntilTrigger ← getFieldOpt j "playsUntilTrigger"
     .ok { instanceId := iid, modelEntry := ent, applierId := applier, targetId := target, powerType := pt, stackType := st,
           allowNegative := an, amount := amt, impaled, yahTriggered := yah, skittishTriggered, lullabyTriggered,
-          darkEmbraceEtherealCount, drawsUntilTrigger, playsUntilTrigger }
+          darkEmbraceEtherealCount, drawsUntilTrigger, playsUntilTrigger, stolenGold, damageReceivedThisTurn }
 
 def cardKeywordNames : List (String × CardKeyword) :=
   [ ("none", .none), ("exhaust", .exhaust), ("ethereal", .ethereal), ("innate", .innate)
@@ -730,6 +736,8 @@ structure WireCombatSnapshot where
   nicheRng                  : Option WireRng := none
   allies         : List WireCreature := []
   enemies        : List WireCreature := []
+  returnedGold : List (Nat × Nat) := []
+  isBlitz : Bool := false
   escapedCreatures : List WireCreature := []
   players        : List WirePlayer := []
   /-- Opt-in assertion that the trace omits no combat history before its initial snapshot. -/
@@ -755,6 +763,8 @@ instance : ToJson WireCombatSnapshot where
     (c.combatCardGenerationRng.elim [] fun rng => [("combatCardGenerationRng", toJson rng)]) ++
     (c.combatPotionGenerationRng.elim [] fun rng => [("combatPotionGenerationRng", toJson rng)]) ++
     (c.nicheRng.elim [] fun rng => [("nicheRng", toJson rng)]) ++
+    (if c.returnedGold.isEmpty then [] else [("returnedGold", toJson c.returnedGold)]) ++
+    (if c.isBlitz then [("isBlitz", toJson true)] else []) ++
     (if c.escapedCreatures.isEmpty then [] else [("escapedCreatures", toJson c.escapedCreatures)]) ++
     (if c.historyStartsAtCombatStart then [("historyStartsAtCombatStart", toJson true)] else []))
 
@@ -776,12 +786,14 @@ instance : FromJson WireCombatSnapshot where
     let nicheRng ← getFieldOpt j "nicheRng"
     let al ← getFieldD j "allies" []
     let en ← getFieldD j "enemies" []
+    let returnedGold ← getFieldD j "returnedGold" []
+    let isBlitz ← getFieldD j "isBlitz" false
     let escaped ← getFieldD j "escapedCreatures" []
     let pl ← getFieldD j "players" []
     let historyStartsAtCombatStart ← getFieldD j "historyStartsAtCombatStart" false
     .ok { combatId := cid, roundNumber := rn, currentSide := cs, isInProgress := ip
         , isEnding := ie, nextInstanceId := nid, ascensionLevel := asc
-        , rng := rng, combatEnergyCostsRng, allies := al, enemies := en, escapedCreatures := escaped, players := pl
+        , rng := rng, combatEnergyCostsRng, allies := al, enemies := en, escapedCreatures := escaped, returnedGold, isBlitz, players := pl
         , combatCardSelectionRng, combatOrbsRng, combatCardGenerationRng, combatPotionGenerationRng, nicheRng
         , historyStartsAtCombatStart }
 

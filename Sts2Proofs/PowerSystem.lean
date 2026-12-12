@@ -354,4 +354,12 @@ theorem reattach_blocks_hitting_while_reviving_and_allows_otherwise (ctx : Liste
       simp [reattachBehavior, hBeq]
     · simp [reattachBehavior, hNotRev]
 
+theorem returnedGold_recipient (cs : CombatState) (pid : PlayerId) (n : Nat) :
+    (cs.recordReturnedGold pid n).returnedGoldFor pid = cs.returnedGoldFor pid ++ [n] := by
+  simp [CombatState.recordReturnedGold, CombatState.returnedGoldFor]
+
+theorem returnedGold_other (cs : CombatState) (pid other : PlayerId) (n : Nat) (h : pid ≠ other) :
+    (cs.recordReturnedGold pid n).returnedGoldFor other = cs.returnedGoldFor other := by
+  simp [CombatState.recordReturnedGold, CombatState.returnedGoldFor, h]
+
 end Sts2Proofs
