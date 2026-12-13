@@ -622,7 +622,7 @@ Lean 的暂停态同时保存外层剩余程序和内层选择；例如 `Survivo
 
 ## 4. 黄金回归向量库与关键语义边界（`lake test`）
 
-早期研发阶段曾通过独立 `.NET 9` 预言机与 Lean 4 逐行差分验证全部语义边界；v0.2.0 重构已将原 **19 族 2,460 条**经原版 C# 源码预期与 12 组 SHA-256 摘要 lock 的高价值验证向量直接收编为纯 Lean 黄金语料（[Sts2Tests/Data/*.tsv](../Sts2Tests/Data/core.tsv)），配合 340 项 Lean 单元与见证测试由 `lake test` 一键本地回归：
+早期研发阶段曾通过独立 `.NET 9` 预言机与 Lean 4 逐行差分验证全部语义边界；v0.2.0 重构已将原 **19 族 2,460 条**经原版 C# 源码预期与 12 组 SHA-256 摘要 lock 的高价值验证向量直接收编为纯 Lean 黄金语料（[Sts2Tests/Data/*.tsv](../Sts2Tests/Data/core.tsv)），配合 582 项 Lean 单元与见证测试由 `lake test` 一键本地回归：
 
 | 回归域 | 黄金语料 | 族与向量数 | 覆盖要点 |
 |---|---|---|---|
@@ -631,7 +631,7 @@ Lean 的暂停态同时保存外层剩余程序和内层选择；例如 `Survivo
 | `cards` | [cards.tsv](../Sts2Tests/Data/cards.tsv) | **833**（`TIER2_EFFECTS` 85 · `TIER2_CARD` 748） | 卡牌、全量 68 药水与怪物 `EffectM` 执行、付费归堆、Sly 弃牌嵌套续体与缺程序严格拒绝 |
 | `replay` | [replay.tsv](../Sts2Tests/Data/replay.tsv) | **151**（`TIMELINE_SEEK` 60 · `TRACE_JSON` 91） | 多人协战回放、关键帧 `seek`、FNV-1a 校验和与 `schemaVersion = 1` TraceCodec 编解码 |
 | `run` | [run.tsv](../Sts2Tests/Data/run.tsv) | **117**（`EXPEDITION` 117） | 普通房间、跨战永久牌与命名流、全 6 角色奖励/商店报价/遗物袋、药水满槽与遗物获得 |
-| **合计** | `Sts2Tests/Data/*.tsv` | **2,460** | **外加 340 项 `Sts2Tests` 单元/见证/通关测试（含 `sample_trace_export_verify`、`PotionTests` 7 项、`CharacterTests` 6 项、`ClassRelicTests` 16 项、`SharedRelicWave1ATests` 24 项、`SharedRelicWave1BTests` 25 项、`SharedRelicWave1CTests` 18 项、`OvergrowthWave2ATests` 16 项、`OvergrowthWave2BTests` 14 项与 `OvergrowthWave2CTests` 16 项套组）** |
+| **合计** | `Sts2Tests/Data/*.tsv` | **2,460** | **外加 582 项 `Sts2Tests` 单元/见证/通关测试（含 `sample_trace_export_verify`、`PotionTests` 7 项、`CharacterTests` 6 项、`ClassRelicTests` 16 项、`SharedRelicWave1ATests` 24 项、`SharedRelicWave1BTests` 25 项、`SharedRelicWave1CTests` 18 项、`OvergrowthWave2ATests` 16 项、`OvergrowthWave2BTests` 14 项与 `OvergrowthWave2CTests` 16 项套组）** |
 
 全量 68 药水溯源要点：`FAIRY_IN_A_BOTTLE` 标为 `PotionUsage.automatic`，通过 `afterPreventingDeath` 按精确槽位移除自身并按 `max(30% MaxHp, 1)` 治疗及触发 `AfterPotionUsed`（`force = true` 必杀绕过）；`AMBERGRIS` 通过 `EXTRA_TURN_POWER` 的 `shouldTakeExtraTurn` 与 `afterTakingExtraTurn`（递减层数）兑现额外回合；`ENTROPIC_BREW` 遍历空余药水栏按 `vanillaOutOfCombatPotionPool` 与每玩家 `nonCombatGenerationRng` 生成并遵守 `Sozu`；选牌/选牌堆/生成选一药水（`ATTACK_POTION`、`SKILL_POTION`、`POWER_POTION`、`COLORLESS_POTION`、`ASHWATER`、`DROPLET_OF_PRECOGNITION`、`GAMBLERS_BREW`、`LIQUID_MEMORIES`、`TOUCH_OF_INSANITY`）及 `DISTILLED_CHAOS` 统一经 `execUsePotionResumable` 与 `awaitChoice` 暂停恢复。
 
@@ -773,3 +773,11 @@ Lean 的暂停态同时保存外层剩余程序和内层选择；例如 `Survivo
 - `Darv.cs:157–165`、`DustyTome.cs:SetupForPlayer/AfterObtained`：展示时消耗一次 Rewards，排除跃迁牌，领取才升级入牌。`PaelsWing.cs:TryModifyCardRewardAlternatives/OnSacrifice` 与 `RelicFactory.cs:29–32,76–97`：每两次献祭直接抽取一件遗物，关联奖励同时关闭。
 - `DistinguishedCape.cs:30–58` 按 ID 排序无放回抽两张允许生成的诅咒，再给三张 Apparition。`NeowsSacrifice.cs:29–34`、`PotionCmd.cs:29–55`：药水失败不取消诅咒。`Guilty.cs:40–56` 继承 `CardModel.cs:1806–1809` 空出牌逻辑，仅永久实例在第五战后移除。见 `tickDeckCard_expires_iff`、`tickDeckCard_preserves_identity` 及 [8 项回归](../Sts2Tests/EventRelicWave4B7Tests.lean)。
 - `PaelsFlesh.cs:37–48` 从第三回合起加一最大能量。`ToastyMittens.cs:31–42`、`ChoicesParadox.cs:27–49`、`Hook.cs:933–956`、`CombatManager.cs:899–945`：每回合消耗手牌后加力量，首回合从五张不同的 Retain 牌中选一。`mandatoryExhaust_accepts_live` 核证强制选择仍须为有效候选，见 [5 项战斗回归](../Sts2Tests/EventRelicWave4B7CombatTests.lean)。
+### Wave 4B-8：奖励重抽、存牌返卡、蜡制遗物与任务牌
+
+- `DowsingRod.cs:19`、`Dowsing.cs:58–69`、`Run/Expedition.lean`（`preparePoint`）：`DOWSING_ROD` 领取时生成永久 `DOWSING` 任务牌，第 4 次进入问号房给出选牌奖励；取牌前以任务黑名单排除 `monster`/`elite`，完成后清除任务。
+- `Driftwood.cs:14–24`、`Run/Expedition.lean`（`rerollCardReward`）：`DRIFTWOOD` 把展示后的卡牌奖励标记为可重抽一次，重抽复用原始 `CardRewardRoll` 与生成来源，不从可见牌或地图点反推。
+- `LargeCapsule.cs:23–47`、`NeowsBones.cs:39–42`、`ListExtensions.cs:22–60`：前者无放回抽 2 件遗物再给对应角色基础打击/防御；后者在来源顺序池上 `UnstableShuffle` 后开 2 件遗物并叠加一张可生成的诅咒。
+- `PaelsTooth.cs:81–119`：领取时存 5 张可升级牌的序列化快照；胜利后先返回存牌或成长，再按 `List.Remove` 语义移除首个相等快照并触发入牌钩子，`CardPiles.removeStoredCard_consumes_one` 核证每次只消费一张。
+- `ToyBox.cs:87–116`：`TOY_BOX` 将 5 件遗物标记为蜡制，按每 3 个偶数战斗熔化最旧的一件；计数写入 `wax.combatsSeen`，同 ID 多件时只看存活顺序。
+- `Registry.lean`（`eligibleStartingRelic`）：Kaleidoscope 要求全角色池已解锁，Scroll Boxes 要求目标角色普通 ≥ 4 且罕见 ≥ 2，其余起始遗物须为已注册古神。见 [2 项任务回归](../Sts2Tests/EventRelicWave4B8QuestTests.lean) 与 [2 项存牌回归](../Sts2Tests/EventRelicWave4B8ToothTests.lean)。

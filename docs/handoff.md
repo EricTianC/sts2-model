@@ -9,12 +9,12 @@
 
 ## 1. Wave 2C 验收基线
 
-Wave 3 的逐幕覆盖见 Track A，Wave 4A 的古神访问见 Track C。**Wave 4B-7 已完成，下一棒为 4B-8**，范围见 Track B。以下里程碑和统计表记录 Wave 2C 截止时的基线。
+Wave 3 的逐幕覆盖见 Track A，Wave 4A 的古神访问见 Track C。**Wave 4B-8 已完成，下一棒为 4B-9**，范围见 Track B。以下里程碑和统计表记录 Wave 2C 截止时的基线。
 
 已完成里程碑：
-1. **五阶段架构重构**：四库单向分层（`Sts2Model` / `Sts2Proofs` / `Sts2Tests` / `Sts2Sim`）、Engine 与 Content 彻底分离、`EffectM` 一等续体单子、统一 `CardDef` + `InternalData` + `HashMap` O(1) `Registry`、`Run/` 收敛为 7 个通用模块、全量 2,459 条黄金回归向量纯 Lean 化。
+1. **五阶段架构重构**：四库单向分层（`Sts2Model` / `Sts2Proofs` / `Sts2Tests` / `Sts2Sim`）、Engine 与 Content 彻底分离、`EffectM` 一等续体单子、统一 `CardDef` + `InternalData` + `HashMap` O(1) `Registry`、`Run/` 收敛为 7 个通用模块、全量 2,460 条黄金回归向量纯 Lean 化。
 2. **猎手（Silent）全路径打通**：Silent 全部卡牌与三幕 A0 通关局外主线（奖励池、商店报价、遗物袋、Pael / Nonupeipe 古神、Architect 终局）打通，[SilentVictoryFixture.lean](../Sts2Tests/Fixtures/SilentVictoryFixture.lean) 在 `lake test` 中稳定通过。
-3. **Direction 4 Waves 1–4**：补齐跨角色共享战斗原语、RNG 选牌/球/附魔/消耗、能力驱动与自动出牌、全角色战斗生成池（卡牌/药水）与 `MAD_SCIENCE`，可执行 `CardDef` 覆盖提升至 **`707 / 717`**。
+3. **Direction 4 Waves 1–4**：补齐跨角色共享战斗原语、RNG 选牌/球/附魔/消耗、能力驱动与自动出牌、全角色战斗生成池（卡牌/药水）与 `MAD_SCIENCE`；叠加后续 Wave 4B-8 任务牌后，可执行 `CardDef` 覆盖提升至 **`714 / 717`**。
 4. **Direction A（药水 100% 完备）**：补齐全部剩余 27 瓶药水实现 **`68 / 68`（100%）** 覆盖，新增 `PotionUsage`、`afterPreventingDeath`（`FAIRY_IN_A_BOTTLE` 自动防死）、`afterTakingExtraTurn` + `EXTRA_TURN_POWER`（`AMBERGRIS`）、可暂停/恢复药水选牌管线 `execUsePotionResumable` 及局外药水生成池/流（`ENTROPIC_BREW` + `nonCombatGenerationRng`）。
 5. **Track C 收官（全 6 名可玩角色与初始遗物 100%）**：通用化 `CharacterPoolData` / `CharacterNativeUnlocks`，补齐 3 个缺失初始遗物（`CRACKED_CORE` / `DIVINE_RIGHT` / `SONG_BOW`）与 `Ironclad` / `Defect` / `Necrobinder` / `Regent` / `Fool` 全部起始配置、Epoch 解锁、遗物袋、奖励池与商店池，实现 **`6 / 6` 角色**与 **`6 / 6` 初始遗物**全覆盖及端到端 `Expedition` 验证。
 6. **全职业遗物收官（`48 / 48` = 100%）**：新增核心引擎 `AfterCurrentHpChanged`、`AfterModifyingPowerAmountReceived`、`AfterDiedToDoom` 及 `Before/AfterSideTurnStartPile` 原语，补齐全部 16 个缺失职业遗物（`BRIMSTONE`、`PAPER_PHROG`、`RED_SKULL`、`RUINED_HELMET`、`PAPER_KRANE`、`POWER_CELL`、`SYMBIOTIC_VIRUS`、`BIG_HAT`、`BOOK_REPAIR_KNIFE`、`BOOKMARK` 显式登记、`UNDYING_SIGIL`、`FENCING_MANUAL`、`ORANGE_DOUGH`、`CONDUCTORS_BATON` + `CONDUCTORS_BATON_POWER`、`EXERCISE_MAT`、`OCARINA`），经 `allCharacterClassRelics_modeled` 纯内核证明并由 [ClassRelicTests.lean](../Sts2Tests/ClassRelicTests.lean) 全覆盖。
@@ -27,19 +27,19 @@ Wave 3 的逐幕覆盖见 Track A，Wave 4A 的古神访问见 Track C。**Wave 
 
 | 维度 | 静态目录 / 参考总数 | 当前已建模可执行数 | 入口文件 / 审计方式 |
 |---|---:|---:|---|
-| **Cards (`CardDef`)** | **717 / 717** | **707 / 717**（含 28 显式空 `OnPlay`；6 大角色池 + Colorless 100%） | `lake exe sts2sim --audit-card-programs` / [Cards/Verify.lean](../Sts2Model/Content/Cards/Verify.lean) |
+| **Cards (`CardDef`)** | **717 / 717** | **714 / 717**（含 28 显式空 `OnPlay` 与 1 张继承空钩子的任务牌；6 大角色池 + Colorless 100%） | `lake exe sts2sim --audit-card-programs` / [Cards/Verify.lean](../Sts2Model/Content/Cards/Verify.lean) |
 | **Powers** | **304**（[Catalog/Verify.lean](../Sts2Model/Catalog/Verify.lean)） | **161 / 304**（`139` `powerEntries` 含 `EXTRA_TURN_POWER`、`CONDUCTORS_BATON_POWER` 与 Overgrowth 6 项 + `22` [Temporary.lean](../Sts2Model/Content/Powers/Temporary.lean)） | [Content/Registry.lean](../Sts2Model/Content/Registry.lean) / `Content/Powers/*` |
-| **Relics** | **316**（[Catalog/Verify.lean](../Sts2Model/Catalog/Verify.lean)） | **151** 战斗钩子（`relicEntries`）+ **69** 局外 `runRelicEntries`（**`6/6` 初始遗物、`48/48` 全职业遗物与 `118/118` 共享遗物池 100%**，`allSharedRelics_modeled` 内核核证） | [Content/Registry.lean](../Sts2Model/Content/Registry.lean) · [Content/Relics/Run.lean](../Sts2Model/Content/Relics/Run.lean) |
+| **Relics** | **316**（[Catalog/Verify.lean](../Sts2Model/Catalog/Verify.lean)） | **189** 战斗钩子（`relicEntries`）+ **199** 局外 `runRelicEntries`，去重 **`305/316`**（**`6/6` 初始遗物、`48/48` 全职业遗物与 `118/118` 共享遗物池 100%**，`allSharedRelics_modeled` 内核核证） | [Content/Registry.lean](../Sts2Model/Content/Registry.lean) · [Content/Relics/Run.lean](../Sts2Model/Content/Relics/Run.lean) |
 | **Card / Ench / Monster / Potion Hooks** | — | `46` 卡牌钩子 · `6` 钩子附魔 · `1` 怪物钩子（`AEONGLASS`）· `1` 药水钩子（`FAIRY_IN_A_BOTTLE`） | [Cards/Hooks.lean](../Sts2Model/Content/Cards/Hooks.lean) · [Enchantments.lean](../Sts2Model/Content/Enchantments.lean) · [Monsters/Hooks.lean](../Sts2Model/Content/Monsters/Hooks.lean) · [Potions/Hooks.lean](../Sts2Model/Content/Potions/Hooks.lean) |
 | **Potions** | **68**（[model_behavior_inventory.json](./model_behavior_inventory.json)） | **68 / 68 (100%)** `PotionDef`（`50` 通用 + `18` 角色，`allPotionDefs_length = 68`） | [Potions/Verify.lean](../Sts2Model/Content/Potions/Verify.lean) |
 | **Monsters** | **122**（[model_behavior_inventory.json](./model_behavior_inventory.json)） | **47 / 122** `MonsterDef`（`allMonsterDefs_length = 47`，Act 1 Overgrowth **29 / 29 = 100%**，`allOvergrowthMonsters_modeled` 内核核证） | [Monsters/Verify.lean](../Sts2Model/Content/Monsters/Verify.lean) |
 | **Characters & Pools** | 6 角色 | **6 / 6 (100%)** 局外 `CharacterTemplate` / `CharacterPoolData`；**6 / 6** 战斗生成池 | [Characters/Verify.lean](../Sts2Model/Content/Characters/Verify.lean) · [CombatPools.lean](../Sts2Model/Content/CombatPools.lean) |
 | **Encounters & Ancients** | Act 1 Overgrowth **22** 遭遇 | **22 / 22 (100%)** Overgrowth 遭遇 + `overgrowthActSpec` 幕抽签 · **2** 古神（`PAEL` / `NONUPEIPE`）· **7** 幕 1–3 遭遇构造 | [Overgrowth.lean](../Sts2Model/Content/Encounters/Overgrowth.lean) · [Ancients.lean](../Sts2Model/Content/Encounters/Ancients.lean) · [Acts.lean](../Sts2Model/Content/Encounters/Acts.lean) |
-| **Hooks / Proofs / Tests** | **154** 钩子 | **10** 证明模块 · **340** 单元/见证 · **5 域 19 族 2,460** 黄金向量 | [Sts2Proofs.lean](../Sts2Proofs.lean) · [Sts2Tests.lean](../Sts2Tests.lean) · [Corpus.lean](../Sts2Tests/Corpus.lean) |
+| **Hooks / Proofs / Tests** | **154** 钩子 | **10** 证明模块 · **582** 单元/见证 · **5 域 19 族 2,460** 黄金向量 | [Sts2Proofs.lean](../Sts2Proofs.lean) · [Sts2Tests.lean](../Sts2Tests.lean) · [Corpus.lean](../Sts2Tests/Corpus.lean) |
 
-**717 张卡牌分池现状**（`707 / 717`）：
+**717 张卡牌分池现状**（`714 / 717`）：
 - `Ironclad` `90/90` · `Silent` `91/91` · `Defect` `91/91` · `Necrobinder` `91/91` · `Regent` `91/91` · `Fool` `90/90` · `Colorless` `66/66`
-- `Tokens` `34/39` · `Special` `63/68`
+- `Tokens` `39/39` · `Special` `65/68`（`BYRDONIS_EGG`、`LANTERN_KEY`、`SPOILS_MAP` 仍为 `onPlay := none`）
 
 ---
 
@@ -62,7 +62,8 @@ Wave 3 的逐幕覆盖见 Track A，Wave 4A 的古神访问见 Track C。**Wave 
 - **Wave 4B-5** 新增 15 个遗物 ID，含 8 件古神遗物、3 件战斗遗物和 4 件继承空钩子的遗物。战斗 179 项、局外 161 项，去重 271/316，古神可领取 63 件。见 [15 项行为回归](../Sts2Tests/EventRelicWave4B5Tests.lean)。玩家初始化须带独立的 `Transformations` 流。直接选牌使用 `chooseRelicCard`，传入从 0 开始的下标或用 `none` 跳过。
 - **Wave 4B-6** 新增 18 个古神/事件遗物 ID（16 件古神 + 2 件事件）并补齐 Touch of Orobas 所需的 4 件升级起始遗物局外条目。战斗 185 项、局外 183 项，去重 `289/316`（尚余 27 件），古神可领取 `79` 件。见 [12 项局外/拾取回归](../Sts2Tests/EventRelicWave4B6Tests.lean) 与 [6 项战斗行为回归](../Sts2Tests/EventRelicWave4B6CombatTests.lean)。
 - **Wave 4B-7** 新增 10 件古神遗物。战斗 189、局外 193，去重 `299/316`，古神可领取 `89` 件；Guilty 已接入战后移除。见 [8 项局外回归](../Sts2Tests/EventRelicWave4B7Tests.lean) 与 [5 项战斗回归](../Sts2Tests/EventRelicWave4B7CombatTests.lean)。[PaelFixture](../Sts2Tests/Fixtures/PaelFixture.lean) 的未支持领取负例现为 `PAELS_LEGION`，不是 `PAELS_FLESH`。
-- **Wave 4B-8 起** 余 17 件按依赖分批。优先 `DRIFTWOOD`（保留奖励来源、重抽一次）、`LARGE_CAPSULE`、`TOY_BOX`（蜡制遗物与熔化）、`NEOWS_BONES`、`PAELS_TOOTH`；`DOWSING_ROD` 须同步实现任务牌。地图组 `GOLDEN_COMPASS`、`FUR_COAT`；回合组 `HISTORY_COURSE`、`PAELS_EYE`、`WHISPERING_EARRING`；商店 `LORDS_PARASOL`；宠物 `BYRDINE`、`BYRDPIP`、`WUPPY`、`PAELS_LEGION`。另有多人限定 `MASSIVE_SCROLL`，不能当单人选项。接入 `FUR_COAT`、`PAELS_LEGION` 前须迁移 [NonupeipeFixture](../Sts2Tests/Fixtures/NonupeipeFixture.lean) 和 PaelFixture 的未支持负例，保留黄金数据及断言强度。
+- **Wave 4B-8** 新增 6 件古神遗物：`DOWSING_ROD`（生成永久 `DOWSING` 任务牌）、`DRIFTWOOD`（奖励保留来源重抽一次）、`LARGE_CAPSULE`（抽 2 件遗物 + 角色基础打击/防御）、`NEOWS_BONES`（洗牌后 2 件遗物 + 1 张诅咒）、`PAELS_TOOTH`（存 5 张可升级牌，胜利后返回并成长）与 `TOY_BOX`（5 件蜡制遗物每 3 个偶数战斗熔化）。战斗 189、局外 199，去重 `305/316`，古神可领取 `95` 件；卡牌 `714/717`。见 [2 项任务回归](../Sts2Tests/EventRelicWave4B8QuestTests.lean) 与 [2 项存牌回归](../Sts2Tests/EventRelicWave4B8ToothTests.lean)。
+- **Wave 4B-9 起** 余 11 件按依赖分批。地图组 `GOLDEN_COMPASS`、`FUR_COAT`；回合组 `HISTORY_COURSE`、`PAELS_EYE`、`WHISPERING_EARRING`；商店 `LORDS_PARASOL`；宠物 `BYRDINE`、`BYRDPIP`、`WUPPY`、`PAELS_LEGION`。另有多人限定 `MASSIVE_SCROLL`，不能当单人选项。接入 `FUR_COAT`、`PAELS_LEGION` 前须迁移 [NonupeipeFixture](../Sts2Tests/Fixtures/NonupeipeFixture.lean) 和 PaelFixture 的未支持负例，保留黄金数据及断言强度。
 - **能力（Powers）**：多数未实现能力对应尚未建模的怪物或事件/古神遗物机制，按 `Content/Powers/{Core,Combat,Character}.lean` 分类补全并注册入 `powerEntries`。
   - **重要技巧**：`powerEntries` 长度已达 139，直接 `by decide` 会触发 Lean 内核 `maxRecDepth`；[Content/Registry.lean](../Sts2Model/Content/Registry.lean) 按 `corePowerEntries` / `combatPowerEntries` / `characterPowerEntries` 三段调用 `nodup_of_sortStr _ (by decide)` 再以 `nodup_append_of_check` 归并（全过程纯内核 `decide`，勿用 `native_decide` 或 `List.mergeSort`）。
 - **遗物（Relics）**：战斗遗物钩子放在 `Content/Relics/{Opening,Combat,CardFlow}.lean` 与 `Content/Registry.lean` `poolRelicEntries`（`relicEntries_nodup` 已使用 `nodup_of_sortStr`）；局外遗物策略统一注册在 [Content/Relics/Run.lean](../Sts2Model/Content/Relics/Run.lean) 并经由 [Hook/RunBehavior.lean](../Sts2Model/Hook/RunBehavior.lean) 与 [Run/Acquisition.lean](../Sts2Model/Run/Acquisition.lean) / [Run/Rooms.lean](../Sts2Model/Run/Rooms.lean) 通用派发。全 6 名角色 48 个职业遗物、6 个初始遗物及 **118 个共享遗物池已 100% 完备**（均经纯内核定理核证），后续仅余事件/古神池外专属遗物。
@@ -72,9 +73,9 @@ Wave 3 的逐幕覆盖见 Track A，Wave 4A 的古神访问见 Track C。**Wave 
 - 6 个角色的**战斗内生成池**（[CombatPools.lean](../Sts2Model/Content/CombatPools.lean)）与**局外角色模板 / 解锁 / 遗物袋 / 商店报价池**（[Ironclad.lean](../Sts2Model/Content/Characters/Ironclad.lean)、[Silent.lean](../Sts2Model/Content/Characters/Silent.lean)、[Defect.lean](../Sts2Model/Content/Characters/Defect.lean)、[Necrobinder.lean](../Sts2Model/Content/Characters/Necrobinder.lean)、[Regent.lean](../Sts2Model/Content/Characters/Regent.lean)、[Fool.lean](../Sts2Model/Content/Characters/Fool.lean)，经 [Verify.lean](../Sts2Model/Content/Characters/Verify.lean) 内核核证）已全部 100% 就绪。
 - **Wave 4A**：[八位古神](../Sts2Model/Content/Encounters/Ancients.lean)均可经 `Expedition.enterResolvedAncient` 校验标准单人已解析选项。新增 13 件可领取遗物：Neow（Booming Conch、Golden Pearl、Nutritious Oyster、Silken Tress、Silver Crucible），Darv（Runic Pyramid、二幕限定 Ectoplasm），Orobas（Radiant Pearl），Tezcatara（Very Hot Cocoa），Tanx（Sai、Spiked Gauntlets、Tri-Boomerang），Vakuu（Fiddle）。加上 Pael、Nonupeipe 共 19 件。尚未覆盖所有拾取效果或事件选项 RNG；不支持的选择显式报错。新增行为见 [13 项回归](../Sts2Tests/AncientWave4ATests.lean)。
 
-### Track D — 最后 4 张任务牌（`713 → 717`）
+### Track D — 最后 3 张任务牌（`714 → 717`，`DOWSING` 已完成）
 
-[Cards/Special.lean](../Sts2Model/Content/Cards/Special.lean) 中 `BYRDONIS_EGG`、`DOWSING`、`LANTERN_KEY`、`SPOILS_MAP` 依赖任务、孵蛋或事件遗物规则。未建模前保留 `onPlay := none`。Guilty 是诅咒，不是任务牌。
+[Cards/Special.lean](../Sts2Model/Content/Cards/Special.lean) 中 `BYRDONIS_EGG`、`LANTERN_KEY`、`SPOILS_MAP` 依赖任务、孵蛋或事件遗物规则，未建模前保留 `onPlay := none`；`DOWSING` 已随 Wave 4B-8 接入永久任务牌。Guilty 是诅咒，不是任务牌。
 
 ### Track E — 形式化证明补充与游戏版本追赶
 - **证明补充**：为新增引擎原语、状态转换不变量或队列/回放约束在 `Sts2Proofs/` 补齐定理，并用 `#print axioms` 核验仅依赖标准公理。
@@ -99,7 +100,7 @@ Wave 3 的逐幕覆盖见 Track A，Wave 4A 的古神访问见 Track C。**Wave 
 lake build
 lake build sts2test
 
-# 2. 运行 340 项单元/见证测试 + 5 域 2,460 条黄金回归向量
+# 2. 运行 582 项单元/见证测试 + 5 域 2,460 条黄金回归向量
 lake test
 
 # 3. 核验零 sorry / axiom / native_decide（不应有实际代码命中）

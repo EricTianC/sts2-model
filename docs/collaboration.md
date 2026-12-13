@@ -115,7 +115,8 @@
 | **Wave 4B-5** | Track R | 已完成[遗物选牌、永久变牌、战斗钩子和可叠加拾取](../Sts2Tests/EventRelicWave4B5Tests.lean)，共 15 件 | Wave 4B-4 | `10–18` | `CardFactory.cs`, `CardCmd.cs`, `CardPileCmd.cs`, `Models.Relics/*.cs` |
 | **Wave 4B-6** | Track R | 已完成 18 件古神/事件遗物（含 `Imbued`/`TezcatarasEmber`/`Clone` 附魔、定牌变换、营火选项、自由飞行、召唤增伤与回合计数），[局外 12 项](../Sts2Tests/EventRelicWave4B6Tests.lean) + [战斗 6 项](../Sts2Tests/EventRelicWave4B6CombatTests.lean) | Wave 4B-5 | `10–18` | `Enchantments/{Imbued,TezcatarasEmber,Clone}.cs`, `Entities.RestSite/{Cook,Clone,Kindle}*.cs`, `Models.Relics/*.cs` |
 | **Wave 4B-7** | Track R | 已接入 10 件古神遗物、跨职业卡池、回合开始选牌与 Guilty 的第五战移除，见 [交接](handoff.md) | Wave 4B-6 | `13` | `Models.Relics/*.cs`, `Cards/Guilty.cs` |
-| **Wave 4B-8 起** | Track R | 分批处理剩余 17 件遗物；优先奖励重抽、直接领取和蜡制遗物，地图与宠物按各自依赖另分波次 | Wave 4B-7 | `10–18` | `Models.Relics/*.cs`, `RunRelicBehavior` |
+| **Wave 4B-8** | Track R | 已完成 6 件古神遗物：奖励重抽、两种保留来源领取、存牌返卡、蜡制熔化与 `DOWSING` 任务牌，见 [交接](handoff.md) | Wave 4B-7 | `12` | `Models.Relics/*.cs`, `Cards/Dowsing.cs`, `RunRelicBehavior` |
+| **Wave 4B-9 起** | Track R | 剩余 11 件遗物；地图组 `GOLDEN_COMPASS`/`FUR_COAT`，回合组、商店与宠物按各自依赖另分波次 | Wave 4B-8 | `10–18` | `Models.Relics/*.cs`, `RunRelicBehavior` |
 | **Wave 5** | Track E | 通用 `EventSpec` 抽象 + 各幕普通/共享事件 + 最后 4 张 Quest 牌（[Special.lean](../Sts2Model/Content/Cards/Special.lean) 推至 **`717/717` = 100%**） | 先锁定 `EventSpec` 接口 | `12–18` | `EventModel.cs`, `Events/*.cs`, `Cards/{ByrdonisEgg,Dowsing,LanternKey,SpoilsMap}.cs` |
 
 ---

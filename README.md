@@ -31,9 +31,9 @@
 | [Sts2Model/Replay/](Sts2Model/Replay) | 关键帧 Seek / `forkTimeline` 分叉原语、纯内核 64 位 FNV-1a 校验和 (`Timeline.lean`) 与模块化外部 JSON Trace 协议 (`TraceCodec/`) |
 | [Sts2Model/Run/](Sts2Model/Run) | 7 个通用局外引擎模块：`Map`、`Odds`、`Rewards`、`Merchant`、`Acquisition`、`Rooms`（含 `GrabBag` / `ActRoomSet` / `generateActRooms` / `prepareSpawnEntries`）、`Expedition` |
 | [Sts2Model/Catalog/](Sts2Model/Catalog) | 静态目录 `Relics` (316) / `Powers` (304) / `TemporaryPowers` (22) 与纯内核唯一性证明 (`Verify.lean`) |
-| [Sts2Model/Content/](Sts2Model/Content) | 按卡池拆分的 717 `CardDef`、Powers、Relics（189 个战斗钩子条目、193 个局外条目，去重后 299 个 ID；`6/6` 角色初始遗物、`48/48` 职业遗物与共享池 `118/118`）、Potions（**68/68** + 1 钩子）、Monsters、Characters（**6/6** 全角色）、Encounters（四幕池共 80 个遭遇与 8 位古神）、`CombatPools` 与 `HashMap` `Registry.lean` |
+| [Sts2Model/Content/](Sts2Model/Content) | 按卡池拆分的 717 `CardDef`、Powers、Relics（189 个战斗钩子条目、199 个局外条目，去重后 305 个 ID；`6/6` 角色初始遗物、`48/48` 职业遗物与共享池 `118/118`）、Potions（**68/68** + 1 钩子）、Monsters、Characters（**6/6** 全角色）、Encounters（四幕池共 80 个遭遇与 8 位古神）、`CombatPools` 与 `HashMap` `Registry.lean` |
 | [Sts2Proofs/](Sts2Proofs) | 10 个独立形式化证明模块（伤害管线、Hook 安全、牌堆守恒、能力系统、回合机与 AI 停机、多人确定性、角色机制、地图/赔率、并发时间线、房间不变量） |
-| [Sts2Tests/](Sts2Tests) | `lake test` 独立测试套：5 域入口、578 项单元/见证测试与 `Data/*.tsv`（2,460 条黄金回归向量） |
+| [Sts2Tests/](Sts2Tests) | `lake test` 独立测试套：5 域入口、582 项单元/见证测试与 `Data/*.tsv`（2,460 条黄金回归向量） |
 | [Sts2Sim/](Sts2Sim) | 极简 CLI (`lake exe sts2sim`)：`--audit-card-programs`、`--export-sample-trace`、`--inspect`、`--audit-run-history`、`--audit-act-map` |
 | [tools/](tools) | 轻量化 Roslyn 版本差异审计器 [Sts2VersionAudit](tools/Sts2VersionAudit) 与游戏内全量录制 Mod [Sts2StateRecorderMod](tools/Sts2StateRecorderMod) |
 | [scripts/](scripts) | `decompile_reference.py`（参考源码导出）与原版存档/历史只读审计测试 (`test_run_history_audit.py`、`test_act_map_audit.py`) |
@@ -77,7 +77,7 @@ uv run python scripts/decompile_reference.py gui
 lake build
 lake build sts2test
 
-# 一键运行全量纯 Lean 回归测试（340 项单元/见证 + 5 域 2,460 条黄金向量）
+# 一键运行全量纯 Lean 回归测试（582 项单元/见证 + 5 域 2,460 条黄金向量）
 lake test
 
 # 验证零 sorry / axiom / native_decide
