@@ -818,7 +818,7 @@ def enterAncient (s : Expedition) (spec : AncientSpec) (offers : List ModelId)
     throw "ancient must be entered at the start of its act"
   checkStandardRun s
   if s.isBlitz then throw "unsupported Blitz ancient options"
-  let entered ← enterPoint runRelics s start .event
+  let entered ← enterPoint { runRelic := runRelics } s start .event
   let p ← entered.singlePlayer
   unless spec.validOffers p offers do throw "invalid resolved ancient offers"
   -- Darv.cs:157–165, DustyTome.cs:SetupForPlayer: the roll belongs to display,
