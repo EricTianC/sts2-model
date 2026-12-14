@@ -135,6 +135,8 @@ import Sts2Model.Run.MapGeneration
 import Sts2Model.Run.MapFinalization
 import Sts2Model.Content.Encounters.StandardMaps
 import Sts2Model.Run.Party
+import Sts2Model.Run.PartyCombat
+import Sts2Model.Content.Encounters.PartyCombat
 
 namespace Sts2Model
 
