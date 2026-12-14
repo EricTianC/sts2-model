@@ -7,6 +7,7 @@ import Sts2Model
 import Sts2Sim.RunHistoryAudit
 import Sts2Sim.ActMapAudit
 import Sts2Sim.SampleTrace
+import Sts2Sim.PartyReplay
 
 open Sts2Model.Core
 open Sts2Model.Model
@@ -175,6 +176,7 @@ private def usage : String :=
     , "  --seeded-start <seed> <character>  (solo A0, all unlocked and discovered)"
     , "  --seeded-start <seed> (--a10|--dread) <character>...  (1–4 in slot order, all unlocked and discovered)"
     , "  --seeded-map <seed> <act 1–3> [--a10|--dread] <character>... [--path col,row ...]"
+    , "  --seeded-replay <seed> (--a10|--dread) <actions-file|-> <character>...  (one action per line)"
     , "  --export-sample-trace <out.json>"
     , "  --inspect <trace.json> [--verify] [--seek N] [--viewer P] [--approximate]"
     , "  --audit-run-history <history.run>"
@@ -187,6 +189,8 @@ def main (args : List String) : IO UInt32 := do
   | "--seeded-start" :: seed :: "--a10" :: characters => seededStart seed .standardA10 characters
   | "--seeded-start" :: seed :: "--dread" :: characters => seededStart seed .dreadA10 characters
   | ["--seeded-start", seed, character] => seededStart seed .soloA0 [character]
+  | "--seeded-replay" :: seed :: mode :: path :: characters =>
+      Sts2Sim.PartyReplay.run seed mode path characters
   | "--seeded-map" :: seed :: act :: rest =>
       match seededMapJson seed act rest with
       | .ok json => IO.println json.pretty; return 0

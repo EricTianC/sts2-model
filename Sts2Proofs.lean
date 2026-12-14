@@ -9,3 +9,4 @@ import Sts2Proofs.MapTopology
 import Sts2Proofs.ReplayTimeline
 import Sts2Proofs.RoomInvariants
 import Sts2Proofs.PartyCombat
+import Sts2Proofs.PartySettlement

@@ -72,3 +72,4 @@ import Sts2Tests.MapFinalizationTests
 import Sts2Tests.SeededNavigationTests
 import Sts2Tests.PartyRoomTests
 import Sts2Tests.PartyCombatTests
+import Sts2Tests.PartySettlementTests

@@ -38,16 +38,18 @@ end LinkedRewardSet
 -- Card Reward Roll (`CardFactory.RollForUpgrade` & `CardReward`)
 -- ============================================================================
 
-/-- A0 `CardFactory.RollForUpgrade` compares a decimal cast of `NextFloat()` to its odds.
-    For the nonnegative RNG samples, these are the largest floats whose .NET decimal cast is
-    at most 0, 0.25, or 0.5 respectively. In particular, the successor of 0.25 rounds to 0.25. -/
-def rollsCombatRewardUpgrade (actIndex : Nat) (rarity : CardRarity) (sample : Float32) : Bool :=
+/-- `CardFactory.cs:23,290–307` compares a decimal cast of `NextFloat()` to the odds.
+    These are the largest floats whose .NET decimal cast is at most the threshold:
+    0, 0.125 (three successors still round down), 0.25 (one successor), or 0.5. -/
+def rollsCombatRewardUpgrade (actIndex : Nat) (rarity : CardRarity) (sample : Float32)
+    (scarcity : Bool := false) : Bool :=
   let zeroOddsCutoff : UInt32 := 0x107D87B5
   let cutoff : UInt32 := if rarity == .rare then zeroOddsCutoff else
-    match actIndex with
-    | 0 => zeroOddsCutoff
-    | 1 => 0x3E800001
-    | _ => 0x3F000000
+    match actIndex, scarcity with
+    | 0, _ => zeroOddsCutoff
+    | 1, true => 0x3E000003
+    | 1, false | _, true => 0x3E800001
+    | _, false => 0x3F000000
   decide (sample ≤ Float32.ofBits cutoff)
 
 /-- An eligible model can participate in a reward roll even before its mutable card
@@ -148,7 +150,7 @@ private theorem rewardRarity_rare_wrap (stock : RewardRarityStock)
   simp [RewardRarityStock.nextAvailable, rewardRarityOrder, List.findSome?, RewardRarityStock.get,
     emptyRare, hasCommon]
 
-/-- Roll the three A0 regular or boss card choices, before reward modification hooks.
+/-- Roll encounter card choices before reward modification hooks.
     Retain the original model and upgrade roll without constructing a mutable card.
     Rarity pity updates from the roll, not the fallback rarity. -/
 def rollStandardCombatCardsCount (upgradeSpec : CardUpgradeLookup)
@@ -158,7 +160,6 @@ def rollStandardCombatCardsCount (upgradeSpec : CardUpgradeLookup)
   unless actIndex < 3 do throw "standard combat card rewards require act index 0, 1, or 2"
   unless kind == .regularEncounter || kind == .eliteEncounter || kind == .bossEncounter do
     throw "standard combat card rewards require regular, elite, or boss odds"
-  if odds.isScarcity then throw "standard combat card rewards require A0 rarity odds"
   let mut stock ← makeCombatRewardStock candidates
   let mut cards := []
   let mut odds := odds
@@ -180,7 +181,7 @@ def rollStandardCombatCardsCount (upgradeSpec : CardUpgradeLookup)
     let (sample, nextRng) := CardRarityOddsF32.nextFloat selection.2
     let some (maxUpgrade, _) := upgradeSpec card.modelId.entry |
       throw s!"missing canonical reward upgrade cap: {card.modelId.entry}"
-    let upgraded := maxUpgrade > 0 && rollsCombatRewardUpgrade actIndex rarity sample
+    let upgraded := maxUpgrade > 0 && rollsCombatRewardUpgrade actIndex rarity sample odds.isScarcity
     cards := ⟨card, upgraded⟩ :: cards
     if i + 1 < count then
       -- The canonical ID is now absent from every bucket, including on rarity wrap.
@@ -224,7 +225,7 @@ where
     return ([a.1, b.1, c.1], c.2)
 
 /-- `LastingCandy`: roll one Power card from reward candidates (preferring cards not already offered),
-    using `CardFactory.CreateForReward(Owner, 1, ...)` semantics (`CreationSource.Other` / A0 rarity odds). -/
+    using `CardFactory.CreateForReward(Owner, 1, ...)` semantics (`CreationSource.Other` / base rarity odds). -/
 def rollLastingCandyPowerCard (upgradeSpec : CardUpgradeLookup)
     (candidates : List RewardCardCandidate) (cardTypeOf : ModelId → Except String CardType)
     (existing : List RolledRewardCard) (actIndex : Nat) (kind : CardRarityOddsType)
@@ -310,40 +311,46 @@ where
       let (rest, finalRng) ← go remaining n next
       return (picked :: rest, finalRng)
 
-/-- A0 monster-room gold proportions represented by the native encounter rules.
+/-- Monster-room gold proportions represented by the native encounter rules.
     RewardsSet.cs:225–230 omits the reward entirely at zero, before population. -/
 inductive MonsterGoldShare where
   | full | half | none
   deriving Repr, DecidableEq
 
-def rollMonsterGold (share : MonsterGoldShare) (rng : Rng) : Option Nat × Rng :=
-  match share with
-  | .none => (none, rng)
-  | .half => let (n, r) := rng.nextInt 6; (some (5 + n), r)
-  | .full => let (n, r) := rng.nextInt 11; (some (10 + n), r)
+/-- `EncounterModel.cs:65–100` truncates Poverty's 75% before `RewardsSet.cs:228`
+    applies the escape share with ties-to-even: [7,15] becomes [4,8]. -/
+def rollMonsterGold (share : MonsterGoldShare) (rng : Rng) (poverty : Bool := false) : Option Nat × Rng :=
+  match share, poverty with
+  | .none, _ => (none, rng)
+  | .half, true => let (n, r) := rng.nextInt 5; (some (4 + n), r)
+  | .full, true => let (n, r) := rng.nextInt 9; (some (7 + n), r)
+  | .half, false => let (n, r) := rng.nextInt 6; (some (5 + n), r)
+  | .full, false => let (n, r) := rng.nextInt 11; (some (10 + n), r)
 
 /-- `RewardsSet.WithRewardsFromRoom` rolls the drop first; population then happens in
-    gold, potion, card order on the same player Rewards stream. Scope: ordinary A0
-    monster rooms and bosses, no replacements or extras. Final bosses have no defaults. -/
+    gold, potion, card order on the same player Rewards stream. A10 includes Poverty
+    and Scarcity; both final-act bosses skip defaults. Elite relics follow card hooks. -/
 def rollStandardCombatRewards (upgradeSpec : CardUpgradeLookup)
     (pool : StandardCombatRewardPools) (actIndex : Nat)
     (room : RoomType) (potionOdds : PotionRewardOdds) (rarityOdds : CardRarityOddsF32) (rng : Rng)
     (forcePotion : Bool := false) (share : MonsterGoldShare := .full) : Except String RolledCombatRewards := do
-  unless actIndex < 3 && !rarityOdds.isScarcity &&
+  unless actIndex < 3 &&
       (room == .monster || room == .elite || room == .boss) do
     throw "unmodeled standard combat reward context"
   if room == .boss && actIndex == 2 then
     return { potionOdds, rarityOdds, rewardsRng := rng }
   unless validOrderedPotionPool pool.potions do throw "invalid ordered potion reward pool"
   let (drops, potionOdds, afterDrop) := potionOdds.roll room rng forcePotion
+  let poverty := rarityOdds.isScarcity
   let (gold, afterGold, kind) : Option Nat × Rng × CardRarityOddsType :=
     if room == .monster then
-      let (gold, next) := rollMonsterGold share afterDrop
+      let (gold, next) := rollMonsterGold share afterDrop poverty
       (gold, next, .regularEncounter)
     else if room == .elite then
-      let (offset, next) := afterDrop.nextInt 11
-      (some (35 + offset), next, .eliteEncounter)
-    else (some 100, (afterDrop.nextInt 1).2, .bossEncounter)
+      let (offset, next) := afterDrop.nextInt (if poverty then 8 else 11)
+      (some ((if poverty then 26 else 35) + offset), next, .eliteEncounter)
+    -- GoldReward.cs:69–73 consumes a draw even for equal bounds.
+    else (some (if poverty then 75 else 100), (afterDrop.nextInt 1).2, .bossEncounter)
   let (potion, afterPotion) ← if drops then do
     let (potion, next) ← rollPotionCandidate pool.potions afterGold
     pure (some potion.modelId, next)
@@ -353,9 +360,9 @@ def rollStandardCombatRewards (upgradeSpec : CardUpgradeLookup)
 
 theorem lastBoss_doesNotRollDefaults (upgradeSpec : CardUpgradeLookup)
     (pool : StandardCombatRewardPools) (odds : PotionRewardOdds)
-    (rarity : CardRarityOddsF32) (rng : Rng) (forced : Bool) (h : rarity.isScarcity = false) :
+    (rarity : CardRarityOddsF32) (rng : Rng) (forced : Bool) :
     rollStandardCombatRewards upgradeSpec pool 2 .boss odds rarity rng forced =
       .ok { potionOdds := odds, rarityOdds := rarity, rewardsRng := rng } := by
-  simp [rollStandardCombatRewards, h] <;> rfl
+  simp [rollStandardCombatRewards] <;> rfl
 
 end Sts2Model.Run

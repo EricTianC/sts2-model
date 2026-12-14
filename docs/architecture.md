@@ -112,4 +112,6 @@ flowchart TD
 
 `Content/Encounters/PartyCombat.lean` 解析当前幕的遭遇，校验领域并连接行为注册表。`Run/PartyCombat.lean` 将席位按原序装入同一份 `CombatState`。战斗期间以 `PartyBattle.combat` 为准，`PartyBattle.run` 保存进房状态与各席位的奖励和事件上下文。由战斗持有的随机流和实例编号须在结算时写回一次。
 
+`PartyBattle.settle` 先提交共享战斗流、队列号与选择同步器，再逐席复用 `Expedition` 胜利钩子和掉落逻辑。个人赔率、库存和奖励互不覆盖，跨席位传递实例游标与共享袋。`PartyTreasure` 在开箱和分配之间保留一份共享展示，所有席位提交后才分配。最后一个首领以地图坐标而不是房间类型识别。`Sts2Sim.PartyReplay` 只解析选择，不能注入敌人、物品、地图或战果。
+
 单人保留原有战斗初始化。多人逐席执行至暂停或完成，再分派一次全队回合钩子。各席位独立保留选牌续体。恢复动作使用新的全局动作号，选择号由各玩家独立预留。最后一位存活玩家准备完毕且无待选项时，执行敌方回合。`Sts2Proofs/PartyCombat.lean` 证明格挡和能力的缩放边界、等待条件及恢复动作编号的单调性。

@@ -103,7 +103,6 @@ private def coloredSlotGroups : List (CardType × Nat) := [(.attack, 2), (.skill
     retain the game's enumeration order; `rng` starts after the constructor's relic and potion draws. -/
 def rollMerchantCards (colored colorless : List MerchantCardCandidate) (odds : CardRarityOddsF32) (rng : Rng) :
     Except String (List RolledMerchantCard × Rng) := do
-  if odds.isScarcity then throw "standard merchant cards require A0 rarity odds"
   unless odds.currentValue.isFinite do throw "invalid merchant card rarity offset"
   let coloredStock ← makeMerchantStock colored ∅ {} MerchantColoredStock.push
   let mut offers : Array RolledMerchantCard := #[]
@@ -181,36 +180,52 @@ def rarityOfRelicSample (sample : Float32) : RelicRarity :=
   else if sample < (0.83 : Float32) then .uncommon
   else .rare
 
-private def removeRunInvalidRelics (bag : RelicGrabBag) (rules : List MerchantRelicRule) : RelicGrabBag :=
-  rules.foldl (fun b rule => if rule.allowedInRun then b else b.removeRelic rule.modelId) bag
+private def prepareMerchantRelics (rules : List MerchantRelicRule) (personal : RelicGrabBag) :
+    Except String (RelicGrabBag × Std.HashMap ModelId MerchantRelicRule) := do
+  if personal.refreshAllowed then throw "unmodeled refreshing merchant relic bag"
+  unless personal.event.isEmpty && personal.ancient.isEmpty do throw "invalid personal merchant relic bag"
+  let mut index : Std.HashMap ModelId MerchantRelicRule := ∅
+  let mut banned : Std.HashSet ModelId := ∅
+  for rule in rules do
+    unless rule.modelId.category == ModelCategory.relic.slug && rule.basePrice > 0 &&
+        !index.contains rule.modelId do throw "invalid merchant relic rules"
+    index := index.insert rule.modelId rule
+    if !rule.allowedInRun then banned := banned.insert rule.modelId
+  for bucket in [personal.common, personal.uncommon, personal.rare, personal.shop, personal.fallback] do
+    unless bucket.all index.contains do throw "missing merchant relic eligibility or base price"
+  return (personal.removeDisallowed banned, index)
+
+/-- `RelicFactory.cs:13,69–73`: only exhaustion after the multiplayer fallback
+    yields Circlet (`RelicRarity.None`, base cost 1). Shop exclusions remain in the bag. -/
+private def rollRelicQuote (rules : Std.HashMap ModelId MerchantRelicRule)
+    (personal shared : RelicGrabBag) (rarity : RelicRarity) (rng : Rng)
+    (blacklist : Std.HashSet ModelId := ∅) :
+    Except String (MerchantItemQuote × RelicGrabBag × RelicGrabBag × Rng) := do
+  let (bag, chosen) := personal.pullFromBackMatching rarity fun mid =>
+    !blacklist.contains mid && rules[mid]?.any (·.allowedInShop)
+  let (id, base) ← match chosen with
+    | none => pure (ModelId.mkRelic "CIRCLET", 1)
+    | some mid => do
+      let some rule := rules[mid]? | throw "missing merchant relic eligibility or base price"
+      pure (mid, rule.basePrice)
+  let (price, next) := merchantPrice base 0.85 1.15 rng
+  return (⟨id, price⟩, bag, shared.removeRelic id, next)
 
 private def rollRelicQuotes (rules : List MerchantRelicRule) (personal shared : RelicGrabBag) (rng : Rng) :
     Except String (List (Option MerchantItemQuote) × RelicGrabBag × RelicGrabBag × Rng) := do
-  unless !personal.refreshAllowed && personal.fallback.isEmpty do
-    throw "unmodeled refresh or multiplayer merchant relic bag"
-  unless personal.event.isEmpty && personal.ancient.isEmpty do throw "invalid personal merchant relic bag"
-  let entries := personal.common ++ personal.uncommon ++ personal.rare ++ personal.shop
-  unless entries.all (fun mid => rules.any (·.modelId == mid)) do
-    throw "missing merchant relic eligibility or base price"
-  unless (rules.map (·.modelId)).eraseDups.length == rules.length &&
-      rules.all (fun rule => rule.modelId.category == ModelCategory.relic.slug && rule.basePrice > 0) do
-    throw "invalid merchant relic rules"
-  let mut personal := removeRunInvalidRelics personal rules
+  let (bag, index) ← prepareMerchantRelics rules personal
+  let mut personal := bag
   let mut shared := shared
-  let allowed := fun mid => rules.any (fun r => r.modelId == mid && r.allowedInShop)
   let (first, next) := CardRarityOddsF32.nextFloat rng
   let (second, next) := CardRarityOddsF32.nextFloat next
   let mut rng := next
   let mut quotes := []
   for rarity in [rarityOfRelicSample first, rarityOfRelicSample second, .shop] do
-    let (bag, chosen) := personal.pullFromBackMatching rarity allowed
+    let (quote, bag, updated, next) ← rollRelicQuote index personal shared rarity rng
     personal := bag
-    let id := chosen.getD (ModelId.mkRelic "CIRCLET")
-    let base := (chosen.bind (fun mid => rules.find? (·.modelId == mid))).elim 1 (·.basePrice)
-    shared := shared.removeRelic id
-    let (price, next) := merchantPrice base 0.85 1.15 rng
+    shared := updated
     rng := next
-    quotes := some ⟨id, price⟩ :: quotes
+    quotes := some quote :: quotes
   return (quotes.reverse, personal, shared, rng)
 
 private def rollPotionQuotes (candidates : List RewardPotionCandidate) (rng : Rng) :
@@ -238,7 +253,6 @@ private def rollPotionQuotes (candidates : List RewardPotionCandidate) (rng : Rn
 def rollStandardMerchantStock (pools : StandardMerchantPools) (odds : CardRarityOddsF32)
     (personal shared : RelicGrabBag) (shops : Rng) :
     Except String (RolledMerchantStock × RelicGrabBag × RelicGrabBag × Rng) := do
-  if odds.isScarcity then throw "standard merchant stock requires A0 rarity odds"
   let (relics, personal, shared, afterRelics) ← rollRelicQuotes pools.relicRules personal shared shops
   let (potions, afterPotions) ← rollPotionQuotes pools.potions afterRelics
   let (cards, afterCards) ← rollMerchantCards pools.colored pools.colorless odds afterPotions
@@ -249,7 +263,6 @@ def rollStandardMerchantStock (pools : StandardMerchantPools) (odds : CardRarity
 def restockMerchantCardSlot (pools : StandardMerchantPools) (odds : CardRarityOddsF32)
     (stock : RolledMerchantStock) (slot : Nat) (rng : Rng) :
     Except String (Option RolledMerchantCard × Rng) := do
-  if odds.isScarcity then throw "standard merchant cards require A0 rarity odds"
   unless odds.currentValue.isFinite do throw "invalid merchant card rarity offset"
   let mut blacklist : Std.HashSet ModelId := ∅
   for c in stock.cards.filterMap id do
@@ -260,7 +273,7 @@ def restockMerchantCardSlot (pools : StandardMerchantPools) (odds : CardRarityOd
     let typedStock := coloredStock.get cardType
     let (rolled, rarityRng) := odds.rollWithoutChangingFutureOdds .shop rng
     match typedStock.nextAvailable rolled with
-    | none => return (none, rarityRng)
+    | none => throw s!"not enough eligible colored merchant cards of type {repr cardType}"
     | some ⟨rarity, nonempty⟩ =>
         let bucket := typedStock.get rarity
         let (offer, _, next) := rollMerchantCardSlot bucket nonempty false rarityRng
@@ -275,8 +288,8 @@ def restockMerchantCardSlot (pools : StandardMerchantPools) (odds : CardRarityOd
     if h : 0 < bucket.size then
       let (offer, _, next) := rollMerchantCardSlot bucket h true rng
       return (some offer, next)
-    else return (none, rng)
-  else return (none, rng)
+    else throw s!"no eligible colorless merchant card of rarity {repr rarity}"
+  else throw "invalid merchant card slot"
 
 /-- Refill one purchased potion slot (`MerchantPotionEntry.RestockAfterPurchase`, no blacklist). -/
 def restockMerchantPotionSlot (pools : StandardMerchantPools) (rng : Rng) :
@@ -292,29 +305,28 @@ def restockMerchantPotionSlot (pools : StandardMerchantPools) (rng : Rng) :
 def restockMerchantRelicSlot (pools : StandardMerchantPools) (stock : RolledMerchantStock)
     (personal shared : RelicGrabBag) (rng : Rng) :
     Except String (Option MerchantItemQuote × RelicGrabBag × RelicGrabBag × Rng) := do
-  let mut personal := removeRunInvalidRelics personal pools.relicRules
+  let (personal, index) ← prepareMerchantRelics pools.relicRules personal
   let mut blacklist : Std.HashSet ModelId := ∅
   for q in stock.relics.filterMap id do
     blacklist := blacklist.insert q.modelId
-  let allowed := fun mid => !blacklist.contains mid &&
-    pools.relicRules.any (fun r => r.modelId == mid && r.allowedInShop)
   let (sample, afterRarity) := CardRarityOddsF32.nextFloat rng
-  let (personal', chosen) := personal.pullFromBackMatching (rarityOfRelicSample sample) allowed
-  let id := chosen.getD (ModelId.mkRelic "CIRCLET")
-  let base := (chosen.bind (fun mid => pools.relicRules.find? (·.modelId == mid))).elim 1 (·.basePrice)
-  let shared' := shared.removeRelic id
-  let (price, next) := merchantPrice base 0.85 1.15 afterRarity
-  return (some ⟨id, price⟩, personal', shared', next)
+  let (quote, personal, shared, next) ←
+    rollRelicQuote index personal shared (rarityOfRelicSample sample) afterRarity blacklist
+  return (some quote, personal, shared, next)
 
 -- ============================================================================
 -- Character-Agnostic Native Run Pool Specification
 -- ============================================================================
 
-/-- Stable native order after applying account unlocks and solo eligibility. -/
+/-- `CardPoolModel.cs:101–112`: filter unlocked cards without changing native order. -/
+def epochCardRows (rows : List (String × CardType × CardRarity × Nat × Bool))
+    (hasEpoch : Nat → Bool) (multiplayer : Bool) : List (String × CardType × CardRarity) :=
+  rows.filterMap fun (entry, kind, rarity, epoch, multiplayerOnly) =>
+    if (multiplayer || !multiplayerOnly) && hasEpoch epoch then some (entry, kind, rarity) else none
+
 def soloEpochCardRows (rows : List (String × CardType × CardRarity × Nat × Bool))
     (hasEpoch : Nat → Bool) : List (String × CardType × CardRarity) :=
-  rows.filterMap fun (entry, kind, rarity, epoch, multiplayerOnly) =>
-    if !multiplayerOnly && hasEpoch epoch then some (entry, kind, rarity) else none
+  epochCardRows rows hasEpoch false
 
 /-- Canonical relic rarity to shop base price mapping (`RelicModel.MerchantCost`). -/
 def nativeMerchantRelicPrice : RelicRarity → Option Nat
@@ -324,7 +336,7 @@ def nativeMerchantRelicPrice : RelicRarity → Option Nat
   | .shop => some 200
   | _ => none
 
-/-- Unlocked relic entry with shop and late-Act-3 floor (`≥ 41`) restrictions. -/
+/-- Unlocked relic entry with shop and late-Act-3 restrictions. -/
 structure NativeRelicRow where
   id         : String
   rarity     : RelicRarity
@@ -341,6 +353,7 @@ structure CharacterPoolSpec where
   potions        : List RewardPotionCandidate := []
   sharedRelics   : List NativeRelicRow := []
   classRelics    : List NativeRelicRow := []
+  multiplayer    : Bool := false
   deriving Repr, DecidableEq
 
 def CharacterPoolSpec.combatRewardPools (spec : CharacterPoolSpec) : StandardCombatRewardPools :=
@@ -348,11 +361,25 @@ def CharacterPoolSpec.combatRewardPools (spec : CharacterPoolSpec) : StandardCom
   , potions := spec.potions
   , colorlessCards := spec.colorlessCards.map (·.candidate) }
 
+/-- `RelicModel.cs:441–451,478–486`, for standard and Dread runs. -/
+private def CharacterPoolSpec.isLateInAct3 (spec : CharacterPoolSpec) (totalFloors : Nat) : Bool :=
+  totalFloors ≥ (if spec.multiplayer then 38 else 41)
+
+/-- Apply the same run restrictions to reward pulls as to shop pulls. -/
+def CharacterPoolSpec.pruneRelicBag (spec : CharacterPoolSpec) (totalFloors : Nat)
+    (bag : RelicGrabBag) : RelicGrabBag := Id.run do
+  unless spec.isLateInAct3 totalFloors do return bag
+  let mut banned : Std.HashSet ModelId := ∅
+  for rows in [spec.sharedRelics, spec.classRelics] do
+    for row in rows do
+      if row.lateBanned then banned := banned.insert (ModelId.mkRelic row.id)
+  return bag.removeDisallowed banned
+
 def CharacterPoolSpec.merchantRelicRulesForFloor (spec : CharacterPoolSpec) (totalFloors : Nat) :
     List MerchantRelicRule :=
   (spec.sharedRelics ++ spec.classRelics).filterMap fun row =>
     (nativeMerchantRelicPrice row.rarity).map fun price =>
-      ⟨ModelId.mkRelic row.id, price, !(row.lateBanned && totalFloors ≥ 41), row.inShop⟩
+      ⟨ModelId.mkRelic row.id, price, !(row.lateBanned && spec.isLateInAct3 totalFloors), row.inShop⟩
 
 def CharacterPoolSpec.merchantPoolsForFloor (spec : CharacterPoolSpec) (totalFloors : Nat) :
     StandardMerchantPools :=

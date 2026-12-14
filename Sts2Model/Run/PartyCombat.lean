@@ -194,5 +194,23 @@ def act (b : PartyBattle) (env : EffectEnv) (slot : Nat) (input : ExpeditionComb
   let post ← next.finishAction none r
   if team && post.outcome == .ongoing then post.setupPartyTurn env else pure post
 
+/-- CombatManager.EndCombatInternal and RewardsSet.WithRewardsFromRoom.
+    Victory hooks may allocate permanent cards, so never reset the cursor
+    to the combat high-water mark between recipients. -/
+def settle (b : PartyBattle) (env : EffectEnv) : Except String PartyRun := do
+  unless b.outcome != .ongoing && b.run.allAt .combat && !b.queues.isInCombat do
+    throw "party combat is not finished"
+  let rng ← Expedition.combatRngs b.run.nav.runState.rngSet b.combat
+  let room := b.run.nav.runState.currentRoom
+  let mut cur := { b.run with
+    nav.runState.rngSet := rng, nextInstanceId := b.combat.nextInstanceId
+    nextActionId := b.queues.nextActionId, nextHookId := b.queues.nextHookId
+    choiceSync := b.sync, encounter := none, eventEnemies := none }
+  for i in [:cur.seats.length] do
+    let s ← cur.atSeat i
+    let next ← Expedition.settleBattleSeat { s with nav.runState.currentRoom := room } env b.combat b.outcome
+    cur ← cur.updateSeat i next
+  return cur
+
 end PartyBattle
 end Sts2Model.Run

@@ -137,6 +137,7 @@ import Sts2Model.Content.Encounters.StandardMaps
 import Sts2Model.Run.Party
 import Sts2Model.Run.PartyCombat
 import Sts2Model.Content.Encounters.PartyCombat
+import Sts2Model.Run.PartyTreasure
 
 namespace Sts2Model
 

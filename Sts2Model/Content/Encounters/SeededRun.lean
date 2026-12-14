@@ -201,11 +201,11 @@ def SeededRun.begin (run : SeededRun) : Except String PartyRun := do
   let seats ← run.party.mapM fun seat => do
     let id := seat.player.characterId.entry
     let some data := lookupCharacterPoolData id | throw s!"unknown character: {id}"
-    let pools ← data.poolSpec fullUnlocks
+    let pools ← data.partyPoolSpec fullUnlocks (run.party.length > 1)
     let progress : ExpeditionProgress :=
       { currentHp := seat.startingHp, maxHp := seat.startingHp, personalRelicBag := some seat.personalBag
         nativeCharacterPools := some pools, standardRewardPools := some pools.combatRewardPools }
-    pure ({ progress } : PartySeat)
+    pure ({ progress, rarityOdds.isScarcity := run.profile.ascension == 10 } : PartySeat)
   let stream := fun label => Rng.ofSeed (run.rngSet.seed + xxh64String label)
   let party : PartyRun :=
     { nav := map.nav, seats, rooms := run.first.rooms, actId := run.first.id

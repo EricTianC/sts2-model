@@ -205,7 +205,7 @@ structure ExpeditionProgress where
   /-- Non-skippable parent rewards resume only when a nested pickup has finished. -/
   requiredRewardCurse : Option (List String) := none
   suspendedRewards : List (List ExpeditionReward × Option (List String)) := []
-  /-- Optional ordinary A0 native rewards; callers resolve complete pools, not reward rolls. -/
+  /-- Native rewards use complete character pools, never caller-supplied rolls. -/
   standardRewardPools : Option StandardCombatRewardPools := none
   nativeCharacterPools : Option CharacterPoolSpec := none
   resumeParent : Bool := false
@@ -393,24 +393,23 @@ private def toCardRarityOddsType : RewardCardOfferKind → CardRarityOddsType
   | .eliteEncounter => .eliteEncounter
   | .bossEncounter => .bossEncounter
 
-private def pullRelicOfRarity (shared : RelicGrabBag) (personal : Option RelicGrabBag)
-    (rarity : RelicRarity) : ModelId × RelicGrabBag × Option RelicGrabBag :=
-  let (bag, chosen) := (personal.getD shared).pullFromFront rarity
-  let mid := chosen.getD (ModelId.mkRelic "CIRCLET") -- RelicFactory.FallbackRelic
-  (mid, if personal.isSome then shared.removeRelic mid else bag, personal.map (fun _ => bag))
-
-private def pullRelicOfRarityMatching (shared : RelicGrabBag) (personal : Option RelicGrabBag)
-    (rarity : RelicRarity) (eligible : ModelId → Bool) : ModelId × RelicGrabBag × Option RelicGrabBag :=
-  let (bag, chosen) := (personal.getD shared).pullFromFrontMatching rarity eligible
+private def pullRelicOfRarity (s : Expedition) (shared : RelicGrabBag) (personal : Option RelicGrabBag)
+    (rarity : RelicRarity) (eligible : ModelId → Bool := fun _ => true) :
+    ModelId × RelicGrabBag × Option RelicGrabBag :=
+  let bag := match personal, s.nativeCharacterPools with
+    | some bag, some spec => spec.pruneRelicBag s.nav.runState.totalFloors bag
+    | some bag, none => bag
+    | none, _ => shared
+  let (bag, chosen) := bag.pullFromFrontMatching rarity eligible
   let mid := chosen.getD (ModelId.mkRelic "CIRCLET")
   (mid, if personal.isSome then shared.removeRelic mid else bag, personal.map (fun _ => bag))
 
 /-- RelicFactory.PullNextRelicForRewardFromFront consumes one Rewards draw and
     removes the personal pick from the shared bag even if the offer is skipped. -/
-private def pullRewardRelic (shared : RelicGrabBag) (personal : Option RelicGrabBag) (stream : Rng) :
+private def pullRewardRelic (s : Expedition) (shared : RelicGrabBag) (personal : Option RelicGrabBag) (stream : Rng) :
     ModelId × RelicGrabBag × Option RelicGrabBag × Rng :=
   let (sample, next) := CardRarityOddsF32.nextFloat stream
-  let (mid, shared', personal') := pullRelicOfRarity shared personal (rarityOfRelicSample sample)
+  let (mid, shared', personal') := pullRelicOfRarity s shared personal (rarityOfRelicSample sample)
   (mid, shared', personal', next)
 
 /-- `RewardsSet.GenerateWithoutOffering` populates first, then sorts by RewardsSetIndex.
@@ -538,13 +537,13 @@ private def rollExtraRunRewardSpecs (env : EffectEnv) (s : Expedition) (owner : 
     match spec with
     | .relic =>
       let some stream := curRng | throw "missing player Rewards RNG"
-      let (mid, nextShared, nextPersonal, next) := pullRewardRelic curShared curPersonal stream
+      let (mid, nextShared, nextPersonal, next) := pullRewardRelic s curShared curPersonal stream
       curShared := nextShared
       curPersonal := nextPersonal
       curRng := some next
       offers := ExpeditionReward.independent (.relic mid) :: offers
     | .relicOfRarity rarity =>
-      let (mid, nextShared, nextPersonal) := pullRelicOfRarity curShared curPersonal rarity
+      let (mid, nextShared, nextPersonal) := pullRelicOfRarity s curShared curPersonal rarity
       curShared := nextShared
       curPersonal := nextPersonal
       offers := ExpeditionReward.independent (.relic mid) :: offers
@@ -623,7 +622,7 @@ private def resolveCombatRewards (env : EffectEnv) (s : Expedition) (p : Player)
           items := items.set i updated
           for _ in [:n] do
             let some current := stream | throw "missing player Rewards RNG"
-            let (mid, shared, bag, after) := pullRewardRelic nav.grabBag personal current
+            let (mid, shared, bag, after) := pullRewardRelic s nav.grabBag personal current
             nav := { nav with grabBag := shared }
             personal := bag
             stream := some after
@@ -672,7 +671,7 @@ private def resolveCombatRewards (env : EffectEnv) (s : Expedition) (p : Player)
   let reroll := canReroll env p
   offers := offers ++ [cardReward reroll (.encounter baseKind true) main]
   if rs.currentRoom == .elite then
-    let (mid, shared, personal, next) := pullRewardRelic sharedBag personalBag curRng
+    let (mid, shared, personal, next) := pullRewardRelic s sharedBag personalBag curRng
     sharedBag := shared
     personalBag := personal
     curRng := next
@@ -694,7 +693,7 @@ private def resolveCombatRewards (env : EffectEnv) (s : Expedition) (p : Player)
           let (n, updated) := bonusRelicDrops rule rs relic
           items := items.set i updated
           for _ in [:n] do
-            let (mid, shared, personal, next) := pullRewardRelic sharedBag personalBag curRng
+            let (mid, shared, personal, next) := pullRewardRelic s sharedBag personalBag curRng
             sharedBag := shared
             personalBag := personal
             curRng := next
@@ -734,6 +733,20 @@ private def resolveCombatRewards (env : EffectEnv) (s : Expedition) (p : Player)
   let nav := { s.nav with potionOdds := rolled.potionOdds, rarityOdds := oddsSpec, grabBag := sharedSpec }
   return (nav, personalSpec, displayOrder (offers ++ extraOffers ++ specOffers), ownerSpec.relics, finalRng)
 
+/-- Commit the shared combat streams once, before any personal victory hooks. -/
+def combatRngs (rng : RunRngSet) (cs : CombatState) : Except String RunRngSet := do
+  let some shuffle := cs.shuffleRng | throw "missing Shuffle RNG"
+  let some monsterAi := cs.monsterAiRng | throw "missing MonsterAi RNG"
+  let some combatEnergyCosts := cs.combatEnergyCostsRng | throw "missing CombatEnergyCosts RNG"
+  let some combatCardSelection := cs.combatCardSelectionRng | throw "missing CombatCardSelection RNG"
+  let some combatOrbs := cs.combatOrbsRng | throw "missing CombatOrbs RNG"
+  let some combatCardGeneration := cs.combatCardGenerationRng | throw "missing CombatCardGeneration RNG"
+  let some combatPotionGeneration := cs.combatPotionGenerationRng | throw "missing CombatPotionGeneration RNG"
+  let some niche := cs.nicheRng | throw "missing Niche RNG"
+  return { rng with
+    shuffle, monsterAi, combatEnergyCosts, combatCardSelection, combatOrbs,
+    combatCardGeneration, combatPotionGeneration, niche, combatTargets := cs.rng }
+
 private def acceptCombat (env : EffectEnv) (s : Expedition) (cs : CombatState)
     (outcome : CombatOutcome) : Except String Expedition := do
   if outcome == .ongoing then pure { s with phase := .combat, combat := some cs }
@@ -742,10 +755,10 @@ private def acceptCombat (env : EffectEnv) (s : Expedition) (cs : CombatState)
     let some p := cs.findPlayer persistent.playerId | throw "combat lost its player"
     let some creature := cs.findCreature persistent.creatureId | throw "combat lost the player creature"
     let rs := s.nav.runState
-    let rng := rs.rngSet
     let won := outcome == .victory
     let rngs := s.nav.rngsFor p.playerId
-    let initial : DeckAcquisition := ⟨p, p.gold, creature.currentHp, creature.maxHp, cs.nextInstanceId⟩
+    let nextId := if s.partyControlled then s.nextInstanceId else cs.nextInstanceId
+    let initial : DeckAcquisition := ⟨p, p.gold, creature.currentHp, creature.maxHp, nextId⟩
     let (after, stream) ← if won then
         applyVictoryRelics env.runRelic env.upgradeSpec env.cardFactory rs.currentRoom initial rngs.rewards
       else pure (initial, rngs.rewards)
@@ -759,19 +772,10 @@ private def acceptCombat (env : EffectEnv) (s : Expedition) (cs : CombatState)
         (cs.extraGoldRewardsFor p.playerId).map (fun amount => ExpeditionReward.independent (.gold amount)) ++
         List.replicate (cs.extraCardRemovalCountFor p.playerId) (ExpeditionReward.independent .cardRemoval)
       else rewards
+    let rngSet ← if s.partyControlled then pure rs.rngSet else combatRngs rs.rngSet cs
     let rs' := { rs with
-      gold := after.gold
-      players := [{ p with relics, nonCombatGenerationRng := none, combatState := none }]
-      rngSet := { rng with
-        shuffle := cs.shuffleRng.getD rng.shuffle
-        monsterAi := cs.monsterAiRng.getD rng.monsterAi
-        combatEnergyCosts := cs.combatEnergyCostsRng.getD rng.combatEnergyCosts
-        combatCardSelection := cs.combatCardSelectionRng.getD rng.combatCardSelection
-        combatOrbs := cs.combatOrbsRng.getD rng.combatOrbs
-        combatCardGeneration := cs.combatCardGenerationRng.getD rng.combatCardGeneration
-        combatPotionGeneration := cs.combatPotionGenerationRng.getD rng.combatPotionGeneration
-        niche := cs.nicheRng.getD rng.niche
-        combatTargets := cs.rng } }
+      gold := after.gold, rngSet
+      players := [{ p with relics, nonCombatGenerationRng := none, combatState := none }] }
     let nav :=
       if next.isSome || p.nonCombatGenerationRng.isSome then
         nav.setPlayerRngs p.playerId
@@ -1043,7 +1047,7 @@ private def settle (s : Expedition) (i : Nat) (r : ExpeditionReward) (status : E
   { s with rewards := s.rewards.set i (r.setStatus status) }
 
 private def checkPotionInventory (s : Expedition) (_p : Player) : Except String Unit := do
-  checkStandardRun s
+  checkStandardRun s s.partyControlled
 
 /-- Only admit verified combat-only programs here. A generated program by itself does not
     establish that all of the potion's hooks and legal use windows are modeled. -/
@@ -1057,7 +1061,10 @@ private def procureResolvedPotion (s : Expedition) (env : EffectEnv) (p : Player
     Except String Player := do
   checkPotionInventory s p
   if preventsPotionProcurement env.runRelic p then throw "potion procurement not allowed"
-  unless canClaimResolvedPotion env mid do throw s!"unmodeled potion reward: {mid.entry}"
+  let modeled := if s.partyControlled then
+      mid.category == ModelCategory.potion.slug && (env.potionEffect mid).any (!·.isOpaque)
+    else canClaimResolvedPotion env mid
+  unless modeled do throw s!"unmodeled potion reward: {mid.entry}"
   let some slot := p.potions.findIdx? (·.isNone) | throw "potion inventory is full"
   return { p with potions := p.potions.set slot (some ⟨mid⟩) }
 
@@ -1073,7 +1080,8 @@ private def standardRoomPlayer (env : EffectEnv) (s : Expedition) (room : RoomTy
 private def stockNative (env : EffectEnv) (s : Expedition) (pools : StandardMerchantPools) : Except String Expedition := do
   let p ← s.standardRoomPlayer env .shop
   unless s.merchantStock.isNone do throw "merchant stock already opened"
-  unless s.nav.runState.ascensionLevel == 0 && s.actCount == 3 do
+  let level := s.nav.runState.ascensionLevel
+  unless (level == 0 || (s.partyControlled && level == 10 && s.nav.rarityOdds.isScarcity)) && s.actCount == 3 do
     throw "unmodeled native merchant context"
   let rngs := s.nav.rngsFor p.playerId
   let some shops := rngs.shops | throw "missing player Shops RNG"
@@ -1336,7 +1344,7 @@ private def acquireRelic (env : EffectEnv) (s : Expedition) (pid : PlayerId) (mi
 private def drawRelic (s : Expedition) (pid : PlayerId) : Except String (ModelId × Expedition) := do
   let streams := s.nav.rngsFor pid
   let some rng := streams.rewards | throw "missing player Rewards RNG"
-  let (mid, shared, personal, next) := pullRewardRelic s.nav.grabBag s.personalRelicBag rng
+  let (mid, shared, personal, next) := pullRewardRelic s s.nav.grabBag s.personalRelicBag rng
   let nav := s.nav.setPlayerRngs pid { streams with rewards := some next }
   return (mid, { s with nav := { nav with grabBag := shared }, personalRelicBag := personal })
 
@@ -1617,6 +1625,13 @@ private def openTreasureChestRoom (env : EffectEnv) (s : Expedition) : Except St
     currentHp := hp, maxHp := maxHp
     openedTreasureChest := true }
 
+/-- Mend and Heal use the target's modifiers; only Heal offers extra rewards. -/
+def healAtRest (s : Expedition) (env : EffectEnv) (p : Player) : Expedition :=
+  let healed := restSiteHealWithRelics env.runRelic p s.currentHp s.maxHp
+  let bonus := if !p.isActiveForHooks then 0 else p.relics.foldl (fun n r =>
+    if r.isMelted then n else n + (env.runRelic r.modelId).afterRestHealMaxHp) 0
+  { s with currentHp := healed + bonus, maxHp := s.maxHp + bonus }
+
 /-- Execute one declarative `EventEffect` inside an active ordinary/shared event, threading
     the per-event `Rng` and an early-halt flag (`TabletOfTruth.cs:103–108` kill return). -/
 private def applyEventEffect (env : EffectEnv) (s : Expedition) (rng : Rng)
@@ -1671,10 +1686,7 @@ private def applyEventEffect (env : EffectEnv) (s : Expedition) (rng : Rng)
       pure ({ s with currentHp := newHp }, rng, false)
   | .mimicRestSiteHeal => do
       let p ← s.singlePlayer
-      let healed := restSiteHealWithRelics env.runRelic p s.currentHp s.maxHp
-      let bonus := if !p.isActiveForHooks then 0 else p.relics.foldl (fun n r =>
-        if r.isMelted then n else n + (env.runRelic r.modelId).afterRestHealMaxHp) 0
-      let next ← offerRunRewards env { s with currentHp := healed + bonus, maxHp := s.maxHp + bonus }
+      let next ← offerRunRewards env (s.healAtRest env p)
         (restSiteHealRewards env.runRelic p)
       pure (next, rng, false)
   | .dealDamage amount props => do
@@ -1897,12 +1909,12 @@ private def applyEventEffect (env : EffectEnv) (s : Expedition) (rng : Rng)
       pure (← applyRelicPickupWithCustomRewards env s p.playerId (ModelId.mkRelic entry) selected, rng', false)
   | .pullAndObtainRelic => do
       let p ← s.singlePlayer
-      let (mid, shared1, personal1, rng') := pullRewardRelic s.nav.grabBag s.personalRelicBag rng
+      let (mid, shared1, personal1, rng') := pullRewardRelic s s.nav.grabBag s.personalRelicBag rng
       let sMid := { s with nav.grabBag := shared1, personalRelicBag := personal1 }
       pure (← applyRelicPickupWithCustomRewards env sMid p.playerId mid selected, rng', false)
   | .pullAndObtainShopRelic rarity => do
       let p ← s.singlePlayer
-      let (mid, shared1, personal1) := pullRelicOfRarityMatching s.nav.grabBag s.personalRelicBag rarity
+      let (mid, shared1, personal1) := pullRelicOfRarity s s.nav.grabBag s.personalRelicBag rarity
         env.isRelicAllowedInShops
       let sMid := { s with nav.grabBag := shared1, personalRelicBag := personal1 }
       pure (← applyRelicPickupWithCustomRewards env sMid p.playerId mid selected, rng, false)
@@ -1943,7 +1955,7 @@ private def applyEventEffect (env : EffectEnv) (s : Expedition) (rng : Rng)
           let nav := s.nav.setPlayerRngs p.playerId { streams with rewards := some nextRng }
           pure (showCustomRewards { s with nav } [.independent (.potion (ModelId.mkPotion entry))], rng, false)
   | .offerEventRngRelic => do
-      let (mid, shared1, personal1, rng') := pullRewardRelic s.nav.grabBag s.personalRelicBag rng
+      let (mid, shared1, personal1, rng') := pullRewardRelic s s.nav.grabBag s.personalRelicBag rng
       let sMid := { s with nav.grabBag := shared1, personalRelicBag := personal1 }
       pure (showCustomRewards sMid [.independent (.relic mid)], rng', false)
   | .chooseGeneratedCardsGrid kind generatedCount pickCount => do
@@ -2032,6 +2044,23 @@ private def settleResumedEventCombat (env : EffectEnv) (s : Expedition) : Except
         pure { cur with phase := .event (.settled evId) }
   | _ => pure s
 
+/-- One seat of a completed party battle. The caller has already committed
+    combat RNGs and threads the allocator through all recipients in slot order. -/
+def settleBattleSeat (s : Expedition) (env : EffectEnv) (cs : CombatState) (outcome : CombatOutcome) :
+    Except String Expedition := do
+  let p ← s.singlePlayer
+  let streams := s.nav.rngsFor p.playerId
+  unless streams.rewards.isSome && (cs.findPlayer p.playerId).any (·.nonCombatGenerationRng.isSome) do
+    throw "missing player combat settlement RNG"
+  if outcome == .victory && s.shouldGiveRewards then
+    checkStandardRun s true
+    unless s.standardRewardPools.isSome && s.personalRelicBag.isSome &&
+        s.nav.rarityOdds.isScarcity == (s.nav.runState.ascensionLevel == 10) do
+      throw "missing native combat reward context"
+    if let some relic := p.relics.find? (fun r => !r.isMelted && !(env.runRelic r.modelId).modeledInStandardReward) then
+      throw s!"unmodeled native reward relic: {relic.modelId.entry}"
+  settleResumedEventCombat env (← acceptCombat env s cs outcome)
+
 private def completeCrystalSphere (env : EffectEnv) (s : Expedition) (game : CrystalSphereState)
     (eventId : String) : Except String Expedition := do
   let p ← s.singlePlayer
@@ -2046,7 +2075,7 @@ private def completeCrystalSphere (env : EffectEnv) (s : Expedition) (game : Cry
     | .gold isBig =>
         offers := offers ++ [.independent (.gold (CrystalSphereItemKind.goldAmount isBig))]
     | .relic =>
-        let (mid, shared1, personal1, nextRng) := pullRewardRelic sharedBag personalBag curRng
+        let (mid, shared1, personal1, nextRng) := pullRewardRelic s sharedBag personalBag curRng
         sharedBag := shared1
         personalBag := personal1
         curRng := nextRng
@@ -2095,13 +2124,13 @@ private def enterEventRoom (env : EffectEnv) (s : Expedition) (eventId : String)
     match act with
     | .pullRelicsFromFront count keyPrefix =>
         for i in [:count] do
-          let (mid, shared1, personal1, nextRng) := pullRewardRelic sharedBag personalBag curRng
+          let (mid, shared1, personal1, nextRng) := pullRewardRelic s sharedBag personalBag curRng
           sharedBag := shared1
           personalBag := personal1
           curRng := nextRng
           vars := vars.set s!"{keyPrefix}{i}" (.str mid.entry)
     | .pullShopRelicOfRarity rarity key =>
-        let (mid, shared1, personal1) := pullRelicOfRarityMatching sharedBag personalBag rarity
+        let (mid, shared1, personal1) := pullRelicOfRarity s sharedBag personalBag rarity
           env.isRelicAllowedInShops
         sharedBag := shared1
         personalBag := personal1
@@ -2270,11 +2299,7 @@ def step (env : EffectEnv) (s : Expedition) (action : ExpeditionAction) : Except
       let p ← s.standardRoomPlayer env .restSite
       unless !s.usedRestSite do throw "rest site already used"
       if s.usedRestOptions.contains .heal then throw "rest site option already used"
-      let healed := restSiteHealWithRelics env.runRelic p s.currentHp s.maxHp
-      -- `AfterRestSiteHeal` runs after the percentage heal on the old maximum.
-      let bonus := if !p.isActiveForHooks then 0 else p.relics.foldl (fun n r =>
-        if r.isMelted then n else n + (env.runRelic r.modelId).afterRestHealMaxHp) 0
-      let s := { s with currentHp := healed + bonus, maxHp := s.maxHp + bonus }
+      let s := s.healAtRest env p
       let disableRemaining := shouldDisableRemainingRestSiteOptions env.runRelic p
       let usedOpts := s.usedRestOptions ++ [.heal]
       offerRunRewards env { s with usedRestSite := disableRemaining, usedRestOptions := usedOpts }
@@ -2307,7 +2332,7 @@ def step (env : EffectEnv) (s : Expedition) (action : ExpeditionAction) : Except
         throw "rest site dig option is not available"
       let rngs := s.nav.rngsFor p.playerId
       let some stream := rngs.rewards | throw "missing player Rewards RNG"
-      let (mid, shared1, personal1, nextRewards) := pullRewardRelic s.nav.grabBag s.personalRelicBag stream
+      let (mid, shared1, personal1, nextRewards) := pullRewardRelic s s.nav.grabBag s.personalRelicBag stream
       let nav1 := ({ s.nav with grabBag := shared1 }).setPlayerRngs p.playerId { rngs with rewards := some nextRewards }
       let sMid : Expedition :=
         { s with
