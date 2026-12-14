@@ -36,13 +36,23 @@ private def choice (xs : List String) : Except String ChoiceResult := do
   | "cards" :: ids => return .cards (← ids.mapM nat)
   | _ => throw "expected skip, index, creature or cards"
 
+private def compactChoice (s : String) : Except String ChoiceResult := do
+  match s.splitOn ":" with
+  | ["skip"] => return .skipped
+  | ["index",i] => return .index (← nat i)
+  | ["creature",i] => return .creature (← nat i)
+  | ["cards",ids] =>
+    let cardIds ← if ids.isEmpty then pure [] else (ids.splitOn "+").mapM nat
+    return .cards cardIds
+  | _ => throw "expected skip, index:N, creature:N or cards:N+M"
+
 private def combatInput (pid : PlayerId) (xs : List String) : Except String ExpeditionCombatInput := do
   match xs with
   | ["end"] => return .endTurn
   | "end" :: stream =>
     let answers ← stream.mapM fun answer => do
-      let who :: id :: result := answer.splitOn "," | throw "expected playerId,choiceId,result"
-      pure (← nat who, ← nat id, ← choice result)
+      let [who,id,result] := answer.splitOn "," | throw "expected playerId,choiceId,result"
+      pure (← nat who, ← nat id, ← compactChoice result)
     return .endTurnWithChoices answers
   | ["undo"] => return .undoEndTurn
   | ["play",i] => return .playCard (← nat i)
@@ -64,6 +74,9 @@ private def personal (xs : List String) : Except String ExpeditionAction := do
   | ["tool","big"] => return .crystalSphereSetTool .big
   | ["tool","small"] => return .crystalSphereSetTool .small
   | ["click",x,y] => return .crystalSphereClick (← nat x) (← nat y)
+  | ["subroom","monster"] => return .enterSubroom .monster
+  | ["subroom","elite"] => return .enterSubroom .elite
+  | ["subroom","boss"] => return .enterSubroom .boss
   | ["leave"] => return .leaveRoom
   | ["done"] => return .leaveRewards
   | ["skip",i] => return .skipReward (← nat i)
@@ -153,10 +166,22 @@ private def phase (s : Expedition) : Except String Json := do
   | .relicCardChoice cards _ _ => return Json.mkObj [("pick",toJson (cards.map card))]
   | .relicBundleChoice xs _ => return Json.mkObj [("bundles",toJson (xs.map (·.map card)))]
   | .relicCardGrid xs _ | .eventCardGrid xs .. => return Json.mkObj [("grid",toJson (xs.map card))]
+  | .map => return toJson "map"
+  | .room => return toJson "room"
+  | .combat => return toJson "combat"
+  | .rewards => return toJson "rewards"
+  | .nextAct => return toJson "next_act"
+  | .finalEvent => return toJson "final_event"
+  | .merchantRelicSelection slot => return Json.mkObj [("choose_relic",toJson slot)]
+  | .merchantRemoval => return toJson "remove_card"
+  | .ancient .settled => return toJson "ancient_settled"
+  | .event (.settled id) => return Json.mkObj [("event_settled",toJson id)]
+  | .event (.resumingCombat id page _ escaped) =>
+    return Json.mkObj [("event_combat",toJson id),("page",toJson page),("escaped",toJson escaped)]
   | .crystalSphere game _ => return Json.mkObj [("cleared",toJson game.cleared)]
   | .terminal .victory => return toJson "victory"
   | .terminal .defeat => return toJson "defeat"
-  | other => return toJson (reprStr other)
+  | .terminal .abandoned => return toJson "abandoned"
 
 private def shop (s : Expedition) (p : Player) : Json := Id.run do
   let some stock := s.merchantStock | return .null

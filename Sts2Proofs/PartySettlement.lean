@@ -12,7 +12,10 @@ theorem party_rewards_block_transition (r : PartyRun) (seat : PartySeat)
       r.allAt phase = false := by
     apply Bool.eq_false_iff.mpr
     intro h
-    have ready := List.all_eq_true.mp (Bool.and_eq_true.mp h).2 seat member
+    have h' := h
+    unfold PartyRun.allAt at h'
+    rw [Bool.and_eq_true] at h'
+    have ready := List.all_eq_true.mp h'.2 seat member
     exact hne (waiting.symm.trans (eq_of_beq ready))
   exact ⟨block _ (by decide), block _ (by decide), block _ (by decide)⟩
 
@@ -24,8 +27,9 @@ theorem party_combat_streams (before after : RunRngSet) (cs : CombatState)
     after.treasureRoomRelics = before.treasureRoomRelics ∧ after.combatTargets = cs.rng ∧
     some after.shuffle = cs.shuffleRng ∧ some after.niche = cs.nicheRng := by
   unfold Expedition.combatRngs at ok
-  repeat first | split at ok | contradiction
-  cases ok
+  repeat' (first | split at ok | (simp only [throw, MonadExcept.throw, reduceCtorEq] at ok; done))
+  simp only [pure, Except.pure, Except.ok.injEq] at ok
+  subst_vars
   simp_all
 
 /-- Updating one personal view cannot change another player's gold, deck,
@@ -39,6 +43,6 @@ theorem party_other_seat_unchanged (r next : PartyRun) (s : Expedition) (i j : N
   simp only [bind, Except.bind, pure, Except.pure] at ok
   split at ok <;> try contradiction
   cases ok
-  simp [List.getElem?_set, hne, Ne.symm hne]
+  simp [hne]
 
 end Sts2Proofs

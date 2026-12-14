@@ -20,7 +20,7 @@
 | 9C-2 队伍战斗 | `startPartyCombat` 消费当前遭遇或共享事件生成的敌人。`PartyBattle.act` 按席位执行至战斗胜负，支持独立暂停与逆序恢复。 |
 | 9C-3 结算与终局 | `PartyBattle.settle` 写回战斗与逐席奖励，`PartyRun.choose` 处理商店与营火，`openTreasure` / `resolveTreasure` 结算共享宝箱。末幕第二首领后 `finishAct` 进入建筑师，再确认胜利。见[队伍重放](modder_guide.md#队伍重放)。 |
 
-**接手顺序**：先看 [任务卡与依赖](./collaboration.md#wave-9) 和 [未合并 PR](https://github.com/EricTianC/sts2-model/pulls)，按依赖认领第一张未完成卡。`SeededRun.toExpedition`、`Run/Expedition.lean` 多处仍有单人或 A0 前提；`Mechanics/Dread.lean`、`Multiplayer/` 有独立原语，不代表种子到终局已接通。保留这些边界，逐项用原版依据替换，禁止只删守卫。下方 Tracks A–E 是历史和专题索引，不是当前优先级。
+**接手顺序**：先看 [任务卡与依赖](./collaboration.md#wave-9) 和 [未合并 PR](https://github.com/EricTianC/sts2-model/pulls)，按依赖认领第一张未完成卡。种子到终局主线走 `SeededRun.begin` / `PartyRun` / `PartyBattle`；`SeededRun.toExpedition` 与 `Expedition.initializeNativeRunPools` 保留 solo A0 的旧单人驱动边界，未走队伍入口的旧单人房间动作也保留原前提。`Mechanics/Dread.lean`、`Multiplayer/` 原语已通过队伍入口接入，后续扩展其余难度或模式时仍须按原版逐项替换守卫。下方 Tracks A–E 是历史和专题索引，不是当前优先级。
 
 **远期 TODO（非主线）**：部分解锁、首局教程与发现进度；其余进阶组合、Blitz、每日挑战、自定义模式和修饰符；账号连胜与轮换选角、网络连接与断线恢复。更多实机样本、无头客户端与模型驱动的大规模对拍可后续扩展，不作为本轮接口约束或交付前置。
 

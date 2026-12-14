@@ -425,7 +425,7 @@ printf '0 ancient 0\n0 leave\n1 ancient 0\n1 leave\n' |
 `-` 可换成文件名，`--dread` 可换成 `--a10`。每行一个动作，空行和 `#` 开头的行忽略。文件可以停在任意决策点，读取 JSON 的 `players`、`next`、`combat`、`ledger` 和 `rng` 后继续追加。所有席位、槽位、奖励和选项下标从 0 开始，实例和生物编号用输出中的 ID。缺票、越权、非法选择或终局后输入均报错并标出行号。
 
 - 团队：`travel 列,行 ...`、`vote 选项,牌ID,... ...` 每席一票；`battle` 开战，战斗结束自动结算。`open` 开箱后用 `treasure 下标,牌ID,... ...`，跳过票写 `-`。`advance` 切幕或推进建筑师。
-- 以下每行以席位和空格开头。古神与事件：`ancient 选项 [牌ID ...]`、`event 选项 [牌ID ...]`、`pick 下标或-`、`bundle 下标`、`grid 下标 ...`、`tool small|big`、`click x y`、`leave`。
-- 战斗：`play 牌ID [目标]`、`use 药槽 [目标]`、`discard 药槽`、`end [玩家ID,选择号,结果,... ...]`、`undo`、`answer 选择号 结果`；结果为 `cards [牌ID ...]`、`index 下标`、`creature 编号` 或 `skip`。
+- 以下每行以席位和空格开头。古神与事件：`ancient 选项 [牌ID ...]`、`event 选项 [牌ID ...]`、`pick 下标或-`、`bundle 下标`、`grid 下标 ...`、`tool small|big`、`click x y`、`subroom monster|elite|boss`、`leave`。
+- 战斗：`play 牌ID [目标]`、`use 药槽 [目标]`、`discard 药槽`、`end [玩家ID,选择号,结果 ...]`、`undo`、`answer 选择号 结果`；结果为 `cards [牌ID ...]`、`index 下标`、`creature 编号` 或 `skip`。`end` 后每个选择写成 `玩家ID,选择号,结果`，其中结果为不带空格的 `skip`、`index:N`、`creature:N` 或 `cards:N+M`。
 - 奖励：`gold|potion 奖励 [分支]`、`card 奖励 选项 [分支]`、`remove 奖励 牌ID [分支]`、`relic|sacrifice 奖励 [分支 [牌ID ...]]`、`skip|reroll 奖励`、`done`。商店：`buy-card|buy-potion 槽位`、`buy-relic 槽位 [牌ID ...]`、`purge 牌ID`。
 - 营火：`heal`、`mend 队友席位`、`smith 牌ID`、`lift`、`dig [牌ID ...]`、`cook 牌ID 牌ID`、`clone`、`kindle`、`evolve`、`restore`、`hatch`。商店和营火用 `leave` 离开。

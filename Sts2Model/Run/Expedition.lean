@@ -375,11 +375,14 @@ private def populateCardRewards (runRelics : RunRelicRegistry) (upgradeSpec : Ca
 
 private def validateStandardRewards (env : EffectEnv) (s : Expedition) (p : Player) (e : ExpeditionEncounter) :
     Except String Unit := do
-  checkStandardRun s
+  checkStandardRun s s.partyControlled
   let rs := s.nav.runState
-  unless rs.ascensionLevel == 0 && s.actCount == 3 && rs.currentActIndex < 3 &&
+  let level := rs.ascensionLevel
+  let nativeA0 := level == 0 && !s.nav.rarityOdds.isScarcity
+  let nativeA10 := s.partyControlled && level == 10 && s.nav.rarityOdds.isScarcity
+  unless (nativeA0 || nativeA10) && s.actCount == 3 && rs.currentActIndex < 3 &&
       (rs.currentRoom == .monster || rs.currentRoom == .elite || rs.currentRoom == .boss) &&
-      !s.nav.rarityOdds.isScarcity && s.parentRooms.isEmpty && !e.resumeParent do
+      s.parentRooms.isEmpty && !e.resumeParent do
     throw "unmodeled standard combat reward context"
   unless e.rewards.isEmpty && e.defaultBossRewards.isEmpty do
     throw "native reward generation cannot mix with resolved rewards"
@@ -772,7 +775,17 @@ private def acceptCombat (env : EffectEnv) (s : Expedition) (cs : CombatState)
         (cs.extraGoldRewardsFor p.playerId).map (fun amount => ExpeditionReward.independent (.gold amount)) ++
         List.replicate (cs.extraCardRemovalCountFor p.playerId) (ExpeditionReward.independent .cardRemoval)
       else rewards
-    let rngSet ← if s.partyControlled then pure rs.rngSet else combatRngs rs.rngSet cs
+    let rng := rs.rngSet
+    let rngSet ← if s.partyControlled then pure rng else pure { rng with
+      shuffle := cs.shuffleRng.getD rng.shuffle
+      monsterAi := cs.monsterAiRng.getD rng.monsterAi
+      combatEnergyCosts := cs.combatEnergyCostsRng.getD rng.combatEnergyCosts
+      combatCardSelection := cs.combatCardSelectionRng.getD rng.combatCardSelection
+      combatOrbs := cs.combatOrbsRng.getD rng.combatOrbs
+      combatCardGeneration := cs.combatCardGenerationRng.getD rng.combatCardGeneration
+      combatPotionGeneration := cs.combatPotionGenerationRng.getD rng.combatPotionGeneration
+      niche := cs.nicheRng.getD rng.niche
+      combatTargets := cs.rng }
     let rs' := { rs with
       gold := after.gold, rngSet
       players := [{ p with relics, nonCombatGenerationRng := none, combatState := none }] }

@@ -1018,7 +1018,7 @@ theorem hatchRestSiteOption_deduplicated
                     split
                     · next opt heq => split at heq <;> cases heq; simp [hAcc]
                     · exact hAcc
-                | heal | smith | dig | clone | kindle => simp [hAcc]
+                | heal | smith | dig | clone | kindle | mend => simp [hAcc]
   have hZeroCount : ∀ (xs : List RestSiteOptionKind), RestSiteOptionKind.hatch ∉ xs → xs.countP (· == .hatch) = 0 := by
     intro xs h
     induction xs with
