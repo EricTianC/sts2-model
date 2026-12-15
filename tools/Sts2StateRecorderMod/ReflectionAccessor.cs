@@ -604,19 +604,4 @@ internal static class ReflectionAccessor
         return rawName.TrimStart('_');
     }
 
-    /// <summary>
-    /// FNV-1a over the recorder's v1 observation digest, not a Lean timeline state checksum.
-    /// </summary>
-    public static ulong ComputeFnv1a64(string text)
-    {
-        const ulong offsetBasis = 14695981039346656037UL;
-        const ulong prime = 1099511628211UL;
-        ulong hash = offsetBasis;
-        byte[] bytes = Encoding.UTF8.GetBytes(text);
-        for (int i = 0; i < bytes.Length; i++)
-        {
-            hash = (hash ^ bytes[i]) * prime;
-        }
-        return hash;
-    }
 }

@@ -1,9 +1,14 @@
-"""Recorder v1 -> Lean wire initial state and external commands, separate from observations."""
+"""Recorder v1/v2 -> Lean wire initial state and external commands, separate from observations."""
 
 from __future__ import annotations
 
 from itertools import count
 from typing import Any
+
+if __package__:
+    from . import recording
+else:
+    import recording
 
 Record = dict[str, Any]
 PILES = ("Hand", "Draw", "Discard", "Exhaust", "Play")
@@ -297,7 +302,41 @@ def _creature(c: Record, ids: Any = None, *, status_fields: bool = False) -> Rec
     return result
 
 
-def initial(snapshot: Record, setup_payload: Record | None = None) -> Record:
+def normalize_snapshot(snapshot: Record, base_run_state: Record | None = None) -> Record:
+    """Resolve a compact v2 combat snapshot against the latest full RunState."""
+    run = snapshot.get("run_state")
+    if not isinstance(run, dict):
+        return snapshot
+    mode = run.get("run_state_mode")
+    if mode in (None, "full"):
+        return snapshot
+    if mode != "combat_dynamic":
+        raise ValueError(f"unknown run_state_mode: {mode}")
+    if base_run_state is None:
+        raise ValueError("compact combat_dynamic snapshot requires a full run_state base")
+    return recording.merge_compact_snapshot(snapshot, base_run_state)
+
+
+def snapshot_from_recording(path: Any, event: Record,
+                            base_run_state: Record | None = None) -> Record:
+    """Load the compact snapshot's static base from combat_setup when needed."""
+    snapshot = event.get("state_snapshot")
+    if not isinstance(snapshot, dict):
+        raise ValueError("event has no state_snapshot")
+    run = snapshot.get("run_state")
+    if not isinstance(run, dict) or run.get("run_state_mode") != "combat_dynamic":
+        return snapshot
+    if base_run_state is None:
+        combat_index = int(event.get("combat_index") or 0)
+        if combat_index < 1:
+            raise ValueError("compact combat snapshot outside combat")
+        base_run_state = recording.combat_setup_snapshot(path, combat_index).get("run_state")
+    return normalize_snapshot(snapshot, base_run_state)
+
+
+def initial(snapshot: Record, setup_payload: Record | None = None,
+            base_run_state: Record | None = None) -> Record:
+    snapshot = normalize_snapshot(snapshot, base_run_state)
     run, combat = snapshot["run_state"], snapshot["combat_state"]
     game_mode = run.get("game_mode")
     is_custom = run.get("is_custom_game")
@@ -390,7 +429,9 @@ def initial(snapshot: Record, setup_payload: Record | None = None) -> Record:
     return wire
 
 
-def observed(snapshot: Record, outcome: str) -> Record:
+def observed(snapshot: Record, outcome: str, base_run_state: Record | None = None) -> Record:
+    if base_run_state is not None:
+        snapshot = normalize_snapshot(snapshot, base_run_state)
     cs = snapshot["combat_state"]
     players = {p["net_id"]: p for p in snapshot["run_state"]["players"]}
     result = {"outcome": outcome, "current_side": cs["current_side"], "round_number": cs["round_number"],
@@ -419,10 +460,10 @@ def terminal(state: Record) -> Record:
             "players": {pid: {"potions": p["potions"]} for pid, p in state["players"].items()}}
 
 
-def step_request(before: Record) -> Record:
+def step_request(before: Record, base_run_state: Record | None = None) -> Record:
     """Build the v2 step-input object for one completed solo PlayCardAction boundary."""
     action = before["payload"]["action"]
-    snapshot = before["state_snapshot"]
+    snapshot = normalize_snapshot(before["state_snapshot"], base_run_state)
     combat, run = snapshot["combat_state"], snapshot["run_state"]
     if len(combat["players"]) != 1 or len(run["players"]) != 1:
         raise ValueError("requires solo combat")
@@ -497,8 +538,10 @@ def step_request(before: Record) -> Record:
             "room": run["room_stack"][-1]["room_type"].lower()}
 
 
-def step_observed(after: Record) -> Record:
+def step_observed(after: Record, base_run_state: Record | None = None) -> Record:
     snapshot = after["state_snapshot"]
+    if base_run_state is not None:
+        snapshot = normalize_snapshot(snapshot, base_run_state)
     combat = snapshot["combat_state"]
     p, = combat["players"]
     result = {"energy": p["energy"], "stars": p["stars"]}

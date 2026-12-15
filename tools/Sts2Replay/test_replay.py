@@ -4,13 +4,18 @@ from __future__ import annotations
 
 import copy
 import gzip
+import hashlib
+import io
 import json
+import shutil
+import subprocess
 import tempfile
+import time
 import unittest
 from contextlib import ExitStack
 from pathlib import Path
 
-from . import differential, protocol, recording
+from . import differential, display, migrate_v1, protocol, recording
 
 RNG = {"counter": 0, "s0": "1", "s1": "2", "s2": "3", "s3": "4"}
 STREAM_NAMES = ("Shuffle", "MonsterAi", "CombatTargets", "CombatEnergyCosts", "CombatCardSelection",
@@ -160,6 +165,57 @@ def write_tmp_recording(directory: Path, events: list[dict], name="test.full.ndj
         for row in events:
             out.write(json.dumps(row, separators=(",", ":")) + "\n")
     return path
+
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def csharp_test_runner() -> list[str]:
+    base = ROOT / "tools" / "Sts2StateRecorderMod.Tests" / "bin" / "Release" / "net9.0"
+    executable = base / "Sts2StateRecorderMod.Tests"
+    dll = base / "Sts2StateRecorderMod.Tests.dll"
+    dotnet = shutil.which("dotnet")
+    if dll.exists() and dotnet:
+        return [dotnet, str(dll)]
+    if executable.exists():
+        return [str(executable)]
+    raise RuntimeError(
+        "C# test project is not built; run `dotnet build tools/Sts2StateRecorderMod.Tests/Sts2StateRecorderMod.Tests.csproj -c Release`"
+    )
+
+
+def v2_record(seq, kind, snapshot=None, payload=None, combat_index=1):
+    row = {
+        "schema": "sts2_ideal.recorder.v2", "session_id": "TEST", "seq": seq,
+        "combat_index": combat_index, "event_kind": kind,
+    }
+    if payload is not None:
+        row["payload"] = payload
+    if snapshot is not None:
+        row["state_snapshot"] = snapshot
+    return (json.dumps(row, separators=(",", ":")) + "\n").encode("utf-8")
+
+
+def encode_v2_bytes(lines):
+    out = io.BytesIO()
+    recording.write_v2_stream(iter(lines), out)
+    return out.getvalue()
+
+
+def compact_snapshot(full):
+    run = full["run_state"]
+    keys = ("current_act_index", "act_floor", "total_floor", "ascension_level", "game_mode",
+            "run_models", "run_rng_set")
+    dynamic = {key: run[key] for key in keys if key in run}
+    dynamic["run_state_mode"] = "combat_dynamic"
+    dynamic["players"] = []
+    for player in run["players"]:
+        keep = ("slot_index", "net_id", "character_id", "current_hp", "max_hp", "gold",
+                "player_rng_set", "relics", "potion_slots")
+        dynamic["players"].append({key: player[key] for key in keep if key in player})
+    result = {"run_state": dynamic, "combat_state": full["combat_state"],
+              "synchronizer_ids": full.get("synchronizer_ids")}
+    return result
 
 
 class ReplayTest(unittest.TestCase):
@@ -373,6 +429,155 @@ class ReplayTest(unittest.TestCase):
             reports, code = differential.run_step_mode(path, 1)
             self.assertEqual(reports[0]["status"], "match")
             self.assertEqual(code, 0)
+
+    def test_v2_csharp_python_interop(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            subprocess.run(csharp_test_runner() + ["--emit", temp], check=True, capture_output=True, text=True)
+            expected = (directory / "fixture.ndjson").read_bytes().splitlines(keepends=True)
+            fixture = directory / "fixture.sts2rec"
+            self.assertEqual(list(recording.recording_lines(fixture)), expected)
+            baseline_size = (directory / "baseline.sts2rec").stat().st_size
+            audit_size = fixture.stat().st_size
+            self.assertLessEqual(audit_size, baseline_size * 1.5)
+            index = recording.recording_index(fixture)
+            self.assertEqual(index.last, 600)
+            self.assertEqual(list(recording.recording_range(fixture, 250, 260)), expected[249:260])
+            self.assertEqual(list(recording.recording_range(fixture, 600, 600)), expected[599:600])
+            repacked = directory / "repacked.sts2rec"
+            result = migrate_v1.migrate(fixture, repacked, repack=True)
+            self.assertTrue(result["verified_sha256"])
+            self.assertEqual(list(recording.recording_lines(repacked)), expected)
+
+    def test_v2_truncation_and_recovery(self):
+        snapshot = make_snapshot()
+        lines = [
+            v2_record(1, "combat_setup", snapshot, {"is_weak": False}),
+            v2_record(2, "combat_history_entry", snapshot, {"step": 1}),
+            v2_record(3, "rng_consumed", None, {"scope": "run", "stream": "Shuffle"}),
+            v2_record(4, "combat_ended", snapshot, {}),
+        ]
+        full = encode_v2_bytes(lines)
+        first = encode_v2_bytes(lines[:1])
+        self.assertTrue(full.startswith(first))
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            cases = [
+                ("truncated.sts2rec", full[:-1], len(lines) - 1, b"".join(lines[:-1])),
+                ("header.sts2rec", full[:len(first) + 10], 1, lines[0]),
+            ]
+            for name, data, expected_count, expected_bytes in cases:
+                path = directory / name
+                path.write_bytes(data)
+                with self.assertRaises(EOFError):
+                    list(recording.recording_lines(path))
+                failed_out = directory / (name + ".fail.ndjson")
+                with self.assertRaises(EOFError):
+                    recording.export_ndjson(path, failed_out, recover=False)
+                self.assertFalse(failed_out.exists())
+                recovered = directory / (name + ".recover.ndjson")
+                count = recording.export_ndjson(path, recovered, recover=True)
+                self.assertEqual(count, expected_count)
+                self.assertEqual(recovered.read_bytes(), expected_bytes)
+            corrupt = directory / "corrupt.sts2rec"
+            damaged = bytearray(full)
+            damaged[-1] ^= 0xFF
+            corrupt.write_bytes(damaged)
+            with self.assertRaises(ValueError):
+                list(recording.recording_lines(corrupt))
+
+    def test_v2_repack_blk2_seek_and_export(self):
+        snapshot = {"run_state": {"run_state_mode": "full", "players": [],
+                                   "room_stack": [{"room_type": "Monster"}]},
+                    "combat_state": {"round_number": 1},
+                    "pad": "x" * 400}
+        lines = [v2_record(i, "combat_history_entry", snapshot, {"step": i}) for i in range(1, 131)]
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            source = directory / "source.sts2rec"
+            source.write_bytes(encode_v2_bytes(lines))
+            packed = directory / "packed.sts2rec"
+            stats = recording.repack_v2(source, packed)
+            self.assertGreaterEqual(stats["blocks"], 2)
+            index = recording.recording_index(packed)
+            self.assertGreaterEqual(len(index.blocks), 2)
+            self.assertEqual(index.last, 130)
+            for start, end in ((1, 1), (64, 70), (127, 130)):
+                self.assertEqual(list(recording.recording_range(packed, start, end)), lines[start - 1:end])
+            exported = directory / "exported.ndjson"
+            self.assertEqual(recording.export_ndjson(packed, exported), 130)
+            self.assertEqual(exported.read_bytes(), b"".join(lines))
+
+    def test_v2_compact_snapshot_protocol_and_display(self):
+        full = make_snapshot()
+        compact = compact_snapshot(full)
+        merged = protocol.normalize_snapshot(compact, full["run_state"])
+        self.assertEqual(merged["run_state"]["players"][0]["master_deck"],
+                         full["run_state"]["players"][0]["master_deck"])
+        self.assertEqual(protocol.observed(compact, "ongoing", full["run_state"]),
+                         protocol.observed(full, "ongoing"))
+        compact_event = event(2, "combat_history_entry", {}, compact, active_id=1)
+        full_event = event(2, "combat_history_entry", {}, full, active_id=1)
+        self.assertEqual(display.frame_view(compact_event, full["run_state"]),
+                         display.frame_view(full_event))
+        with self.assertRaisesRegex(ValueError, "requires a full run_state base"):
+            protocol.normalize_snapshot(compact)
+        step_snapshot = make_snapshot()
+        step_snapshot["combat_state"]["players"][0]["piles"]["Draw"] = []
+        step_snapshot["combat_state"]["players"][0]["piles"]["Hand"] = [
+            card_snapshot(entry, i, 1, i) for i, entry in enumerate(
+                ["SURVIVOR", "STRIKE_SILENT", "DEFEND_SILENT", "DEFEND_SILENT", "STRIKE_SILENT"])]
+        step_compact = compact_snapshot(step_snapshot)
+        before_full = event(1, "action_before_execute", {"action": {
+            "action_id": 1, "action_class": "PlayCardAction", "owner_id": "1", "combat_card_index": 4,
+            "card_model_id": "CARD.STRIKE_SILENT", "target_id": 1, "state": "WaitingForExecution"}}, step_snapshot)
+        before_compact = event(1, "action_before_execute", before_full["payload"], step_compact)
+        self.assertEqual(protocol.step_request(before_compact, step_snapshot["run_state"]),
+                         protocol.step_request(before_full))
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            path = directory / "compact.sts2rec"
+            lines = [
+                v2_record(1, "combat_setup", step_snapshot, {"is_weak": False}),
+                v2_record(2, "combat_history_entry", step_compact, {"step": 1}),
+            ]
+            path.write_bytes(encode_v2_bytes(lines))
+            later = json.loads(next(recording.recording_range(path, 2, 2)))
+            resolved = protocol.snapshot_from_recording(path, later)
+            self.assertEqual(resolved["run_state"]["players"][0]["master_deck"],
+                             step_snapshot["run_state"]["players"][0]["master_deck"])
+
+    def test_v2_10k_frame_index_under_100ms(self):
+        lines = [v2_record(i, "rng_consumed", None, {"n": i}, combat_index=0)
+                 for i in range(1, 10001)]
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "index.sts2rec"
+            with path.open("wb") as out:
+                recording.write_v2_stream(iter(lines), out)
+            start = time.perf_counter()
+            with path.open("rb") as stream:
+                index = recording._index_v2_scan(path, stream, path.stat().st_size, path.stat().st_size)
+            elapsed = time.perf_counter() - start
+            self.assertEqual(index.last, 10000)
+            self.assertLess(elapsed, 0.100)
+
+    def test_migrate_v1_lossless(self):
+        snapshot = make_snapshot()
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            source = write_tmp_recording(directory, [
+                event(1, "combat_setup", {"is_weak": False}, snapshot),
+                event(2, "combat_history_entry", {"step": 1}, snapshot),
+                event(3, "combat_ended", {}, snapshot),
+            ])
+            expected = list(recording.recording_lines(source))
+            for repack in (False, True):
+                destination = directory / f"migrated-{repack}.sts2rec"
+                result = migrate_v1.migrate(source, destination, repack=repack)
+                self.assertTrue(result["verified_sha256"])
+                self.assertEqual(result["events"], 3)
+                self.assertEqual(list(recording.recording_lines(destination)), expected)
+                self.assertEqual(recording.recording_index(destination).last, 3)
 
     def test_recording_index_header_and_seek_growth(self):
         snapshot = make_snapshot()

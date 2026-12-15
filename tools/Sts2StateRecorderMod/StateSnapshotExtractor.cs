@@ -56,9 +56,9 @@ internal static class StateSnapshotExtractor
     }
 
     /// <summary>
-    /// Captures the complete state snapshot at the current instant (Combat + Run + ActionQueues + FNV-1a Checksum).
+    /// Captures the complete state snapshot at the current instant (Combat + Run + ActionQueues).
     /// </summary>
-    public static JsonObject ExtractFullSnapshot(bool includeCanonicalSaveJson = false)
+    public static JsonObject ExtractFullSnapshot(bool includeCanonicalSaveJson = false, bool compactRunState = false)
     {
         object? runMgr = GetRunManagerInstance();
         object? runState = GetRunState(runMgr);
@@ -75,7 +75,9 @@ internal static class StateSnapshotExtractor
 
         if (runState != null)
         {
-            snapshot["run_state"] = ExtractRunState(runMgr, runState, includeCanonicalSaveJson);
+            snapshot["run_state"] = compactRunState
+                ? ExtractCompactRunState(runState)
+                : ExtractRunState(runMgr, runState, includeCanonicalSaveJson);
         }
 
         if (combatState != null)
@@ -90,12 +92,69 @@ internal static class StateSnapshotExtractor
             snapshot["synchronizer_ids"] = ExtractSynchronizerIds(runMgr);
         }
 
-        string canonicalDigestSource = BuildCanonicalStateDigestString(snapshot);
-        ulong fnv1a = ComputeFnv1a64(canonicalDigestSource);
-        snapshot["fnv1a_checksum_u64"] = fnv1a.ToString(CultureInfo.InvariantCulture);
-        snapshot["fnv1a_checksum_hex"] = fnv1a.ToString("x16", CultureInfo.InvariantCulture);
-
         return snapshot;
+    }
+
+    /// <summary>
+    /// Combat-only view of RunState. Static fields (master decks, grab bags, map,
+    /// extra fields) are inherited from the latest full snapshot by replay readers.
+    /// </summary>
+    public static JsonObject ExtractCompactRunState(object runState)
+    {
+        JsonArray playersArr = new();
+        if (GetMember(runState, "Players") is IEnumerable players)
+        {
+            int slotIdx = 0;
+            foreach (object? player in players)
+            {
+                if (player == null)
+                {
+                    continue;
+                }
+                object? creature = GetMember(player, "Creature");
+                JsonArray relicsArr = new();
+                if (GetMember(player, "Relics") is IEnumerable relics)
+                {
+                    int relicIdx = 0;
+                    foreach (object? relic in relics)
+                    {
+                        if (relic != null)
+                            relicsArr.Add(ExtractRelicState(relic, relicIdx++));
+                    }
+                }
+                JsonArray potionsArr = new();
+                if (GetMember(player, "PotionSlots") is IEnumerable potionSlots)
+                {
+                    int potionIdx = 0;
+                    foreach (object? potion in potionSlots)
+                        potionsArr.Add(ExtractPotionSlotState(potion, potionIdx++));
+                }
+                playersArr.Add(new JsonObject
+                {
+                    ["slot_index"] = slotIdx++,
+                    ["net_id"] = GetULong(player, "NetId")?.ToString(CultureInfo.InvariantCulture),
+                    ["character_id"] = FormatModelId(GetMember(player, "Character")),
+                    ["current_hp"] = GetInt(creature, "CurrentHp") ?? GetInt(player, "CurrentHp"),
+                    ["max_hp"] = GetInt(creature, "MaxHp") ?? GetInt(player, "MaxHp"),
+                    ["gold"] = GetInt(player, "Gold"),
+                    ["player_rng_set"] = ExtractPlayerRngSet(GetMember(player, "PlayerRng")),
+                    ["relics"] = relicsArr,
+                    ["potion_slots"] = potionsArr
+                });
+            }
+        }
+        return new JsonObject
+        {
+            ["run_state_mode"] = "combat_dynamic",
+            ["current_act_index"] = GetInt(runState, "CurrentActIndex"),
+            ["act_floor"] = GetInt(runState, "ActFloor"),
+            ["total_floor"] = GetInt(runState, "TotalFloor"),
+            ["ascension_level"] = GetInt(runState, "AscensionLevel"),
+            ["game_mode"] = GetString(runState, "GameMode"),
+            ["run_models"] = ModelIds(GetMember(runState, "RunModels")),
+            ["run_rng_set"] = ExtractRunRngSet(GetMember(runState, "Rng")),
+            ["players"] = playersArr
+        };
     }
 
     public static JsonObject ExtractRunState(object? runMgr, object runState, bool includeCanonicalSaveJson)
@@ -104,6 +163,7 @@ internal static class StateSnapshotExtractor
         object? rooms = GetMember(act, "_rooms");
         JsonObject obj = new()
         {
+            ["run_state_mode"] = "full",
             ["current_act_index"] = GetInt(runState, "CurrentActIndex"),
             ["act_id"] = FormatModelId(act),
             ["room_cursors"] = rooms == null ? null : new JsonObject
@@ -1855,59 +1915,4 @@ internal static class StateSnapshotExtractor
         };
     }
 
-    private static string BuildCanonicalStateDigestString(JsonObject snapshot)
-    {
-        StringBuilder sb = new(1024);
-        if (snapshot["combat_state"] is JsonObject cs)
-        {
-            sb.Append("R=").Append(cs["round_number"]?.ToJsonString()).Append(';');
-            sb.Append("S=").Append(cs["current_side"]?.ToJsonString()).Append(';');
-            if (cs["creatures"] is JsonArray creatures)
-            {
-                foreach (JsonNode? cNode in creatures)
-                {
-                    if (cNode is JsonObject c)
-                    {
-                        sb.Append("C[")
-                          .Append(c["combat_id"]?.ToJsonString()).Append(':')
-                          .Append(c["model_id"]?.ToJsonString()).Append(':')
-                          .Append(c["current_hp"]?.ToJsonString()).Append('/')
-                          .Append(c["max_hp"]?.ToJsonString()).Append("+B")
-                          .Append(c["block"]?.ToJsonString()).Append(']');
-                        if (c["powers"] is JsonArray powers)
-                        {
-                            foreach (JsonNode? pNode in powers)
-                            {
-                                if (pNode is JsonObject p)
-                                {
-                                    sb.Append('(')
-                                      .Append(p["id"]?.ToJsonString()).Append('=')
-                                      .Append(p["amount"]?.ToJsonString()).Append(')');
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            if (cs["players"] is JsonArray players)
-            {
-                foreach (JsonNode? pNode in players)
-                {
-                    if (pNode is JsonObject p)
-                    {
-                        sb.Append("P[")
-                          .Append(p["player_net_id"]?.ToJsonString()).Append(":E=")
-                          .Append(p["energy"]?.ToJsonString()).Append(":St=")
-                          .Append(p["stars"]?.ToJsonString()).Append(']');
-                    }
-                }
-            }
-        }
-        else if (snapshot["run_state"] is JsonObject rs)
-        {
-            sb.Append("Act=").Append(rs["current_act_index"]?.ToJsonString())
-              .Append(";Fl=").Append(rs["total_floor"]?.ToJsonString());
-        }
-        return sb.ToString();
-    }
 }

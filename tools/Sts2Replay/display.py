@@ -4,13 +4,30 @@ from __future__ import annotations
 
 from typing import Any
 
+if __package__:
+    from . import recording
+else:
+    import recording
+
 Record = dict[str, Any]
 
 
-def summarize_event(event: Record) -> Record:
+def resolve_snapshot(event: Record, base_run_state: Record | None = None) -> Record:
+    snapshot = event.get("state_snapshot") or {}
+    if not isinstance(snapshot, dict):
+        return {}
+    run = snapshot.get("run_state")
+    if not isinstance(run, dict) or run.get("run_state_mode") != "combat_dynamic":
+        return snapshot
+    if base_run_state is None:
+        return snapshot
+    return recording.merge_compact_snapshot(snapshot, base_run_state)
+
+
+def summarize_event(event: Record, base_run_state: Record | None = None) -> Record:
     kind = event.get("event_kind")
     payload = event.get("payload") or {}
-    snapshot = event.get("state_snapshot") or {}
+    snapshot = resolve_snapshot(event, base_run_state)
     cs = snapshot.get("combat_state") or {}
     run = snapshot.get("run_state") or {}
     summary: Record = {
@@ -61,8 +78,6 @@ def summarize_event(event: Record) -> Record:
     elif kind.startswith("treasure_"):
         summary["treasure"] = {k: payload.get(k) for k in
                                ("round_index", "relic_ids", "results", "is_last_round") if k in payload}
-    if snapshot:
-        summary["fnv1a_checksum_hex"] = snapshot.get("fnv1a_checksum_hex")
     return summary
 
 
@@ -93,10 +108,10 @@ def summarize_queues(snapshot: Record) -> Record:
     }
 
 
-def frame_view(event: Record) -> Record:
-    snapshot = event.get("state_snapshot") or {}
+def frame_view(event: Record, base_run_state: Record | None = None) -> Record:
+    snapshot = resolve_snapshot(event, base_run_state)
     return {
         "seq": event.get("seq"),
-        "event": summarize_event(event),
+        "event": summarize_event(event, base_run_state),
         "queues": summarize_queues(snapshot) if snapshot else {},
     }

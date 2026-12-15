@@ -691,11 +691,13 @@ public static class RecorderMod
             }
             if (count == 0)
             {
+                SchemaHealth.RecordFailedHook($"{typeName}.{methodName}");
                 Log.Warn($"[Sts2StateRecorder] Missing recording hook: {typeName}.{methodName}");
             }
         }
         catch (Exception ex)
         {
+            SchemaHealth.RecordFailedHook($"{typeName}.{methodName}");
             Log.Warn($"[Sts2StateRecorder] Could not patch {typeName}.{methodName}: {ex.Message}");
         }
     }

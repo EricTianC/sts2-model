@@ -26,6 +26,7 @@ internal sealed class RecorderSession : IDisposable
 
     private readonly object _syncLock = new();
     private readonly string _outputRootDir;
+    private readonly string _snapshotMode;
     private ArrayBufferWriter<byte> _line = new(65536);
     private readonly DeltaRecordingWriter? _delta;
     private FileStream? _writer;
@@ -37,6 +38,7 @@ internal sealed class RecorderSession : IDisposable
     private int _lastHistoryCount;
     private uint? _activeActionId;
     private string? _activeActionClass;
+    private bool _inCombat;
 
     public string OutputRootDir => _outputRootDir;
     public string? CurrentFilePath => _currentFilePath;
@@ -47,9 +49,15 @@ internal sealed class RecorderSession : IDisposable
     public RecorderSession(string? customOutputDir = null)
     {
         _outputRootDir = ResolveOutputDirectory(customOutputDir);
+        _snapshotMode = Environment.GetEnvironmentVariable("STS2_RECORDER_SNAPSHOT_MODE") switch
+        {
+            null or "" or "compact" => "compact",
+            "full" => "full",
+            var mode => throw new ArgumentException($"Unsupported STS2_RECORDER_SNAPSHOT_MODE: {mode}")
+        };
         _delta = Environment.GetEnvironmentVariable("STS2_RECORDER_COMPRESSION") switch
         {
-            null or "" or "delta" => new DeltaRecordingWriter(),
+            null or "" or "delta" or "v2" => new DeltaRecordingWriter(),
             "none" => null,
             var mode => throw new ArgumentException($"Unsupported STS2_RECORDER_COMPRESSION: {mode}")
         };
@@ -135,7 +143,7 @@ internal sealed class RecorderSession : IDisposable
             string safeSeed = SanitizeFileName(rawSeed);
             // A reload can reuse both the seed and the second. Never truncate another session.
             string stem = $"{timestamp}_{safeSeed}";
-            string extension = _delta == null ? ".full.ndjson" : ".delta.ndjson.gz";
+            string extension = _delta == null ? ".full.ndjson" : ".sts2rec";
             for (int suffix = 0; ; suffix++)
             {
                 _sessionId = suffix == 0 ? stem : $"{stem}_{suffix}";
@@ -160,6 +168,7 @@ internal sealed class RecorderSession : IDisposable
             _lastHistoryCount = 0;
             _activeActionId = null;
             _activeActionClass = null;
+            _inCombat = false;
 
             Log.Info($"[Sts2StateRecorder] Recording full state & actions to: {_currentFilePath}");
         }
@@ -172,6 +181,7 @@ internal sealed class RecorderSession : IDisposable
             _combatIndex++;
             _combatStepIdx = 0;
             _lastHistoryCount = 0;
+            _inCombat = true;
         }
     }
 
@@ -277,9 +287,17 @@ internal sealed class RecorderSession : IDisposable
             return;
         }
 
+        string? inputKind = InputKindFor(eventKind, payload);
+        if (inputKind != null)
+        {
+            payload ??= new JsonObject();
+            if (!payload.ContainsKey("input_kind"))
+                payload["input_kind"] = inputKind;
+        }
+
         JsonObject envelope = new()
         {
-            ["schema"] = "sts2_ideal.full_recorder.v1",
+            ["schema"] = "sts2_ideal.recorder.v2",
             ["session_id"] = _sessionId,
             ["seq"] = _seq + 1,
             ["timestamp_utc"] = DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture),
@@ -302,7 +320,9 @@ internal sealed class RecorderSession : IDisposable
 
         if (includeFullState)
         {
-            envelope["state_snapshot"] = StateSnapshotExtractor.ExtractFullSnapshot(includeCanonicalSave);
+            bool compactRunState = _snapshotMode == "compact" && _inCombat && !IsFullRunStateEvent(eventKind);
+            envelope["state_snapshot"] = StateSnapshotExtractor.ExtractFullSnapshot(
+                includeCanonicalSave, compactRunState: compactRunState);
         }
 
         // Serialize completely before appending so a failed extraction cannot leave half a line.
@@ -322,9 +342,11 @@ internal sealed class RecorderSession : IDisposable
             }
             else
             {
-                _delta.Write(_writer, ref _line, _seq + 1, eventKind == "combat_setup");
+                _delta.Write(_writer, ref _line, _seq + 1, _combatIndex, eventKind, includeFullState);
             }
             _seq++;
+            if (eventKind == "combat_ended")
+                _inCombat = false;
         }
         catch (IOException)
         {
@@ -332,6 +354,46 @@ internal sealed class RecorderSession : IDisposable
             CloseWriterLocked();
             throw;
         }
+    }
+
+    private static bool IsFullRunStateEvent(string eventKind)
+    {
+        if (eventKind.StartsWith("run_initialized_", StringComparison.Ordinal))
+            return true;
+        return eventKind is "run_started" or "act_entered" or "room_entered" or "room_exited"
+            or "map_changed" or "combat_setup" or "combat_ended" or "run_ended" or "run_cleanup"
+            or "map_vote_changed" or "event_began" or "event_option_chosen" or "event_vote_changed"
+            or "merchant_entered" or "merchant_entry_purchased" or "merchant_purchase_failed"
+            or "merchant_exited" or "rest_site_began" or "rest_site_option_before"
+            or "rest_site_option_after" or "rewards_set_began" or "reward_selected"
+            or "reward_resolved" or "rewards_set_skipped" or "rewards_skipped_during_room_exit"
+            or "card_reward_rerolled" or "treasure_votes_changed" or "treasure_relics_awarded";
+    }
+
+    private static string? InputKindFor(string eventKind, JsonObject? payload) => eventKind switch
+    {
+        "map_vote_changed" => "map_vote",
+        "event_option_chosen" => "event_choose",
+        "event_vote_changed" => "event_vote",
+        "merchant_entry_purchased" or "merchant_purchase_failed" =>
+            MerchantInputKind(payload),
+        "rest_site_option_before" => "rest_choose",
+        "reward_selected" => "reward_pick",
+        "card_reward_rerolled" => "reward_reroll",
+        "rewards_set_skipped" => "reward_skip",
+        "treasure_votes_changed" => "treasure_vote",
+        _ => null
+    };
+
+    private static string MerchantInputKind(JsonObject? payload)
+    {
+        string? entryClass = null;
+        if (payload?["entry_before"] is JsonObject before)
+            entryClass = before["entry_class"]?.GetValue<string>();
+        entryClass ??= payload?["entry_class"]?.GetValue<string>();
+        return entryClass != null && entryClass.Contains("CardRemoval", StringComparison.Ordinal)
+            ? "merchant_purge"
+            : "merchant_buy";
     }
 
     private static string SanitizeFileName(string input)

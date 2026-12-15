@@ -69,10 +69,17 @@ internal static class RecordingVersions
             Log.Warn($"[Sts2StateRecorder] Cannot read release_info.json: {ex.Message}");
         }
 
+        JsonObject schemaHealth = SchemaHealth.Probe(game);
+        if (schemaHealth["ok"]?.GetValue<bool>() != true)
+        {
+            Log.Warn($"[Sts2StateRecorder] Schema health check failed: {schemaHealth.ToJsonString()}");
+        }
+
         return new JsonObject
         {
             ["recorder_version"] = build["RecorderVersion"],
             ["rng_audit"] = RngAudit.Status,
+            ["schema_health"] = schemaHealth,
             ["model"] = model,
             ["runtime"] = new JsonObject
             {

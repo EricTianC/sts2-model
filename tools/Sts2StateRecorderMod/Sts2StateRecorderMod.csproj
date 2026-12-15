@@ -42,6 +42,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="Sts2StateRecorderMod.Tests" />
     <AssemblyMetadata Include="RecorderVersion" Value="$(Version)" />
     <AssemblyMetadata Include="ModelVersion" Value="$(_ModelVersion)" />
     <AssemblyMetadata Include="GameVersion" Value="$(_GameVersion)" />

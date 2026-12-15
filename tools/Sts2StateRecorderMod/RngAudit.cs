@@ -70,6 +70,7 @@ internal static class RngAudit
             catch (Exception ex)
             {
                 Status = "partial";
+                SchemaHealth.RecordFailedHook($"{owner}.{name}");
                 Log.Warn($"[Sts2StateRecorder] Could not audit {owner}.{name}: {ex.Message}");
             }
         }
