@@ -128,8 +128,12 @@ def initial(snapshot: Record) -> Record:
                 enemies=[c for c in creatures if c["side"] == "enemy"], players=[], gold=[])
     players = {p["net_id"]: p for p in run["players"]}
     choice_ids = snapshot["synchronizer_ids"]["choice_ids"]
-    if choice_ids and len(choice_ids) != len(players):
+    # PlayerChoiceSynchronizer.ReserveChoiceId grows _choiceIds lazily; slots
+    # after the recorded tail have not reserved anything and start at zero.
+    if len(choice_ids) > len(players):
         raise ValueError("invalid choice synchronizer slot count")
+    if choice_ids:
+        choice_ids = choice_ids + [0] * (len(players) - len(choice_ids))
     wire["nextChoiceIds"] = [[int(p["net_id"]), i] for p, i in zip(run["players"], choice_ids)]
     # Permanent cards and in-combat network indices are separate namespaces. Old
     # sessions have no deck_version_id; never infer it by matching identical cards.
