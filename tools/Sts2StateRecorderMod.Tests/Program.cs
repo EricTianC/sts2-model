@@ -224,6 +224,8 @@ internal static class Program
                 session.StartNewRunFile(null);
                 Check(session.CurrentFilePath != null && session.CurrentFilePath.EndsWith(".sts2rec", StringComparison.Ordinal),
                     "v2 session uses .sts2rec");
+                session.RecordEvent("run_started", new JsonObject { ["players"] = new JsonArray() },
+                    includeFullState: true, drainHistoryFirst: false);
                 session.RecordEvent("rng_consumed", new JsonObject { ["scope"] = "run" },
                     includeFullState: false, drainHistoryFirst: false);
                 string? recorded = session.CurrentFilePath;
@@ -234,6 +236,26 @@ internal static class Program
                     using (FileStream stream = File.OpenRead(recorded))
                         stream.ReadExactly(sessionMagic);
                     Check(sessionMagic.AsSpan().SequenceEqual(DeltaRecordingWriter.FileMagic), "session writes STS2REC2");
+                }
+
+                // Starting a second run on the same RecorderSession must reset DeltaRecordingWriter state.
+                session.StartNewRunFile(null);
+                string? secondRecorded = session.CurrentFilePath;
+                Check(secondRecorded != null && secondRecorded != recorded && File.Exists(secondRecorded),
+                    "second run creates distinct .sts2rec file");
+                session.RecordEvent("run_started", new JsonObject { ["players"] = new JsonArray() },
+                    includeFullState: true, drainHistoryFirst: false);
+                session.Dispose();
+                if (secondRecorded != null)
+                {
+                    byte[] raw2 = File.ReadAllBytes(secondRecorded);
+                    Check(raw2.Length >= DeltaRecordingWriter.FileMagic.Length + 34, "second run has magic and frame");
+                    Check(raw2.AsSpan(0, DeltaRecordingWriter.FileMagic.Length).SequenceEqual(DeltaRecordingWriter.FileMagic),
+                        "second run starts with STS2REC2 magic");
+                    int hdr = DeltaRecordingWriter.FileMagic.Length;
+                    Equal(Encoding.ASCII.GetString(raw2, hdr, 4), "FRM2", "second run first frame magic");
+                    Equal(BinaryPrimitives.ReadUInt64BigEndian(raw2.AsSpan(hdr + 8, 8)), 1UL, "second run seq resets to 1");
+                    Equal(BinaryPrimitives.ReadUInt64BigEndian(raw2.AsSpan(hdr + 16, 8)), 0UL, "second run base_seq resets to 0");
                 }
             }
             finally

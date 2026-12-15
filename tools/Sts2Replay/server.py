@@ -113,6 +113,7 @@ class ViewerState:
                 continue
             files = [p for p in d.iterdir() if p.name.endswith(recording.ARCHIVE_SUFFIXES) and p.is_file()]
             files += list(d.glob("*/*" + recording.XZ_SUFFIX))
+            files += list(d.glob("*/*" + recording.STS2REC_SUFFIX))
             for p in sorted(files, key=lambda x: x.name, reverse=True):
                 rp = p.resolve()
                 if rp in seen:
@@ -163,9 +164,15 @@ class ViewerState:
             raise FileNotFoundError(file_id)
         start, end = recording.combat_bounds(path, combat_index)
         events = []
+        base_run_state: dict[str, Any] | None = None
         for raw in recording.recording_range(path, start, end):
             event = json.loads(raw)
-            events.append(display.frame_view(event))
+            snap = event.get("state_snapshot")
+            if isinstance(snap, dict):
+                run = snap.get("run_state")
+                if isinstance(run, dict) and run.get("run_state_mode") in (None, "full"):
+                    base_run_state = run
+            events.append(display.frame_view(event, base_run_state))
         info = self.recording_info(file_id)
         meta = next((c for c in info["combats"] if c.get("combat_index") == combat_index), None)
         return {"id": file_id, "combat_index": combat_index, "start_seq": start, "end_seq": end,
@@ -178,7 +185,17 @@ class ViewerState:
         raw = next(recording.recording_range(path, seq, seq), None)
         if raw is None:
             raise ValueError(f"event #{seq} not found")
-        return display.frame_view(json.loads(raw))
+        event = json.loads(raw)
+        base_run_state: dict[str, Any] | None = None
+        snap = event.get("state_snapshot")
+        if isinstance(snap, dict):
+            run = snap.get("run_state")
+            if isinstance(run, dict) and run.get("run_state_mode") == "combat_dynamic":
+                combat_index = event.get("combat_index")
+                if isinstance(combat_index, int) and combat_index > 0:
+                    setup_snap = recording.combat_setup_snapshot(path, combat_index)
+                    base_run_state = setup_snap.get("run_state")
+        return display.frame_view(event, base_run_state)
 
     def raw_event(self, file_id: str, seq: int) -> Any:
         path = self.find_recording_path(file_id)

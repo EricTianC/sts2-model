@@ -1062,13 +1062,14 @@ def repack_v2(src: Path, dst: Path, digests: list[bytes] | None = None) -> dict:
             current_meta = {}
 
         last_seq = 0
+        event_total = 0
         for line in recording_lines(src):
             seq, combat, kind, has_snapshot = _line_meta(line)
             if seq <= last_seq:
                 raise ValueError(f"non-increasing source sequence at seq={seq}")
             if digests is not None:
                 digests.append(hashlib.sha256(line).digest())
-            if has_snapshot and current_stateful_count >= 128 and current_frames:
+            if current_frames and (kind == "combat_setup" or (has_snapshot and current_stateful_count >= 128)):
                 flush_block()
             flags, _base_seq, _raw = encoder.descriptor(seq, combat, kind, line, has_snapshot)
             if has_snapshot:
@@ -1081,6 +1082,7 @@ def repack_v2(src: Path, dst: Path, digests: list[bytes] | None = None) -> dict:
                 current_meta["event_count"] += 1
             current_frames.append(inner_frame)
             last_seq = seq
+            event_total += 1
             if header is None:
                 event = _event(line)
                 header = _header_from_event(event)
@@ -1111,7 +1113,7 @@ def repack_v2(src: Path, dst: Path, digests: list[bytes] | None = None) -> dict:
             "last": last_seq, "keys": [], "blocks": blocks,
         }
         _write_idx2(out, index_data)
-    return {"events": last_seq, "blocks": len(blocks), "header": header}
+    return {"events": event_total, "blocks": len(blocks), "header": header}
 
 
 def export_ndjson(path: Path, out: Path, recover: bool = False) -> int:
@@ -1146,7 +1148,8 @@ def merge_compact_snapshot(snapshot: dict, base_run_state: dict | None) -> dict:
     if not isinstance(base_run_state, dict):
         raise ValueError("compact run_state requires a full snapshot base")
     merged = dict(base_run_state)
-    merged.update({key: value for key, value in run.items() if key != "players"})
+    merged.update({key: value for key, value in run.items() if key not in ("players", "run_state_mode")})
+    merged["run_state_mode"] = "full"
     base_players = base_run_state.get("players") or []
     dynamic_players = run.get("players")
     if not isinstance(dynamic_players, list):

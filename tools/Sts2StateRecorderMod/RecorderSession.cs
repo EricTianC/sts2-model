@@ -160,6 +160,7 @@ internal sealed class RecorderSession : IDisposable
                 }
             }
             ResetInstanceIds();
+            _delta?.Reset();
             if (RngAudit.Status != "off")
                 RngAudit.BeginRun(runState);
             _seq = 0UL;

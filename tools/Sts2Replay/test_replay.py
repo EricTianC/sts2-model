@@ -15,7 +15,7 @@ import unittest
 from contextlib import ExitStack
 from pathlib import Path
 
-from . import differential, display, migrate_v1, protocol, recording
+from . import differential, display, migrate_v1, protocol, recording, server
 
 RNG = {"counter": 0, "s0": "1", "s1": "2", "s2": "3", "s3": "4"}
 STREAM_NAMES = ("Shuffle", "MonsterAi", "CombatTargets", "CombatEnergyCosts", "CombatCardSelection",
@@ -512,6 +512,8 @@ class ReplayTest(unittest.TestCase):
         full = make_snapshot()
         compact = compact_snapshot(full)
         merged = protocol.normalize_snapshot(compact, full["run_state"])
+        self.assertEqual(merged["run_state"]["run_state_mode"], "full")
+        self.assertEqual(protocol.normalize_snapshot(merged), merged)
         self.assertEqual(merged["run_state"]["players"][0]["master_deck"],
                          full["run_state"]["players"][0]["master_deck"])
         self.assertEqual(protocol.observed(compact, "ongoing", full["run_state"]),
@@ -601,6 +603,94 @@ class ReplayTest(unittest.TestCase):
             path.write_bytes(path.read_bytes()[:-1])
             with self.assertRaises(EOFError):
                 list(recording.recording_range(path, 2, 2))
+
+    def test_v2_compact_end_to_end_differential_step_and_viewer(self):
+        setup_snap = make_snapshot()
+        setup_snap["combat_state"]["players"][0]["energy"] = 0
+        setup_snap["combat_state"]["players"][0]["turn_number"] = 0
+        # Build post-draw hand matching Lean's beginCombatResumable draw order.
+        init_req = {"schema": "sts2.replay-input.v2", "mode": "combat",
+                    "initial": protocol.initial(setup_snap, {"is_weak": False}),
+                    "steps": [{"stepId": 1, "kind": "begin", "observe": True, "checkpointSeq": 2}]}
+        opened = self.call_worker(init_req)
+        self.assertNotIn("error", opened)
+        opened_state = differential._states(opened)[2]
+        opened_hand = opened_state["players"]["1"]["piles"]["Hand"]
+        opened_draw = opened_state["players"]["1"]["piles"]["Draw"]
+        cards_by_entry: dict[str, list[dict]] = {}
+        for c in setup_snap["combat_state"]["players"][0]["piles"]["Draw"]:
+            cards_by_entry.setdefault(c["entry"], []).append(copy.deepcopy(c))
+        turn_snap = copy.deepcopy(setup_snap)
+        turn_snap["combat_state"]["players"][0]["energy"] = opened_state["players"]["1"]["energy"]
+        turn_snap["combat_state"]["players"][0]["turn_number"] = opened_state["players"]["1"]["turn_number"]
+        turn_snap["combat_state"]["players"][0]["piles"]["Hand"] = [
+            cards_by_entry[e].pop(0) for e, _ in opened_hand]
+        turn_snap["combat_state"]["players"][0]["piles"]["Draw"] = [
+            cards_by_entry[e].pop(0) for e, _ in opened_draw]
+        for name, rng in opened_state["rng"].items():
+            turn_snap["run_state"]["run_rng_set"]["rngs"][name] = dict(rng)
+        strike = next(c for c in turn_snap["combat_state"]["players"][0]["piles"]["Hand"]
+                      if c["entry"] == "STRIKE_SILENT")
+        after_snap = copy.deepcopy(turn_snap)
+        after_snap["combat_state"]["players"][0]["energy"] -= 1
+        after_snap["combat_state"]["players"][0]["piles"]["Hand"] = [
+            c for c in after_snap["combat_state"]["players"][0]["piles"]["Hand"]
+            if c["combat_card_index"] != strike["combat_card_index"]]
+        after_snap["combat_state"]["players"][0]["piles"]["Discard"].append(copy.deepcopy(strike))
+        after_snap["combat_state"]["creatures"][1]["current_hp"] -= 6
+        action_before = {"action": {
+            "action_id": 1, "action_class": "PlayCardAction", "owner_id": "1",
+            "combat_card_index": strike["combat_card_index"], "card_model_id": "CARD.STRIKE_SILENT",
+            "target_id": 1, "state": "WaitingForExecution"}}
+        action_after = {"action": {**action_before["action"], "state": "Finished"}}
+        lines = [
+            v2_record(1, "combat_setup", setup_snap, {"is_weak": False}),
+            v2_record(2, "turn_started", compact_snapshot(turn_snap), {}),
+            v2_record(3, "action_before_execute", compact_snapshot(turn_snap), action_before),
+            v2_record(4, "action_after_execute", compact_snapshot(after_snap), action_after),
+        ]
+        with tempfile.TemporaryDirectory() as temp:
+            sub = Path(temp) / "archive_v2"
+            sub.mkdir()
+            path = sub / "compact_e2e.sts2rec"
+            path.write_bytes(encode_v2_bytes(lines))
+            report, _ = differential._analyze(path, 1, self.call_worker)
+            self.assertEqual(report["status"], "incomplete", report)
+            self.assertIsNone(report["error"])
+            self.assertEqual(len(report["frames"]), 2)
+            self.assertTrue(all(not f["differences"] for f in report["frames"]))
+            step_reports, step_code = differential.run_step_mode(path, 1)
+            self.assertEqual(step_code, 0, step_reports)
+            self.assertEqual(step_reports[0]["status"], "match")
+            viewer = server.ViewerState([Path(temp)])
+            try:
+                listed = [item["id"] for item in viewer.list_recordings()]
+                self.assertIn("compact_e2e.sts2rec", listed)
+                cview = viewer.combat_view("compact_e2e.sts2rec", 1)
+                self.assertEqual(len(cview["steps"]), 4)
+                sview = viewer.step_view("compact_e2e.sts2rec", 4)
+                self.assertEqual(sview["seq"], 4)
+                self.assertEqual(sview["event"]["combat_index"], 1)
+            finally:
+                viewer.workers._close()
+
+    def test_repack_v2_gapped_seq_and_combat_boundary(self):
+        snapshot = make_snapshot()
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            source = write_tmp_recording(directory, [
+                event(1, "run_started", {"players": []}, snapshot, combat_index=0),
+                event(4, "combat_setup", {"is_weak": False}, snapshot, combat_index=1),
+                event(7, "combat_ended", {}, snapshot, combat_index=1),
+            ])
+            expected = list(recording.recording_lines(source))
+            destination = directory / "gapped.sts2rec"
+            result = migrate_v1.migrate(source, destination, repack=True)
+            self.assertTrue(result["verified_sha256"])
+            self.assertEqual(result["events"], 3)
+            self.assertEqual(result["blocks"], 2)
+            self.assertEqual(list(recording.recording_lines(destination)), expected)
+            self.assertEqual(list(recording.recording_range(destination, 4, 7)), expected[1:])
 
 
 if __name__ == "__main__":

@@ -29,6 +29,15 @@ internal sealed class DeltaRecordingWriter
 
     internal ulong LastStatefulSeq => _lastStatefulSeq;
 
+    internal void Reset()
+    {
+        _lastStateful.ResetWrittenCount();
+        _patch.ResetWrittenCount();
+        _statefulCount = 0;
+        _lastStatefulSeq = 0;
+        _headerWritten = false;
+    }
+
     // Sample both ends of each block. Collisions only affect compression: every copy is verified.
     private static int Bucket(ReadOnlySpan<byte> bytes)
     {

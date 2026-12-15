@@ -19,6 +19,7 @@ else:
 
 ROOT = Path(__file__).resolve().parents[2]
 Record = dict[str, Any]
+SUPPORTED_SCHEMAS = frozenset(("sts2_ideal.full_recorder.v1", "sts2_ideal.recorder.v2"))
 PILES = protocol.PILES
 
 
@@ -65,6 +66,7 @@ def _extract(path: Path, combat_index: int, context: Record) -> Record:
     pending_turn_step: Record | None = None
     finishing = False
     won = False
+    base_run_state: Record | None = None
 
     def emit(kind: str, fields: Record | None = None) -> Record:
         nonlocal next_step_id
@@ -89,10 +91,18 @@ def _extract(path: Path, combat_index: int, context: Record) -> Record:
     for expected, raw in enumerate(recording.recording_range(path, first, last), first):
         row = json.loads(raw)
         seq, kind = row["seq"], row["event_kind"]
-        if seq != expected or row["schema"] != "sts2_ideal.full_recorder.v1" or row["combat_index"] != combat_index:
+        if seq != expected or row.get("schema") not in SUPPORTED_SCHEMAS or row["combat_index"] != combat_index:
             raise ValueError(f"unexpected recorder schema, sequence or combat at seq {seq}")
         payload = row.get("payload") or {}
         snapshot = row.get("state_snapshot")
+        if isinstance(snapshot, dict):
+            run_state = snapshot.get("run_state")
+            if isinstance(run_state, dict):
+                mode = run_state.get("run_state_mode")
+                if mode in (None, "full"):
+                    base_run_state = run_state
+                else:
+                    snapshot = protocol.normalize_snapshot(snapshot, base_run_state)
         if seq == first:
             if kind != "combat_setup":
                 raise ValueError("missing combat_setup")
@@ -436,10 +446,16 @@ def witness(path: Path, combat_index: int) -> Record:
 def _plays(lines):
     """Pair PlayCardAction before/after events, independent of interleaved enqueue/history lines."""
     pending = {}
+    base_run_state: Record | None = None
     for line_no, line in enumerate(lines, 1):
         row = json.loads(line)
-        if not isinstance(row, dict) or row.get("schema") != "sts2_ideal.full_recorder.v1":
-            raise ValueError(f"line {line_no}: expected full_recorder.v1")
+        if not isinstance(row, dict) or row.get("schema") not in SUPPORTED_SCHEMAS:
+            raise ValueError(f"line {line_no}: expected full_recorder.v1 or recorder.v2")
+        snapshot = row.get("state_snapshot")
+        if isinstance(snapshot, dict):
+            run_state = snapshot.get("run_state")
+            if isinstance(run_state, dict) and run_state.get("run_state_mode") in (None, "full"):
+                base_run_state = run_state
         kind = row["event_kind"]
         if kind not in ("action_before_execute", "action_after_execute", "action_cancelled",
                         "action_paused_for_player_choice"):
@@ -453,15 +469,16 @@ def _plays(lines):
         if kind == "action_before_execute":
             if key in pending:
                 raise ValueError(f"line {line_no}: duplicate play start")
-            pending[key] = (row, False)
+            pending[key] = (row, base_run_state, False)
         elif kind == "action_paused_for_player_choice":
             if key in pending:
-                pending[key] = pending[key][0], True
+                before_row, before_base, _ = pending[key]
+                pending[key] = (before_row, before_base, True)
         elif kind == "action_after_execute" or key in pending:
-            before, paused = pending.pop(key, (None, False))
-            yield before, row, paused
-    for before, paused in pending.values():
-        yield before, None, paused
+            before, before_base, paused = pending.pop(key, (None, None, False))
+            yield before, before_base, row, base_run_state, paused
+    for before, before_base, paused in pending.values():
+        yield before, before_base, None, None, paused
 
 
 def _step_differences(native: Any, lean: Any, path: str = "") -> list[dict]:
@@ -487,7 +504,7 @@ def run_step_mode(path: Path, limit: int | None) -> tuple[list[Record], int]:
     reports: list[Record] = []
     with _driver() as run:
         count = 0
-        for before, after, paused in _plays(recording.recording_lines(path)):
+        for before, before_base, after, after_base, paused in _plays(recording.recording_lines(path)):
             if limit is not None and count >= limit:
                 break
             count += 1
@@ -507,8 +524,8 @@ def run_step_mode(path: Path, limit: int | None) -> tuple[list[Record], int]:
                         action.get(key) != end_action.get(key)
                         for key in ("owner_id", "combat_card_index", "card_model_id", "target_id")):
                     raise ValueError("inconsistent action boundaries")
-                request = protocol.step_request(before)
-                native = protocol.step_observed(after)
+                request = protocol.step_request(before, before_base)
+                native = protocol.step_observed(after, after_base)
                 final = after["state_snapshot"]["combat_state"]
                 if (int(final["combat_id"]) != request["state"]["combatId"] or
                         final["players"][0]["player_net_id"] != action["owner_id"]):
