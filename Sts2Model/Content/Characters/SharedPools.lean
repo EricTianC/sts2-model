@@ -10,7 +10,7 @@ open Sts2Model.Core Sts2Model.Model Sts2Model.Combat Sts2Model.Run
 
 abbrev RelicPoolRow := String × RelicRarity × Nat × Bool × Bool
 
-/-- Relic ID, rarity, required epoch bit (0 if ungated), shop eligibility, and solo floor ≥41 ban. -/
+/-- Relic ID, rarity, required epoch bit (0 if ungated), shop eligibility, and late-Act-3 ban. -/
 def sharedRelicPoolRows : List RelicPoolRow := [
   ("AKABEKO", .uncommon, 0, true, false),
   ("AMETHYST_AUBERGINE", .common, 0, false, true),
@@ -338,7 +338,7 @@ def CharacterRelicUnlocks.includes (u : CharacterRelicUnlocks) : Nat → Bool
   | 64 => u.char6
   | _ => false
 
-/-- Revealed epochs relevant to single-player character reward & potion pools (`Epoch2/4/5/7` + `Potion1/2`). -/
+/-- Revealed epochs relevant to character reward & potion pools (`Epoch2/4/5/7` + `Potion1/2`). -/
 structure CharacterRewardUnlocks where
   char2   : Bool := false
   char4   : Bool := false
@@ -456,19 +456,29 @@ def CharacterPoolData.merchantPools (d : CharacterPoolData) (u : CharacterNative
     potions
     relicRules := d.merchantRelicRules u.relics totalFloors }
 
-def CharacterPoolData.poolSpec (d : CharacterPoolData) (u : CharacterNativeUnlocks) :
-    Except String CharacterPoolSpec := do
+/-- Both `CardCreationOptions.GetPossibleCards` and `MerchantInventory` use the run's
+    multiplayer constraint. Potion and relic unlock order is independent of party size. -/
+def CharacterPoolData.partyPoolSpec (d : CharacterPoolData) (u : CharacterNativeUnlocks)
+    (multiplayer : Bool) : Except String CharacterPoolSpec := do
   let potions ← d.rewardPotions u.rewards
   let (shared, character) := d.unlockedRelics u.relics
   let toNativeRow := fun (id, rarity, _, inShop, lateBanned) => ({ id, rarity, inShop, lateBanned } : NativeRelicRow)
+  let cards := fun rows includesEpoch =>
+    (epochCardRows rows includesEpoch multiplayer).map fun (entry, kind, rarity) =>
+      (⟨⟨ModelId.mkCard entry, rarity, none⟩, kind⟩ : MerchantCardCandidate)
   return {
     characterId := d.characterId
     label := d.label
-    coloredCards := (d.orderedCards u.rewards).map fun (candidate, kind) => ⟨candidate, kind⟩
-    colorlessCards := colorlessShopCards u.colorless
+    coloredCards := cards d.rewardCardRows u.rewards.includes
+    colorlessCards := cards colorlessShopCardRows u.colorless.includes
     potions
     sharedRelics := shared.map toNativeRow
-    classRelics := character.map toNativeRow }
+    classRelics := character.map toNativeRow
+    multiplayer }
+
+def CharacterPoolData.poolSpec (d : CharacterPoolData) (u : CharacterNativeUnlocks) :
+    Except String CharacterPoolSpec :=
+  d.partyPoolSpec u false
 
 def CharacterPoolData.toTemplate (d : CharacterPoolData) : CharacterTemplate CharacterNativeUnlocks :=
   { characterId := d.characterId

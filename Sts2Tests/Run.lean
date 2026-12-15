@@ -39,6 +39,7 @@ import Sts2Tests.MapFinalizationTests
 import Sts2Tests.SeededNavigationTests
 import Sts2Tests.PartyRoomTests
 import Sts2Tests.PartyCombatTests
+import Sts2Tests.PartySettlementTests
 
 namespace Sts2Tests.RunDomain
 
@@ -86,7 +87,8 @@ def unitTests : List (String × Bool) :=
     Sts2Tests.MapFinalizationTests.allMapFinalizationTests ++
     Sts2Tests.SeededNavigationTests.allSeededNavigationTests ++
     Sts2Tests.PartyRoomTests.allPartyRoomTests ++
-    Sts2Tests.PartyCombatTests.allPartyCombatTests
+    Sts2Tests.PartyCombatTests.allPartyCombatTests ++
+    Sts2Tests.PartySettlementTests.allPartySettlementTests
 
 def corpus : Sts2Tests.Corpus.CorpusSpec := Sts2Tests.Corpus.runCorpus
 

@@ -903,4 +903,11 @@ Lean 的暂停态同时保存外层剩余程序和内层选择；例如 `Survivo
 - `CeremonialBeast.cs:55–59,192–197` 与 `PlowPower.cs:26–33`。双人 A0 和 A9 的 Plow 从只乘人数的旧期望 300、320 更正为 330、352。精确验证伤后剩余 HP 高 1 点时不触发，恰好相等时眩晕并移除 Plow。
 - `DominionModel.cs` 和 `Models.Dread.Dominions/*Dominion.cs` 对应 `Content.dominionBehavior`。区分进房、召唤、战斗开始和首次抽牌。Waterfall Giant 读取原遭遇规模与弱敌标记，Vantom 区分精英和增援，Soul Fysh 对每位玩家随机插入 Beckon。Queen 的单实例能力保留数值 3。`allActDominions_haveCombatHooks` 核证全部首领的领域。
 - `CombatManager.cs:793–856,954–1000,1391–1395`、`ActionQueueSet.cs:108–159,184–251,285–319,523–554`、`PlayerChoiceSynchronizer.cs:69–124`、`Player.cs:832–838` 对应 `PartyBattle`。按席位执行到各自暂停点，动作恢复重新编号，选择号按玩家预留。倒地后无法撤销准备，获胜时由已有的 `checkWinCondition` 复活至 1 HP。
+
+### Wave 9C-3 结算与终局
+
+- `CombatManager.cs:1391–1415`、`RewardsSet.cs:85–100,132–146,225–243`、`EncounterModel.cs:65–100`、`CardFactory.cs:245–307` → `PartyBattle.settle`、`Expedition.settleBattleSeat`、`rollStandardCombatRewards`。按玩家处理贫困金币、稀缺赔率和精英遗物，末幕两个首领都跳过默认奖励。
+- `MerchantSynchronizer.cs:38–52`、`RelicGrabBag.cs:193–272`、`RelicModel.cs:441–486`、`MendRestSiteOption.cs:76–151` → 逐席库存、后期遗物筛选和营火援助。
+- `OneOffSynchronizer.cs:79–121`、`TreasureRoomRelicSynchronizer.cs:95–116,204–329`、`RelicPickingResult.cs:39–98`、`NTreasureRoomRelicCollection.cs:410,476–497` → `PartyRun.openTreasure` 和 `resolveTreasure`。
+- `NRewardsScreen.cs:575–598`、`RunManager.cs:1394–1429,1518–1536` → 第一首领回地图、末首领等待全队、建筑师确认胜利。`Sts2Proofs/PartySettlement.lean` 核证转场屏障、流隔离与其他席位不变。
 - `PartyCombatTests` 使用 `FJCF0ZF4J1M1` 与 SILENT、FOOL、IRONCLAD、DEFECT 的前 1–4 席。双人标准与恐惧 A10 首战 TOADPOLES_WEAK 的生命均为 50、50，Niche、Shuffle、MonsterAi 计数为 2、2、0。恐惧下另有 Explosive 3。共享事件、非当前领域、末幕首领与胜利复活使用受控状态。以上均为 Lean 见证，未使用实机快照。

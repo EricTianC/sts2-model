@@ -258,7 +258,7 @@ inductive RunDeckCardAddedEffect where
   deriving Repr, DecidableEq
 
 inductive RestSiteOptionKind where
-  | heal | smith | lift | dig | cook | clone | kindle | evolve | restore | hatch
+  | heal | smith | lift | dig | cook | clone | kindle | evolve | restore | hatch | mend
   deriving Repr, DecidableEq, Inhabited
 
 inductive RewardCardOfferKind where

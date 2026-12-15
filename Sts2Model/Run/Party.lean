@@ -23,6 +23,7 @@ structure PartyRun where
   mapSelection : Rng
   eventSelection : Rng
   previousRoom : Option RoomType := none
+  treasureRelics : List ModelId := []
   encounter : Option String := none
   eventEnemies : Option (List Creature) := none
   nextActionId : Nat := 0
@@ -157,7 +158,7 @@ def enter (run : PartyRun) (env : EffectEnv) (coord : MapCoord)
       else before.step env (.enterPoint coord room)
     let result ← match event with
       | some id => entered.step env (.enterEvent id)
-      | none => pure entered
+      | none => if room == .shop then entered.step env .stockCharacterMerchant else pure entered
     cur ← cur.updateSeat slot result
   return { cur with rooms := cur.rooms.markVisited room, encounter, eventEnemies := none, previousRoom := some room }
 
@@ -203,9 +204,15 @@ def choose (run : PartyRun) (env : EffectEnv) (slot : Nat) (action : ExpeditionA
     let (_,_,shared) ← eventChoice env s i
     if shared then throw "shared event requires a ballot"
   | .chooseAncientRelic .. | .chooseRelicCard .. | .chooseRelicBundle .. | .chooseRelicCards ..
-  | .leaveRoom | .crystalSphereSetTool .. | .crystalSphereClick .. | .claimGold .. | .chooseCard ..
+  | .buyMerchantCard .. | .buyMerchantPotion .. | .buyMerchantRelic .. | .removeMerchantCard ..
+  | .restHeal | .restSmith .. | .restLift | .restDig .. | .restCook .. | .restClone | .restKindle
+  | .restEvolve | .restRestore | .restHatch
+  | .crystalSphereSetTool .. | .crystalSphereClick .. | .claimGold .. | .chooseCard ..
   | .rerollCardReward .. | .sacrificeCardReward .. | .claimPotion .. | .claimRelic ..
   | .claimCardRemoval .. | .discardPotion .. | .skipReward .. | .leaveRewards => pure ()
+  | .leaveRoom =>
+    if run.nav.runState.currentRoom == .treasure && (!s.openedTreasureChest || !run.treasureRelics.isEmpty) then
+      throw "unresolved treasure chest"
   | _ => throw "not a personal room choice"
   let updated ← run.updateSeat slot (← s.step env action)
   let updated := if updated.nav.eventOnlyAct != run.nav.eventOnlyAct then
@@ -216,6 +223,38 @@ def choose (run : PartyRun) (env : EffectEnv) (slot : Nat) (action : ExpeditionA
   -- One player finishing early does not close the room for their teammates.
   if updated.allAt .map || updated.allAt .nextAct then return updated
   return { updated with nav.runState.currentRoom := run.nav.runState.currentRoom }
+
+/-- MendRestSiteOption.cs:76–151: the giver spends the option and reserves
+    the choice ID; the target gets AfterRestSiteHeal, not Heal's reward set. -/
+def mend (run : PartyRun) (env : EffectEnv) (slot target : Nat) : Except String PartyRun := do
+  let giver ← run.atSeat slot
+  let recipient ← run.atSeat target
+  unless run.nav.runState.currentRoom == .restSite && giver.phase == .room && slot != target do
+    throw "mend requires a teammate at a rest site"
+  if giver.usedRestSite || giver.usedRestOptions.contains .mend then throw "mend already used"
+  let [owner] := giver.nav.runState.players | throw "missing mend owner"
+  let [player] := recipient.nav.runState.players | throw "missing mend target"
+  let sync := if run.choiceSync.nextChoiceIds.isEmpty then
+      Multiplayer.PlayerChoiceSynchronizer.init (run.nav.runState.players.map (·.playerId))
+    else run.choiceSync
+  let (sync,id) := sync.reserveChoiceId owner.playerId
+  let sync := sync.recordChoice owner.playerId id (.creature player.creatureId)
+  let cur ← run.updateSeat slot { giver with
+    usedRestSite := shouldDisableRemainingRestSiteOptions env.runRelic owner
+    usedRestOptions := giver.usedRestOptions ++ [.mend] }
+  let healed := recipient.healAtRest env player
+  return { cur with choiceSync := sync, seats := cur.seats.modify target fun t =>
+    { t with progress.currentHp := healed.currentHp, progress.maxHp := healed.maxHp } }
+
+/-- ActChangeSynchronizer waits for everyone, including at the Architect. -/
+def finishAct (run : PartyRun) (env : EffectEnv) : Except String PartyRun := do
+  let action ← if run.allAt .nextAct && run.remainingActs.isEmpty then pure ExpeditionAction.enterFinalEvent
+    else if run.allAt .finalEvent then pure .confirmVictory
+    else throw "party is not ready for the final event"
+  let mut cur := run
+  for i in [:run.seats.length] do
+    cur ← cur.updateSeat i (← (← cur.atSeat i).step env action)
+  return cur
 
 end PartyRun
 end Sts2Model.Run

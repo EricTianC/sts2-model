@@ -386,6 +386,20 @@ def removeRelic (b : RelicGrabBag) (mid : ModelId) : RelicGrabBag :=
 theorem removeRelic_leaves_fallback (b : RelicGrabBag) (mid : ModelId) :
     (b.removeRelic mid).fallback = b.fallback := rfl
 
+/-- Unlike `Remove`, `RemoveDisallowedRelicsFromDeques` also prunes multiplayer
+    fallback entries before looking up any rarity (`RelicGrabBag.cs:218–272`). -/
+def removeDisallowed (b : RelicGrabBag) (banned : Std.HashSet ModelId) : RelicGrabBag :=
+  if banned.isEmpty then b else
+    let keep := fun id => !banned.contains id
+    { b with
+      common := b.common.filter keep
+      uncommon := b.uncommon.filter keep
+      rare := b.rare.filter keep
+      shop := b.shop.filter keep
+      event := b.event.filter keep
+      ancient := b.ancient.filter keep
+      fallback := b.fallback.filter keep }
+
 def isPersonalRarity : RelicRarity → Bool
   | .common | .uncommon | .rare | .shop => true
   | _ => false
