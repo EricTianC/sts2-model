@@ -8,6 +8,7 @@ import hashlib
 import json
 import lzma
 import os
+import re
 import sys
 import zlib
 from bisect import bisect_left, bisect_right
@@ -124,6 +125,25 @@ class _Index(NamedTuple):
     keys: list[list[int]]  # [actual seq, byte offset] for each independent frame
     combats: dict[str, list[int]]  # JSON keys are strings; bounds are inclusive
     last: int
+    header: dict = {}
+
+
+def _header_from_event(event: dict) -> dict:
+    snapshot = event.get("state_snapshot") or {}
+    run = snapshot.get("run_state") or {}
+    players = []
+    for player in run.get("players") or []:
+        cid = player.get("character_id")
+        if isinstance(cid, str):
+            players.append(cid.removeprefix("CHARACTER."))
+    return {
+        "version_metadata": event.get("version_metadata"),
+        "players": players,
+        "ascension_level": run.get("ascension_level"),
+        "game_mode": run.get("game_mode"),
+        "is_custom_game": run.get("is_custom_game"),
+        "combats_meta": [],
+    }
 
 
 def _headers(stream: BinaryIO, delta: bool, size: int) -> Iterator[tuple[int | None, dict]]:
@@ -141,15 +161,90 @@ def _headers(stream: BinaryIO, delta: bool, size: int) -> Iterator[tuple[int | N
         offset += len(line)
 
 
+_SEQ_RE = re.compile(rb'"seq":(\d+)')
+_COMBAT_RE = re.compile(rb'"combat_index":(null|\d+)')
+_KIND_RE = re.compile(rb'"event_kind":"([^"]+)"')
+_ENCOUNTER_RE = re.compile(rb'"encounter_id":"([^"]+)"')
+
+
+def _fast_plain_event(line: bytes) -> dict:
+    cut = line.find(b'"state_snapshot"')
+    head = line if cut < 0 else line[:cut]
+    seq_match = _SEQ_RE.search(head)
+    combat_match = _COMBAT_RE.search(head)
+    kind_match = _KIND_RE.search(head)
+    if seq_match is None or combat_match is None or kind_match is None:
+        return _event(line)
+    event = {
+        "seq": int(seq_match.group(1)),
+        "combat_index": None if combat_match.group(1) == b"null" else int(combat_match.group(1)),
+        "event_kind": kind_match.group(1).decode("utf-8"),
+    }
+    if event["event_kind"] == "combat_setup":
+        enc = _ENCOUNTER_RE.search(line)
+        if enc:
+            event["payload"] = {"encounter_id": enc.group(1).decode("utf-8")}
+    return event
+
+
 def _scan(stream: BinaryIO, delta: bool, size: int) -> _Index:
     keys = []
     combats = {}
     active = None
     last = -1
+    header: dict | None = None
+    active_meta: dict | None = None
+    if not delta:
+        offset = 0
+        first = True
+        while offset < size:
+            line = stream.readline(size - offset)
+            if not line:
+                raise EOFError("recording shortened during indexing")
+            event = _event(line) if first else _fast_plain_event(line)
+            if first:
+                header = _header_from_event(event)
+                first = False
+            seq = event["seq"]
+            if seq <= last:
+                raise ValueError(f"non-increasing recording sequence at seq={seq}")
+            last = seq
+            keys.append([seq, offset])
+            offset += len(line)
+            combat = event.get("combat_index")
+            kind = event.get("event_kind")
+            if kind == "combat_setup" and type(combat) is int:
+                active = combat
+                combats[str(combat)] = [seq, seq]
+                snapshot = event.get("state_snapshot") or {}
+                cs = snapshot.get("combat_state") or {}
+                payload = event.get("payload") or {}
+                active_meta = {
+                    "combat_index": combat,
+                    "encounter_id": payload.get("encounter_id", cs.get("encounter_id")),
+                    "start_seq": seq, "end_seq": seq, "event_count": 1,
+                }
+                assert header is not None
+                header["combats_meta"].append(active_meta)
+            if active is not None and active == combat:
+                combats[str(active)][1] = seq
+                if active_meta is not None:
+                    active_meta["end_seq"] = seq
+                    if seq != active_meta["start_seq"]:
+                        active_meta["event_count"] += 1
+                if kind == "combat_ended":
+                    active = None
+                    active_meta = None
+        if header is None:
+            header = {"version_metadata": None, "players": [], "ascension_level": None,
+                      "game_mode": None, "is_custom_game": None, "combats_meta": []}
+        return _Index(keys, combats, last, header)
     for offset, event in _headers(stream, delta, size):
         seq = event["seq"]
         if seq <= last:
             raise ValueError(f"non-increasing recording sequence at seq={seq}")
+        if header is None:
+            header = _header_from_event(event)
         last = seq
         if offset is not None:
             keys.append([seq, offset])
@@ -158,11 +253,29 @@ def _scan(stream: BinaryIO, delta: bool, size: int) -> _Index:
         if kind == "combat_setup" and type(combat) is int:
             active = combat
             combats[str(combat)] = [seq, seq]
+            snapshot = event.get("state_snapshot") or {}
+            cs = snapshot.get("combat_state") or {}
+            payload = event.get("payload") or {}
+            active_meta = {
+                "combat_index": combat,
+                "encounter_id": payload.get("encounter_id", cs.get("encounter_id")),
+                "start_seq": seq, "end_seq": seq, "event_count": 1,
+            }
+            assert header is not None
+            header["combats_meta"].append(active_meta)
         if active is not None and active == combat:
             combats[str(active)][1] = seq
+            if active_meta is not None:
+                active_meta["end_seq"] = seq
+                if seq != active_meta["start_seq"]:
+                    active_meta["event_count"] += 1
             if kind == "combat_ended":
                 active = None
-    return _Index(keys, combats, last)
+                active_meta = None
+    if header is None:
+        header = {"version_metadata": None, "players": [], "ascension_level": None,
+                  "game_mode": None, "is_custom_game": None, "combats_meta": []}
+    return _Index(keys, combats, last, header)
 
 
 def _scan_xz(path: Path) -> _Index:
@@ -170,11 +283,15 @@ def _scan_xz(path: Path) -> _Index:
     combats: dict[str, list[int]] = {}
     active = None
     last = -1
+    header: dict | None = None
+    active_meta: dict | None = None
     for line in recording_lines(path):
         event = _event(line)
         seq = event["seq"]
         if seq <= last:
             raise ValueError(f"non-increasing recording sequence at seq={seq}")
+        if header is None:
+            header = _header_from_event(event)
         last = seq
         keys.append([seq, -1])  # XZ has no random-access offsets.
         combat = event.get("combat_index")
@@ -182,13 +299,31 @@ def _scan_xz(path: Path) -> _Index:
         if kind == "combat_setup" and type(combat) is int:
             active = combat
             combats[str(combat)] = [seq, seq]
+            snapshot = event.get("state_snapshot") or {}
+            cs = snapshot.get("combat_state") or {}
+            payload = event.get("payload") or {}
+            active_meta = {
+                "combat_index": combat,
+                "encounter_id": payload.get("encounter_id", cs.get("encounter_id")),
+                "start_seq": seq, "end_seq": seq, "event_count": 1,
+            }
+            assert header is not None
+            header["combats_meta"].append(active_meta)
         if active is not None and active == combat:
             combats[str(active)][1] = seq
+            if active_meta is not None:
+                active_meta["end_seq"] = seq
+                if seq != active_meta["start_seq"]:
+                    active_meta["event_count"] += 1
             if kind == "combat_ended":
                 active = None
+                active_meta = None
     if last < 0:
         raise ValueError("empty archive")
-    return _Index(keys, combats, last)
+    if header is None:
+        header = {"version_metadata": None, "players": [], "ascension_level": None,
+                  "game_mode": None, "is_custom_game": None, "combats_meta": []}
+    return _Index(keys, combats, last, header)
 
 
 def _index(path: Path, stream: BinaryIO) -> _Index:
@@ -199,7 +334,7 @@ def _index(path: Path, stream: BinaryIO) -> _Index:
     cache = _INDEX_DIR / (hashlib.sha256(source).hexdigest() + ".idx")
     # One replaceable file per recording. Bind the checksum to the exact source
     # revision as well as the entire offset table, not just the basename.
-    identity = (2, delta, xz, stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
+    identity = (3, delta, xz, stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
     digest = hashlib.sha256(source + repr(identity).encode("ascii"))
     try:
         with cache.open("rb") as f:
@@ -226,6 +361,12 @@ def _index(path: Path, stream: BinaryIO) -> _Index:
     finally:
         Path(temp.name).unlink(missing_ok=True)
     return index
+
+
+def recording_index(path: Path) -> _Index:
+    """Return the cached index and lightweight header metadata for a recording."""
+    with path.open("rb") as stream:
+        return _index(path, stream)
 
 
 def combat_bounds(path: Path, combat_index: int) -> tuple[int, int]:

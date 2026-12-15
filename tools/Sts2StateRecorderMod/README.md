@@ -48,10 +48,10 @@ dotnet build tools/Sts2StateRecorderMod/Sts2StateRecorderMod.csproj -c Release -
 
 从 1.2 开始，每次新开局或读档只生成一个 `.delta.ndjson.gz`。首帧、每隔 128 步和 `combat_setup` 存完整 JSON；其他步从上一行复制相同字节并存入变化部分，差分不划算时仍存完整行。每步独立 Gzip 压缩、写完刷新。启动游戏前设置 `STS2_RECORDER_COMPRESSION=none` 可改存旧格式 `.full.ndjson`，默认值为 `delta`。
 
-[时间线检视器](../../contrib/timeline_viewer/) 直接读取两种格式。要逐字节恢复完整 NDJSON，在仓库根目录运行：
+[时间线检视器](../../tools/Sts2Replay/README.md) 直接读取两种格式。要逐字节恢复完整 NDJSON，在仓库根目录运行：
 
 ```bash
-uv run python contrib/timeline_viewer/recording.py "<录制目录>/run_example.delta.ndjson.gz"
+uv run python tools/Sts2Replay/recording.py "<录制目录>/run_example.delta.ndjson.gz"
 ```
 
 命令不覆盖已有文件。仅当最后一帧因中断而截断时，可加 `--recover` 保留此前校验通过的事件。仅用 Gzip 解包得到的是帧流，不是完整事件流。

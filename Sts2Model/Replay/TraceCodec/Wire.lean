@@ -404,6 +404,7 @@ def isModeledWireEnchantment (entry : String) : Bool :=
     || entry == "CORRUPTED" || entry == "MOMENTUM" || entry == "VIGOROUS"
     || entry == "SWIFT" || entry == "SOWN" || entry == "GOOPY" || entry == "SLITHER" || entry == "STEADY"
     || entry == "PERFECT_FIT" || entry == "SOULS_POWER"
+    || entry == "CLONE" || entry == "IMBUED" || entry == "ROYALLY_APPROVED" || entry == "TEZCATARAS_EMBER"
 
 structure WireUnknownPointQuest where
   visits : Nat

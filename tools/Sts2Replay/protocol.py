@@ -1,0 +1,516 @@
+"""Recorder v1 -> Lean wire initial state and external commands, separate from observations."""
+
+from __future__ import annotations
+
+from itertools import count
+from typing import Any
+
+Record = dict[str, Any]
+PILES = ("Hand", "Draw", "Discard", "Exhaust", "Play")
+STREAMS = {
+    "Shuffle": "shuffleRng", "MonsterAi": "monsterAiRng", "CombatTargets": "rng",
+    "CombatEnergyCosts": "combatEnergyCostsRng", "CombatCardSelection": "combatCardSelectionRng",
+    "CombatCardGeneration": "combatCardGenerationRng", "CombatPotionGeneration": "combatPotionGenerationRng",
+    "CombatOrbs": "combatOrbsRng", "Niche": "nicheRng",
+}
+ACTIONS = {
+    "PlayCardAction": "play_card", "UsePotionAction": "use_potion",
+    "DiscardPotionGameAction": "discard_potion", "EndPlayerTurnAction": "end_turn",
+    "UndoEndPlayerTurnAction": "undo_end_turn",
+}
+KEYWORDS = {
+    "none": "none", "exhaust": "exhaust", "ethereal": "ethereal", "innate": "innate",
+    "unplayable": "unplayable", "retain": "retain", "sly": "sly", "eternal": "eternal",
+}
+TAGS = {
+    "none": "none", "strike": "strike", "defend": "defend", "minion": "minion",
+    "ostyattack": "ostyAttack", "shiv": "shiv", "wah": "wah", "cho": "cho",
+    "ki": "ki", "shoot": "shoot",
+}
+
+
+def entry(model: Any, category: str) -> str:
+    if not isinstance(model, str):
+        raise ValueError(f"missing {category} id")
+    prefix, sep, name = model.partition(".")
+    if prefix != category or not sep or not name:
+        raise ValueError(f"invalid {category} id: {model}")
+    return name
+
+
+def classify(record: Record) -> str:
+    """Classify execution once, never treat both enqueue and execution as player inputs."""
+    kind = record["event_kind"]
+    if kind == "action_before_execute":
+        action = record["payload"]["action"]
+        if action["action_class"] == "ReadyToBeginEnemyTurnAction":
+            return "synchronization"
+        if action["action_class"] == "GenericHookGameAction":
+            return "hook"
+        if action["action_class"] in ACTIONS:
+            return "external"
+        return "unknown_action"
+    if kind in {"player_choice_received", "event_option_chosen", "event_vote_changed", "map_vote_changed",
+                "reward_selected", "card_reward_rerolled", "rewards_set_skipped", "rest_site_option_before",
+                "treasure_votes_changed"}:
+        return "external"
+    if kind in {"player_choice_reserved", "action_ready_to_resume_after_choice", "action_resumed_in_queue",
+                "action_resumed_after_choice", "action_enqueued", "action_cancelled"}:
+        return "synchronization"
+    if kind == "rng_consumed":
+        return "rng"
+    return "observation"
+
+
+def action_input(action: Record) -> Record:
+    kind = ACTIONS[action["action_class"]]
+    if "input_kind" in action and action["input_kind"] != kind:
+        raise ValueError(f"inconsistent input_kind for {action['action_class']}")
+    result = {"kind": kind, "player": int(action["owner_id"]), "choices": []}
+    if kind == "play_card":
+        result.update(card=int(action["combat_card_index"]), entry=action["card_model_id"].removeprefix("CARD."),
+                      target=action["target_id"])
+    elif kind in ("use_potion", "discard_potion"):
+        result["slot"] = int(action["potion_index"])
+        if kind == "use_potion":
+            result["target"] = action["target_id"]
+    return result
+
+
+def choice_input(payload: Record) -> Record:
+    kind = payload["choice_type"]
+    if kind == "CombatCard":
+        result = {"type": "cards", "ids": [int(c["combat_card_index"]) for c in payload["combat_cards"]]}
+    elif kind == "Index" and len(payload["indexes"]) == 1:
+        index = payload["indexes"][0]
+        result = {"type": "skipped"} if index == -1 else {"type": "index", "index": index}
+    elif kind in ("Creature", "Player") or payload.get("target_combat_id") is not None:
+        target = payload.get("target_combat_id")
+        if target is None:
+            target = payload.get("target_player_id")
+        if target is None:
+            raise ValueError(f"missing creature target for choice: {kind}")
+        result = {"type": "creature", "creatureId": int(target)}
+    else:
+        raise ValueError(f"unsupported choice: {kind}")
+    return {"player": int(payload["player_net_id"]), "choice": payload["choice_id"], "result": result}
+
+
+def streams(snapshot: Record) -> Record:
+    raw = snapshot["run_state"]["run_rng_set"]["rngs"]
+    result = {}
+    for name in STREAMS:
+        if name not in raw:
+            raise ValueError(f"missing RNG: {name}")
+        s = raw[name]
+        fields = {"counter": s["counter"]}
+        for key in ("s0", "s1", "s2", "s3"):
+            word = s[key]
+            if not isinstance(word, str) or not word.isdecimal() or not 0 <= int(word) < 2**64:
+                raise ValueError(f"invalid {name}.{key} RNG word")
+            fields[key] = word
+        result[name] = fields
+    return result
+
+
+def wire_streams(snapshot: Record) -> Record:
+    rng = streams(snapshot)
+    return {field: rng[name] for name, field in STREAMS.items()}
+
+
+def _local_cost(mod: Record) -> Record:
+    if not isinstance(mod, dict):
+        raise ValueError("invalid local cost modifier")
+    def pick(*names: str, default: Any = None) -> Any:
+        for name in names:
+            if mod.get(name) is not None:
+                return mod[name]
+        return default
+    amount = pick("Amount", "amount")
+    if type(amount) is not int:
+        raise ValueError("invalid local cost amount")
+    raw_type = str(pick("Type", "type", default="None")).lower()
+    kind = {"none": "none", "absolute": "absolute", "relative": "relative"}.get(raw_type)
+    if kind is None:
+        raise ValueError(f"unsupported local cost type: {raw_type}")
+    raw_exp = pick("Expiration", "expiration", default="EndOfCombat")
+    if isinstance(raw_exp, int):
+        end_of_turn = bool(raw_exp & 2)
+        when_played = bool(raw_exp & 4)
+    else:
+        text = str(raw_exp)
+        end_of_turn = "EndOfTurn" in text
+        when_played = "WhenPlayed" in text
+    reduce_only = bool(pick("IsReduceOnly", "reduceOnly", "is_reduce_only", default=False))
+    return {"amount": amount, "type": kind, "endOfTurn": end_of_turn, "whenPlayed": when_played,
+            "reduceOnly": reduce_only}
+
+
+def _star_cost(t: Record) -> Record:
+    if not isinstance(t, dict):
+        raise ValueError("invalid temporary star cost")
+    cost = t.get("Cost", t.get("cost"))
+    if type(cost) is not int:
+        raise ValueError("invalid temporary star cost value")
+    return {
+        "cost": cost,
+        "endOfTurn": bool(t.get("ClearsWhenTurnEnds", t.get("endOfTurn", False))),
+        "whenPlayed": bool(t.get("ClearsWhenCardIsPlayed", t.get("whenPlayed", False))),
+    }
+
+
+def _momentum_damage(ench: Record) -> int | None:
+    for container in (ench, ench.get("custom_fields"), ench.get("dynamic_vars")):
+        if not isinstance(container, dict):
+            continue
+        for key in ("MomentumDamage", "momentum_damage", "momentumDamage"):
+            value = container.get(key)
+            if isinstance(value, int):
+                return value
+            if isinstance(value, dict):
+                for nested in ("enchanted", "base", "value"):
+                    if isinstance(value.get(nested), int):
+                        return value[nested]
+    return None
+
+
+def _wire_card(card: Record, owner: int, instance: int, deck_ids: dict[int, int] | None = None,
+               map_deck_version: bool = True) -> Record:
+    if card.get("affliction"):
+        raise ValueError(f"unsupported initial affliction on {card.get('id')}")
+    name = card.get("entry") or entry(card.get("id"), "CARD")
+    out: Record = {
+        "instanceId": instance,
+        "ownerId": owner,
+        "modelEntry": name,
+        "upgradeLevel": int(card.get("current_upgrade_level", 0)),
+    }
+    if "deck_version_id" in card:
+        dv = card["deck_version_id"]
+        if dv is None:
+            out["deckVersionId"] = None
+        elif map_deck_version:
+            if deck_ids is None or int(dv) not in deck_ids:
+                raise ValueError(f"unknown deck_version_id {dv} on card {name}")
+            out["deckVersionId"] = deck_ids[int(dv)]
+    energy = card.get("energy_cost")
+    if isinstance(energy, dict):
+        if "base" in energy:
+            out["baseCost"] = int(energy["base"])
+        if "costs_x" in energy:
+            out["costsX"] = bool(energy["costs_x"])
+        if "canonical" in energy:
+            out["canonicalCost"] = int(energy["canonical"])
+        local = energy.get("local_modifiers") or []
+        if local:
+            out["energyCostModifiers"] = [_local_cost(m) for m in local]
+        elif energy.get("has_local_modifiers"):
+            out["energyCostModifiers"] = []
+    stars = card.get("star_cost")
+    if isinstance(stars, dict):
+        if "base" in stars:
+            out["starCost"] = int(stars["base"])
+        if "costs_x" in stars:
+            out["starCostX"] = bool(stars["costs_x"])
+        temps = stars.get("temporary_star_costs") or []
+        if temps:
+            out["temporaryStarCosts"] = [_star_cost(t) for t in temps]
+    for key, wire in (("base_replay_count", "baseReplayCount"), ("extra_replay_this_turn", "extraReplayThisTurn")):
+        if key in card:
+            out[wire] = int(card[key])
+    if "has_single_turn_sly" in card:
+        out["singleTurnSly"] = bool(card["has_single_turn_sly"])
+    if "keywords" in card:
+        kws = []
+        for kw in card.get("keywords") or []:
+            lowered = str(kw).lower()
+            if lowered not in KEYWORDS:
+                raise ValueError(f"unknown card keyword: {kw}")
+            kws.append(KEYWORDS[lowered])
+        out["keywords"] = kws
+    if "tags" in card:
+        tags = []
+        for tag in card.get("tags") or []:
+            lowered = str(tag).lower()
+            if lowered not in TAGS:
+                raise ValueError(f"unknown card tag: {tag}")
+            tags.append(TAGS[lowered])
+        out["tags"] = tags
+    ench = card.get("enchantment")
+    if ench is not None:
+        if not isinstance(ench, dict):
+            raise ValueError("invalid enchantment snapshot")
+        raw_id = ench.get("id") or ench.get("modelId") or ench.get("modelEntry")
+        if not isinstance(raw_id, str):
+            raise ValueError("missing enchantment id")
+        model_entry = raw_id.removeprefix("ENCHANTMENT.")
+        amount = ench.get("amount") or 0
+        disabled = ench.get("status") == "Disabled" or bool(ench.get("disabled", False))
+        item: Record = {"modelEntry": model_entry, "amount": int(amount), "disabled": disabled}
+        momentum = _momentum_damage(ench)
+        if momentum is not None:
+            item["momentumDamage"] = momentum
+        out["enchantment"] = item
+    return out
+
+
+def _creature(c: Record, ids: Any = None, *, status_fields: bool = False) -> Record:
+    category, name = c["model_id"].split(".", 1)
+    result = {"id": c["combat_id"], "modelCategory": category, "modelEntry": name,
+              "side": c["side"].lower(), "currentHp": c["current_hp"], "maxHp": c["max_hp"],
+              "block": c["block"], "powers": []}
+    if c["is_player"]:
+        result["playerId"] = int(c["player_net_id"])
+    elif c["is_pet"]:
+        result["petOwnerId"] = int(c["pet_owner_net_id"])
+    elif c["is_monster"]:
+        machine = c["monster"]["move_state_machine"]
+        if machine["performed_first_move"]:
+            raise ValueError("already-running monster state at combat_setup")
+        # The native log already has its initial node. Lean's log counts performed moves.
+        result["monsterMoveId"] = machine["current_state_id"]
+        if status_fields:
+            monster = c["monster"]
+            result.update(
+                monsterStateLog=machine.get("state_log") or [],
+                monsterNextMoveId=(monster.get("next_move") or {}).get("id"),
+                monsterSlotName=c.get("slot_name") or "",
+                monsterIntendsToAttack=bool(monster.get("intends_to_attack", False)),
+                monsterSpawnedThisTurn=bool(monster.get("spawned_this_turn", False)),
+            )
+            if result["monsterNextMoveId"] is None:
+                result.pop("monsterNextMoveId")
+    if c.get("powers"):
+        if ids is None:
+            raise ValueError("expected pre-hook combat_setup, not an active combat with powers")
+        powers = []
+        for power in c["powers"]:
+            if power["owner_combat_id"] != c["combat_id"]:
+                raise ValueError("wrong power owner")
+            powers.append({
+                "instanceId": next(ids), "modelEntry": entry(power["id"], "POWER"),
+                "amount": power["amount"], "powerType": power["type"].lower(),
+                "stackType": power["stack_type"].lower(), "allowNegative": power["allow_negative"],
+                "applierId": power["applier_combat_id"], "targetId": power["target_combat_id"],
+            })
+        result["powers"] = powers
+    return result
+
+
+def initial(snapshot: Record, setup_payload: Record | None = None) -> Record:
+    run, combat = snapshot["run_state"], snapshot["combat_state"]
+    game_mode = run.get("game_mode")
+    is_custom = run.get("is_custom_game")
+    if game_mode != "Standard" or is_custom is True:
+        raise ValueError(f"unsupported game_mode={game_mode}, custom={is_custom}")
+    if combat["current_side"] != "Player" or combat["round_number"] != 1:
+        raise ValueError("need a fresh combat_setup")
+    run_models = [str(m).removeprefix("RUN.") for m in (run.get("run_models") or [])]
+    is_dread = ("DREAD_RUN_MODEL" in run_models) or (combat.get("dominion_id") is not None)
+    raw_dominion = combat.get("dominion_id")
+    dominion_entry = raw_dominion.removeprefix("DOMINION.") if isinstance(raw_dominion, str) and raw_dominion else None
+    encounter_is_weak = bool((setup_payload or {}).get("is_weak"))
+    creatures = [_creature(c) for c in combat["creatures"]]
+    if len({c["id"] for c in creatures}) != len(creatures):
+        raise ValueError("duplicate creature ID")
+    rng = streams(snapshot)
+    wire = {field: rng[name] for name, field in STREAMS.items()}
+    wire.update(combatId=int(combat["combat_id"]), historyStartsAtCombatStart=True,
+                roomType=run["room_stack"][-1]["room_type"].lower(), ascensionLevel=run["ascension_level"],
+                seed=run["run_rng_set"]["seed_u64"], actIndex=run["current_act_index"], totalFloors=run["total_floor"],
+                allies=[c for c in creatures if c["side"] == "player"],
+                enemies=[c for c in creatures if c["side"] == "enemy"], players=[], gold=[],
+                isDread=is_dread, dominionEntry=dominion_entry, encounterIsWeak=encounter_is_weak,
+                runModels=run_models)
+    players = {p["net_id"]: p for p in run["players"]}
+    choice_ids = snapshot["synchronizer_ids"]["choice_ids"]
+    # PlayerChoiceSynchronizer.ReserveChoiceId grows _choiceIds lazily; slots
+    # after the recorded tail have not reserved anything and start at zero.
+    if len(choice_ids) > len(players):
+        raise ValueError("invalid choice synchronizer slot count")
+    if choice_ids:
+        choice_ids = choice_ids + [0] * (len(players) - len(choice_ids))
+    wire["nextChoiceIds"] = [[int(p["net_id"]), i] for p, i in zip(run["players"], choice_ids)]
+    # Permanent cards and in-combat network indices are separate namespaces. Old
+    # sessions have no deck_version_id; never infer it by matching identical cards.
+    deck_ids: dict[int, int] = {}
+    deck_id = 1 << 32
+    decks = {}
+    for player in run["players"]:
+        pid = int(player["net_id"])
+        decks[pid] = []
+        for card in player["master_deck"]:
+            decks[pid].append(_wire_card(card, pid, deck_id, map_deck_version=False))
+            if card.get("instance_id") is not None:
+                deck_ids[card["instance_id"]] = deck_id
+            deck_id += 1
+    ids = set()
+    for p in combat["players"]:
+        rp = players[p["player_net_id"]]
+        pid = int(rp["net_id"])
+        if any(p["piles"][name] for name in PILES if name != "Draw") or p["orb_queue"]["orbs"]:
+            raise ValueError("expected fresh piles and orb queue at combat_setup")
+        for slot in p["arrows"]:
+            if slot.get("destroy_after_impaled") is None:
+                raise ValueError("missing arrow destroy_after_impaled (likely runtime version drift)")
+        draw = []
+        for card in p["piles"]["Draw"]:
+            cid = int(card["combat_card_index"])
+            if cid in ids or not 0 <= cid < 2**32:
+                raise ValueError(f"invalid combat card index {cid}")
+            ids.add(cid)
+            item = _wire_card(card, pid, cid, deck_ids=deck_ids, map_deck_version=True)
+            draw.append(item)
+        wire["gold"].append([pid, rp["gold"]])
+        potions = []
+        for slot in rp["potion_slots"]:
+            if slot.get("has_potion"):
+                raw = slot.get("id") or slot.get("entry")
+                if not isinstance(raw, str):
+                    raise ValueError("missing potion model id")
+                potions.append({"modelEntry": raw.removeprefix("POTION.")})
+            else:
+                potions.append({})
+        arrows = [{"status": slot["status"].lower(), "destroyAfterImpaled": bool(slot["destroy_after_impaled"])}
+                  for slot in p["arrows"] if slot.get("is_available")]
+        if len(arrows) != len(p["arrows"]):
+            raise ValueError("unsupported pre-impaled arrows at setup")
+        wire["players"].append({
+            "playerId": pid, "creatureId": p["creature_combat_id"], "characterEntry": p["character_id"].split(".")[1],
+            "energy": p["energy"], "baseMaxEnergy": p["max_energy"], "stars": p["stars"], "turnNumber": p["turn_number"],
+            "deck": decks[pid], "draw": draw, "nonCombatGenerationRng": rp["player_rng_set"]["NonCombatGeneration"],
+            "orbCapacity": p["orb_queue"]["capacity"],
+            "relics": [{"modelEntry": r["entry"], "rarity": r["rarity"].lower(), "isMelted": r["is_melted"],
+                        "isWax": bool(r.get("is_wax", False)), "counter": r["display_amount"]} for r in rp["relics"]],
+            "potions": potions, "arrows": arrows,
+        })
+    if not wire["players"] or not wire["enemies"]:
+        raise ValueError("incomplete combat_setup")
+    wire["nextInstanceId"] = max(ids, default=-1) + 1
+    return wire
+
+
+def observed(snapshot: Record, outcome: str) -> Record:
+    cs = snapshot["combat_state"]
+    players = {p["net_id"]: p for p in snapshot["run_state"]["players"]}
+    result = {"outcome": outcome, "current_side": cs["current_side"], "round_number": cs["round_number"],
+              "players": {}, "creatures": {}, "rng": streams(snapshot)}
+    for c in cs["creatures"]:
+        powers = {p["entry"]: p["amount"] for p in c["powers"]}
+        if len(powers) != len(c["powers"]):
+            raise ValueError(f"non-unique power instances on creature {c['combat_id']}")
+        result["creatures"][str(c["combat_id"])] = {
+            "model": c["model_id"].split(".")[1], "block": c["block"], "current_hp": c["current_hp"],
+            "max_hp": c["max_hp"], "powers": powers}
+    for p in cs["players"]:
+        pid = p["player_net_id"]
+        result["players"][pid] = {
+            "turn_number": p["turn_number"], "energy": p["energy"], "stars": p["stars"],
+            "potions": [slot.get("entry") for slot in players[pid]["potion_slots"]],
+            "piles": {k: [[c["entry"], c["current_upgrade_level"]] for c in p["piles"][k]] for k in PILES}}
+    return result
+
+
+def terminal(state: Record) -> Record:
+    """Native cleanup destroys piles/powers, Lean retains them. Compare only shared end-of-room fields."""
+    return {"outcome": state["outcome"], "round_number": state["round_number"], "rng": state["rng"],
+            "creatures": {cid: {k: c[k] for k in ("model", "current_hp", "max_hp")}
+                          for cid, c in state["creatures"].items() if c["current_hp"] > 0},
+            "players": {pid: {"potions": p["potions"]} for pid, p in state["players"].items()}}
+
+
+def step_request(before: Record) -> Record:
+    """Build the v2 step-input object for one completed solo PlayCardAction boundary."""
+    action = before["payload"]["action"]
+    snapshot = before["state_snapshot"]
+    combat, run = snapshot["combat_state"], snapshot["run_state"]
+    if len(combat["players"]) != 1 or len(run["players"]) != 1:
+        raise ValueError("requires solo combat")
+    if run["game_mode"] != "Standard" or run["is_custom_game"] or combat["dominion_id"] is not None:
+        raise ValueError("requires standard run")
+    p, owner = combat["players"][0], run["players"][0]
+    if not (p["player_net_id"] == owner["net_id"] == action["owner_id"] and
+            p["character_id"] == owner["character_id"]):
+        raise ValueError("inconsistent actor")
+    if (combat["current_side"] != "Player" or p["phase"] != "Play" or not combat["is_in_progress"] or
+            combat["is_ending"] or p["piles"]["Play"] or p["orb_queue"]["orbs"] or p["pets"] or
+            combat["escaped_creatures"] or not owner["is_active_for_hooks"]):
+        raise ValueError("not an ordinary solo play boundary")
+    pid = int(p["player_net_id"])
+    deck_ids: dict[int, int] = {}
+    deck = []
+    for card in owner["master_deck"]:
+        dindex = int(card["index"])
+        deck.append(_wire_card(card, pid, dindex, map_deck_version=False))
+        if card.get("instance_id") is not None:
+            deck_ids[int(card["instance_id"])] = dindex
+    player: Record = {
+        "playerId": pid, "creatureId": p["creature_combat_id"], "energy": p["energy"],
+        "characterEntry": entry(p["character_id"], "CHARACTER"), "turnNumber": p["turn_number"],
+        "baseMaxEnergy": p["max_energy"], "stars": p["stars"], "relics": [],
+        "deck": deck, "arrows": [], "potions": [],
+    }
+    for slot in p["arrows"]:
+        if slot.get("destroy_after_impaled") is None:
+            raise ValueError("missing arrow destroy_after_impaled (likely runtime version drift)")
+        player["arrows"].append({"status": slot["status"].lower(),
+                                 "destroyAfterImpaled": bool(slot["destroy_after_impaled"])})
+    for t in owner["potion_slots"]:
+        player["potions"].append({"modelEntry": entry(t["id"], "POTION")} if t["has_potion"] else {})
+    for r in owner["relics"]:
+        if r["status"] != "Normal" or r["is_used_up"] or r["is_wax"] or r["is_melted"] or r["stack_count"] != 1:
+            raise ValueError(f"stateful relic {r['id']}")
+        player["relics"].append({"modelEntry": entry(r["id"], "RELIC"), "rarity": r["rarity"].lower(),
+                                 "counter": r["display_amount"] if r["show_counter"] else -1})
+    indices = []
+    for pile in PILES[:-1]:
+        cards = []
+        for c in p["piles"][pile]:
+            idx = int(c["combat_card_index"])
+            indices.append(idx)
+            cards.append(_wire_card(c, pid, idx, deck_ids=deck_ids, map_deck_version=True))
+        player[pile.lower()] = cards
+    if any(i < 0 for i in indices) or len(indices) != len(set(indices)):
+        raise ValueError("missing or duplicate combat card index")
+    played = action["combat_card_index"]
+    if not any(c["combat_card_index"] == played and c["id"] == action["card_model_id"]
+               for c in p["piles"]["Hand"]):
+        raise ValueError("played instance not in hand")
+    ids = count(max(indices + [int(x["index"]) for x in owner["master_deck"]] or [-1]) + 1)
+    creatures = [_creature(c, ids, status_fields=True) for c in combat["creatures"]]
+    allies = [c for c in creatures if c["side"] == "player"]
+    enemies = [c for c in creatures if c["side"] == "enemy"]
+    if (len({c["id"] for c in creatures}) != len(creatures) or len(allies) != 1 or
+            len(enemies) + 1 != len(creatures) or allies[0]["id"] != player["creatureId"] or
+            allies[0]["playerId"] != pid or allies[0]["modelEntry"] != player["characterEntry"]):
+        raise ValueError("inconsistent combatants")
+    target = action["target_id"]
+    if target is not None and not any(c["id"] == target for c in creatures):
+        raise ValueError("unknown target")
+    state = dict(combatId=int(combat["combat_id"]), roundNumber=combat["round_number"],
+                 ascensionLevel=run["ascension_level"], nextInstanceId=next(ids),
+                 isDread=bool(combat.get("dominion_id") is not None), players=[player],
+                 allies=allies, enemies=enemies, **wire_streams(snapshot))
+    return {"schema": "sts2.step-input.v2", "mode": "step", "state": state,
+            "cardId": played, "targetId": target, "gold": owner["gold"],
+            "orbCapacity": p["orb_queue"]["capacity"], "totalFloors": run["total_floor"],
+            "room": run["room_stack"][-1]["room_type"].lower()}
+
+
+def step_observed(after: Record) -> Record:
+    snapshot = after["state_snapshot"]
+    combat = snapshot["combat_state"]
+    p, = combat["players"]
+    result = {"energy": p["energy"], "stars": p["stars"]}
+    for pile in PILES:
+        result[pile.lower()] = [[c["combat_card_index"], entry(c["id"], "CARD"), c["current_upgrade_level"]]
+                                for c in p["piles"][pile]]
+    result["creatures"] = {
+        str(c["combat_id"]): {"model": c["model_id"], "hp": c["current_hp"], "maxHp": c["max_hp"],
+                              "block": c["block"],
+                              "powers": [[entry(v["id"], "POWER"), v["amount"]] for v in c["powers"]]}
+        for c in combat["creatures"]}
+    if len(result["creatures"]) != len(combat["creatures"]):
+        raise ValueError("duplicate creature ID")
+    result["rng"] = wire_streams(snapshot)
+    return result

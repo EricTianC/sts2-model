@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>STS2 Replay Viewer</title>
+<style>
+  :root { color-scheme: light dark; font-family: ui-sans-serif, system-ui, sans-serif; }
+  body { margin: 0; display: grid; grid-template-columns: 320px 1fr; height: 100vh; }
+  aside { overflow: auto; border-right: 1px solid #8884; padding: 12px; }
+  main { overflow: auto; padding: 12px 16px; }
+  button, select { font: inherit; margin: 2px; padding: 3px 7px; cursor: pointer; }
+  .row { border-bottom: 1px solid #8883; padding: 3px 0; font-family: ui-monospace, monospace; font-size: 12px; }
+  .row:hover { background: #8882; cursor: pointer; }
+  .selected { background: #38f3; }
+  .diff { color: #d33; font-weight: 600; }
+  .match { color: #2a8; }
+  pre { white-space: pre-wrap; word-break: break-word; font-size: 12px;
+        border: 1px solid #8884; padding: 8px; border-radius: 4px; }
+  .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .meta { font-size: 12px; color: #888; margin-bottom: 8px; }
+  h2, h3 { margin: 10px 0 6px; }
+</style>
+</head>
+<body>
+<aside>
+  <h2>录制录像</h2>
+  <button id="refresh">刷新列表</button>
+  <div id="recordings"></div>
+</aside>
+<main>
+  <div id="recordingMeta" class="meta">选择一份录制文件。</div>
+  <div id="combats"></div>
+  <div id="combatView"></div>
+  <div id="analysis"></div>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+let current = null;
+let selectedCombat = null;
+let selectedSeq = null;
+
+function esc(value) {
+  return String(value ?? "").replace(/[&<>"]/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+}
+
+async function getJson(url) {
+  const response = await fetch(url);
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || response.statusText);
+  return data;
+}
+
+async function loadRecordings() {
+  const data = await getJson('/api/recordings');
+  const list = $('recordings');
+  list.innerHTML = '';
+  for (const item of data.recordings) {
+    const div = document.createElement('div');
+    div.className = 'row';
+    div.innerHTML = `${esc(item.id)}<br><span class="meta">${esc((item.characters || []).join(', '))} · ${esc(item.size_mb ?? '?')} MB · ${esc(item.game_mode ?? '')}</span>`;
+    div.onclick = () => loadRecording(item.id);
+    list.appendChild(div);
+  }
+}
+
+async function loadRecording(id) {
+  current = id;
+  selectedCombat = null;
+  const info = await getJson(`/api/recording?id=${encodeURIComponent(id)}`);
+  const vm = info.version_metadata || {};
+  $('recordingMeta').innerHTML =
+    `<b>${esc(id)}</b><br>recorder ${esc(vm.recorder_version)} · model ${esc(vm.model?.git_commit)} · ` +
+    `game ${esc(vm.runtime?.game_version)} · version_match=${esc(vm.version_match)} · ` +
+    `assembly_match=${esc(vm.assembly_match)}`;
+  const box = $('combats');
+  box.innerHTML = '<h3>战斗</h3>';
+  for (const c of info.combats || []) {
+    const button = document.createElement('button');
+    button.textContent = `#${c.combat_index} ${c.encounter_id || ''} (${c.start_seq}-${c.end_seq}, ${c.event_count})`;
+    button.onclick = () => loadCombat(c.combat_index);
+    box.appendChild(button);
+  }
+  $('combatView').innerHTML = '';
+  $('analysis').innerHTML = '';
+}
+
+async function loadCombat(combat) {
+  selectedCombat = combat;
+  const data = await getJson(`/api/combat?id=${encodeURIComponent(current)}&combat=${combat}`);
+  const view = $('combatView');
+  view.innerHTML = `<h3>战斗 #${combat} · ${esc(data.encounter_id)}</h3>`;
+  const analyze = document.createElement('button');
+  analyze.textContent = 'Analyze with Lean';
+  analyze.onclick = () => analyzeCombat(combat);
+  const witness = document.createElement('button');
+  witness.textContent = 'Download witness';
+  witness.onclick = () => downloadWitness(combat);
+  view.append(analyze, witness);
+  const steps = document.createElement('div');
+  for (const step of data.steps) {
+    const ev = step.event;
+    const row = document.createElement('div');
+    row.className = 'row';
+    const act = ev.action ? `${ev.action.action_class} #${ev.action.action_id} owner=${ev.action.owner_id}` : '';
+    row.textContent = `seq ${ev.seq} · ${ev.event_kind} ${act}`;
+    row.onclick = () => selectStep(ev.seq, row);
+    steps.appendChild(row);
+  }
+  view.appendChild(steps);
+}
+
+async function selectStep(seq, row) {
+  selectedSeq = seq;
+  for (const el of document.querySelectorAll('#combatView .row')) el.classList.remove('selected');
+  row.classList.add('selected');
+  const data = await getJson(`/api/step?id=${encodeURIComponent(current)}&seq=${seq}`);
+  $('analysis').innerHTML = `<h3>事件 #${seq}</h3><pre>${esc(JSON.stringify(data, null, 2))}</pre>`;
+}
+
+async function analyzeCombat(combat) {
+  $('analysis').innerHTML = `<h3>战斗 #${combat} 差分</h3><pre>正在运行 Lean Worker…</pre>`;
+  try {
+    const r = await getJson(`/api/analyze?id=${encodeURIComponent(current)}&combat=${combat}`);
+    const cls = r.status === 'match' ? 'match' : r.status === 'diverged' ? 'diff' : '';
+    let html = `<h3>战斗 #${combat} 差分 · <span class="${cls}">${esc(r.status)}</span></h3>`;
+    if (r.error) html += `<pre>${esc(r.error)}</pre>`;
+    if (r.first_divergence) {
+      html += `<h4>首次分歧 seq ${r.first_divergence.seq}</h4><pre>${esc(JSON.stringify(r.first_divergence, null, 2))}</pre>`;
+    }
+    for (const frame of r.frames || []) {
+      html += `<details><summary>seq ${frame.seq} · ${esc(frame.label)} · ${frame.differences.length} differences</summary>` +
+        `<div class="cols"><pre>${esc(JSON.stringify(frame.observed, null, 2))}</pre>` +
+        `<pre>${esc(JSON.stringify(frame.predicted, null, 2))}</pre></div></details>`;
+    }
+    if (r.inputs?.length || r.rng_audit?.length) {
+      html += `<details><summary>inputs (${r.inputs?.length || 0}) / rng audit (${r.rng_audit?.length || 0})</summary>` +
+        `<pre>${esc(JSON.stringify({inputs: r.inputs, rng_audit: r.rng_audit}, null, 2))}</pre></details>`;
+    }
+    $('analysis').innerHTML = html;
+  } catch (e) {
+    $('analysis').innerHTML = `<pre class="diff">${esc(e.message)}</pre>`;
+  }
+}
+
+function downloadWitness(combat) {
+  window.location = `/api/witness?id=${encodeURIComponent(current)}&combat=${combat}`;
+}
+
+$('refresh').onclick = () => loadRecordings().catch(console.error);
+loadRecordings().catch((e) => { $('recordings').textContent = e.message; });
+</script>
+</body>
+</html>
