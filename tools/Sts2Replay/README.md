@@ -125,7 +125,7 @@ uv run python -m tools.Sts2Replay.campaign recheck --dir .agent_works/campaigns/
 uv run python -m tools.Sts2Replay.campaign status --dir .agent_works/campaigns/v01150 --pretty
 ```
 
-`batch_oracle.py` 同时支持 2 种确定性内置续玩策略（`basic_combat` / `seeded_random`）与插件自定义的 `choose_action(rng, obs, legal_actions, mem)`、`--scenario-timeout` 单场景超时熔断与重启，以及 15 项显式边界状态标记 + 怪物招式 + 遗物计数变化 + `unplayed_targets` 反馈。可直接粘贴给 OMP 的长跑主控模板见 [`docs/omp_fuzz_prompt.md`](../../docs/omp_fuzz_prompt.md)。
+`batch_oracle.py` 同时支持 2 种确定性内置续玩策略（`basic_combat` / `seeded_random`）与插件自定义的 `choose_action(rng, obs, legal_actions, mem)`、`--scenario-timeout` 单场景超时熔断与重启，以及 15 项显式边界状态标记 + 怪物招式 + 遗物计数变化 + `unplayed_targets` 反馈。可直接交由 OMP 主控 Agent 阅读执行的运行手册见 [`docs/omp_fuzz_runbook.md`](../../docs/omp_fuzz_runbook.md)。
 
 ## 录制索引、还原与 v2 重打包 / 迁移
 
