@@ -5,9 +5,12 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
+import select
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 from typing import Any
 
@@ -28,14 +31,25 @@ class HeadlessOracleError(RuntimeError):
     """Raised when Sts2HeadlessOracle returns ok=false or terminates unexpectedly."""
 
 
+class HeadlessOracleTimeoutError(HeadlessOracleError):
+    """Raised when Sts2HeadlessOracle does not respond within the configured deadline."""
+
+
 class HeadlessOracleClient:
     """Persistent JSON-lines client for tools/Sts2HeadlessOracle --worker."""
 
-    def __init__(self, data_dir: str | None = None, stderr_path: Path | None = None) -> None:
+    def __init__(
+        self,
+        data_dir: str | None = None,
+        stderr_path: Path | None = None,
+        default_timeout_sec: float | None = 30.0,
+    ) -> None:
         self._data_dir = data_dir
         self._stderr_path = stderr_path
+        self._default_timeout_sec = default_timeout_sec
         self._stderr_file: Any = None
-        self._proc: subprocess.Popen[str] | None = None
+        self._proc: subprocess.Popen[bytes] | None = None
+        self._stdout_buf = bytearray()
         self._req_seq = 0
 
     def __enter__(self) -> HeadlessOracleClient:
@@ -49,72 +63,140 @@ class HeadlessOracleClient:
             stderr_target: Any = self._stderr_file
         else:
             stderr_target = subprocess.DEVNULL
+        self._stdout_buf.clear()
         self._proc = subprocess.Popen(
             cmd,
             cwd=str(ROOT),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=stderr_target,
-            text=True,
+            bufsize=0,
         )
         return self
+
+    def _force_kill(self) -> None:
+        if self._proc is None:
+            return
+        try:
+            if self._proc.poll() is None:
+                self._proc.kill()
+                self._proc.wait(timeout=3)
+        except Exception:
+            pass
 
     def __exit__(self, *_: Any) -> None:
         try:
             if self._proc is not None and self._proc.poll() is None:
                 try:
-                    self._call({"cmd": "close"})
+                    self._call({"cmd": "close"}, timeout_sec=3.0)
                 except Exception:
                     pass
                 try:
                     self._proc.wait(timeout=5)
                 except subprocess.TimeoutExpired:
-                    self._proc.kill()
+                    self._force_kill()
         finally:
+            if self._proc is not None:
+                for stream in (self._proc.stdin, self._proc.stdout):
+                    if stream is not None:
+                        try:
+                            stream.close()
+                        except Exception:
+                            pass
             if self._stderr_file is not None:
                 self._stderr_file.close()
                 self._stderr_file = None
+            self._stdout_buf.clear()
             self._proc = None
 
-    def _call(self, payload: Record) -> Record:
+    def _readline_with_timeout(self, timeout_sec: float | None, cmd_name: str) -> bytes:
+        assert self._proc is not None and self._proc.stdout is not None
+        fd = self._proc.stdout.fileno()
+        deadline = (time.monotonic() + timeout_sec) if timeout_sec is not None else None
+
+        while True:
+            nl = self._stdout_buf.find(b"\n")
+            if nl != -1:
+                line = bytes(self._stdout_buf[: nl + 1])
+                del self._stdout_buf[: nl + 1]
+                return line
+
+            remaining: float | None = None
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    self._force_kill()
+                    raise HeadlessOracleTimeoutError(
+                        f"HeadlessOracle worker timed out after {timeout_sec:.1f}s on cmd={cmd_name}"
+                    )
+
+            ready, _, _ = select.select([fd], [], [], remaining)
+            if not ready:
+                self._force_kill()
+                raise HeadlessOracleTimeoutError(
+                    f"HeadlessOracle worker timed out after {timeout_sec:.1f}s on cmd={cmd_name}"
+                )
+
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                tail = bytes(self._stdout_buf)
+                self._stdout_buf.clear()
+                return tail
+            self._stdout_buf.extend(chunk)
+
+    def _call(self, payload: Record, timeout_sec: float | None = None) -> Record:
         if self._proc is None or self._proc.stdin is None or self._proc.stdout is None:
             raise HeadlessOracleError("HeadlessOracleClient is not open.")
         self._req_seq += 1
         req = {"id": str(self._req_seq), **payload}
-        self._proc.stdin.write(json.dumps(req, ensure_ascii=False) + "\n")
-        self._proc.stdin.flush()
-        line = self._proc.stdout.readline()
-        if not line:
+        raw_req = (json.dumps(req, ensure_ascii=False) + "\n").encode("utf-8")
+        try:
+            self._proc.stdin.write(raw_req)
+            self._proc.stdin.flush()
+        except BrokenPipeError as exc:
+            code = self._proc.poll()
+            raise HeadlessOracleError(f"HeadlessOracle worker pipe closed (code={code}).") from exc
+
+        eff_timeout = self._default_timeout_sec if timeout_sec is None else timeout_sec
+        line_bytes = self._readline_with_timeout(eff_timeout, str(payload.get("cmd") or "?"))
+        if not line_bytes:
             code = self._proc.poll()
             raise HeadlessOracleError(f"HeadlessOracle worker exited unexpectedly (code={code}).")
-        resp = json.loads(line)
+        resp = json.loads(line_bytes.decode("utf-8"))
         if not resp.get("ok"):
             raise HeadlessOracleError(f"{resp.get('error_type')}: {resp.get('error')}")
         return resp
 
-    def describe_capabilities(self) -> Record:
-        return self._call({"cmd": "describe_capabilities"})["capabilities"]
+    def describe_capabilities(self, *, timeout_sec: float | None = None) -> Record:
+        return self._call({"cmd": "describe_capabilities"}, timeout_sec=timeout_sec)["capabilities"]
 
-    def reset(self, **kwargs: Any) -> Record:
-        return self._call({"cmd": "reset", **kwargs})
+    def reset(self, *, timeout_sec: float | None = None, **kwargs: Any) -> Record:
+        return self._call({"cmd": "reset", **kwargs}, timeout_sec=timeout_sec)
 
-    def observe(self) -> Record:
-        return self._call({"cmd": "observe"})["observation"]
+    def observe(self, *, timeout_sec: float | None = None) -> Record:
+        return self._call({"cmd": "observe"}, timeout_sec=timeout_sec)["observation"]
 
-    def legal_actions(self) -> list[Record]:
-        return self._call({"cmd": "legal_actions"})["legal_actions"]["actions"]
+    def legal_actions(self, *, timeout_sec: float | None = None) -> list[Record]:
+        return self._call({"cmd": "legal_actions"}, timeout_sec=timeout_sec)["legal_actions"]["actions"]
 
-    def step(self, kind: str, **kwargs: Any) -> Record:
-        return self._call({"cmd": "step", "kind": kind, **kwargs})
+    def step(self, kind: str, *, timeout_sec: float | None = None, **kwargs: Any) -> Record:
+        return self._call({"cmd": "step", "kind": kind, **kwargs}, timeout_sec=timeout_sec)
 
-    def export_trace(self, path: Path | None = None, fmt: str = "sts2rec", inline: bool = False) -> Record:
+    def export_trace(
+        self,
+        path: Path | None = None,
+        fmt: str = "sts2rec",
+        inline: bool = False,
+        *,
+        timeout_sec: float | None = None,
+    ) -> Record:
         req: Record = {"cmd": "export_trace", "format": fmt, "inline": inline}
         if path is not None:
             req["path"] = str(path)
-        return self._call(req)
+        return self._call(req, timeout_sec=timeout_sec)
 
-    def invoke_probe(self, input_line: str) -> Record:
-        return self._call({"cmd": "invoke_probe", "input": input_line})
+    def invoke_probe(self, input_line: str, *, timeout_sec: float | None = None) -> Record:
+        return self._call({"cmd": "invoke_probe", "input": input_line}, timeout_sec=timeout_sec)
 
 
 def _deterministic_policy_step(client: HeadlessOracleClient, res: Record, prefer_entries: tuple[str, ...] = ()) -> tuple[Record, str]:

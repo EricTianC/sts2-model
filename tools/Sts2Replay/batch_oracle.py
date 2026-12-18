@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import copy
+import hashlib
 import json
 import os
 import random
@@ -29,6 +31,24 @@ ENCOUNTERS_DIR = ROOT / "Sts2Model" / "Content" / "Encounters"
 SPEC_SCHEMA = "sts2.scenario-spec.v1"
 ALL_CHARACTERS = headless.ALL_CHARACTERS
 VALID_ACT1 = ("OVERGROWTH", "UNDERDOCKS")
+BUILTIN_POLICIES = ("basic_combat", "seeded_random")
+BOUNDARY_FLAGS: tuple[str, ...] = (
+    "hand_full_10",
+    "deck_reshuffled",
+    "card_exhausted",
+    "card_discarded",
+    "card_generated",
+    "choice_executed",
+    "choice_skipped",
+    "block_broken",
+    "player_low_hp",
+    "player_died",
+    "death_prevented",
+    "osty_died_or_revived",
+    "enemy_spawned",
+    "negative_power",
+    "multi_turn_5plus",
+)
 Record = dict[str, Any]
 
 STARTER_FILLERS: dict[str, list[str]] = {
@@ -297,6 +317,45 @@ def validate_scenario_spec(spec: Any, catalog: Record) -> tuple[bool, list[str],
     if not isinstance(strict_script, bool):
         errors.append("strict_script must be boolean")
 
+    policy_norm: str | Record | None = None
+    raw_policy = spec.get("policy")
+    if raw_policy is not None:
+        if isinstance(raw_policy, str):
+            p_mode = raw_policy.strip()
+            if p_mode not in BUILTIN_POLICIES:
+                errors.append(f"invalid policy '{raw_policy}' (expected one of {BUILTIN_POLICIES} or dict)")
+            else:
+                policy_norm = p_mode
+        elif isinstance(raw_policy, dict):
+            p_mode = str(raw_policy.get("mode") or "").strip()
+            if p_mode not in (*BUILTIN_POLICIES, "plugin"):
+                errors.append(f"invalid policy.mode '{p_mode}' (expected one of {(*BUILTIN_POLICIES, 'plugin')})")
+            else:
+                p_clean: Record = {"mode": p_mode}
+                if "pass_prob" in raw_policy:
+                    pp = raw_policy["pass_prob"]
+                    if not isinstance(pp, (int, float)) or isinstance(pp, bool) or not (0.0 <= float(pp) <= 0.5):
+                        errors.append(f"policy.pass_prob must be number in [0.0, 0.5] (got {pp!r})")
+                    else:
+                        p_clean["pass_prob"] = float(pp)
+                if p_mode == "plugin":
+                    plug = raw_policy.get("plugin")
+                    if not isinstance(plug, str) or not plug.strip():
+                        errors.append("policy with mode='plugin' requires non-empty string 'plugin' path")
+                    else:
+                        p_clean["plugin"] = plug.strip()
+                policy_norm = p_clean
+        else:
+            errors.append("policy must be string or object")
+
+    generator_meta = spec.get("generator")
+    if generator_meta is not None and (not isinstance(generator_meta, str) or not generator_meta.strip()):
+        errors.append("generator must be a non-empty string")
+
+    red_team_meta = spec.get("red_team")
+    if red_team_meta is not None and not isinstance(red_team_meta, bool):
+        errors.append("red_team must be boolean")
+
     if errors:
         return False, errors, None
 
@@ -323,6 +382,9 @@ def validate_scenario_spec(spec: Any, catalog: Record) -> tuple[bool, list[str],
         ("relics", relics_norm),
         ("potions", potions_norm),
         ("action_script", action_script),
+        ("policy", policy_norm),
+        ("generator", generator_meta.strip() if isinstance(generator_meta, str) else None),
+        ("red_team", red_team_meta),
         ("tags", spec.get("tags")),
         ("rationale", spec.get("rationale")),
     ):
@@ -381,6 +443,8 @@ def _try_execute_script_step(
     client: headless.HeadlessOracleClient,
     res: Record,
     step_spec: Record,
+    *,
+    timeout_sec: float | None = None,
 ) -> tuple[Record, str] | None:
     """Attempt to match a guided action_script step against current legal_actions()."""
     acts = res["legal_actions"]["actions"]
@@ -394,7 +458,7 @@ def _try_execute_script_step(
         if step_spec.get("skip"):
             if c["min_select"] > 0:
                 return None
-            return client.step("answer_choice", skip=True), "script:answer_choice:skip"
+            return client.step("answer_choice", skip=True, timeout_sec=timeout_sec), "script:answer_choice:skip"
         opt_indices = step_spec.get("option_indices")
         if isinstance(opt_indices, list):
             valid = [i for i in opt_indices if isinstance(i, int) and 0 <= i < len(c["options"])]
@@ -402,8 +466,8 @@ def _try_execute_script_step(
                 return None
             if c["is_combat_pile_choice"]:
                 ccis = [c["options"][i]["combat_card_index"] for i in valid]
-                return client.step("answer_choice", combat_card_indices=ccis), f"script:answer_choice:{ccis}"
-            return client.step("answer_choice", option_indices=valid), f"script:answer_choice:{valid}"
+                return client.step("answer_choice", combat_card_indices=ccis, timeout_sec=timeout_sec), f"script:answer_choice:{ccis}"
+            return client.step("answer_choice", option_indices=valid, timeout_sec=timeout_sec), f"script:answer_choice:{valid}"
         return None
 
     if kind == "play_card":
@@ -418,7 +482,7 @@ def _try_execute_script_step(
             if not (0 <= t_idx < len(pick["valid_targets"])):
                 t_idx = 0
             kwargs["target_id"] = pick["valid_targets"][t_idx]
-        return client.step("play_card", **kwargs), f"script:play_card:{pick['entry']}@{pick['combat_card_index']}"
+        return client.step("play_card", timeout_sec=timeout_sec, **kwargs), f"script:play_card:{pick['entry']}@{pick['combat_card_index']}"
 
     if kind == "use_potion":
         entry_want = str(step_spec.get("entry") or "").strip().upper()
@@ -440,7 +504,7 @@ def _try_execute_script_step(
             if not (0 <= t_idx < len(pick["valid_targets"])):
                 t_idx = 0
             kwargs["target_id"] = pick["valid_targets"][t_idx]
-        return client.step("use_potion", **kwargs), f"script:use_potion:{pick['entry']}@{pick['slot']}"
+        return client.step("use_potion", timeout_sec=timeout_sec, **kwargs), f"script:use_potion:{pick['entry']}@{pick['slot']}"
 
     if kind == "discard_potion":
         slot_want = step_spec.get("slot")
@@ -448,58 +512,344 @@ def _try_execute_script_step(
         pick = next((p for p in pots if slot_want is None or p["slot"] == slot_want), None)
         if pick is None:
             return None
-        return client.step("discard_potion", slot=pick["slot"]), f"script:discard_potion:{pick['entry']}@{pick['slot']}"
+        return client.step("discard_potion", slot=pick["slot"], timeout_sec=timeout_sec), f"script:discard_potion:{pick['entry']}@{pick['slot']}"
 
     if kind == "end_turn":
         if any(a["kind"] == "end_turn" for a in acts):
-            return client.step("end_turn"), "script:end_turn"
+            return client.step("end_turn", timeout_sec=timeout_sec), "script:end_turn"
         return None
 
     return None
 
 
-def _policy_step(
+def _select_lowest_hp_target(valid_targets: list[int], combat_state: Record | None) -> int:
+    if len(valid_targets) <= 1 or not isinstance(combat_state, dict):
+        return valid_targets[0]
+    hp_by_id: dict[int, int] = {}
+    for cr in combat_state.get("creatures") or []:
+        cid = cr.get("combat_id")
+        if cid is not None and cr.get("is_alive", True):
+            hp_by_id[int(cid)] = int(cr.get("current_hp") or 0)
+    return min(valid_targets, key=lambda tid: (hp_by_id.get(int(tid), 10**9), int(tid)))
+
+
+def _hand_card_info(combat_state: Record | None) -> dict[int, Record]:
+    info: dict[int, Record] = {}
+    if not isinstance(combat_state, dict):
+        return info
+    for pl in combat_state.get("players") or []:
+        for card in (pl.get("piles") or {}).get("Hand") or []:
+            cci = card.get("combat_card_index")
+            if cci is not None:
+                info[int(cci)] = card
+    return info
+
+
+def _basic_combat_step(
     client: headless.HeadlessOracleClient,
     res: Record,
     *,
     prefer_entries: tuple[str, ...],
     use_potions: bool,
+    timeout_sec: float | None = None,
 ) -> tuple[Record, str]:
-    """Deterministic fallback policy that also exercises potions when requested."""
+    """Deterministic survival baseline: honor prefer_entries, play Powers, block incoming attacks, use potions, focus low-HP attacks."""
+    acts = res["legal_actions"]["actions"]
+    obs = res.get("observation") or {}
+    snap = obs.get("state_snapshot") if isinstance(obs, dict) else None
+    cs = snap.get("combat_state") if isinstance(snap, dict) else None
+
+    choices = [a for a in acts if a["kind"] == "answer_choice"]
+    if choices:
+        c = choices[0]["choice"]
+        opts = c["options"]
+        count = min(c["min_select"], len(opts))
+        chosen_idxs: list[int] = []
+        if count > 0 and prefer_entries:
+            for want in prefer_entries:
+                for idx, opt in enumerate(opts):
+                    if idx in chosen_idxs:
+                        continue
+                    opt_entry = str(opt.get("entry") or opt.get("id") or "").removeprefix("CARD.").upper()
+                    if opt_entry == want:
+                        chosen_idxs.append(idx)
+                        if len(chosen_idxs) >= count:
+                            break
+                if len(chosen_idxs) >= count:
+                    break
+        for idx in range(len(opts)):
+            if len(chosen_idxs) >= count:
+                break
+            if idx not in chosen_idxs:
+                chosen_idxs.append(idx)
+        if count == 0:
+            return client.step("answer_choice", skip=True, timeout_sec=timeout_sec), "answer_choice:skip"
+        if c["is_combat_pile_choice"]:
+            ccis = [opts[i]["combat_card_index"] for i in chosen_idxs]
+            return client.step("answer_choice", combat_card_indices=ccis, timeout_sec=timeout_sec), f"answer_choice:{ccis}"
+        return client.step("answer_choice", option_indices=chosen_idxs, timeout_sec=timeout_sec), f"answer_choice:{chosen_idxs}"
+
+    plays = [a for a in acts if a["kind"] == "play_card"]
+    pots = [a for a in acts if a["kind"] == "use_potion"] if use_potions else []
+
+    def exec_play(pick: Record) -> tuple[Record, str]:
+        kwargs: Record = {"combat_card_index": pick["combat_card_index"]}
+        if pick["valid_targets"]:
+            kwargs["target_id"] = _select_lowest_hp_target(pick["valid_targets"], cs)
+        return client.step("play_card", timeout_sec=timeout_sec, **kwargs), f"play_card:{pick['entry']}@{pick['combat_card_index']}"
+
+    def exec_pot(pick: Record) -> tuple[Record, str]:
+        kwargs: Record = {"slot": pick["slot"]}
+        if pick["valid_targets"]:
+            kwargs["target_id"] = _select_lowest_hp_target(pick["valid_targets"], cs)
+        return client.step("use_potion", timeout_sec=timeout_sec, **kwargs), f"use_potion:{pick['entry']}@{pick['slot']}"
+
+    # 1. Always prioritize explicit test targets first (cards or potions in prefer_entries order).
+    for entry_name in prefer_entries:
+        p_pot = next((p for p in pots if p["entry"] == entry_name), None)
+        if p_pot is not None:
+            return exec_pot(p_pot)
+        p_card = next((p for p in plays if p["entry"] == entry_name), None)
+        if p_card is not None:
+            return exec_play(p_card)
+
+    hand_info = _hand_card_info(cs)
+    incoming_attack = False
+    player_block = 0
+    if isinstance(cs, dict):
+        for cr in cs.get("creatures") or []:
+            if cr.get("is_player"):
+                player_block = int(cr.get("block") or 0)
+            elif not cr.get("is_pet") and cr.get("is_alive", True):
+                if (cr.get("monster") or {}).get("intends_to_attack"):
+                    incoming_attack = True
+
+    def card_type(p: Record) -> str:
+        ci = hand_info.get(int(p["combat_card_index"])) or {}
+        return str(ci.get("type") or "")
+
+    def card_gains_block(p: Record) -> bool:
+        ci = hand_info.get(int(p["combat_card_index"])) or {}
+        return bool(ci.get("gains_block"))
+
+    # 2. Powers first so passive hooks come online early.
+    powers = [p for p in plays if card_type(p) == "Power"]
+    if powers:
+        return exec_play(powers[0])
+
+    # 3. Defensive block when an enemy intends to attack and block is low.
+    if incoming_attack and player_block < 12:
+        blockers = [p for p in plays if card_gains_block(p)] or [p for p in plays if card_type(p) == "Skill"]
+        if blockers:
+            return exec_play(blockers[0])
+
+    # 4. Combat potions when enabled.
+    if pots:
+        return exec_pot(pots[0])
+
+    # 5. Attacks (focusing lowest-HP target), then any remaining playable card.
+    attacks = [p for p in plays if card_type(p) == "Attack"]
+    if attacks:
+        return exec_play(attacks[0])
+    if plays:
+        return exec_play(plays[0])
+
+    if any(a["kind"] == "end_turn" for a in acts):
+        return client.step("end_turn", timeout_sec=timeout_sec), "end_turn"
+
+    ev_opts = [a for a in acts if a["kind"] == "choose_event_option"]
+    if ev_opts:
+        proceed = [a for a in ev_opts if a.get("is_proceed")]
+        pick = proceed[0] if proceed else ev_opts[0]
+        return client.step("choose_event_option", index=pick["index"], timeout_sec=timeout_sec), f"event:{pick['index']}"
+
+    map_opts = [a for a in acts if a["kind"] == "select_map_node"]
+    if map_opts:
+        m = map_opts[0]
+        return client.step("select_map_node", col=m["col"], row=m["row"], timeout_sec=timeout_sec), f"map:{m['col']},{m['row']}"
+
+    raise headless.HeadlessOracleError(f"No selectable action from legal_actions={acts}")
+
+
+def _seeded_random_step(
+    client: headless.HeadlessOracleClient,
+    res: Record,
+    *,
+    rng: random.Random,
+    use_potions: bool,
+    pass_prob: float = 0.10,
+    timeout_sec: float | None = None,
+) -> tuple[Record, str]:
+    """Deterministic seeded-random policy over all legal actions, targets, choice subsets, and legal skips."""
     acts = res["legal_actions"]["actions"]
     choices = [a for a in acts if a["kind"] == "answer_choice"]
     if choices:
         c = choices[0]["choice"]
-        count = min(c["min_select"], len(c["options"]))
+        opts = c["options"]
+        lo = min(int(c["min_select"]), len(opts))
+        hi = min(int(c["max_select"]), len(opts))
+        k = rng.randint(lo, max(lo, hi))
+        if k == 0:
+            return client.step("answer_choice", skip=True, timeout_sec=timeout_sec), "rand:answer_choice:skip"
+        chosen = sorted(rng.sample(range(len(opts)), k))
         if c["is_combat_pile_choice"]:
-            ccis = [c["options"][i]["combat_card_index"] for i in range(count)]
-            return client.step("answer_choice", combat_card_indices=ccis), f"answer_choice:{ccis}"
-        return client.step("answer_choice", option_indices=list(range(count))), f"answer_choice:0..{count}"
+            ccis = [opts[i]["combat_card_index"] for i in chosen]
+            return client.step("answer_choice", combat_card_indices=ccis, timeout_sec=timeout_sec), f"rand:answer_choice:{ccis}"
+        return client.step("answer_choice", option_indices=chosen, timeout_sec=timeout_sec), f"rand:answer_choice:{chosen}"
 
+    candidates = [a for a in acts if a["kind"] == "play_card"]
     if use_potions:
-        pots = [a for a in acts if a["kind"] == "use_potion"]
-        if pots:
-            pick = None
-            for entry_name in prefer_entries:
-                pick = next((p for p in pots if p["entry"] == entry_name), None)
-                if pick is not None:
-                    break
-            if pick is None:
-                pick = pots[0]
-            kwargs: Record = {"slot": pick["slot"]}
-            if pick["valid_targets"]:
-                kwargs["target_id"] = pick["valid_targets"][0]
-            return client.step("use_potion", **kwargs), f"use_potion:{pick['entry']}@{pick['slot']}"
+        candidates.extend(a for a in acts if a["kind"] == "use_potion")
+    has_end_turn = any(a["kind"] == "end_turn" for a in acts)
 
-    return headless._deterministic_policy_step(client, res, prefer_entries=prefer_entries)
+    if candidates and not (has_end_turn and pass_prob > 0.0 and rng.random() < pass_prob):
+        pick = rng.choice(candidates)
+        if pick["kind"] == "play_card":
+            kwargs: Record = {"combat_card_index": pick["combat_card_index"]}
+            if pick["valid_targets"]:
+                kwargs["target_id"] = rng.choice(pick["valid_targets"])
+            return client.step("play_card", timeout_sec=timeout_sec, **kwargs), f"rand:play_card:{pick['entry']}@{pick['combat_card_index']}"
+        kwargs = {"slot": pick["slot"]}
+        if pick["valid_targets"]:
+            kwargs["target_id"] = rng.choice(pick["valid_targets"])
+        return client.step("use_potion", timeout_sec=timeout_sec, **kwargs), f"rand:use_potion:{pick['entry']}@{pick['slot']}"
+
+    if has_end_turn:
+        return client.step("end_turn", timeout_sec=timeout_sec), "rand:end_turn"
+
+    return _basic_combat_step(client, res, prefer_entries=(), use_potions=use_potions, timeout_sec=timeout_sec)
+
+
+def _try_execute_plugin_action(
+    client: headless.HeadlessOracleClient,
+    res: Record,
+    chosen: Any,
+    *,
+    timeout_sec: float | None = None,
+) -> tuple[Record, str] | None:
+    """Validate and execute an action dict returned by a plugin choose_action(); returns None if invalid."""
+    if not isinstance(chosen, dict):
+        return None
+    acts = res["legal_actions"]["actions"]
+    kind = chosen.get("kind")
+
+    if kind == "answer_choice":
+        choices = [a for a in acts if a["kind"] == "answer_choice"]
+        if not choices:
+            return None
+        c = choices[0]["choice"]
+        opts = c["options"]
+        if chosen.get("skip"):
+            if int(c["min_select"]) > 0:
+                return None
+            return client.step("answer_choice", skip=True, timeout_sec=timeout_sec), "plugin:answer_choice:skip"
+        ccis = chosen.get("combat_card_indices")
+        if isinstance(ccis, list) and c["is_combat_pile_choice"]:
+            legal_ccis = {opt["combat_card_index"] for opt in opts}
+            if all(x in legal_ccis for x in ccis) and int(c["min_select"]) <= len(ccis) <= int(c["max_select"]):
+                return client.step("answer_choice", combat_card_indices=ccis, timeout_sec=timeout_sec), f"plugin:answer_choice:{ccis}"
+            return None
+        idxs = chosen.get("option_indices")
+        if isinstance(idxs, list):
+            if all(isinstance(i, int) and 0 <= i < len(opts) for i in idxs) and int(c["min_select"]) <= len(idxs) <= int(c["max_select"]):
+                if c["is_combat_pile_choice"]:
+                    mapped = [opts[i]["combat_card_index"] for i in idxs]
+                    return client.step("answer_choice", combat_card_indices=mapped, timeout_sec=timeout_sec), f"plugin:answer_choice:{mapped}"
+                return client.step("answer_choice", option_indices=idxs, timeout_sec=timeout_sec), f"plugin:answer_choice:{idxs}"
+        return None
+
+    if kind == "play_card":
+        plays = [a for a in acts if a["kind"] == "play_card"]
+        pick = None
+        if "combat_card_index" in chosen:
+            pick = next((p for p in plays if p["combat_card_index"] == chosen["combat_card_index"]), None)
+        elif "hand_index" in chosen:
+            pick = next((p for p in plays if p.get("hand_index") == chosen["hand_index"]), None)
+        elif "entry" in chosen:
+            want = str(chosen["entry"]).strip().upper()
+            pick = next((p for p in plays if p["entry"] == want), None)
+        if pick is None:
+            return None
+        kwargs: Record = {"combat_card_index": pick["combat_card_index"]}
+        if pick["valid_targets"]:
+            tid = chosen.get("target_id")
+            if tid in pick["valid_targets"]:
+                kwargs["target_id"] = tid
+            else:
+                kwargs["target_id"] = pick["valid_targets"][0]
+        return client.step("play_card", timeout_sec=timeout_sec, **kwargs), f"plugin:play_card:{pick['entry']}@{pick['combat_card_index']}"
+
+    if kind == "use_potion":
+        pots = [a for a in acts if a["kind"] == "use_potion"]
+        pick = None
+        if "slot" in chosen:
+            pick = next((p for p in pots if p["slot"] == chosen["slot"]), None)
+        elif "entry" in chosen:
+            want = str(chosen["entry"]).strip().upper()
+            pick = next((p for p in pots if p["entry"] == want), None)
+        if pick is None:
+            return None
+        kwargs = {"slot": pick["slot"]}
+        if pick["valid_targets"]:
+            tid = chosen.get("target_id")
+            kwargs["target_id"] = tid if tid in pick["valid_targets"] else pick["valid_targets"][0]
+        return client.step("use_potion", timeout_sec=timeout_sec, **kwargs), f"plugin:use_potion:{pick['entry']}@{pick['slot']}"
+
+    if kind == "discard_potion":
+        pots = [a for a in acts if a["kind"] == "discard_potion"]
+        pick = next((p for p in pots if chosen.get("slot") is None or p["slot"] == chosen.get("slot")), None)
+        if pick is None:
+            return None
+        return client.step("discard_potion", slot=pick["slot"], timeout_sec=timeout_sec), f"plugin:discard_potion:{pick['entry']}@{pick['slot']}"
+
+    if kind == "end_turn":
+        if any(a["kind"] == "end_turn" for a in acts):
+            return client.step("end_turn", timeout_sec=timeout_sec), "plugin:end_turn"
+        return None
+
+    return None
+
+
+def _resolve_plugin_choose_action(plugin_path: str, cache: dict[str, Any]) -> Any:
+    if plugin_path in cache:
+        return cache[plugin_path]
+    if __package__:
+        from . import plugin_loader as _pl
+    else:
+        import plugin_loader as _pl
+    loaded = _pl.load_plugin(Path(plugin_path))
+    cache[plugin_path] = loaded.choose_action
+    return loaded.choose_action
+
+
+def _scenario_rng(spec: Record) -> random.Random:
+    digest = hashlib.sha256(f"{spec['id']}|{spec['seed']}".encode("utf-8")).digest()
+    return random.Random(int.from_bytes(digest[:8], "big"))
+
+
+def _remaining_timeout(deadline: float | None, sid: str, total_sec: float | None) -> float | None:
+    if deadline is None:
+        return None
+    rem = deadline - time.monotonic()
+    if rem <= 0:
+        raise headless.HeadlessOracleTimeoutError(
+            f"{sid}: exceeded scenario timeout ({total_sec:.1f}s)"
+        )
+    return max(0.25, rem)
 
 
 def execute_scenario(
     client: headless.HeadlessOracleClient,
     spec: Record,
     trace_path: Path,
+    *,
+    scenario_timeout_sec: float | None = 30.0,
+    plugin_cache: dict[str, Any] | None = None,
 ) -> Record:
     """Execute one validated ScenarioSpec in HeadlessOracle and export its .sts2rec trace."""
+    deadline = (time.monotonic() + scenario_timeout_sec) if scenario_timeout_sec is not None else None
+    sid = spec["id"]
+
     reset_req: Record = {
         "mode": spec["mode"],
         "character": spec["character"],
@@ -510,17 +860,18 @@ def execute_scenario(
         if k in spec:
             reset_req[k] = spec[k]
 
-    res = client.reset(**reset_req)
+    res = client.reset(timeout_sec=_remaining_timeout(deadline, sid, scenario_timeout_sec), **reset_req)
     obs = res["observation"]
 
     nav_steps = 0
     while not obs["in_combat"] and nav_steps < 8:
-        res, _ = headless._deterministic_policy_step(client, res)
+        t_rem = _remaining_timeout(deadline, sid, scenario_timeout_sec)
+        res, _ = _basic_combat_step(client, res, prefer_entries=(), use_potions=False, timeout_sec=t_rem)
         obs = res["observation"]
         nav_steps += 1
     if not obs["in_combat"]:
         raise headless.HeadlessOracleError(
-            f"{spec['id']}: failed to enter combat after {nav_steps} nav steps (room={obs['room_type']})"
+            f"{sid}: failed to enter combat after {nav_steps} nav steps (room={obs['room_type']})"
         )
 
     prefer_entries = tuple(spec.get("prefer_entries") or ())
@@ -528,6 +879,33 @@ def execute_scenario(
     max_steps = int(spec.get("max_steps", 80))
     script = list(spec.get("action_script") or [])
     strict_script = bool(spec.get("strict_script", False))
+
+    raw_policy = spec.get("policy")
+    if isinstance(raw_policy, str):
+        policy_mode = raw_policy
+        pass_prob = 0.10
+        plugin_path = None
+    elif isinstance(raw_policy, dict):
+        policy_mode = str(raw_policy.get("mode") or "basic_combat")
+        pass_prob = float(raw_policy.get("pass_prob", 0.10))
+        plugin_path = raw_policy.get("plugin")
+    else:
+        policy_mode = "basic_combat"
+        pass_prob = 0.10
+        plugin_path = None
+
+    choose_fn = None
+    plugin_errors: list[str] = []
+    plugin_fallbacks = 0
+    if policy_mode == "plugin" and plugin_path:
+        try:
+            choose_fn = _resolve_plugin_choose_action(str(plugin_path), plugin_cache if plugin_cache is not None else {})
+        except Exception as exc:
+            plugin_errors.append(f"load:{type(exc).__name__}: {exc}")
+            choose_fn = None
+
+    rng = _scenario_rng(spec)
+    plugin_mem: Record = {}
 
     actions_taken: list[str] = []
     script_idx = 0
@@ -537,27 +915,63 @@ def execute_scenario(
     for _ in range(max_steps):
         if not obs["in_combat"] and obs["pending_choice"] is None:
             break
+        t_rem = _remaining_timeout(deadline, sid, scenario_timeout_sec)
         stepped = None
         if script_idx < len(script):
-            stepped = _try_execute_script_step(client, res, script[script_idx])
+            stepped = _try_execute_script_step(client, res, script[script_idx], timeout_sec=t_rem)
             if stepped is not None:
                 script_idx += 1
                 script_matched += 1
             elif strict_script:
                 raise headless.HeadlessOracleError(
-                    f"{spec['id']}: strict action_script[{script_idx}] not legal ({script[script_idx]})"
+                    f"{sid}: strict action_script[{script_idx}] not legal ({script[script_idx]})"
                 )
             else:
                 script_idx += 1
                 script_skipped += 1
+
+        if stepped is None and policy_mode == "plugin" and choose_fn is not None:
+            try:
+                chosen = choose_fn(
+                    rng,
+                    copy.deepcopy(obs),
+                    copy.deepcopy(res["legal_actions"]["actions"]),
+                    plugin_mem,
+                )
+            except Exception as exc:
+                if len(plugin_errors) < 5:
+                    plugin_errors.append(f"step:{type(exc).__name__}: {exc}")
+                chosen = None
+            if chosen is not None:
+                stepped = _try_execute_plugin_action(client, res, chosen, timeout_sec=t_rem)
+            if stepped is None:
+                plugin_fallbacks += 1
+
         if stepped is None:
-            stepped = _policy_step(client, res, prefer_entries=prefer_entries, use_potions=use_potions)
+            if policy_mode == "seeded_random":
+                stepped = _seeded_random_step(
+                    client,
+                    res,
+                    rng=rng,
+                    use_potions=use_potions,
+                    pass_prob=pass_prob,
+                    timeout_sec=t_rem,
+                )
+            else:
+                stepped = _basic_combat_step(
+                    client,
+                    res,
+                    prefer_entries=prefer_entries,
+                    use_potions=use_potions,
+                    timeout_sec=t_rem,
+                )
+
         res, desc = stepped
         actions_taken.append(desc)
         obs = res["observation"]
 
-    exported = client.export_trace(path=trace_path)
-    return {
+    exported = client.export_trace(path=trace_path, timeout_sec=_remaining_timeout(deadline, sid, scenario_timeout_sec))
+    out: Record = {
         "nav_steps": nav_steps,
         "combat_steps": len(actions_taken),
         "actions_taken": actions_taken,
@@ -567,22 +981,53 @@ def execute_scenario(
         "run_ended": obs["run_ended"],
         "recorded_events": exported["event_count"],
         "state_origin": obs["state_origin"],
+        "policy_mode": policy_mode,
     }
+    if plugin_fallbacks:
+        out["plugin_fallbacks"] = plugin_fallbacks
+    if plugin_errors:
+        out["plugin_errors"] = plugin_errors
+    return out
 
 
-def extract_trace_coverage(trace_path: Path, combat_index: int = 1) -> Record:
-    """Extract observed semantic execution coverage directly from a recorded .sts2rec trace."""
+def _choice_is_empty(payload: Record) -> bool:
+    for key in ("combat_cards", "canonical_cards", "deck_cards", "mutable_cards"):
+        vals = payload.get(key)
+        if isinstance(vals, list) and len(vals) > 0:
+            return False
+    idxs = payload.get("indexes")
+    if isinstance(idxs, list) and len(idxs) > 0 and idxs != [-1]:
+        return False
+    return True
+
+
+def extract_trace_coverage(
+    trace_path: Path,
+    combat_index: int = 1,
+    *,
+    spec: Record | None = None,
+) -> Record:
+    """Extract observed semantic execution coverage, monster moves, relic counter changes, and 15 boundary flags."""
     cards_played_base: set[str] = set()
     cards_played_upgraded: set[str] = set()
     potions_used: set[str] = set()
     relics_present: set[str] = set()
+    relics_counter_changed: set[str] = set()
     powers_observed: set[str] = set()
     monsters_encountered: set[str] = set()
+    monster_moves_executed: set[str] = set()
     encounters_seen: set[str] = set()
     rng_streams_consumed: set[str] = set()
+    boundary_flags: set[str] = set()
     choice_steps_executed = 0
 
     initial_rng: dict[str, int] = {}
+    initial_relic_state: dict[str, tuple[Any, Any, Any]] = {}
+    initial_enemy_ids: set[int] | None = None
+    combat_started_seen = False
+    prev_pile_counts: dict[str, tuple[int, int]] = {}
+    prev_player_hp: dict[int, int] = {}
+    prev_osty_alive: dict[str, bool] = {}
     base_run_state: Record | None = None
     first, last = recording.combat_bounds(trace_path, combat_index)
 
@@ -599,6 +1044,16 @@ def extract_trace_coverage(trace_path: Path, combat_index: int = 1) -> Record:
                 else:
                     snap = protocol.normalize_snapshot(snap, base_run_state)
 
+        if kind in ("combat_began", "turn_started") and not combat_started_seen and isinstance(snap, dict):
+            cs_start = snap.get("combat_state")
+            if isinstance(cs_start, dict):
+                initial_enemy_ids = {
+                    int(cr["combat_id"])
+                    for cr in cs_start.get("creatures", [])
+                    if cr.get("combat_id") is not None and not cr.get("is_player") and not cr.get("is_pet")
+                }
+                combat_started_seen = True
+
         if kind == "combat_setup":
             enc_id = payload.get("encounter_id") or payload.get("id")
             if isinstance(enc_id, str) and enc_id:
@@ -609,10 +1064,24 @@ def extract_trace_coverage(trace_path: Path, combat_index: int = 1) -> Record:
                         r_entry = r.get("entry") or str(r.get("id", "")).removeprefix("RELIC.")
                         if r_entry:
                             relics_present.add(r_entry)
+                            initial_relic_state[r_entry] = (
+                                r.get("display_amount"),
+                                r.get("is_used_up"),
+                                r.get("status"),
+                            )
                 rngs = snap.get("run_state", {}).get("run_rng_set", {}).get("rngs", {})
                 for name, st in rngs.items():
                     if isinstance(st, dict) and "counter" in st:
                         initial_rng[name] = int(st["counter"])
+                cs0 = snap.get("combat_state")
+                if isinstance(cs0, dict) and initial_enemy_ids is None:
+                    eids0 = {
+                        int(cr["combat_id"])
+                        for cr in cs0.get("creatures", [])
+                        if cr.get("combat_id") is not None and not cr.get("is_player") and not cr.get("is_pet")
+                    }
+                    if eids0:
+                        initial_enemy_ids = eids0
 
         if kind == "action_before_execute":
             action = payload.get("action") or {}
@@ -620,6 +1089,8 @@ def extract_trace_coverage(trace_path: Path, combat_index: int = 1) -> Record:
             if cls == "PlayCardAction":
                 c_entry = str(action.get("card_model_id", "")).removeprefix("CARD.")
                 upg = int(action.get("card_upgrade_level") or 0)
+                if not upg and isinstance(action.get("card_snapshot"), dict):
+                    upg = int(action["card_snapshot"].get("current_upgrade_level") or 0)
                 if not upg and isinstance(snap, dict):
                     cci = action.get("combat_card_index")
                     for pl in snap.get("combat_state", {}).get("players", []):
@@ -645,38 +1116,164 @@ def extract_trace_coverage(trace_path: Path, combat_index: int = 1) -> Record:
 
         elif kind == "player_choice_received":
             choice_steps_executed += 1
+            if _choice_is_empty(payload):
+                boundary_flags.add("choice_skipped")
+            else:
+                boundary_flags.add("choice_executed")
 
         elif kind == "combat_history_entry":
             he = payload.get("history_entry") or {}
+            etype = he.get("entry_type")
             p_id = he.get("power_id")
             if isinstance(p_id, str) and p_id:
                 powers_observed.add(p_id.removeprefix("POWER."))
+            if etype == "CardPlayStartedEntry":
+                cp = he.get("card_play") or {}
+                c_entry = str(cp.get("card_id") or "").removeprefix("CARD.")
+                if c_entry:
+                    if int(cp.get("card_upgrade_level") or 0) > 0:
+                        cards_played_upgraded.add(c_entry)
+                    else:
+                        cards_played_base.add(c_entry)
+            elif etype == "PotionUsedEntry":
+                p_entry = str(he.get("potion_id") or "").removeprefix("POTION.")
+                if p_entry:
+                    potions_used.add(p_entry)
+            elif etype == "MonsterPerformedMoveEntry":
+                m_entry = str(he.get("monster_id") or "").removeprefix("MONSTER.")
+                mv_id = str((he.get("move") or {}).get("id") or "")
+                if m_entry and mv_id:
+                    monster_moves_executed.add(f"{m_entry}:{mv_id}")
+            elif etype == "CardExhaustedEntry":
+                boundary_flags.add("card_exhausted")
+            elif etype == "CardDiscardedEntry":
+                boundary_flags.add("card_discarded")
+            elif etype == "CardGeneratedEntry":
+                boundary_flags.add("card_generated")
+            elif etype == "DamageReceivedEntry":
+                dr = he.get("damage_result") or {}
+                if dr.get("was_block_broken"):
+                    boundary_flags.add("block_broken")
+                rcid = he.get("receiver_combat_id")
+                unblocked = int(dr.get("unblocked_damage") or 0)
+                if rcid is not None and int(rcid) in prev_player_hp and unblocked >= prev_player_hp[int(rcid)] > 0:
+                    cs_now = snap.get("combat_state") if isinstance(snap, dict) else None
+                    if isinstance(cs_now, dict):
+                        for cr in cs_now.get("creatures", []):
+                            if cr.get("combat_id") == rcid and cr.get("is_player") and cr.get("is_alive") and int(cr.get("current_hp") or 0) > 0:
+                                boundary_flags.add("death_prevented")
+            elif etype == "CreatureAttackedEntry":
+                for dr in he.get("damage_results") or []:
+                    if isinstance(dr, dict) and dr.get("was_block_broken"):
+                        boundary_flags.add("block_broken")
 
         if isinstance(snap, dict):
+            for rp in snap.get("run_state", {}).get("players", []):
+                for r in rp.get("relics", []):
+                    r_entry = r.get("entry") or str(r.get("id", "")).removeprefix("RELIC.")
+                    if not r_entry:
+                        continue
+                    relics_present.add(r_entry)
+                    cur_r_st = (r.get("display_amount"), r.get("is_used_up"), r.get("status"))
+                    if r_entry in initial_relic_state and cur_r_st != initial_relic_state[r_entry]:
+                        relics_counter_changed.add(r_entry)
+
             cs = snap.get("combat_state")
             if isinstance(cs, dict):
+                round_num = int(cs.get("round_number") or 0)
+                if round_num >= 5:
+                    boundary_flags.add("multi_turn_5plus")
                 for cr in cs.get("creatures", []):
                     mid = str(cr.get("model_id", ""))
                     if mid.startswith("MONSTER."):
                         monsters_encountered.add(mid.removeprefix("MONSTER."))
+                    mon = cr.get("monster")
+                    if isinstance(mon, dict) and mon.get("spawned_this_turn") and round_num >= 2:
+                        boundary_flags.add("enemy_spawned")
+                    if (
+                        initial_enemy_ids is not None
+                        and cr.get("combat_id") is not None
+                        and not cr.get("is_player")
+                        and not cr.get("is_pet")
+                        and int(cr["combat_id"]) not in initial_enemy_ids
+                    ):
+                        boundary_flags.add("enemy_spawned")
+                    if cr.get("is_player"):
+                        cur_hp = int(cr.get("current_hp") or 0)
+                        max_hp = int(cr.get("max_hp") or 0)
+                        cid = cr.get("combat_id")
+                        if not cr.get("is_alive", True) or cur_hp <= 0:
+                            boundary_flags.add("player_died")
+                        elif max_hp > 0 and cur_hp * 4 <= max_hp:
+                            boundary_flags.add("player_low_hp")
+                        if cid is not None:
+                            if int(cid) in prev_player_hp and prev_player_hp[int(cid)] <= 0 and cur_hp > 0 and cr.get("is_alive"):
+                                boundary_flags.add("death_prevented")
+                            prev_player_hp[int(cid)] = cur_hp
+                    elif cr.get("is_pet") and not cr.get("is_alive", True):
+                        boundary_flags.add("osty_died_or_revived")
                     for pw in cr.get("powers", []):
                         pe = pw.get("entry") or str(pw.get("id", "")).removeprefix("POWER.")
                         if pe:
                             powers_observed.add(pe)
+                        amt = pw.get("amount")
+                        if isinstance(amt, int) and amt < 0:
+                            boundary_flags.add("negative_power")
+
+                for pl in cs.get("players", []):
+                    pid_key = str(pl.get("player_net_id") or pl.get("slot_index") or "0")
+                    piles = pl.get("piles") or {}
+                    hand_len = len(piles.get("Hand") or [])
+                    draw_len = len(piles.get("Draw") or [])
+                    disc_len = len(piles.get("Discard") or [])
+                    exh_len = len(piles.get("Exhaust") or [])
+                    if hand_len >= 10:
+                        boundary_flags.add("hand_full_10")
+                    if exh_len > 0:
+                        boundary_flags.add("card_exhausted")
+                    if pid_key in prev_pile_counts:
+                        prev_draw, prev_disc = prev_pile_counts[pid_key]
+                        if prev_disc > 0 and disc_len == 0 and draw_len > prev_draw:
+                            boundary_flags.add("deck_reshuffled")
+                    prev_pile_counts[pid_key] = (draw_len, disc_len)
+                    if pl.get("osty_combat_id") is not None or pid_key in prev_osty_alive:
+                        cur_osty = bool(pl.get("is_osty_alive"))
+                        if pid_key in prev_osty_alive and prev_osty_alive[pid_key] != cur_osty:
+                            boundary_flags.add("osty_died_or_revived")
+                        prev_osty_alive[pid_key] = cur_osty
+
             rngs = snap.get("run_state", {}).get("run_rng_set", {}).get("rngs", {})
             for name, st in rngs.items():
                 if isinstance(st, dict) and name in initial_rng and int(st.get("counter", 0)) > initial_rng[name]:
                     rng_streams_consumed.add(name)
+
+    unplayed_targets: list[str] = []
+    if isinstance(spec, dict):
+        requested: set[str] = set()
+        for item in spec.get("draw_order") or []:
+            if isinstance(item, str) and item.strip():
+                requested.add(item.strip().upper())
+            elif isinstance(item, dict) and item.get("entry"):
+                requested.add(str(item["entry"]).strip().upper())
+        for item in spec.get("prefer_entries") or []:
+            if isinstance(item, str) and item.strip():
+                requested.add(item.strip().upper())
+        executed = cards_played_base | cards_played_upgraded | potions_used
+        unplayed_targets = sorted(requested - executed)
 
     return {
         "cards_played_base": sorted(cards_played_base),
         "cards_played_upgraded": sorted(cards_played_upgraded),
         "potions_used": sorted(potions_used),
         "relics_present": sorted(relics_present),
+        "relics_counter_changed": sorted(relics_counter_changed),
         "powers_observed": sorted(powers_observed),
         "monsters_encountered": sorted(monsters_encountered),
+        "monster_moves_executed": sorted(monster_moves_executed),
         "encounters_seen": sorted(encounters_seen),
         "rng_streams_consumed": sorted(rng_streams_consumed),
+        "boundary_flags": sorted(boundary_flags),
+        "unplayed_targets": unplayed_targets,
         "choice_steps_executed": choice_steps_executed,
     }
 
@@ -724,12 +1321,14 @@ def _worker_chunk(task: Record) -> Record:
     data_dir: str | None = task["data_dir"]
     keep_traces: str = task["keep_traces"]
     worker_id: int = task["worker_id"]
+    scenario_timeout_sec: float | None = task.get("scenario_timeout_sec", 30.0)
 
     results: list[Record] = []
     caps: Record | None = None
+    plugin_cache: dict[str, Any] = {}
 
     def open_oracle() -> headless.HeadlessOracleClient:
-        c = headless.HeadlessOracleClient(data_dir=data_dir)
+        c = headless.HeadlessOracleClient(data_dir=data_dir, default_timeout_sec=scenario_timeout_sec)
         c.__enter__()
         return c
 
@@ -739,7 +1338,7 @@ def _worker_chunk(task: Record) -> Record:
 
     try:
         oracle = open_oracle()
-        caps = oracle.describe_capabilities()
+        caps = oracle.describe_capabilities(timeout_sec=max(30.0, float(scenario_timeout_sec or 30.0)))
         driver_cm = differential._driver()
         run_lean = driver_cm.__enter__()
 
@@ -758,8 +1357,14 @@ def _worker_chunk(task: Record) -> Record:
             diff_json_path: str | None = None
 
             try:
-                exec_info = execute_scenario(oracle, spec, tmp_trace)
-                cov = extract_trace_coverage(tmp_trace, 1)
+                exec_info = execute_scenario(
+                    oracle,
+                    spec,
+                    tmp_trace,
+                    scenario_timeout_sec=scenario_timeout_sec,
+                    plugin_cache=plugin_cache,
+                )
+                cov = extract_trace_coverage(tmp_trace, 1, spec=spec)
                 diff_report, _ = differential._analyze(tmp_trace, 1, run_lean)
                 status = _classify_status(diff_report)
                 error = diff_report.get("error")
@@ -768,7 +1373,7 @@ def _worker_chunk(task: Record) -> Record:
                 status = "ORACLE_ERROR"
                 error = str(exc)
                 sig = divergence_signature(status, None, error)
-                # Restart oracle process cleanly on error to prevent state contamination.
+                # Restart oracle process cleanly on error/timeout to prevent state contamination.
                 try:
                     oracle.__exit__(None, None, None)
                 except Exception:
@@ -796,6 +1401,7 @@ def _worker_chunk(task: Record) -> Record:
                 tmp_trace.exists()
                 and (
                     keep_traces == "all"
+                    or bool(spec.get("red_team"))
                     or (keep_traces in ("diverged", "diverged_and_novel") and status in ("DIVERGED", "UNSUPPORTED", "INCOMPLETE"))
                 )
             )
@@ -867,7 +1473,13 @@ def _worker_chunk(task: Record) -> Record:
                     "coverage": cov,
                     "trace_path": kept_trace,
                     "diff_json_path": diff_json_path,
+                    "generator": spec.get("generator"),
+                    "red_team": bool(spec.get("red_team", False)),
+                    "policy_mode": exec_info.get("policy_mode") if exec_info else None,
+                    "plugin_fallbacks": exec_info.get("plugin_fallbacks", 0) if exec_info else 0,
+                    "plugin_errors": exec_info.get("plugin_errors") if exec_info else None,
                     "tags": spec.get("tags") or [],
+                    "spec": spec,
                 }
             )
     finally:
@@ -936,6 +1548,7 @@ def generate_fuzz_specs(
         seed_str = f"FUZZ_{fuzz_seed}_{i:04d}"
         if i < natural_count:
             act1 = VALID_ACT1[i % len(VALID_ACT1)]
+            pol = "seeded_random" if (i % 2 == 1) else "basic_combat"
             specs.append(
                 {
                     "schema": SPEC_SCHEMA,
@@ -945,8 +1558,9 @@ def generate_fuzz_specs(
                     "seed": seed_str,
                     "act1": act1,
                     "ascension": rng.choice([0, 0, 0, 1, 5, 10]),
+                    "policy": pol,
                     "max_steps": 80,
-                    "tags": ["fuzz", "natural_run", act1.lower()],
+                    "tags": ["fuzz", "natural_run", act1.lower(), pol],
                 }
             )
             continue
@@ -999,6 +1613,7 @@ def generate_fuzz_specs(
         else:
             enc_id = rng.choice(weak_encounters if rng.random() < 0.5 else normal_encounters)
 
+        pol = "seeded_random" if (i % 2 == 1) else "basic_combat"
         spec: Record = {
             "schema": SPEC_SCHEMA,
             "id": f"fuzz_con_{i:04d}_{char.lower()}",
@@ -1010,8 +1625,9 @@ def generate_fuzz_specs(
             "draw_order": draw_order,
             "prefer_entries": prefer_entries,
             "use_potions_policy": True,
+            "policy": pol,
             "max_steps": 60,
-            "tags": ["fuzz", "constructed_combat"],
+            "tags": ["fuzz", "constructed_combat", pol],
         }
         if relics:
             spec["relics"] = relics
@@ -1032,11 +1648,15 @@ def build_coverage_report(results: list[Record], catalog: Record) -> Record:
         "cards_played_upgraded": set(),
         "potions_used": set(),
         "relics_present": set(),
+        "relics_counter_changed": set(),
         "powers_observed": set(),
         "monsters_encountered": set(),
+        "monster_moves_executed": set(),
         "encounters_seen": set(),
         "rng_streams_consumed": set(),
+        "boundary_flags": set(),
     }
+    unplayed_counts: dict[str, int] = {}
     choice_total = 0
     for r in results:
         cov = r.get("coverage")
@@ -1044,6 +1664,8 @@ def build_coverage_report(results: list[Record], catalog: Record) -> Record:
             continue
         for k in agg:
             agg[k].update(cov.get(k) or [])
+        for ut in cov.get("unplayed_targets") or []:
+            unplayed_counts[ut] = unplayed_counts.get(ut, 0) + 1
         choice_total += int(cov.get("choice_steps_executed") or 0)
 
     cards_any = agg["cards_played_base"] | agg["cards_played_upgraded"]
@@ -1065,9 +1687,12 @@ def build_coverage_report(results: list[Record], catalog: Record) -> Record:
             "cards_played_upgraded": {"covered": len(agg["cards_played_upgraded"]), "total": len(all_cards), "pct": ratio(len(agg["cards_played_upgraded"]), len(all_cards))},
             "potions_used": {"covered": len(agg["potions_used"]), "total": len(all_potions), "pct": ratio(len(agg["potions_used"]), len(all_potions))},
             "relics_present": {"covered": len(agg["relics_present"]), "total": len(all_relics), "pct": ratio(len(agg["relics_present"]), len(all_relics))},
+            "relics_counter_changed": len(agg["relics_counter_changed"]),
             "powers_observed": {"covered": len(agg["powers_observed"]), "total": len(all_powers), "pct": ratio(len(agg["powers_observed"]), len(all_powers))},
             "monsters_encountered": {"covered": len(agg["monsters_encountered"]), "total": len(all_monsters), "pct": ratio(len(agg["monsters_encountered"]), len(all_monsters))},
+            "monster_moves_executed": len(agg["monster_moves_executed"]),
             "encounters_seen": {"covered": len(agg["encounters_seen"]), "total": len(all_encounters), "pct": ratio(len(agg["encounters_seen"]), len(all_encounters))},
+            "boundary_flags": {"covered": len(agg["boundary_flags"]), "total": len(BOUNDARY_FLAGS), "pct": ratio(len(agg["boundary_flags"]), len(BOUNDARY_FLAGS))},
             "rng_streams_consumed": sorted(agg["rng_streams_consumed"]),
             "choice_steps_executed": choice_total,
         },
@@ -1080,7 +1705,9 @@ def build_coverage_report(results: list[Record], catalog: Record) -> Record:
             "powers_observed": [p for p in all_powers if p not in agg["powers_observed"]],
             "monsters_encountered": [m for m in all_monsters if m not in agg["monsters_encountered"]],
             "encounters_seen": [e for e in all_encounters if e not in agg["encounters_seen"]],
+            "boundary_flags": [f for f in BOUNDARY_FLAGS if f not in agg["boundary_flags"]],
         },
+        "unplayed_targets": dict(sorted(unplayed_counts.items(), key=lambda kv: (-kv[1], kv[0]))),
     }
 
 
@@ -1088,10 +1715,11 @@ def run_batch(
     raw_specs: list[tuple[str, Any]],
     *,
     out_dir: Path,
-    workers: int = 4,
+    workers: int = 2,
     keep_traces: str = "diverged",
     data_dir: str | None = None,
     catalog: Record | None = None,
+    scenario_timeout_sec: float | None = 30.0,
 ) -> tuple[Record, Record]:
     """Validate, execute in parallel, diff, deduplicate divergences, and emit summary + coverage reports."""
     t_start = time.monotonic()
@@ -1154,6 +1782,7 @@ def run_batch(
             "out_dir": str(out_dir),
             "data_dir": data_dir,
             "keep_traces": keep_traces,
+            "scenario_timeout_sec": scenario_timeout_sec,
         }
         for wid, chunk in enumerate(chunks)
         if chunk
@@ -1179,11 +1808,20 @@ def run_batch(
     id_order = {s["id"]: i for i, s in enumerate(valid_specs)}
     exec_results.sort(key=lambda r: id_order.get(r["id"], 10**9))
 
-    # For diverged_and_novel: retain MATCH traces only when they add brand-new observed coverage.
+    # For diverged_and_novel: retain MATCH traces only when they add brand-new observed coverage or are red_team.
     if keep_traces == "diverged_and_novel":
         seen_cov: dict[str, set[str]] = {
             k: set()
-            for k in ("cards_played_base", "cards_played_upgraded", "potions_used", "powers_observed", "monsters_encountered")
+            for k in (
+                "cards_played_base",
+                "cards_played_upgraded",
+                "potions_used",
+                "relics_counter_changed",
+                "powers_observed",
+                "monsters_encountered",
+                "monster_moves_executed",
+                "boundary_flags",
+            )
         }
         for r in exec_results:
             cov = r.get("coverage") or {}
@@ -1194,7 +1832,7 @@ def run_batch(
                     novel = True
                     bucket.update(vals)
             r["novel_coverage"] = novel
-            if r["status"] == "MATCH" and not novel and r.get("trace_path"):
+            if r["status"] == "MATCH" and not novel and not r.get("red_team") and r.get("trace_path"):
                 tp = out_dir / r["trace_path"]
                 tp.unlink(missing_ok=True)
                 r["trace_path"] = None
@@ -1297,6 +1935,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--out-dir", type=Path, required=True, help="Output directory for summary, coverage, traces, divergences")
     parser.add_argument("--data-dir", default=None, help="Optional STS2 data dir containing sts2.dll")
+    parser.add_argument("--scenario-timeout", type=float, default=30.0, help="Per-scenario wall-clock timeout in seconds")
     args = parser.parse_args(argv)
 
     catalog = load_catalog()
@@ -1324,6 +1963,7 @@ def main(argv: list[str] | None = None) -> int:
         keep_traces=args.keep_traces,
         data_dir=args.data_dir,
         catalog=catalog,
+        scenario_timeout_sec=args.scenario_timeout,
     )
     print(json.dumps(summary, indent=2, ensure_ascii=False))
     return 0 if summary["status_counts"].get("ORACLE_ERROR", 0) == 0 else 1

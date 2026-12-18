@@ -93,6 +93,40 @@ uv run python -m tools.Sts2Replay.omp_shards --triage-divergences .agent_works/o
 
 每个并发 worker 进程内常驻 1 个 `Sts2HeadlessOracle --worker` 与 1 个 `sts2sim --worker`，免除单场景重启开销；`--keep-traces` 支持 `diverged`（默认省空间）、`diverged_and_novel`（保留分歧与新增覆盖度样本）及 `all`。
 
+## 持久化长程 Fuzzing 档案库与可编程插件（`campaign.py` + `plugin_loader.py`）
+
+用于跨多轮、跨会话（含 OMP 方式 1 + DeepSeek 夜间长跑）持续积累实机验证资产，并将目录锁定到 `game_version + assembly_sha256 + patch_ledger_hash`：
+
+```bash
+# 1. 初始化版本锁定的持久化档案库（支持 --exist-ok 断电续跑）
+uv run python -m tools.Sts2Replay.campaign init --dir .agent_works/campaigns/v01150 --exist-ok
+
+# 2. 校验并注册 LLM 编写的生成+续玩策略插件（接口校验 + 2x 确定性自检 + 样本合法性校验，无 AST 沙箱限制）
+uv run python -m tools.Sts2Replay.campaign check-generator --dir .agent_works/campaigns/v01150 \
+  .agent_works/campaigns/v01150/generators/gen_example.py --install
+
+# 3. 按权重调度已注册插件跑真实 Oracle + Lean 差分，并自动入库更新计分板
+uv run python -m tools.Sts2Replay.campaign run-generators --dir .agent_works/campaigns/v01150 \
+  --count 60 --seed 20260402 --workers 2 --scenario-timeout 30
+
+# 4. 将任意 batch_oracle 输出入库（实时过滤冗余 MATCH 录像，仅留分歧/新颖/红队录像）
+uv run python -m tools.Sts2Replay.campaign ingest --dir .agent_works/campaigns/v01150 \
+  --batch-out .agent_works/fuzz_run_01
+
+# 5. 生成下一批给 OMP DeepSeek 的任务 Prompt（支持 plugin / red-team / triage 三种模式）
+uv run python -m tools.Sts2Replay.campaign next-tasks --dir .agent_works/campaigns/v01150 --mode plugin --max-tasks 3
+uv run python -m tools.Sts2Replay.campaign next-tasks --dir .agent_works/campaigns/v01150 --mode red-team --max-tasks 2
+uv run python -m tools.Sts2Replay.campaign next-tasks --dir .agent_works/campaigns/v01150 --mode triage --max-tasks 4
+
+# 6. 修复 Lean 模型后零 .NET Oracle 成本复验全部缓存分歧录像（自动将已修签标为 FIXED，并暴露下游新分歧）
+uv run python -m tools.Sts2Replay.campaign recheck --dir .agent_works/campaigns/v01150
+
+# 7. 查看档案库紧凑仪表盘
+uv run python -m tools.Sts2Replay.campaign status --dir .agent_works/campaigns/v01150 --pretty
+```
+
+`batch_oracle.py` 同时支持 2 种确定性内置续玩策略（`basic_combat` / `seeded_random`）与插件自定义的 `choose_action(rng, obs, legal_actions, mem)`、`--scenario-timeout` 单场景超时熔断与重启，以及 15 项显式边界状态标记 + 怪物招式 + 遗物计数变化 + `unplayed_targets` 反馈。可直接粘贴给 OMP 的长跑主控模板见 [`docs/omp_fuzz_prompt.md`](../../docs/omp_fuzz_prompt.md)。
+
 ## 录制索引、还原与 v2 重打包 / 迁移
 
 ```bash
