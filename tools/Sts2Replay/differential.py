@@ -62,6 +62,7 @@ def _extract(path: Path, combat_index: int, context: Record) -> Record:
     paused: dict[int, Record] = {}
     resumed_ids: dict[int, int] = {}
     ready_players: set[int] = set()
+    ready_round = 0
     turn_started_round = 0
     pending_turn_step: Record | None = None
     finishing = False
@@ -126,6 +127,14 @@ def _extract(path: Path, combat_index: int, context: Record) -> Record:
             action_id = action["action_id"]
             instance_id = action.get("instance_id")
             if category == "hook":
+                resumed_old = resumed_ids.pop(action_id, None)
+                if resumed_old is None and instance_id is not None:
+                    for old_id, meta in paused.items():
+                        if meta.get("instance_id") == instance_id:
+                            resumed_old = old_id
+                            break
+                if resumed_old is not None:
+                    paused.pop(resumed_old, None)
                 ensure_begin()
                 in_flight[action_id] = {"kind": "hook", "class": action["action_class"],
                                         "owner": int(action["owner_id"]), "instance_id": instance_id}
@@ -157,11 +166,29 @@ def _extract(path: Path, combat_index: int, context: Record) -> Record:
                 in_flight[action_id] = {"kind": input_data["kind"], "class": action["action_class"],
                                         "owner": input_data["player"], "instance_id": instance_id,
                                         "input": input_key}
-                if input_data["kind"] == "end_turn":
-                    ready_players.add(input_data["player"])
-                elif input_data["kind"] == "undo_end_turn":
-                    ready_players.discard(input_data["player"])
+                if input_data["kind"] in ("end_turn", "undo_end_turn"):
+                    cur_round = cs["round_number"] if cs else turn_started_round
+                    if cur_round != ready_round:
+                        ready_players.clear()
+                        ready_round = cur_round
+                    if input_data["kind"] == "end_turn":
+                        ready_players.add(input_data["player"])
+                    else:
+                        ready_players.discard(input_data["player"])
                 continue
+        elif kind == "action_cancelled":
+            action = payload.get("action") or {}
+            action_id = action.get("action_id")
+            instance_id = action.get("instance_id")
+            if action_id is not None:
+                in_flight.pop(action_id, None)
+                paused.pop(action_id, None)
+            if instance_id is not None:
+                for bucket in (in_flight, paused):
+                    for key, value in list(bucket.items()):
+                        if value.get("instance_id") == instance_id:
+                            bucket.pop(key, None)
+            continue
         elif kind == "action_paused_for_player_choice":
             action = payload.get("action") or {}
             action_id = action.get("action_id")
@@ -212,7 +239,7 @@ def _extract(path: Path, combat_index: int, context: Record) -> Record:
                 if alive and alive.issubset(ready_players):
                     pending_turn_step = steps[-1] if steps else None
                     continue
-            if (cs and not in_flight and turn_started_round >= cs["round_number"] and steps):
+            if (cs and not in_flight and not paused and turn_started_round >= cs["round_number"] and steps):
                 last = steps[-1]
                 if not last.get("observe"):
                     mark_observe(last, seq, snapshot, "ongoing", last["kind"])
@@ -226,10 +253,14 @@ def _extract(path: Path, combat_index: int, context: Record) -> Record:
                 mark_observe(step, seq, snapshot, "ongoing", "begin")
                 opening_emitted = True
                 turn_started_round = round_number
+                ready_round = round_number
             elif round_number > turn_started_round:
                 if pending_turn_step is not None:
                     mark_observe(pending_turn_step, seq, snapshot, "ongoing", pending_turn_step["kind"])
                 pending_turn_step = None
+                if ready_round < round_number:
+                    ready_players.clear()
+                    ready_round = round_number
                 turn_started_round = round_number
             else:
                 turn_started_round = max(turn_started_round, round_number)

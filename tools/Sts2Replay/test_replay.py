@@ -368,14 +368,13 @@ class ReplayTest(unittest.TestCase):
             self.assertIn("answer", [s["kind"] for s in hook_request["steps"]])
             self.assertTrue(any(s.get("observe") for s in hook_request["steps"]))
 
-    def test_missing_arrow_blitz_and_affliction_rejected(self):
+    def test_arrow_v01150_blitz_and_affliction_rejected(self):
         arrow_snapshot = make_snapshot(players=[{
             "pid": 1, "character": "FOOL", "draw": ["STRIKE_SILENT"],
-            "arrows": [{"index": 0, "instance_id": 1, "status": "Retrieved", "is_available": True,
-                        "destroy_after_impaled": None}],
+            "arrows": [{"index": 0, "instance_id": 1, "status": "Retrieved", "is_available": True}],
         }])
-        with self.assertRaisesRegex(ValueError, "destroy_after_impaled"):
-            protocol.initial(arrow_snapshot, {"is_weak": False})
+        arrow_initial = protocol.initial(arrow_snapshot, {"is_weak": False})
+        self.assertEqual(arrow_initial["players"][0]["arrows"], [{"status": "retrieved"}])
         with self.assertRaisesRegex(ValueError, "unsupported game_mode=Blitz"):
             protocol.initial(make_snapshot(game_mode="Blitz"), {"is_weak": False})
         afflict_snapshot = make_snapshot(players=[{
@@ -691,6 +690,138 @@ class ReplayTest(unittest.TestCase):
             self.assertEqual(result["blocks"], 2)
             self.assertEqual(list(recording.recording_lines(destination)), expected)
             self.assertEqual(list(recording.recording_range(destination, 4, 7)), expected[1:])
+
+    def test_v2_block_hash_delta_compresses_multi_edit_lines(self):
+        # Mirror real recorder events: header (seq/ts) changes at start, combat_state changes at end
+        # and in the middle, while large interior sections stay identical.
+        filler_a = "".join(f'"k{i:04d}":"val_{i:04d}_abcdef",' for i in range(400))
+        filler_b = "".join(f'"m{i:04d}":"val_{i:04d}_ghijkl",' for i in range(400))
+        base = (f'{{"schema":"sts2_ideal.recorder.v2","seq":1,"ts":"00:00:01","combat_index":1,'
+                f'"event_kind":"turn_started","state_snapshot":{{{filler_a}"hp":50,{filler_b}"end":1}}}}\n'
+                ).encode("utf-8")
+        nxt = (f'{{"schema":"sts2_ideal.recorder.v2","seq":2,"ts":"00:00:02","combat_index":1,'
+               f'"event_kind":"action_after_execute","state_snapshot":{{{filler_a}"hp":44,{filler_b}"end":2}}}}\n'
+               ).encode("utf-8")
+        patch_raw = recording._make_delta_v2(nxt, base, 2, 1)
+        self.assertIsNotNone(patch_raw)
+        assert patch_raw is not None
+        patch = json.loads(patch_raw)
+        copy_ops = [op for op in patch[5:] if isinstance(op, list)]
+        self.assertGreaterEqual(len(copy_ops), 2)
+        self.assertLess(len(patch_raw), len(nxt) // 20)
+        reconstructed = recording._apply_delta_v2(patch_raw, 2, (1, base), (1, base))
+        self.assertEqual(reconstructed, nxt)
+        # Verify full FRM2 stream round-trip uses delta compression rather than literals.
+        with tempfile.TemporaryDirectory() as temp:
+            out_path = Path(temp) / "stream.sts2rec"
+            with out_path.open("wb") as out:
+                count = recording.write_v2_stream(iter([base, nxt]), out)
+            self.assertEqual(count, 2)
+            self.assertEqual(list(recording.recording_lines(out_path)), [base, nxt])
+            self.assertLess(out_path.stat().st_size, len(base) // 4)
+
+    def test_base_max_energy_not_double_counted_with_ectoplasm(self):
+        snapshot = make_snapshot(players=[{
+            "pid": 1, "character": "IRONCLAD",
+            "draw": ["STRIKE_IRONCLAD", "DEFEND_IRONCLAD", "BASH", "STRIKE_IRONCLAD", "DEFEND_IRONCLAD"],
+            "relics": ["ECTOPLASM"],
+        }])
+        # Native Player.MaxEnergy is 3 (base_max_energy / run_state.max_energy), while
+        # PlayerCombatState.MaxEnergy is 4 after Hook.ModifyMaxEnergy applies ECTOPLASM.
+        snapshot["run_state"]["players"][0]["max_energy"] = 3
+        snapshot["combat_state"]["players"][0]["base_max_energy"] = 3
+        snapshot["combat_state"]["players"][0]["max_energy"] = 4
+        snapshot["combat_state"]["players"][0]["energy"] = 0
+        snapshot["combat_state"]["players"][0]["turn_number"] = 0
+        initial = protocol.initial(snapshot, {"is_weak": False})
+        self.assertEqual(initial["players"][0]["baseMaxEnergy"], 3)
+        res = self.call_worker({
+            "schema": "sts2.replay-input.v2", "mode": "combat", "initial": initial,
+            "steps": [{"stepId": 1, "kind": "begin", "observe": True, "checkpointSeq": 2}],
+        })
+        self.assertNotIn("error", res)
+        self.assertEqual(differential._states(res)[2]["players"]["1"]["energy"], 4)
+        # Also verify step_request uses base_max_energy rather than post-hook max_energy.
+        step_snap = copy.deepcopy(snapshot)
+        step_snap["combat_state"]["players"][0]["energy"] = 4
+        step_snap["combat_state"]["players"][0]["turn_number"] = 1
+        step_snap["combat_state"]["players"][0]["piles"]["Hand"] = step_snap["combat_state"]["players"][0]["piles"]["Draw"]
+        step_snap["combat_state"]["players"][0]["piles"]["Draw"] = []
+        before = event(1, "action_before_execute", {"action": {
+            "action_id": 1, "action_class": "PlayCardAction", "owner_id": "1", "combat_card_index": 0,
+            "card_model_id": "CARD.STRIKE_IRONCLAD", "target_id": 1, "state": "WaitingForExecution"}}, step_snap)
+        self.assertEqual(protocol.step_request(before)["state"]["players"][0]["baseMaxEnergy"], 3)
+
+    def test_multiplayer_paused_checkpoint_and_ready_players_round_reset(self):
+        snap_r1 = make_snapshot(players=[
+            {"pid": 1, "character": "SILENT", "card_base": 0,
+             "draw": ["SURVIVOR", "STRIKE_SILENT", "DEFEND_SILENT", "DEFEND_SILENT", "STRIKE_SILENT"]},
+            {"pid": 2, "character": "SILENT", "card_base": 10,
+             "draw": ["DEFEND_SILENT", "STRIKE_SILENT", "DEFEND_SILENT", "STRIKE_SILENT", "SURVIVOR"]},
+        ], choice_ids=[0, 0])
+        snap_r2 = copy.deepcopy(snap_r1)
+        snap_r2["combat_state"]["round_number"] = 2
+        with tempfile.TemporaryDirectory() as temp:
+            path = write_tmp_recording(Path(temp), [
+                event(1, "combat_setup", {"is_weak": False}, snap_r1),
+                event(2, "turn_started", {}, snap_r1),
+                # P1 plays SURVIVOR and pauses for choice; P2 finishes DEFEND before P1 resumes.
+                event(3, "action_before_execute", {"action": {
+                    "action_id": 1, "instance_id": 101, "action_class": "PlayCardAction", "owner_id": "1",
+                    "combat_card_index": 0, "card_model_id": "CARD.SURVIVOR", "target_id": None,
+                    "state": "WaitingForExecution"}}, snap_r1),
+                event(4, "action_paused_for_player_choice", {"action": {
+                    "action_id": 1, "instance_id": 101, "action_class": "PlayCardAction", "owner_id": "1",
+                    "combat_card_index": 0, "card_model_id": "CARD.SURVIVOR", "target_id": None,
+                    "state": "Executing"}}, snap_r1),
+                event(5, "player_choice_received", {
+                    "player_net_id": "1", "choice_id": 0, "choice_type": "CombatCard",
+                    "combat_cards": [{"combat_card_index": 1}]}, snap_r1),
+                event(6, "action_before_execute", {"action": {
+                    "action_id": 2, "instance_id": 102, "action_class": "PlayCardAction", "owner_id": "2",
+                    "combat_card_index": 10, "card_model_id": "CARD.DEFEND_SILENT", "target_id": None,
+                    "state": "WaitingForExecution"}}, snap_r1),
+                # P2 finishes while P1's SURVIVOR is still paused -> must NOT emit checkpoint here!
+                event(7, "action_after_execute", {"action": {
+                    "action_id": 2, "instance_id": 102, "action_class": "PlayCardAction", "owner_id": "2",
+                    "state": "Finished"}}, snap_r1),
+                event(8, "action_resumed_in_queue", {"resumed_action_id": 1, "new_action_id": 3}, snap_r1),
+                event(9, "action_before_execute", {"action": {
+                    "action_id": 3, "instance_id": 101, "action_class": "PlayCardAction", "owner_id": "1",
+                    "combat_card_index": 0, "card_model_id": "CARD.SURVIVOR", "target_id": None,
+                    "state": "ReadyToResumeExecuting"}}, snap_r1),
+                # Now SURVIVOR finishes and paused is empty -> checkpoint allowed here (seq 10).
+                event(10, "action_after_execute", {"action": {
+                    "action_id": 3, "instance_id": 101, "action_class": "PlayCardAction", "owner_id": "1",
+                    "state": "Finished"}}, snap_r1),
+                # Round 1: both players end turn -> round 2 starts -> ready_players MUST clear.
+                event(11, "action_before_execute", {"action": {
+                    "action_id": 4, "action_class": "EndPlayerTurnAction", "owner_id": "1",
+                    "state": "WaitingForExecution"}}, snap_r1),
+                event(12, "action_after_execute", {"action": {
+                    "action_id": 4, "action_class": "EndPlayerTurnAction", "owner_id": "1",
+                    "state": "Finished"}}, snap_r1),
+                event(13, "action_before_execute", {"action": {
+                    "action_id": 5, "action_class": "EndPlayerTurnAction", "owner_id": "2",
+                    "state": "WaitingForExecution"}}, snap_r1),
+                event(14, "action_after_execute", {"action": {
+                    "action_id": 5, "action_class": "EndPlayerTurnAction", "owner_id": "2",
+                    "state": "Finished"}}, snap_r1),
+                event(15, "turn_started", {}, snap_r2),
+                # Round 2: ONLY P1 ends turn -> must observe at seq 17 (NOT treat as full-party turn end!).
+                event(16, "action_before_execute", {"action": {
+                    "action_id": 6, "action_class": "EndPlayerTurnAction", "owner_id": "1",
+                    "state": "WaitingForExecution"}}, snap_r2),
+                event(17, "action_after_execute", {"action": {
+                    "action_id": 6, "action_class": "EndPlayerTurnAction", "owner_id": "1",
+                    "state": "Finished"}}, snap_r2),
+            ])
+            context = differential._context(path)
+            differential._extract(path, 1, context)
+            self.assertNotIn(7, context["checkpoints"])
+            self.assertIn(10, context["checkpoints"])
+            self.assertIn(15, context["checkpoints"])
+            self.assertIn(17, context["checkpoints"])
 
 
 if __name__ == "__main__":

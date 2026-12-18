@@ -199,46 +199,58 @@ def _encode_frm2(flags: int, combat_index: int, seq: int, base_seq: int, kind: b
 
 
 def _make_delta_v2(line: bytes, base: bytes, seq: int, base_seq: int) -> bytes | None:
-    if len(base) < 64:
+    block = 64
+    base_len = len(base)
+    line_len = len(line)
+    if base_len < block or line_len < block:
         return None
 
-    left = memoryview(line)
-    right = memoryview(base)
-
-    def common_prefix() -> int:
-        lo, hi = 0, min(len(left), len(right))
-        while lo < hi:
-            mid = (lo + hi + 1) // 2
-            if left[:mid] == right[:mid]:
-                lo = mid
-            else:
-                hi = mid - 1
-        return lo
-
-    def common_suffix(cap: int) -> int:
-        lo, hi = 0, min(len(left), len(right), cap)
-        while lo < hi:
-            mid = (lo + hi + 1) // 2
-            if left[len(left) - mid:] == right[len(right) - mid:]:
-                lo = mid
-            else:
-                hi = mid - 1
-        return lo
-
-    prefix = common_prefix()
-    suffix = common_suffix(len(line) - prefix)
+    # Mirror C# DeltaRecordingWriter.MakePatch: index 64-byte strides of `base`
+    # and match runs in `line` with forward C-speed slice extension + backward
+    # boundary refinement. Every copy is exact-verified via dict key + SHA-256.
+    offsets = {base[i:i + block]: i for i in range(0, base_len - block + 1, block)}
+    lmv = memoryview(line)
+    bmv = memoryview(base)
+    get_offset = offsets.get
     ops: list = []
-    if prefix:
-        ops.append([0, prefix])
-    middle = line[prefix:len(line) - suffix] if suffix else line[prefix:]
-    if middle:
-        ops.append(base64.b64encode(middle).decode("ascii"))
-    if suffix:
-        ops.append([len(base) - suffix, suffix])
+    literal = 0
+    cursor = 0
+    limit = line_len - block
+    while cursor <= limit:
+        offset = get_offset(line[cursor:cursor + block])
+        if offset is None:
+            cursor += 1
+            continue
+        max_len = min(line_len - cursor, base_len - offset)
+        length = block
+        step = block
+        while (length + step <= max_len
+               and lmv[cursor + length:cursor + length + step] == bmv[offset + length:offset + length + step]):
+            length += step
+            step <<= 1
+        lo, hi = length, min(max_len, length + step)
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            if lmv[cursor + lo:cursor + mid] == bmv[offset + lo:offset + mid]:
+                lo = mid
+            else:
+                hi = mid - 1
+        length = lo
+        while cursor > literal and offset > 0 and line[cursor - 1] == base[offset - 1]:
+            cursor -= 1
+            offset -= 1
+            length += 1
+        if cursor > literal:
+            ops.append(base64.b64encode(line[literal:cursor]).decode("ascii"))
+        ops.append([offset, length])
+        cursor += length
+        literal = cursor
+    if literal < line_len:
+        ops.append(base64.b64encode(line[literal:]).decode("ascii"))
     if not ops:
         ops.append(base64.b64encode(line).decode("ascii"))
     return json.dumps(
-        ["sts2.delta.v2", seq, base_seq, len(line), hashlib.sha256(line).hexdigest(), *ops],
+        ["sts2.delta.v2", seq, base_seq, line_len, hashlib.sha256(line).hexdigest(), *ops],
         separators=(",", ":"), ensure_ascii=True).encode("utf-8")
 
 

@@ -334,6 +334,15 @@ def snapshot_from_recording(path: Any, event: Record,
     return normalize_snapshot(snapshot, base_run_state)
 
 
+def _base_max_energy(combat_player: Record, run_player: Record) -> int:
+    value = combat_player.get("base_max_energy")
+    if value is None:
+        value = run_player.get("max_energy")
+    if type(value) is not int:
+        raise ValueError("missing or invalid player base_max_energy")
+    return value
+
+
 def initial(snapshot: Record, setup_payload: Record | None = None,
             base_run_state: Record | None = None) -> Record:
     snapshot = normalize_snapshot(snapshot, base_run_state)
@@ -389,9 +398,6 @@ def initial(snapshot: Record, setup_payload: Record | None = None,
         pid = int(rp["net_id"])
         if any(p["piles"][name] for name in PILES if name != "Draw") or p["orb_queue"]["orbs"]:
             raise ValueError("expected fresh piles and orb queue at combat_setup")
-        for slot in p["arrows"]:
-            if slot.get("destroy_after_impaled") is None:
-                raise ValueError("missing arrow destroy_after_impaled (likely runtime version drift)")
         draw = []
         for card in p["piles"]["Draw"]:
             cid = int(card["combat_card_index"])
@@ -410,13 +416,14 @@ def initial(snapshot: Record, setup_payload: Record | None = None,
                 potions.append({"modelEntry": raw.removeprefix("POTION.")})
             else:
                 potions.append({})
-        arrows = [{"status": slot["status"].lower(), "destroyAfterImpaled": bool(slot["destroy_after_impaled"])}
+        arrows = [{"status": slot["status"].lower()}
                   for slot in p["arrows"] if slot.get("is_available")]
         if len(arrows) != len(p["arrows"]):
             raise ValueError("unsupported pre-impaled arrows at setup")
         wire["players"].append({
             "playerId": pid, "creatureId": p["creature_combat_id"], "characterEntry": p["character_id"].split(".")[1],
-            "energy": p["energy"], "baseMaxEnergy": p["max_energy"], "stars": p["stars"], "turnNumber": p["turn_number"],
+            "energy": p["energy"], "baseMaxEnergy": _base_max_energy(p, rp), "stars": p["stars"],
+            "turnNumber": p["turn_number"],
             "deck": decks[pid], "draw": draw, "nonCombatGenerationRng": rp["player_rng_set"]["NonCombatGeneration"],
             "orbCapacity": p["orb_queue"]["capacity"],
             "relics": [{"modelEntry": r["entry"], "rarity": r["rarity"].lower(), "isMelted": r["is_melted"],
@@ -488,14 +495,11 @@ def step_request(before: Record, base_run_state: Record | None = None) -> Record
     player: Record = {
         "playerId": pid, "creatureId": p["creature_combat_id"], "energy": p["energy"],
         "characterEntry": entry(p["character_id"], "CHARACTER"), "turnNumber": p["turn_number"],
-        "baseMaxEnergy": p["max_energy"], "stars": p["stars"], "relics": [],
+        "baseMaxEnergy": _base_max_energy(p, owner), "stars": p["stars"], "relics": [],
         "deck": deck, "arrows": [], "potions": [],
     }
     for slot in p["arrows"]:
-        if slot.get("destroy_after_impaled") is None:
-            raise ValueError("missing arrow destroy_after_impaled (likely runtime version drift)")
-        player["arrows"].append({"status": slot["status"].lower(),
-                                 "destroyAfterImpaled": bool(slot["destroy_after_impaled"])})
+        player["arrows"].append({"status": slot["status"].lower()})
     for t in owner["potion_slots"]:
         player["potions"].append({"modelEntry": entry(t["id"], "POTION")} if t["has_potion"] else {})
     for r in owner["relics"]:
