@@ -2,7 +2,7 @@
 
 本文档记录 `sts2_ideal` 项目中每个 Lean 4 模型、独立形式化定理集、黄金回归语料及轻量化版本审计工具与反编译 C# 参考源码（`reference/sts2/`）的精确对应关系。Windows x64 的同版本参考树可按 [本地重建流程](../README.md#从本机安装重建-c-参考源码)导出；`decompilation.json` 记录输入程序集、引用和 C# 产物的指纹。
 
-**规则与证据边界**：`v0.113.1`（`d09d48e5`）的原版无 UI 规则只从核验后的 C# 调用链建模，含基类、命令和钩子。反编译结果不清楚时看同一程序集的 IL，不以局部录制替代规则。种子、解锁进度、玩家选择和服务器时间作为输入。目录收录、行为实现、独立 C# 差分、实机观测是不同证据；未录到的分支仍按源码实现和构造定向用例。
+**规则与证据边界**：`v0.115.0`（`5b7e59a8`）的原版无 UI 规则只从核验后的 C# 调用链建模，含基类、命令和钩子。反编译结果不清楚时看同一程序集的 IL，不以局部录制替代规则。种子、解锁进度、玩家选择和服务器时间作为输入。目录收录、行为实现、原生无头/函数级 Oracle 差分、实机观测是不同证据；未录到的分支仍按源码实现和构造定向用例。
 
 **已实现：首回合抽牌遗物。** `RingOfTheSnake.cs:14–24` 与 `BagOfPreparation.cs:14–24` 均在 `player == Owner` 且 `TurnNumber ≤ 1` 时加 2。`Hook.cs:1746–1769` 先遍历普通修正，再遍历 Late；`Hook.cs:790–799` 仅对改变了向零截断值的监听者按快照顺序回调。`CombatManager.cs:924–945` 先完成修正与回调，再在首回合将 Imbued 按原顺序移到底部、其余 Innate 依次移到顶端（因此逆序），并用有效 Innate 数量抬高请求、用 10 张封顶。`CardPileCmd.cs:1016–1074` 对正请求向上取整，并按实际空余手牌位抽牌。普通效果抽牌不走 `ModifyHandDraw`。
 
@@ -377,7 +377,8 @@ Lean 的暂停态同时保存外层剩余程序和内层选择；例如 `Survivo
 | [Sts2Sim/Main.lean](../Sts2Sim/Main.lean) | 极简 CLI (`lake exe sts2sim`) | `--audit-card-programs`、`--export-sample-trace`、`--inspect` 及原生只读存档审计 |
 | [Sts2Sim/RunHistoryAudit.lean](../Sts2Sim/RunHistoryAudit.lean) · [ActMapAudit.lean](../Sts2Sim/ActMapAudit.lean) | `RunHistory` / `SerializableRun` | 两个独立只读命令：schema 9 账目与终局记录，schema 16 当前幕图和已走边 |
 | [tools/Sts2VersionAudit/Program.cs](../tools/Sts2VersionAudit/Program.cs) · [BehaviorInventory.cs](../tools/Sts2VersionAudit/BehaviorInventory.cs) | 轻量化 Roslyn 版本差异审计器 | 仅输出 `docs/model_behavior_inventory.json`（1,527 个具体模型指纹雷达）并支持 `--diff old.json new.json` |
-| [contrib/](../contrib/README.md) | 归档外围工具与下游示例 | `timeline_viewer`、`silent_rl`、`observed_combat` 与 `examples`（`ModTemplates`、`ReplayAnalyzerExample`） |
+| [tools/Sts2Replay/](../tools/Sts2Replay/README.md) | 录制解析、原生差分与时间线查看器 | `.sts2rec` (`sts2.rec.v2`) / v1 读取与重打包、战斗与单步差分 (`sts2sim --worker`) 及 HTTP 查看器 |
+| [contrib/](../contrib/README.md) | 归档外围工具与下游示例 | `silent_rl` 与 `examples`（`ModTemplates`、`ReplayAnalyzerExample`） |
 
 ---
 
@@ -542,13 +543,13 @@ Lean 的暂停态同时保存外层剩余程序和内层选择；例如 `Survivo
 | `updatePlayer_findPlayer` | 更新玩家状态与查询函数互换律 |
 | `forgeSovereignBlade_stopped_noop` | 战斗停止后，锻造不分配牌实例、不改牌堆、不记生成历史 |
 | `loseStars_le_available` | 星辰消耗量严格不超过玩家当前持有量 |
-| `retrieveArrowSlot_destroyed_none` | 已被摧毁 (`Destroyed`) 的 Fool 箭槽不可再次回收 |
+| `retrieveArrowSlot_retrieved_none` | 已处于 `Retrieved` 状态的 Fool 箭槽不可再次回收 |
 | `impaledCounterAfterHit_bounded` | 有效的 Impaled 命中计数在动力命中后仍在 1–3 范围内 |
 | `melodiesThisTurn_le_three` | Fool 每回合激活的不同旋律标签严格 `≤ 3` |
 | `playedAnyTagThisTurn_ignores_started` | 仅开始而未完成的出牌不能触发按已完成标签查询的效果 |
 | `firstStartedMelodyCount_ignores_finished` | 仅增加出牌完成记录不会改变 Lost Lute 查询的本回合首见标签数 |
 | `isFirstMelodyPlayThisTurn_ignores_result_pile` | 首见判定依赖出牌身份，和该次出牌的归堆位置无关 |
-| `freeCard_lateCost_ignores_discarded_card` | 不在手牌或出牌堆的实例不享受 Free Card 的 Late 能量费修饰 |
+| `freeSkill_lateCost_ignores_discarded_card` | 不在手牌或出牌堆的技能实例不享受 Free Skill 的 Late 能量费修饰 |
 | `dreadBeforeRoomEntered_boss_clears_dominion` | 进入 Boss 房间时必定清空当前活跃的 `Dominion` 模型 |
 
 ### 2.8 地图拓扑、赔率与局外运行 — [Sts2Proofs/MapTopology.lean](../Sts2Proofs/MapTopology.lean)
@@ -635,7 +636,7 @@ Lean 的暂停态同时保存外层剩余程序和内层选择；例如 `Survivo
 
 全量 68 药水溯源要点：`FAIRY_IN_A_BOTTLE` 标为 `PotionUsage.automatic`，通过 `afterPreventingDeath` 按精确槽位移除自身并按 `max(30% MaxHp, 1)` 治疗及触发 `AfterPotionUsed`（`force = true` 必杀绕过）；`AMBERGRIS` 通过 `EXTRA_TURN_POWER` 的 `shouldTakeExtraTurn` 与 `afterTakingExtraTurn`（递减层数）兑现额外回合；`ENTROPIC_BREW` 遍历空余药水栏按 `vanillaOutOfCombatPotionPool` 与每玩家 `nonCombatGenerationRng` 生成并遵守 `Sozu`；选牌/选牌堆/生成选一药水（`ATTACK_POTION`、`SKILL_POTION`、`POWER_POTION`、`COLORLESS_POTION`、`ASHWATER`、`DROPLET_OF_PRECOGNITION`、`GAMBLERS_BREW`、`LIQUID_MEMORIES`、`TOUCH_OF_INSANITY`）及 `DISTILLED_CHAOS` 统一经 `execUsePotionResumable` 与 `awaitChoice` 暂停恢复。
 
-原生文件验收与战斗观测：v0.107.1 的 48 点胜局由 `sts2sim --audit-run-history` 与 `uv run python scripts/test_run_history_audit.py` 核对；schema 16 保存地图由 `sts2sim --audit-act-map` 与 `uv run python scripts/test_act_map_audit.py` 核对；[contrib/observed_combat/](../contrib/observed_combat/check_observed_survivor.py) 归档离线录制检视工具。
+原生文件验收与战斗观测：v0.107.1 的 48 点胜局由 `sts2sim --audit-run-history` 与 `uv run python scripts/test_run_history_audit.py` 核对；schema 16 保存地图由 `sts2sim --audit-act-map` 与 `uv run python scripts/test_act_map_audit.py` 核对；[tools/Sts2Replay/](../tools/Sts2Replay/README.md) 提供离线录制解析、时间线检视及基于 `sts2sim --worker` 的战斗/单步差分工具。
 
 ### 关键语义边界示例（`CARD_COST` 早返回）
 

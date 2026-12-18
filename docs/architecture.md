@@ -14,7 +14,7 @@
 |---|---|---|
 | `Sts2Model` | `lean_lib` | 核心规则引擎 + 局外状态机 + 原版静态/行为内容库（零 `Sts2Proofs` / `Sts2Tests` / `Sts2Sim` / `contrib/` 导入） |
 | `Sts2Proofs` | `lean_lib` | 10 个独立形式化证明模块（单向依赖 `Sts2Model`，不参与运行时体积） |
-| `Sts2Tests` / `sts2test` | `lean_lib` / `testDriver` | `lake test` 一键执行 780 项 Lean 单元/见证测试 + 5 域 2,461 条黄金回归向量（`Sts2Tests/Data/*.tsv`） |
+| `Sts2Tests` / `sts2test` | `lean_lib` / `testDriver` | `lake test` 一键执行 851 项 Lean 单元/见证测试 + 881 条活跃语料（`Sts2Tests/Data/*.tsv` 另保留 1,580 条 `Legacy v0.113.1` 向量供 `--legacy` 诊断） |
 | `Sts2Sim` / `sts2sim` | `lean_lib` / `lean_exe` | 极简 CLI：卡牌程序覆盖审计、样例 Trace 导出与 `--inspect --verify`、只读原生 `.run`/`.save` 审计 |
 
 严格无环依赖顺序如下：
@@ -32,7 +32,7 @@ flowchart TD
     Run["Run (Map · Odds · Rewards · Merchant · Acquisition · Rooms · CrystalSphere · Expedition)"]
     Content["Content (Cards/* · Powers/* · Relics/* · Potions/* · Monsters/* · Characters/* · Events/* · Encounters/* · CombatPools · Registry)"]
     Proofs["Sts2Proofs (10 个独立证明模块)"]
-    Tests["Sts2Tests (5 域 780 单元/见证 + 2,461 黄金向量)"]
+    Tests["Sts2Tests (851 单元/见证 + 881 活跃语料 / 1,580 Legacy)"]
     CLI["Sts2Sim (sts2sim 极简 CLI)"]
 
     Core --> Model --> Hook --> Command --> Mechanics --> Combat
@@ -68,9 +68,9 @@ flowchart TD
    - 用正交底层原语 `CombatStep`（伤害、格挡、能力、抽弃消耗、资源、充能球、Osty、Fool 箭矢、`autoPlayTop`、`awaitChoice`）与续体单子 `EffectM` 表达全部卡牌、药水与怪物招式。
    - 选牌暂停点统一为 `awaitChoice`，纯数据 `ChoiceMeta` 与运行态续体分层，`seek` / `forkTimeline` 通过重演保持严格确定性与关键帧等价。
 
-3. **五合一 `CardDef` 与 717 全量造牌**（[Sts2Model/Content/Types.lean](../Sts2Model/Content/Types.lean)、[Sts2Model/Content/Cards/](../Sts2Model/Content/Cards/Verify.lean)）
+3. **五合一 `CardDef` 与 718 全量造牌**（[Sts2Model/Content/Types.lean](../Sts2Model/Content/Types.lean)、[Sts2Model/Content/Cards/](../Sts2Model/Content/Cards/Verify.lean)）
    - 每张卡聚合为单一 `CardDef`（静态属性、默认实例化、`upgradeOps`、`onPlay : Option (Bool → CardPlaySpec)`、及关联钩子），按原版卡池拆分 9 个文件（`Ironclad` / `Silent` / `Defect` / `Necrobinder` / `Regent` / `Fool` / `Colorless` / `Tokens` / `Special`）。
-   - `instantiateCard` 唯一覆盖全部 **717 张卡牌**，且 **`717/717`（100%）** 均具备基础与升级双变体可执行 `onPlay`（经 `allCardDefs_allModeled` 纯内核核证）。`Guilty` / `Byrdonis Egg` 等继承空 `OnPlay` 显式标记，与未知卡牌 ID 严格区分。
+   - `instantiateCard` 唯一覆盖全部 **718 张卡牌**（`v0.115.0`），且 **`718/718`（100%）** 均具备基础与升级双变体可执行 `onPlay`（经 `allCardDefs_allModeled` 纯内核核证）。`Guilty` / `Byrdonis Egg` 等继承空 `OnPlay` 显式标记，与未知卡牌 ID 严格区分。
 
 4. **`HashMap` O(1) `Registry` 与字符/遭遇模板**（[Sts2Model/Content/Registry.lean](../Sts2Model/Content/Registry.lean)、[Sts2Model/Content/Characters/SharedPools.lean](../Sts2Model/Content/Characters/SharedPools.lean)）
    - `vanillaBehaviorRegistry` 与 `vanillaEffectEnv` 通过编译期证明 `Nodup`、运行期 `Std.HashMap` 实现 O(1) 查表。
@@ -89,7 +89,7 @@ flowchart TD
 
 ## 3. 扩展新内容与版本追赶流程
 
-- **补齐/新增卡牌行为**：原版卡牌已达 **`717 / 717`（100%）** 全覆盖（含全部 6 角色池、Colorless、Tokens 与 Special，详见 [交接与续做路线图](./handoff.md)）。编辑对应卡池文件中 `CardDef` 的 `onPlay`；如需自定义卡牌钩子，同步挂入 [Content/Cards/Hooks.lean](../Sts2Model/Content/Cards/Hooks.lean)。
+- **补齐/新增卡牌行为**：原版卡牌已达 **`718 / 718`（100%）** 全覆盖（含全部 6 角色池、Colorless、Tokens 与 Special，详见 [交接与续做路线图](./handoff.md)）。编辑对应卡池文件中 `CardDef` 的 `onPlay`；如需自定义卡牌钩子，同步挂入 [Content/Cards/Hooks.lean](../Sts2Model/Content/Cards/Hooks.lean)。
 - **新增遗物 / 能力 / 药水 / 怪物**：在 `Sts2Model/Content/{Relics,Powers,Potions,Monsters}/` 对应文件中添加实现，并在 [Content/Registry.lean](../Sts2Model/Content/Registry.lean)（或对应 `Verify.lean`）完成注册；全量 `Nodup` 由内核分块 `isStrictlySorted` + `decide` 自动验证。
 - **新增可玩角色 / 古神 / 遭遇**：6 名原版可玩角色已全量建模；新增扩展角色可仿照 [Content/Characters/SharedPools.lean](../Sts2Model/Content/Characters/SharedPools.lean) 定义 `CharacterPoolData` 并经 `toTemplate` 派生，古神/事件仿照 [Content/Encounters/Ancients.lean](../Sts2Model/Content/Encounters/Ancients.lean) 编写 `AncientSpec`。
 - **原版游戏版本更新雷达**：使用 [scripts/decompile_reference.py](../scripts/decompile_reference.py) 反编译新版 `sts2.dll` 后，运行：

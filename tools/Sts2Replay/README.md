@@ -1,6 +1,6 @@
 # `Sts2Replay` — 录制解析、原生 Lean 差分与时间线查看器
 
-统一工具包，只使用 Python 标准库（经 `uv run python ...` 运行）。当前读取 `Sts2StateRecorderMod` v1 的 `.full.ndjson`、`.delta.ndjson.gz` 与 `.full.ndjson.xz`；`sts2.rec.v2` 将在后续版本加入。
+统一工具包，只使用 Python 标准库（经 `uv run python ...` 运行）。支持 `Sts2StateRecorderMod` v2 的 `.sts2rec`（`sts2.rec.v2`：`FRM2` 实时流、`BLK2` 分块归档与 `IDX2` 尾部索引，自动合并 `combat_dynamic` 紧凑快照），并向后兼容 v1 的 `.full.ndjson`、`.delta.ndjson.gz` 与 `.full.ndjson.xz`。
 
 战斗差分与单步差分需要已构建的原生 Worker：
 
@@ -49,12 +49,29 @@ uv run python tools/Sts2Replay/differential.py --batch reference/state_recording
 
 复用单个 Worker，在 `--out` 中汇总按 `version_match` 分组的 `match / diverged / unsupported / incomplete` 统计、Top 错误与首个分歧摘要。
 
-## 录制索引与还原
+## 无头原生 Oracle 差分（Tier 3）
+
+需要本机合法安装 STS2（默认自动查找 Steam 目录或通过 `STS2_DATA_DIR` / `--data-dir` 指定）并已构建 `Sts2HeadlessOracle` 与 `sts2sim`：
 
 ```bash
-uv run python tools/Sts2Replay/recording.py run_example.delta.ndjson.gz --index
-uv run python tools/Sts2Replay/recording.py run_example.delta.ndjson.gz --seek 1 --count 2
-uv run python tools/Sts2Replay/recording.py run_example.delta.ndjson.gz --out restored.full.ndjson
+dotnet build tools/Sts2HeadlessOracle/Sts2HeadlessOracle.csproj --nologo
+dotnet run --no-build --project tools/Sts2HeadlessOracle/Sts2HeadlessOracle.csproj -- --info
+dotnet run --no-build --project tools/Sts2HeadlessOracle/Sts2HeadlessOracle.csproj -- --probe-micro
+uv run python -m tools.Sts2Replay.headless --verify-determinism --seed PHASEB001
+uv run python -m tools.Sts2Replay.headless --diff-smoke --seed PHASEB001 --out-dir .agent_works/phase_b_traces
+uv run python -m tools.Sts2Replay.headless --calibrate-recordings reference/state_recordings
 ```
 
-原始文件不会被覆盖；`--out` 只接受新路径。索引缓存存放在 `.agent_works/timeline_viewer_cache/`。
+`headless.py` 经 JSON-lines 协议驱动 `Sts2HeadlessOracle --worker`（支持全 6 角色 Natural Run 与合法 API Constructed Scenario 及选牌暂停/恢复），导出原生 `sts2_ideal.recorder.v2`（`.sts2rec`）后直接交给 `differential.py` 与 `lake exe sts2sim --worker` 执行差分。
+
+## 录制索引、还原与 v2 重打包 / 迁移
+
+```bash
+uv run python tools/Sts2Replay/recording.py run_example.sts2rec --index
+uv run python tools/Sts2Replay/recording.py run_example.sts2rec --seek 1 --count 2
+uv run python tools/Sts2Replay/recording.py export-ndjson run_example.sts2rec restored.full.ndjson [--recover]
+uv run python tools/Sts2Replay/recording.py repack run_example.sts2rec repacked.sts2rec
+uv run python tools/Sts2Replay/migrate_v1.py run_example.delta.ndjson.gz migrated.sts2rec [--repack]
+```
+
+原始文件不会被覆盖；输出路径只接受新文件。`repack` 与 `migrate_v1.py --repack` 生成自带 `IDX2` 尾部索引的 `BLK2` 分块归档，`migrate_v1.py` 写入后逐事件做 SHA-256 字节无损校验；v1 文件的随机访问索引缓存存放在 `.agent_works/timeline_viewer_cache/`。

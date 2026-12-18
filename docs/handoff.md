@@ -2,12 +2,20 @@
 
 本文档汇总当前仓库已完成的里程碑、精确行为覆盖快照、剩余可接力工作拆解（Tracks A–E）、不可违背的工程红线与标准验收命令，方便人类或 AI 贡献者直接接手推进。
 
-- 原版规则真相源：本地反编译 C# 参考源码 `reference/sts2/`，基线锁定 **STS2 `v0.113.1` (`d09d48e5`)**（不可提交，详见 [README.md](../README.md#从本机安装重建-c-参考源码)）。
-- 架构与核心抽象说明：见 [architecture.md](./architecture.md)；原版源码逐项溯源见 [traceability.md](./traceability.md)；Mod 建模指南见 [modder_guide.md](./modder_guide.md)；多 Agent Git 并行协作规约、任务卡清单与防过度防御/过度测试红线见 [collaboration.md](./collaboration.md)。
+- 原版规则真相源：本地反编译 C# 参考源码 `reference/sts2/`，基线锁定 **STS2 `v0.115.0` (`5b7e59a8`)**（不可提交，详见 [README.md](../README.md#从本机安装重建-c-参考源码)）。
+- 架构与核心抽象说明：见 [architecture.md](./architecture.md)；无头差分验证与黄金语料重构路线见 [verification_roadmap.md](./verification_roadmap.md)；原版源码逐项溯源见 [traceability.md](./traceability.md)；Mod 建模指南见 [modder_guide.md](./modder_guide.md)；多 Agent Git 并行协作规约、任务卡清单与防过度防御/过度测试红线见 [collaboration.md](./collaboration.md)。
 
 ---
 
-## 当前接力：Wave 9
+## 当前主线：黄金语料重构与无头差分验证体系（`v0.115.0`）
+
+Wave 9（9A–9C-3）及 `v0.115.0` 核心规则迁移（`718/718` 卡牌、`303/303` 能力、`316/316` 遗物、`851/851` 单元/见证、`881/881` 活跃语料全绿）已完成。当前按 [verification_roadmap.md](./verification_roadmap.md) 推进 **Phases A–F**：
+- **Phase A（已收敛）**：`lake test` 区分活跃语料（`InternalContract` 196 + `Micro` 685）与只读 `Legacy v0.113.1`（1,580 条，经 `lake exe sts2test --legacy` 独立诊断，不篡改预期）。
+- **Phase B（MVP 已收敛并升级至 SpireHost 主流底座）**：已抽离 `tools/Sts2CoreExtractor/`，并基于 MIT `YuuLuo/spirenet` `SpireHost` 方案建成 `tools/Sts2HeadlessOracle/`（真实 `GodotSharp.dll` + `NullGodot` 225-thunk、零手写 `GodotStubs`、`PatchLedger` `Behaviour = 0`、9 项 fail-closed `Fidelity` `TestMode` 恢复、7 项 `Scheduling` 与防泄漏/防死循环补丁、含 `--info` / `--probe-micro` / `--worker`）与 `tools/Sts2Replay/headless.py`；实测 `MicroProbe` 595/625（捕获 3 项旧 Oracle/Lean 共同语义误解）、6 角色 × 3 次进程内/跨进程 100% 确定性、以及全战斗差分 `6/7 match` + `1/7 diverged`（捕获 `NECROBINDER` Osty `combat_id` 偏差）。详见 [verification_roadmap.md](./verification_roadmap.md)。
+
+---
+
+## 历史主线：Wave 9（已完成）
 
 **优先完成全解锁、所有幕与首领均已发现的标准 A10 和恐惧 A10，二者都覆盖单人及 2–4 人。** 目标是从种子和有序角色列表出发，按显式玩家选择推进并可核对状态，不是开发联机客户端。恐惧固定进阶 10，不能把所有 A10 局都视作恐惧。
 
@@ -109,7 +117,7 @@
 - **Wave 5G 已收官（Shared Pool Part 2 最终 `8` 事件 → `19/19` Shared = 100%，全量 `62/62` = 100% 原版普通与共享事件全面收官）**：补齐 `FAKE_MERCHANT_MONSTER`（`allMonsterDefs_length = 114`，含 `ENRAGE_MOVE` 3 回合冷却）与 [Events/SharedB.lean](../Sts2Model/Content/Events/SharedB.lean) 最终 8 个共享事件（`CRYSTAL_SPHERE`、`FAKE_MERCHANT`、`RANWID_THE_ELDER`、`RELIC_TRADER`、`SLIPPERY_BRIDGE`、`STONE_OF_ALL_TIME`、`THE_FUTURE_OF_POTIONS`、`WELCOME_TO_WONGOS`）；[Encounters/Overgrowth.lean](../Sts2Model/Content/Encounters/Overgrowth.lean) 经 `allSharedEvents_modeled` 纯内核核证全部 19 个共享事件完备，[Content/Registry.lean](../Sts2Model/Content/Registry.lean) 经 `vanillaEventEntries_length = 62` 与 `vanillaEventEntries_nodup` 核证全量 62 事件互异完备；并由 [EventSharedWave5GTests.lean](../Sts2Tests/EventSharedWave5GTests.lean) 11 项端到端回归覆盖（累计 **697/697** 单元/见证 + **2,461/2,461** 黄金向量）。
 
 ### Track E — 形式化证明补充与游戏版本追赶
-- **Wave 8（单步差分工具）**：见 [运行与结果说明](../contrib/README.md#wave-8单步出牌差分)。以本地标准单人 `full_recorder.v1` 的普通出牌为单位，独立执行动作并报告字段差异。大规模采样、整局连续回放与自动游戏不在本波范围。工具不计入 `lake test` 的覆盖统计。
+- **Wave 8（单步差分工具）**：已整合至 [tools/Sts2Replay/](../tools/Sts2Replay/README.md)（`differential.py --mode step` + `sts2sim --worker`）。以标准单人录制的普通出牌为单位，独立执行动作并报告字段差异；工具不计入 `lake test` 的覆盖统计。
 - **证明补充**：为新增引擎原语、状态转换不变量或队列/回放约束在 `Sts2Proofs/` 补齐定理，并用 `#print axioms` 核验仅依赖标准公理。
 - **游戏版本更新**：当 STS2 发布新补丁时，先用 [scripts/decompile_reference.py](../scripts/decompile_reference.py) 重建新 `reference/sts2/`，再用 `tools/Sts2VersionAudit` 执行 `--inventory` 与 `--diff` 精准定位变动类与钩子签名。
 
