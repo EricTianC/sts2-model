@@ -56,13 +56,42 @@ uv run python tools/Sts2Replay/differential.py --batch reference/state_recording
 ```bash
 dotnet build tools/Sts2HeadlessOracle/Sts2HeadlessOracle.csproj --nologo
 dotnet run --no-build --project tools/Sts2HeadlessOracle/Sts2HeadlessOracle.csproj -- --info
-dotnet run --no-build --project tools/Sts2HeadlessOracle/Sts2HeadlessOracle.csproj -- --probe-micro
+dotnet run --no-build --project tools/Sts2HeadlessOracle/Sts2HeadlessOracle.csproj -- --probe-micro Sts2Tests/Data/micro_v01150.tsv
 uv run python -m tools.Sts2Replay.headless --verify-determinism --seed PHASEB001
 uv run python -m tools.Sts2Replay.headless --diff-smoke --seed PHASEB001 --out-dir .agent_works/phase_b_traces
 uv run python -m tools.Sts2Replay.headless --calibrate-recordings reference/state_recordings
 ```
 
-`headless.py` 经 JSON-lines 协议驱动 `Sts2HeadlessOracle --worker`（支持全 6 角色 Natural Run 与合法 API Constructed Scenario 及选牌暂停/恢复），导出原生 `sts2_ideal.recorder.v2`（`.sts2rec`）后直接交给 `differential.py` 与 `lake exe sts2sim --worker` 执行差分。
+`headless.py` 经 JSON-lines 协议驱动 `Sts2HeadlessOracle --worker`（支持全 6 角色 Natural Run 与合法 API Constructed Scenario，含 `draw_order` / `keep_starting_relics` / 选牌暂停恢复），导出原生 `sts2_ideal.recorder.v2`（`.sts2rec`）后直接交给 `differential.py` 与 `lake exe sts2sim --worker` 执行差分。
+
+## 批量实机记录生成、结构化 Fuzzing 与 OMP DeepSeek 协作（Tier 4–5）
+
+采用**确定性执行器 + LLM 只产场景与归因**的 Harness-Agnostic 架构：
+
+```bash
+# 1. 零 LLM 多进程确定性结构化 Fuzzer（自动产出 summary.json、coverage_report.json 与去重分歧）
+uv run python -m tools.Sts2Replay.batch_oracle --fuzz 200 --fuzz-seed 20260401 --workers 2 \
+  --keep-traces diverged_and_novel --out-dir .agent_works/fuzz_run_01
+
+# 2. 按覆盖缺口切分 OMP DeepSeek 任务分片（每片 15 条目，自带 C#/Lean 文件线索与 Prompt）
+uv run python -m tools.Sts2Replay.omp_shards --make-shards --kind cards \
+  --coverage .agent_works/fuzz_run_01/coverage_report.json --shard-size 15 \
+  --out-dir .agent_works/omp_cards_wave1
+
+# 3. 静态校验 DeepSeek 生成的 ScenarioSpec（拦截杜撰 ID / 非法 draw_order）
+uv run python -m tools.Sts2Replay.omp_shards --validate-specs .agent_works/omp_cards_wave1/specs \
+  --clean-out .agent_works/omp_cards_wave1/validated_specs.jsonl
+
+# 4. 多进程执行校验后的 ScenarioSpec 并与 Lean 差分对拍
+uv run python -m tools.Sts2Replay.batch_oracle --specs .agent_works/omp_cards_wave1/validated_specs.jsonl \
+  --workers 2 --keep-traces diverged_and_novel --out-dir .agent_works/omp_cards_wave1/batch_out
+
+# 5. 将分歧按签名聚类，生成给 OMP DeepSeek 批量定位根因的诊断包
+uv run python -m tools.Sts2Replay.omp_shards --triage-divergences .agent_works/omp_cards_wave1/batch_out \
+  --out-dir .agent_works/omp_cards_wave1/triage
+```
+
+每个并发 worker 进程内常驻 1 个 `Sts2HeadlessOracle --worker` 与 1 个 `sts2sim --worker`，免除单场景重启开销；`--keep-traces` 支持 `diverged`（默认省空间）、`diverged_and_novel`（保留分歧与新增覆盖度样本）及 `all`。
 
 ## 录制索引、还原与 v2 重打包 / 迁移
 

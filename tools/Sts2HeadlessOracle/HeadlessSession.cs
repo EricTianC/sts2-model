@@ -135,6 +135,7 @@ internal sealed class HeadlessSession : IDisposable
     private IDisposable? _selectorScope;
     private PendingCardChoice? _pendingChoice;
     private uint? _lastReservedChoiceId;
+    private List<(string Entry, bool? Upgraded)>? _pendingDrawOrder;
 
     private ulong _seq;
     private int _combatIndex;
@@ -168,6 +169,8 @@ internal sealed class HeadlessSession : IDisposable
         caps["step_actions"] = new JsonArray(
             "play_card", "use_potion", "discard_potion", "end_turn",
             "answer_choice", "choose_event_option", "select_map_node", "proceed_rewards");
+        caps["constructed_options"] = new JsonArray(
+            "max_hp", "hp", "gold", "deck", "keep_starting_relics", "relics", "potions", "encounter", "draw_order");
         caps["multiplayer_supported"] = false;
         caps["dread_supported"] = false;
         return caps;
@@ -240,6 +243,7 @@ internal sealed class HeadlessSession : IDisposable
             if (s == null || !s._recordingEnabled) return;
             s.BindPerRunSynchronizers();
             s.OnCombatStarted();
+            s.ApplyPendingDrawOrder();
             s.RecordEvent("combat_setup", RunDecisionExtractor.Encounter(args.Length > 0 ? args[0] : null),
                 includeFullState: true, drainHistoryFirst: false);
         });
@@ -594,6 +598,7 @@ internal sealed class HeadlessSession : IDisposable
         _inCombat = false;
         _pendingChoice = null;
         _lastReservedChoiceId = null;
+        _pendingDrawOrder = null;
         _sessionId = $"headless_{charName.ToLowerInvariant()}_{seed}";
         _stateOrigin = mode == "constructed_combat" ? "constructed" : "natural";
         _runState = runState;
@@ -673,6 +678,12 @@ internal sealed class HeadlessSession : IDisposable
             }
         }
 
+        if (req["keep_starting_relics"]?.GetValue<bool>() == false)
+        {
+            foreach (RelicModel existing in player.Relics.ToList())
+                player.RemoveRelicInternal(existing, silent: true);
+        }
+
         if (req["relics"] is JsonArray relicArr)
         {
             foreach (JsonNode? item in relicArr)
@@ -695,6 +706,32 @@ internal sealed class HeadlessSession : IDisposable
             }
         }
 
+        if (req["draw_order"] is JsonArray drawOrderArr)
+        {
+            var desired = new List<(string Entry, bool? Upgraded)>(drawOrderArr.Count);
+            foreach (JsonNode? item in drawOrderArr)
+            {
+                string cardEntry;
+                bool? upgraded = null;
+                if (item is JsonValue v)
+                {
+                    cardEntry = v.GetValue<string>().Trim().ToUpperInvariant();
+                }
+                else if (item is JsonObject obj)
+                {
+                    cardEntry = (obj["entry"]?.GetValue<string>() ?? throw new ArgumentException("draw_order item missing 'entry'")).Trim().ToUpperInvariant();
+                    upgraded = obj["upgraded"]?.GetValue<bool>();
+                }
+                else
+                {
+                    throw new ArgumentException("Invalid draw_order item.");
+                }
+                _ = ResolveCard(cardEntry);
+                desired.Add((cardEntry, upgraded));
+            }
+            _pendingDrawOrder = desired;
+        }
+
         string? encName = req["encounter"]?.GetValue<string>()?.Trim().ToUpperInvariant();
         EncounterModel encounter;
         if (!string.IsNullOrEmpty(encName))
@@ -709,6 +746,35 @@ internal sealed class HeadlessSession : IDisposable
 
         var room = new CombatRoom(encounter, runState);
         RunSync(RunManager.Instance.EnterRoom(room));
+    }
+
+    private void ApplyPendingDrawOrder()
+    {
+        if (_pendingDrawOrder == null || _player?.PlayerCombatState == null)
+            return;
+        List<(string Entry, bool? Upgraded)> desired = _pendingDrawOrder;
+        _pendingDrawOrder = null;
+
+        CardPile drawPile = _player.PlayerCombatState.DrawPile;
+        var chosen = new List<CardModel>(desired.Count);
+        var used = new HashSet<CardModel>();
+        foreach (var (entry, upgraded) in desired)
+        {
+            CardModel? match = drawPile.Cards.FirstOrDefault(c =>
+                !used.Contains(c)
+                && string.Equals(c.Id.Entry, entry, StringComparison.OrdinalIgnoreCase)
+                && (!upgraded.HasValue || (c.CurrentUpgradeLevel > 0) == upgraded.Value));
+            if (match == null)
+            {
+                throw new ArgumentException(
+                    $"draw_order entry '{entry}'{(upgraded.HasValue ? $" (upgraded={upgraded.Value})" : "")} not found in draw pile.");
+            }
+            used.Add(match);
+            chosen.Add(match);
+        }
+        // Move in reverse so chosen[0] lands at index 0 (top of draw pile), using the native pile primitive.
+        for (int i = chosen.Count - 1; i >= 0; i--)
+            drawPile.MoveToTopInternal(chosen[i]);
     }
 
     internal JsonObject Observe()
@@ -1288,6 +1354,7 @@ internal sealed class HeadlessSession : IDisposable
     private void TeardownCurrentRun()
     {
         _recordingEnabled = false;
+        _pendingDrawOrder = null;
         _pendingChoice?.Completion.TrySetCanceled();
         _pendingChoice = null;
         _selectorScope?.Dispose();

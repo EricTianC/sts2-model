@@ -10,8 +10,8 @@
 ## 当前主线：黄金语料重构与无头差分验证体系（`v0.115.0`）
 
 Wave 9（9A–9C-3）及 `v0.115.0` 核心规则迁移（`718/718` 卡牌、`303/303` 能力、`316/316` 遗物、`851/851` 单元/见证、`881/881` 活跃语料全绿）已完成。当前按 [verification_roadmap.md](./verification_roadmap.md) 推进 **Phases A–F**：
-- **Phase A（已收敛）**：`lake test` 区分活跃语料（`InternalContract` 196 + `Micro` 685）与只读 `Legacy v0.113.1`（1,580 条，经 `lake exe sts2test --legacy` 独立诊断，不篡改预期）。
-- **Phase B（MVP 已收敛并升级至 SpireHost 主流底座）**：已抽离 `tools/Sts2CoreExtractor/`，并基于 MIT `YuuLuo/spirenet` `SpireHost` 方案建成 `tools/Sts2HeadlessOracle/`（真实 `GodotSharp.dll` + `NullGodot` 225-thunk、零手写 `GodotStubs`、`PatchLedger` `Behaviour = 0`、9 项 fail-closed `Fidelity` `TestMode` 恢复、7 项 `Scheduling` 与防泄漏/防死循环补丁、含 `--info` / `--probe-micro` / `--worker`）与 `tools/Sts2Replay/headless.py`；实测 `MicroProbe` 595/625（捕获 3 项旧 Oracle/Lean 共同语义误解）、6 角色 × 3 次进程内/跨进程 100% 确定性、以及全战斗差分 `6/7 match` + `1/7 diverged`（捕获 `NECROBINDER` Osty `combat_id` 偏差）。详见 [verification_roadmap.md](./verification_roadmap.md)。
+- **Phase A（已收敛）**：`lake test` 区分活跃语料（`InternalContract` 196 + `QUEUE_SET` 60 + 原生 `v0.115.0` `MicroProbe` 核证语料 `micro_v01150.tsv` 625）与只读 `Legacy v0.113.1`（2,205 条，经 `lake exe sts2test --legacy` 独立诊断，不篡改旧 TSV）。
+- **Phase B + B.1 语义修复与批量底座（已收敛）**：已抽离 `tools/Sts2CoreExtractor/`，建成基于 MIT `YuuLuo/spirenet` `SpireHost` 底座的 `tools/Sts2HeadlessOracle/`（支持 `draw_order` / `keep_starting_relics` / `--probe-micro --export-verified`）与 `tools/Sts2Replay/{headless,batch_oracle,omp_shards}.py`；已修复原生 `v0.115.0` `sts2.dll` 捕获的全部 5 项真实 Lean 模型语义 Bug（Osty `combat_id`、玩家死亡杀 Osty、`PowerStackType.Single`、`PowerCmd.Apply` 负层首施、怪物 `.allAllies` 排除宠物），当前 `lake test` **851/851 + 881/881**、`MicroProbe` **625/625**、`--diff-smoke` 全 6 角色 **7/7 match（112/112 检查点）**、并已跑通 18 场景多进程结构化 Fuzzer 与 OMP DeepSeek 分片/校验/聚类工具链。详见 [verification_roadmap.md](./verification_roadmap.md) 与 [tools/Sts2Replay/README.md](../tools/Sts2Replay/README.md)。
 
 ---
 
