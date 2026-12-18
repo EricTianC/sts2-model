@@ -433,6 +433,8 @@ def initial(snapshot: Record, setup_payload: Record | None = None,
     if not wire["players"] or not wire["enemies"]:
         raise ValueError("incomplete combat_setup")
     wire["nextInstanceId"] = max(ids, default=-1) + 1
+    if combat.get("next_creature_id") is not None:
+        wire["nextCreatureId"] = int(combat["next_creature_id"])
     return wire
 
 
@@ -536,6 +538,8 @@ def step_request(before: Record, base_run_state: Record | None = None) -> Record
                  ascensionLevel=run["ascension_level"], nextInstanceId=next(ids),
                  isDread=bool(combat.get("dominion_id") is not None), players=[player],
                  allies=allies, enemies=enemies, **wire_streams(snapshot))
+    if combat.get("next_creature_id") is not None:
+        state["nextCreatureId"] = int(combat["next_creature_id"])
     return {"schema": "sts2.step-input.v2", "mode": "step", "state": state,
             "cardId": played, "targetId": target, "gold": owner["gold"],
             "orbCapacity": p["orb_queue"]["capacity"], "totalFloors": run["total_floor"],

@@ -1220,6 +1220,54 @@ private theorem tryPreventDeath_preserves_orbCapacities (fuel : Nat) (cs : Comba
                   · rw [ih]
                     exact applyPreventDeathEffect_preserves_orbCapacities _ _ _ _ _
 
+private theorem clearPlayerOrbs_preserves_orbCapacities (cs : CombatState) (pid : PlayerId) :
+    playerOrbCapacities (cs.updatePlayer pid fun p =>
+      { p with combatState := p.combatState.map fun pcs =>
+          { pcs with orbQueue := { pcs.orbQueue with orbs := [] } } }) = playerOrbCapacities cs := by
+  unfold playerOrbCapacities CombatState.updatePlayer
+  dsimp only
+  rw [List.map_map]
+  congr 1
+  funext p
+  dsimp only [Function.comp_def]
+  split
+  · cases p.combatState <;> rfl
+  · rfl
+
+private theorem cleanupDeadPlayer_preserves_orbCapacities (cs : CombatState) (reg : BehaviorRegistry)
+    (deadId : CreatureId) (force : Bool) (source : Option CardInstance) (subs : List (ModId × ModelId))
+    (afterHpLost : CombatState → CreatureId → Nat → CombatState)
+    (h : ∀ s receiver lost, playerOrbCapacities (afterHpLost s receiver lost) = playerOrbCapacities s) :
+    playerOrbCapacities (cleanupDeadPlayer cs reg deadId force source subs afterHpLost) =
+      playerOrbCapacities cs := by
+  unfold cleanupDeadPlayer
+  cases cs.findCreature deadId with
+  | none => rfl
+  | some dead =>
+      dsimp only
+      split
+      · rfl
+      · cases dead.playerId with
+        | none => rfl
+        | some pid =>
+            dsimp only
+            split
+            · exact clearPlayerOrbs_preserves_orbCapacities cs pid
+            · rename_i osty _
+              split
+              · exact clearPlayerOrbs_preserves_orbCapacities cs pid
+              · have hDet : ∀ (s : CombatState) (pred : Creature → PowerInstance → Bool),
+                    playerOrbCapacities ((s.findCreature osty.id).elim s fun current =>
+                      removePowers s current (pred current)) = playerOrbCapacities s := by
+                  intro s pred
+                  cases s.findCreature osty.id with
+                  | none => rfl
+                  | some current => exact removePowers_preserves_orbCapacities _ _ _
+                rw [orbCapacities_of_players (updateCreature_preserves_players _ _ _), hDet _ _,
+                    dispatchConfirmedDeath_preserves_orbCapacities, h,
+                    orbCapacities_of_players (updateCreature_preserves_players _ _ _),
+                    clearPlayerOrbs_preserves_orbCapacities]
+
 private theorem settleDamageResults_preserves_orbCapacities (hit : CombatState × List DamageResult)
     (reg : BehaviorRegistry) (dealerId : Option CreatureId) (cardSource : Option CardInstance)
     (subs : List (ModId × ModelId)) (afterHpLost : CombatState → CreatureId → Nat → CombatState)
@@ -1246,7 +1294,8 @@ private theorem settleDamageResults_preserves_orbCapacities (hit : CombatState �
             finalizeDamageDeath_preserves_orbCapacities,
             dispatchConfirmedDeath_preserves_orbCapacities _ _ _ _ _ onDamageTargets hDmgTgt,
             tryPreventDeath_preserves_orbCapacities]
-        · rw [finalizeDamageDeath_preserves_orbCapacities,
+        · rw [cleanupDeadPlayer_preserves_orbCapacities _ _ _ _ _ _ _ h,
+            finalizeDamageDeath_preserves_orbCapacities,
             dispatchConfirmedDeath_preserves_orbCapacities _ _ _ _ _ onDamageTargets hDmgTgt,
             tryPreventDeath_preserves_orbCapacities]
     · rfl)]
@@ -1312,8 +1361,8 @@ theorem dispatchHpLost_preserves_orbCapacities (cs : CombatState) (reg : Behavio
       · rfl
 
 private theorem confirmDeathCleanup_preserves_orbCapacities (cs : CombatState) (reg : BehaviorRegistry)
-    (targetId : CreatureId) (wasPrimary : Bool) (subs : List (ModId × ModelId)) :
-    playerOrbCapacities (confirmDeathCleanup cs reg targetId wasPrimary subs).1 = playerOrbCapacities cs := by
+    (targetId : CreatureId) (wasPrimary force : Bool) (subs : List (ModId × ModelId)) :
+    playerOrbCapacities (confirmDeathCleanup cs reg targetId wasPrimary force subs).1 = playerOrbCapacities cs := by
   unfold confirmDeathCleanup
   dsimp only
   have hDet : ∀ (s : CombatState) (pred : Creature → PowerInstance → Bool),
@@ -1330,7 +1379,9 @@ private theorem confirmDeathCleanup_preserves_orbCapacities (cs : CombatState) (
   · rw [killRemainingSecondaries_preserves_orbCapacities _ _ _ _ _
         (fun s receiver lost => dispatchHpLost_preserves_orbCapacities s reg receiver lost subs)]
     exact (orbCapacities_of_players (updateCreature_preserves_players _ _ _)).trans ((hDet _ _).trans hDeath)
-  · exact (orbCapacities_of_players (updateCreature_preserves_players _ _ _)).trans ((hDet _ _).trans hDeath)
+  · rw [cleanupDeadPlayer_preserves_orbCapacities _ _ _ _ _ _ _
+        (fun s receiver lost => dispatchHpLost_preserves_orbCapacities s reg receiver lost subs)]
+    exact (orbCapacities_of_players (updateCreature_preserves_players _ _ _)).trans ((hDet _ _).trans hDeath)
 
 private theorem kill_preserves_orbCapacities (cs : CombatState) (reg : BehaviorRegistry)
     (targetId : CreatureId) (force : Bool) (subs : List (ModId × ModelId)) :
@@ -2332,6 +2383,16 @@ theorem spawnEncounterMonsters_sets_spawnedThisTurn_iff_same_side (cs : CombatSt
   unfold spawnEncounterMonstersWithIds
   dsimp only [List.foldl_cons, List.foldl_nil, List.reverse_cons, List.reverse_nil, List.nil_append]
   refine ⟨_, List.mem_append.mpr (Or.inr (List.mem_singleton.mpr rfl)), rfl, _, rfl, rfl, rfl⟩
+
+/-- Monster moves targeting `.allAllies` match `MonsterModel.PerformMove` (`MonsterModel.cs:449` ->
+    `CombatState.PlayerCreatures`), so every resolved creature is an alive player and never a pet (e.g. Osty). -/
+theorem resolveEffectTargets_allAllies_only_living_players (cs : CombatState) (actorCid : CreatureId)
+    (chosenTarget : Option CreatureId) (cid : CreatureId)
+    (hMem : cid ∈ (resolveEffectTargets cs actorCid chosenTarget .allAllies).1) :
+    ∃ c ∈ cs.allies, c.id = cid ∧ c.isAlive = true ∧ c.isPlayer = true := by
+  simp only [resolveEffectTargets, List.mem_map, List.mem_filter, Bool.and_eq_true] at hMem
+  rcases hMem with ⟨c, ⟨hIn, hAlive, hPlayer⟩, rfl⟩
+  exact ⟨c, hIn, rfl, hAlive, hPlayer⟩
 
 /-- `HardToKillPower` caps non-zero HP lost before Osty strictly for its owner (`HardToKillPower.ModifyHpLostBeforeOstyLate`). -/
 theorem hardToKill_caps_damage (cs : CombatState) (ctx : ListenerCtx) (target : Creature)

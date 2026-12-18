@@ -45,7 +45,7 @@ def summonOsty (cs : CombatState) (reg : BehaviorRegistry) (summonerId : PlayerI
                 { p with combatState := some { pcs with petIds := pets' } }
           (cs2, { creatureId := some osty.id, amount := amount })
     | none =>
-        let (newCid, cs1) := cs.allocInstanceId
+        let (newCid, cs1) := cs.allocCreatureId
         let hpNat := min amount.toNat Creature.statCap
         let newOsty : Creature :=
           { id := newCid

@@ -100,6 +100,9 @@ structure CombatState where
   historyLoadedDuringTurns : List (PlayerId × Nat) := []
   rng              : Rng := Rng.ofSeed 0
   nextInstanceId   : Nat := 1000
+  /-- Next `CombatId` to assign when attaching a creature (`CombatState._nextCreatureId`).
+      `none` falls back to one past the highest existing creature ID. -/
+  nextCreatureId   : Option Nat := none
   turnReady        : List PlayerTurnReadyState := []
   ascensionLevel   : Nat := 0
   isDread          : Bool := false
@@ -220,6 +223,19 @@ def hittableEnemies (cs : CombatState) : List Creature :=
 
 def allocInstanceId (cs : CombatState) : Nat × CombatState :=
   (cs.nextInstanceId, { cs with nextInstanceId := cs.nextInstanceId + 1 })
+
+/-- Next creature `CombatId` matching `CombatState._nextCreatureId` (`CombatState.cs:264-269`),
+    separate from card/power instance IDs. -/
+def nextFreeCreatureId (cs : CombatState) : CreatureId :=
+  let floor := (cs.allCreatures ++ cs.escapedCreatures).foldl (fun n c => max n (c.id + 1)) 0
+  match cs.nextCreatureId with
+  | some n => max n floor
+  | none => floor
+
+/-- Allocate a fresh sequential `CreatureId` for a newly attached pet or spawned monster. -/
+def allocCreatureId (cs : CombatState) : CreatureId × CombatState :=
+  let cid := cs.nextFreeCreatureId
+  (cid, { cs with nextCreatureId := some (cid + 1) })
 
 def recordHistory (cs : CombatState) (entry : CombatHistoryEntry) : CombatState :=
   { cs with history := cs.history.push entry }

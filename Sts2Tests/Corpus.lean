@@ -9,15 +9,19 @@ namespace Sts2Tests.Corpus
 
 inductive CorpusTier where
   | internalContract
-  | microPendingProbe
+  | microVerifiedV01150
+  | microSyntheticApi
   | legacyV01131
   deriving DecidableEq, Repr
 
-def familyTier : String → CorpusTier
-  | "MOD_SORT" | "TIMELINE_SEEK" | "TRACE_JSON" => .internalContract
-  | "RNG_SEQ" | "RNG_SHUFFLE" | "RARITY_ODDS" | "QUEUE_SET"
-  | "DMG_PIPE" | "BLK_PIPE" | "CREATURE_DMG" | "POWER_STACK" | "CARD_COST" => .microPendingProbe
-  | _ => .legacyV01131
+def familyTier (isVerifiedV01150 : Bool) (fam : String) : CorpusTier :=
+  if isVerifiedV01150 then
+    .microVerifiedV01150
+  else
+    match fam with
+    | "MOD_SORT" | "TIMELINE_SEEK" | "TRACE_JSON" => .internalContract
+    | "QUEUE_SET" => .microSyntheticApi
+    | _ => .legacyV01131
 
 inductive CorpusMode where
   | activeOnly
@@ -46,6 +50,7 @@ structure CorpusSpec where
   path : System.FilePath
   expectedTotal : Nat
   expectedFamilies : List (String × Nat)
+  isVerifiedV01150 : Bool := false
   deriving Repr
 
 def splitFirstTab (line : String) : Option (String × String) :=
@@ -80,7 +85,7 @@ def runCorpusSpecMode (spec : CorpusSpec) (mode : CorpusMode) : IO CorpusRunStat
     | some (expected, input) =>
         let fam := (input.splitOn "\t").headD ""
         counts := counts.insert fam (counts.getD fam 0 + 1)
-        let tier := familyTier fam
+        let tier := familyTier spec.isVerifiedV01150 fam
         if mode.includes tier then
           evaluated := evaluated + 1
           let actual := Sts2Tests.VectorEval.evalLine input
@@ -155,7 +160,19 @@ def runCorpus : CorpusSpec :=
   , expectedTotal := 117
   , expectedFamilies := [("EXPEDITION", 117)] }
 
+/-- Native `v0.115.0` (`5b7e59a8`) `sts2.dll` MicroProbe-provenanced corpus
+    (see `Sts2Tests/Data/micro_v01150.provenance.json`). -/
+def microV01150Corpus : CorpusSpec :=
+  { domain := "micro_v01150"
+  , path := "Sts2Tests/Data/micro_v01150.tsv"
+  , expectedTotal := 625
+  , isVerifiedV01150 := true
+  , expectedFamilies :=
+      [ ("RNG_SEQ", 60), ("RNG_SHUFFLE", 65), ("RARITY_ODDS", 80)
+      , ("DMG_PIPE", 100), ("BLK_PIPE", 60), ("CREATURE_DMG", 100)
+      , ("POWER_STACK", 80), ("CARD_COST", 80) ] }
+
 def allCorpora : List CorpusSpec :=
-  [coreCorpus, combatCorpus, cardsCorpus, replayCorpus, runCorpus]
+  [microV01150Corpus, coreCorpus, combatCorpus, cardsCorpus, replayCorpus, runCorpus]
 
 end Sts2Tests.Corpus

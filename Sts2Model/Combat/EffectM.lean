@@ -399,7 +399,9 @@ def resolveEffectTargets (cs : CombatState) (actorCid : CreatureId)
       let victim := cs.hittableEnemies.foldl (fun best c =>
         if best.all (fun (other : Creature) => c.currentHp < other.currentHp) then some c else best) none
       (victim.toList.map (·.id), cs)
-  | .allAllies => ((cs.allies.filter (·.isAlive)).map (·.id), cs)
+  -- Monster moves pass `combatState.PlayerCreatures` (`MonsterModel.cs:449`, `CombatState.cs:76`),
+  -- excluding non-player pets such as Osty/Wuppy/Byrdpip.
+  | .allAllies => ((cs.allies.filter fun c => c.isAlive && c.isPlayer).map (·.id), cs)
   | .livingTeammates =>
       let ids := (cs.findCreature actorCid).elim [] fun caster =>
         (cs.getTeammatesOf caster.side).filterMap fun c => if c.isAlive then some c.id else none

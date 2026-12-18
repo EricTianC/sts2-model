@@ -11,7 +11,8 @@ import Sts2Tests.Run
 
 private def runCorpora (mode : Sts2Tests.Corpus.CorpusMode) : IO UInt32 := do
   let corpora :=
-    [ Sts2Tests.CoreDomain.corpus
+    [ Sts2Tests.Corpus.microV01150Corpus
+    , Sts2Tests.CoreDomain.corpus
     , Sts2Tests.CombatDomain.corpus
     , Sts2Tests.CardsDomain.corpus
     , Sts2Tests.ReplayDomain.corpus
@@ -28,7 +29,7 @@ private def runCorpora (mode : Sts2Tests.Corpus.CorpusMode) : IO UInt32 := do
     if !stats.ok then
       corpusFailed := corpusFailed + 1
   let label := match mode with
-    | .activeOnly => "Active corpus (InternalContract + Micro)"
+    | .activeOnly => "Active corpus (InternalContract + Native v0.115.0 Micro)"
     | .legacyOnly => "Legacy v0.113.1 corpus"
     | .all => "Full corpus (Active + Legacy v0.113.1)"
   IO.println s!"{label} summary: {corpusPassed}/{corpusEval} vectors passed across {corpora.length} domains (failed_domains={corpusFailed})"

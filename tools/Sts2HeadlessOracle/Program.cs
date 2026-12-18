@@ -47,13 +47,27 @@ internal static class Program
 
         if (args.Count >= 1 && args[0] == "--probe-micro")
         {
+            string? exportPath = null;
+            string? provPath = null;
+            var tsvPaths = new List<string>();
+            for (int i = 1; i < args.Count; i++)
+            {
+                if (args[i] == "--export-verified" && i + 1 < args.Count)
+                    exportPath = args[++i];
+                else if (args[i] == "--provenance" && i + 1 < args.Count)
+                    provPath = args[++i];
+                else
+                    tsvPaths.Add(args[i]);
+            }
             HeadlessBootstrap.EnsureInitialized(dataDir, MicroProbe.ProbeModelTypes);
-            IEnumerable<string> paths = args.Count > 1
-                ? args.Skip(1)
+            IEnumerable<string> paths = tsvPaths.Count > 0
+                ? tsvPaths
                 : new[] { "Sts2Tests/Data/core.tsv", "Sts2Tests/Data/combat.tsv" };
-            JsonObject report = MicroProbe.ProbeTsvFiles(paths);
+            JsonObject report = MicroProbe.ProbeTsvFiles(paths, exportPath, provPath);
             protocolOut.WriteLine(report.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
             protocolOut.Flush();
+            if (exportPath != null)
+                return 0;
             return report["total_mismatched"]!.GetValue<int>() == 0 ? 0 : 1;
         }
 

@@ -1,5 +1,8 @@
 using System.Globalization;
 using System.Reflection;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Commands;
@@ -461,14 +464,20 @@ internal static class MicroProbe
         return $"{eff},{(ok ? 1 : 0)},{eReq},{sReq}";
     }
 
-    internal static JsonObject ProbeTsvFiles(IEnumerable<string> paths)
+    internal static JsonObject ProbeTsvFiles(
+        IEnumerable<string> paths,
+        string? exportVerifiedTsvPath = null,
+        string? provenanceJsonPath = null)
     {
+        var pathList = paths.ToList();
         var byFamily = new Dictionary<string, (int Match, int Mismatch, int Skipped)>();
+        var exportedCounts = new Dictionary<string, int>();
+        var exportedLines = exportVerifiedTsvPath != null ? new List<string>() : null;
         var mismatchSamplesPerFamily = new Dictionary<string, int>();
         var mismatches = new JsonArray();
         int totalMatched = 0, totalMismatched = 0, totalSkipped = 0;
 
-        foreach (string path in paths)
+        foreach (string path in pathList)
         {
             string[] lines = File.ReadAllLines(path);
             for (int i = 0; i < lines.Length; i++)
@@ -501,28 +510,38 @@ internal static class MicroProbe
                     cur.Skipped++;
                     totalSkipped++;
                 }
-                else if (actual == expected)
-                {
-                    cur.Match++;
-                    totalMatched++;
-                }
                 else
                 {
-                    cur.Mismatch++;
-                    totalMismatched++;
-                    mismatchSamplesPerFamily.TryGetValue(fam, out int famSamples);
-                    if (famSamples < 10)
+                    if (exportedLines != null)
                     {
-                        mismatchSamplesPerFamily[fam] = famSamples + 1;
-                        mismatches.Add(new JsonObject
+                        if (actual.StartsWith("EXCEPTION:", StringComparison.Ordinal))
+                            throw new InvalidOperationException($"Cannot export micro vector with native exception at {path}:{i + 1}: {actual}");
+                        exportedLines.Add($"{actual}\t{input}");
+                        exportedCounts[fam] = exportedCounts.GetValueOrDefault(fam) + 1;
+                    }
+                    if (actual == expected)
+                    {
+                        cur.Match++;
+                        totalMatched++;
+                    }
+                    else
+                    {
+                        cur.Mismatch++;
+                        totalMismatched++;
+                        mismatchSamplesPerFamily.TryGetValue(fam, out int famSamples);
+                        if (famSamples < 10)
                         {
-                            ["file"] = Path.GetFileName(path),
-                            ["line"] = i + 1,
-                            ["family"] = fam,
-                            ["input"] = input,
-                            ["tsv_expected"] = expected,
-                            ["native_actual"] = actual
-                        });
+                            mismatchSamplesPerFamily[fam] = famSamples + 1;
+                            mismatches.Add(new JsonObject
+                            {
+                                ["file"] = Path.GetFileName(path),
+                                ["line"] = i + 1,
+                                ["family"] = fam,
+                                ["input"] = input,
+                                ["tsv_expected"] = expected,
+                                ["native_actual"] = actual
+                            });
+                        }
                     }
                 }
                 byFamily[fam] = cur;
@@ -540,15 +559,59 @@ internal static class MicroProbe
             };
         }
 
-        return new JsonObject
+        JsonObject identity = HeadlessBootstrap.CaptureIdentity();
+        JsonObject report = new()
         {
             ["schema"] = "sts2.micro-probe-audit.v1",
-            ["identity"] = HeadlessBootstrap.CaptureIdentity(),
+            ["identity"] = identity,
             ["total_matched"] = totalMatched,
             ["total_mismatched"] = totalMismatched,
             ["total_skipped"] = totalSkipped,
             ["by_family"] = famObj,
             ["sample_mismatches"] = mismatches
         };
+
+        if (exportVerifiedTsvPath != null && exportedLines != null)
+        {
+            string fullOut = Path.GetFullPath(exportVerifiedTsvPath);
+            string? outDir = Path.GetDirectoryName(fullOut);
+            if (!string.IsNullOrEmpty(outDir)) Directory.CreateDirectory(outDir);
+            string content = string.Join("\n", exportedLines) + "\n";
+            byte[] utf8Bytes = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetBytes(content);
+            File.WriteAllBytes(fullOut, utf8Bytes);
+            string outputSha256 = Convert.ToHexString(SHA256.HashData(utf8Bytes)).ToLowerInvariant();
+
+            string provPath = provenanceJsonPath ?? Path.ChangeExtension(fullOut, ".provenance.json");
+            var expFamObj = new JsonObject();
+            foreach (var kv in exportedCounts.OrderBy(k => k.Key, StringComparer.Ordinal))
+                expFamObj[kv.Key] = kv.Value;
+
+            JsonObject provIdentity = (JsonObject)identity.DeepClone();
+            if (provIdentity["runtime"] is JsonObject rt && rt["dll_path"] != null)
+                rt["dll_path"] = Path.GetFileName(rt["dll_path"]!.GetValue<string>());
+
+            var prov = new JsonObject
+            {
+                ["schema"] = "sts2.micro-corpus-provenance.v1",
+                ["corpus_file"] = Path.GetFileName(fullOut),
+                ["output_sha256"] = outputSha256,
+                ["total_vectors"] = exportedLines.Count,
+                ["changed_from_input_count"] = totalMismatched,
+                ["source_inputs"] = new JsonArray(pathList.Select(p => JsonValue.Create(p)).ToArray()),
+                ["by_family"] = expFamObj,
+                ["oracle_identity"] = provIdentity
+            };
+            File.WriteAllText(
+                provPath,
+                prov.ToJsonString(new JsonSerializerOptions { WriteIndented = true }) + "\n",
+                new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+
+            report["exported_tsv"] = fullOut;
+            report["exported_provenance"] = Path.GetFullPath(provPath);
+            report["exported_vectors"] = exportedLines.Count;
+            report["exported_sha256"] = outputSha256;
+        }
+
+        return report;
     }
 }

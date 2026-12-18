@@ -238,7 +238,7 @@ private def summonCombatPet (cs : CombatState) (reg : BehaviorRegistry) (pid : P
   | some player =>
       if player.combatState.isNone then cs
       else
-        let (newCid, cs1) := cs.allocInstanceId
+        let (newCid, cs1) := cs.allocCreatureId
         let pet : Creature :=
           { id := newCid
           , modelId := monsterId

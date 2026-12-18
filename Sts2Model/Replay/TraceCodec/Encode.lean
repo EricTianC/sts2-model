@@ -241,6 +241,7 @@ def encodeCombatSnapshot (cs : CombatState) : WireCombatSnapshot :=
   , isInProgress := cs.isInProgress
   , isEnding := cs.isEnding
   , nextInstanceId := cs.nextInstanceId
+  , nextCreatureId := cs.nextCreatureId
   , ascensionLevel := some cs.ascensionLevel
   , rng := encodeRng cs.rng
   , monsterAiRng := cs.monsterAiRng.map encodeRng

@@ -452,6 +452,7 @@ def decodeCombatSnapshot (w : WireCombatSnapshot) (fallbackAsc : Nat := 0) : Exc
       , isInProgress := w.isInProgress
       , isEnding := w.isEnding
       , nextInstanceId := w.nextInstanceId
+      , nextCreatureId := w.nextCreatureId
       , ascensionLevel := w.ascensionLevel.getD fallbackAsc
       , isDread := w.isDread
       , historyComplete := w.historyStartsAtCombatStart

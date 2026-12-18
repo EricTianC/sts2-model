@@ -757,6 +757,7 @@ structure WireCombatSnapshot where
   isInProgress   : Bool := true
   isEnding       : Bool := false
   nextInstanceId : Nat := 1000
+  nextCreatureId : Option Nat := none
   ascensionLevel : Option Nat := none
   rng            : WireRng := {}
   monsterAiRng : Option WireRng := none
@@ -791,6 +792,7 @@ instance : ToJson WireCombatSnapshot where
     , ("allies", toJson c.allies)
     , ("enemies", toJson c.enemies)
     , ("players", toJson c.players) ] ++
+    (c.nextCreatureId.elim [] fun n => [("nextCreatureId", toJson n)]) ++
     (c.monsterAiRng.elim [] fun rng => [("monsterAiRng", toJson rng)]) ++
     (c.shuffleRng.elim [] fun rng => [("shuffleRng", toJson rng)]) ++
     (c.combatEnergyCostsRng.elim [] fun rng => [("combatEnergyCostsRng", toJson rng)]) ++
@@ -813,6 +815,7 @@ instance : FromJson WireCombatSnapshot where
     let ip ← getFieldD j "isInProgress" true
     let ie ← getFieldD j "isEnding" false
     let nid ← getFieldD j "nextInstanceId" 1000
+    let ncid ← getFieldOpt j "nextCreatureId"
     let asc ← getFieldOpt j "ascensionLevel"
     let rng ← getFieldD j "rng" {}
     let monsterAiRng ← getFieldOpt j "monsterAiRng"
@@ -832,7 +835,7 @@ instance : FromJson WireCombatSnapshot where
     let pl ← getFieldD j "players" []
     let historyStartsAtCombatStart ← getFieldD j "historyStartsAtCombatStart" false
     .ok { combatId := cid, roundNumber := rn, currentSide := cs, isInProgress := ip
-        , isEnding := ie, nextInstanceId := nid, ascensionLevel := asc
+        , isEnding := ie, nextInstanceId := nid, nextCreatureId := ncid, ascensionLevel := asc
         , rng := rng, monsterAiRng, shuffleRng, combatEnergyCostsRng, allies := al, enemies := en, escapedCreatures := escaped, returnedGold, isBlitz, players := pl
         , combatCardSelectionRng, combatOrbsRng, combatCardGenerationRng, combatPotionGenerationRng, nicheRng
         , historyStartsAtCombatStart, isDread }

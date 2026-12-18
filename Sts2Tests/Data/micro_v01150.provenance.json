@@ -1,0 +1,417 @@
+{
+  "schema": "sts2.micro-corpus-provenance.v1",
+  "corpus_file": "micro_v01150.tsv",
+  "output_sha256": "e77037e240956ced499ccbb78e91cae3f8c63433081f3d1514c6abd438df92ca",
+  "total_vectors": 625,
+  "changed_from_input_count": 30,
+  "source_inputs": [
+    "Sts2Tests/Data/core.tsv",
+    "Sts2Tests/Data/combat.tsv"
+  ],
+  "by_family": {
+    "BLK_PIPE": 60,
+    "CARD_COST": 80,
+    "CREATURE_DMG": 100,
+    "DMG_PIPE": 100,
+    "POWER_STACK": 80,
+    "RARITY_ODDS": 80,
+    "RNG_SEQ": 60,
+    "RNG_SHUFFLE": 65
+  },
+  "oracle_identity": {
+    "oracle_kind": "headless_native_sts2_dll",
+    "oracle_version": "0.2.0-spirehost",
+    "disk_il_patched": false,
+    "real_godot_sharp_loaded": true,
+    "null_godot_thunk_count": 225,
+    "test_mode_is_on": true,
+    "network_attempts": 0,
+    "off_thread_continuations": 0,
+    "deferred_calls_dropped": 0,
+    "post_boot_native_godot_calls": {
+      "godotsharp_string_name_new_from_string": 2,
+      "godotsharp_string_new_with_utf16_chars": 2
+    },
+    "runtime": {
+      "game_version": "v0.115.0",
+      "game_commit": "5b7e59a8",
+      "main_assembly_hash": 2022244657,
+      "assembly_mvid": "9f2b9c3e-ec54-4f55-9fe6-67693360b7b3",
+      "assembly_sha256": "2472b7255d586efbb6c5cf5bc04aa56c8a90cb9bdf783b8bff0485d92beda2ec",
+      "dll_path": "sts2.dll"
+    },
+    "schema_health": {
+      "ok": true,
+      "missing_types": [],
+      "missing_members": [],
+      "failed_hooks": []
+    },
+    "patch_ledger": {
+      "hash": "7e1327257aefd044915243068ffc71cc227ab873ae581f77d0ab2090ca180e40",
+      "total": 50,
+      "behaviour_count": 0,
+      "by_category": {
+        "Plumbing": 33,
+        "Scheduling": 7,
+        "Instrumentation": 1,
+        "Fidelity": 9,
+        "Behaviour": 0
+      },
+      "entries": [
+        {
+          "id": "cmd-wait-Single_Boolean",
+          "category": "Plumbing",
+          "kind": "prefix",
+          "target": "MegaCrit.Sts2.Core.Commands.Cmd::Wait"
+        },
+        {
+          "id": "cmd-wait-Single_CancellationToken_Boolean",
+          "category": "Plumbing",
+          "kind": "prefix",
+          "target": "MegaCrit.Sts2.Core.Commands.Cmd::Wait"
+        },
+        {
+          "id": "console-log-printer",
+          "category": "Plumbing",
+          "kind": "prefix",
+          "target": "MegaCrit.Sts2.Core.Logging.ConsoleLogPrinter::Print"
+        },
+        {
+          "id": "fidelity-act-selection-discovery-gate",
+          "category": "Fidelity",
+          "kind": "transpiler",
+          "target": "MegaCrit.Sts2.Core.Models.ActModel::GetRandomList"
+        },
+        {
+          "id": "fidelity-calling-bell-rewards",
+          "category": "Fidelity",
+          "kind": "transpiler",
+          "target": "MegaCrit.Sts2.Core.Models.Relics.CallingBell::GenerateRewards"
+        },
+        {
+          "id": "fidelity-cauldron-rewards",
+          "category": "Fidelity",
+          "kind": "transpiler",
+          "target": "MegaCrit.Sts2.Core.Models.Relics.Cauldron::GenerateRewards"
+        },
+        {
+          "id": "fidelity-executor-unpause-signal",
+          "category": "Scheduling",
+          "kind": "transpiler",
+          "target": "MegaCrit.Sts2.Core.GameActions.ActionExecutor\u002B\u003CWaitForUnpause\u003Ed__31::MoveNext"
+        },
+        {
+          "id": "fidelity-executor-unpause-wake",
+          "category": "Scheduling",
+          "kind": "postfix",
+          "target": "MegaCrit.Sts2.Core.GameActions.ActionExecutor::Unpause"
+        },
+        {
+          "id": "fidelity-map-history-player-stats",
+          "category": "Fidelity",
+          "kind": "transpiler",
+          "target": "MegaCrit.Sts2.Core.Runs.RunManager::UpdatePlayerStatsInMapPointHistory"
+        },
+        {
+          "id": "fidelity-merchant-potion-price",
+          "category": "Fidelity",
+          "kind": "transpiler",
+          "target": "MegaCrit.Sts2.Core.Entities.Merchant.MerchantPotionEntry::CalcCost"
+        },
+        {
+          "id": "fidelity-merchant-room-exit",
+          "category": "Fidelity",
+          "kind": "transpiler",
+          "target": "MegaCrit.Sts2.Core.Rooms.MerchantRoom::Exit"
+        },
+        {
+          "id": "fidelity-natural-death-on-ended",
+          "category": "Fidelity",
+          "kind": "transpiler",
+          "target": "MegaCrit.Sts2.Core.Commands.CreatureCmd\u002B\u003CKill\u003Ed__20::MoveNext"
+        },
+        {
+          "id": "fidelity-rolling-boulder-per-target",
+          "category": "Fidelity",
+          "kind": "transpiler",
+          "target": "MegaCrit.Sts2.Core.Models.Powers.RollingBoulderPower\u002B\u003CAfterPlayerTurnStart\u003Ed__8::MoveNext"
+        },
+        {
+          "id": "fidelity-tutorial-room-type-gate",
+          "category": "Fidelity",
+          "kind": "transpiler",
+          "target": "MegaCrit.Sts2.Core.Runs.RunManager::TryGetRoomTypeForTutorial"
+        },
+        {
+          "id": "godot-callable-call-deferred",
+          "category": "Scheduling",
+          "kind": "prefix",
+          "target": "Godot.Callable::CallDeferred"
+        },
+        {
+          "id": "godot-file-access-file-exists",
+          "category": "Plumbing",
+          "kind": "prefix",
+          "target": "Godot.FileAccess::FileExists"
+        },
+        {
+          "id": "godot-os-cmdline-args",
+          "category": "Plumbing",
+          "kind": "prefix",
+          "target": "Godot.OS::GetCmdlineArgs"
+        },
+        {
+          "id": "godot-os-has-feature",
+          "category": "Plumbing",
+          "kind": "prefix",
+          "target": "Godot.OS::HasFeature"
+        },
+        {
+          "id": "godot-project-settings-get-setting",
+          "category": "Plumbing",
+          "kind": "prefix",
+          "target": "Godot.ProjectSettings::GetSetting"
+        },
+        {
+          "id": "godot-project-settings-globalize-path",
+          "category": "Plumbing",
+          "kind": "prefix",
+          "target": "Godot.ProjectSettings::GlobalizePath"
+        },
+        {
+          "id": "godot-resource-loader-exists",
+          "category": "Plumbing",
+          "kind": "prefix",
+          "target": "Godot.ResourceLoader::Exists"
+        },
+        {
+          "id": "godot-resource-loader-load",
+          "category": "Plumbing",
+          "kind": "prefix",
+          "target": "Godot.ResourceLoader::Load"
+        },
+        {
+          "id": "godot-time-ticks-msec",
+          "category": "Plumbing",
+          "kind": "prefix",
+          "target": "Godot.Time::GetTicksMsec"
+        },
+        {
+          "id": "hook-action-started-inline-continuation",
+          "category": "Scheduling",
+          "kind": "transpiler",
+          "target": "MegaCrit.Sts2.Core.GameActions.Multiplayer.ActionQueueSynchronizer::GetHookActionForId"
+        },
+        {
+          "id": "kaiser-crusher-before-death",
+          "category": "Plumbing",
+          "kind": "prefix",
+          "target": "MegaCrit.Sts2.Core.Models.Monsters.Crusher::BeforeDeath"
+        },
+        {
+          "id": "kaiser-rocket-before-death",
+          "category": "Plumbing",
+          "kind": "prefix",
+          "target": "MegaCrit.Sts2.Core.Models.Monsters.Rocket::BeforeDeath"
+        },
+        {
+          "id": "livelock-guard-turn-loop",
+          "category": "Instrumentation",
+          "kind": "prefix",
+          "target": "MegaCrit.Sts2.Core.Combat.CombatManager::StartTurn"
+        },
+        {
+          "id": "loc-manager-get-table",
+          "category": "Plumbing",
+          "kind": "prefix",
+          "target": "MegaCrit.Sts2.Core.Localization.LocManager::GetTable"
+        },
+        {
+          "id": "loc-string-exists",
+          "category": "Plumbing",
+          "kind": "prefix",
+          "target": "MegaCrit.Sts2.Core.Localization.LocString::Exists"
+        },
+        {
+          "id": "loc-string-get-formatted-text",
+          "category": "Plumbing",
+          "kind": "prefix",
+          "target": "MegaCrit.Sts2.Core.Localization.LocString::GetFormattedText"
+        },
+        {
+          "id": "loc-table-get-loc-string",
+          "category": "Plumbing",
+          "kind": "prefix",
+          "target": "MegaCrit.Sts2.Core.Localization.LocTable::GetLocString"
+        },
+        {
+          "id": "loc-table-get-loc-strings-with-prefix",
+          "category": "Plumbing",
+          "kind": "prefix",
+          "target": "MegaCrit.Sts2.Core.Localization.LocTable::GetLocStringsWithPrefix"
+        },
+        {
+          "id": "loc-table-get-raw-text",
+          "category": "Plumbing",
+          "kind": "prefix",
+          "target": "MegaCrit.Sts2.Core.Localization.LocTable::GetRawText"
+        },
+        {
+          "id": "loc-table-has-entry",
+          "category": "Plumbing",
+          "kind": "prefix",
+          "target": "MegaCrit.Sts2.Core.Localization.LocTable::HasEntry"
+        },
+        {
+          "id": "loc-table-is-local-key",
+          "category": "Plumbing",
+          "kind": "prefix",
+          "target": "MegaCrit.Sts2.Core.Localization.LocTable::IsLocalKey"
+        },
+        {
+          "id": "metrics-put-request-blocked",
+          "category": "Plumbing",
+          "kind": "prefix",
+          "target": "MegaCrit.Sts2.Core.Runs.Metrics.MetricUtilities::PutRequest"
+        },
+        {
+          "id": "metrics-upload-disabled",
+          "category": "Plumbing",
+          "kind": "prefix",
+          "target": "MegaCrit.Sts2.Core.Runs.Metrics.MetricUtilities::ShouldUploadMetrics"
+        },
+        {
+          "id": "null-godot-table",
+          "category": "Plumbing",
+          "kind": "native-thunk-table",
+          "target": "Godot.NativeInterop.NativeFuncs::Initialize"
+        },
+        {
+          "id": "null-platform-ctor",
+          "category": "Plumbing",
+          "kind": "prefix",
+          "target": "MegaCrit.Sts2.Core.Platform.Null.NullPlatformUtilStrategy::.ctor"
+        },
+        {
+          "id": "profile-veteran-recipe",
+          "category": "Plumbing",
+          "kind": "game-api",
+          "target": "MegaCrit.Sts2.Core.Saves.SaveManager::Progress"
+        },
+        {
+          "id": "progress-save-intercept",
+          "category": "Plumbing",
+          "kind": "prefix",
+          "target": "MegaCrit.Sts2.Core.Saves.Managers.ProgressSaveManager::SaveProgress"
+        },
+        {
+          "id": "release-info-file",
+          "category": "Plumbing",
+          "kind": "prefix",
+          "target": "MegaCrit.Sts2.Core.Debug.ReleaseInfoManager::LoadConfig"
+        },
+        {
+          "id": "run-save-completes-after-pump-turn",
+          "category": "Scheduling",
+          "kind": "postfix",
+          "target": "MegaCrit.Sts2.Core.Saves.SaveManager::SaveRun"
+        },
+        {
+          "id": "save-store-in-memory",
+          "category": "Plumbing",
+          "kind": "game-api",
+          "target": "MegaCrit.Sts2.Core.Saves.SaveManager::MockInstanceForTesting"
+        },
+        {
+          "id": "soul-nexus-after-death",
+          "category": "Plumbing",
+          "kind": "finalizer",
+          "target": "MegaCrit.Sts2.Core.Models.Monsters.SoulNexus::AfterDeath"
+        },
+        {
+          "id": "talk-cmd-play",
+          "category": "Plumbing",
+          "kind": "prefix",
+          "target": "MegaCrit.Sts2.Core.Commands.TalkCmd::Play"
+        },
+        {
+          "id": "test-mode",
+          "category": "Plumbing",
+          "kind": "game-api",
+          "target": "MegaCrit.Sts2.Core.TestSupport.TestMode::IsOn"
+        },
+        {
+          "id": "time-server-request-blocked",
+          "category": "Plumbing",
+          "kind": "prefix",
+          "target": "MegaCrit.Sts2.Core.Daily.TimeServer::RequestTime"
+        },
+        {
+          "id": "virtual-clock-amalgamator-combinedefends",
+          "category": "Scheduling",
+          "kind": "transpiler",
+          "target": "MegaCrit.Sts2.Core.Models.Events.Amalgamator\u002B\u003CCombineDefends\u003Ed__5::MoveNext"
+        },
+        {
+          "id": "virtual-clock-amalgamator-combinestrikes",
+          "category": "Scheduling",
+          "kind": "transpiler",
+          "target": "MegaCrit.Sts2.Core.Models.Events.Amalgamator\u002B\u003CCombineStrikes\u003Ed__4::MoveNext"
+        }
+      ]
+    },
+    "applied_harmony_patches": [
+      "cmd-wait-Single_Boolean",
+      "cmd-wait-Single_CancellationToken_Boolean",
+      "console-log-printer",
+      "fidelity-act-selection-discovery-gate",
+      "fidelity-calling-bell-rewards",
+      "fidelity-cauldron-rewards",
+      "fidelity-executor-unpause-signal",
+      "fidelity-executor-unpause-wake",
+      "fidelity-map-history-player-stats",
+      "fidelity-merchant-potion-price",
+      "fidelity-merchant-room-exit",
+      "fidelity-natural-death-on-ended",
+      "fidelity-rolling-boulder-per-target",
+      "fidelity-tutorial-room-type-gate",
+      "godot-callable-call-deferred",
+      "godot-file-access-file-exists",
+      "godot-os-cmdline-args",
+      "godot-os-has-feature",
+      "godot-project-settings-get-setting",
+      "godot-project-settings-globalize-path",
+      "godot-resource-loader-exists",
+      "godot-resource-loader-load",
+      "godot-time-ticks-msec",
+      "hook-action-started-inline-continuation",
+      "kaiser-crusher-before-death",
+      "kaiser-rocket-before-death",
+      "livelock-guard-turn-loop",
+      "loc-manager-get-table",
+      "loc-string-exists",
+      "loc-string-get-formatted-text",
+      "loc-table-get-loc-string",
+      "loc-table-get-loc-strings-with-prefix",
+      "loc-table-get-raw-text",
+      "loc-table-has-entry",
+      "loc-table-is-local-key",
+      "metrics-put-request-blocked",
+      "metrics-upload-disabled",
+      "null-godot-table",
+      "null-platform-ctor",
+      "profile-veteran-recipe",
+      "progress-save-intercept",
+      "release-info-file",
+      "run-save-completes-after-pump-turn",
+      "save-store-in-memory",
+      "soul-nexus-after-death",
+      "talk-cmd-play",
+      "test-mode",
+      "time-server-request-blocked",
+      "virtual-clock-amalgamator-combinedefends",
+      "virtual-clock-amalgamator-combinestrikes"
+    ],
+    "failed_harmony_patches": []
+  }
+}

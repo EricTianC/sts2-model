@@ -528,7 +528,7 @@ def returnStolenDeckCard (cs : CombatState) (targetCid : CreatureId) (card : Car
 
 def spawnEncounterMonstersWithIds (cs : CombatState) (side : CombatSide)
     (specs : List SpawnMonsterSpec) : CombatState × List CreatureId :=
-  let startId := cs.allCreatures.foldl (fun n c => max n c.id) cs.nextInstanceId + 1
+  let startId := cs.nextFreeCreatureId
   let (rev, revIds, nextId, rng') := specs.foldl (fun (acc, ids, cid, rng) spec =>
     let (lo, hi) := if cs.ascensionLevel ≥ 8 then (spec.minHpAsc, spec.maxHpAsc) else (spec.minHpBase, spec.maxHpBase)
     let span := hi + 1 - lo
@@ -546,8 +546,8 @@ def spawnEncounterMonstersWithIds (cs : CombatState) (side : CombatSide)
   let spawned := rev.reverse
   let spawnedIds := revIds.reverse
   let cs' := match side with
-    | .enemy => { cs with enemies := cs.enemies ++ spawned, nextInstanceId := max cs.nextInstanceId nextId, rng := rng' }
-    | .player => { cs with allies := cs.allies ++ spawned, nextInstanceId := max cs.nextInstanceId nextId, rng := rng' }
+    | .enemy => { cs with enemies := cs.enemies ++ spawned, nextCreatureId := some nextId, rng := rng' }
+    | .player => { cs with allies := cs.allies ++ spawned, nextCreatureId := some nextId, rng := rng' }
     | .none => cs
   (cs', spawnedIds)
 
@@ -630,7 +630,7 @@ def spawnRolled (cs : CombatState) (reg : BehaviorRegistry) (spec : SpawnMonster
       | .error msg => { cs with deathEffectError := some msg }
       | .ok (rolled, next) =>
           let (spawned, ids) := spawnEncounterMonstersWithIds { cs with nicheRng := some next } .enemy [rolled]
-          let targetCid := spawned.nextInstanceId - 1
+          let targetCid := ids.headD 0
           let afterAdd := ids.foldl (fun st cid => dispatchCreatureAddedToCombat st reg cid subs) spawned
           match power with
           | none => afterAdd
@@ -653,7 +653,7 @@ def spawnPair (cs : CombatState) (reg : BehaviorRegistry) (first second : SpawnM
   | .error msg => { cs with deathEffectError := some msg }
   | .ok (a, b, rng) =>
       let (spawned, ids) := spawnEncounterMonstersWithIds { cs with nicheRng := some rng } .enemy [a, b]
-      let cid := spawned.nextInstanceId - 2
+      let cid := ids.headD 0
       let afterAdd := ids.foldl (fun st cid => dispatchCreatureAddedToCombat st reg cid subs) spawned
       let applied := powers.foldl (fun state (power, amount) =>
         (applyPower state reg power cid (Dec.ofNat amount) (some applier) subs).1) afterAdd
@@ -882,6 +882,35 @@ def killRemainingSecondaries (cs : CombatState) (reg : BehaviorRegistry)
               removePowers reacted current (shouldRemovePowerOnDeath reg current)
       | none => s) cs
 
+/-- `CreatureCmd.KillWithoutCheckingWinCondition` (`CreatureCmd.cs:780-787`):
+    when a player dies, clear their orb queue (preserving capacity) and kill their living Osty. -/
+def cleanupDeadPlayer (cs : CombatState) (reg : BehaviorRegistry) (deadId : CreatureId)
+    (force : Bool) (source : Option CardInstance) (subs : List (ModId × ModelId))
+    (afterHpLost : CombatState → CreatureId → Nat → CombatState)
+    (onDraw : Option (CombatState → PlayerId → Nat → CombatState) := none) : CombatState :=
+  match cs.findCreature deadId with
+  | none => cs
+  | some dead =>
+      if !dead.isDead || !dead.isPlayer then cs
+      else match dead.playerId with
+        | none => cs
+        | some pid =>
+            let clearedOrbs := cs.updatePlayer pid fun p =>
+              { p with combatState := p.combatState.map fun pcs =>
+                  { pcs with orbQueue := { pcs.orbQueue with orbs := [] } } }
+            match clearedOrbs.allies.find? fun c =>
+                c.modelId == ModelId.mkMonster "OSTY" && c.petOwnerId == some pid && c.isAlive with
+            | none => clearedOrbs
+            | some osty =>
+                if !force && !(shouldDie clearedOrbs reg osty subs).1 then clearedOrbs
+                else
+                  let noHp := clearedOrbs.updateCreature osty.id fun c => { c with currentHp := 0 }
+                  let lost := afterHpLost noHp osty.id osty.currentHp
+                  let reacted := dispatchConfirmedDeath lost reg osty.id source subs onDraw
+                  let detached := (reacted.findCreature osty.id).elim reacted fun current =>
+                    removePowers reacted current (shouldRemovePowerOnDeath reg current)
+                  detached.updateCreature osty.id fun c => { c with isHittableFlag := false }
+
 def applyPreventDeathEffect (cs : CombatState) (reg : BehaviorRegistry) (targetId : CreatureId)
     (eff : PreventDeathEffect) (subs : List (ModId × ModelId) := []) : CombatState :=
   match eff with
@@ -967,7 +996,10 @@ def settleDamageResults (hit : CombatState × List DamageResult) (reg : Behavior
         let released := dispatchConfirmedDeath checked reg result.receiverId source modSubscribers onDraw onDamageTargets
         let primaryDied := (released.findCreature result.receiverId).any (fun c => c.isDead && c.isPrimaryEnemy)
         let finalized := finalizeDamageDeath released reg result
-        if primaryDied then killRemainingSecondaries finalized reg source modSubscribers afterHpLost onDraw else finalized
+        let afterSide :=
+          if primaryDied then killRemainingSecondaries finalized reg source modSubscribers afterHpLost onDraw
+          else cleanupDeadPlayer finalized reg result.receiverId false source modSubscribers afterHpLost onDraw
+        afterSide
     else state) givenAndReceived
   (afterDeath, hit.2)
 
@@ -1010,7 +1042,7 @@ def dispatchHpLost (cs : CombatState) (reg : BehaviorRegistry) (target : Creatur
     dispatchCurrentHpChanged afterDmg reg target (Dec.ofInt (-(lost : Int))) subs
 
 def confirmDeathCleanup (cs : CombatState) (reg : BehaviorRegistry) (targetId : CreatureId)
-    (wasPrimary : Bool) (modSubscribers : List (ModId × ModelId))
+    (wasPrimary : Bool) (force : Bool) (modSubscribers : List (ModId × ModelId))
     (onDraw : Option (CombatState → PlayerId → Nat → CombatState) := none) : CombatState × Bool :=
   let reacted := dispatchConfirmedDeath cs reg targetId none modSubscribers onDraw
     (some fun s tids amt props dealer => dealReactionDamageToTargets s reg tids amt props dealer modSubscribers)
@@ -1021,7 +1053,9 @@ def confirmDeathCleanup (cs : CombatState) (reg : BehaviorRegistry) (targetId : 
   let closed := if wasPrimary then
       killRemainingSecondaries finalized reg none modSubscribers
         (fun s receiver lost => dispatchHpLost s reg receiver lost modSubscribers) onDraw
-    else finalized
+    else
+      cleanupDeadPlayer finalized reg targetId force none modSubscribers
+        (fun s receiver lost => dispatchHpLost s reg receiver lost modSubscribers) onDraw
   (closed, true)
 
 /-- Ref: `CreatureCmd.Kill`. Respects `Hook.ShouldDie` unless `force = true`. -/
@@ -1045,14 +1079,14 @@ def kill (cs : CombatState) (reg : BehaviorRegistry) (targetId : CreatureId)
         let noHp := cs.updateCreature targetId fun cr => { cr with currentHp := 0 }
         let lost := dispatchHpLost noHp reg targetId c.currentHp modSubscribers
         match preventEff? with
-        | none => confirmDeathCleanup lost reg targetId c.isPrimaryEnemy modSubscribers onDraw
+        | none => confirmDeathCleanup lost reg targetId c.isPrimaryEnemy force modSubscribers onDraw
         | some eff =>
             let prevented := applyPreventDeathEffect lost reg targetId eff modSubscribers
             if (prevented.findCreature targetId).any Creature.isAlive then (prevented, false)
             else
               let (checked, allow2) := tryPreventDeath 9 prevented reg targetId false modSubscribers
               if !allow2 then (checked, false)
-              else confirmDeathCleanup checked reg targetId c.isPrimaryEnemy modSubscribers onDraw
+              else confirmDeathCleanup checked reg targetId c.isPrimaryEnemy force modSubscribers onDraw
 
 def finishDamage (hit : CombatState × List DamageResult) (reg : BehaviorRegistry)
     (dealerId : Option CreatureId) (source : Option CardInstance)

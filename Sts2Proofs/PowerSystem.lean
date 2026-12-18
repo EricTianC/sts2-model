@@ -1,16 +1,19 @@
 /-
   Formal proofs for PowerSystem invariants:
-  - `Single` stack type powers maintain `amount = 1`
-  - Non-`AllowNegative` powers maintain `amount > 0`
-  - `AllowNegative` powers are removed upon reaching `0` (`amount ≠ 0`)
+  - `PowerCmd.ModifyAmount` removal guarantees `ValidPowerEntry` (`!allowNegative → amount > 0`, `allowNegative → amount ≠ 0`)
+  - `PowerStackType.Single` is UI/`GetTypeForAmount`-only (`PowerModel.cs:461`) and does NOT clamp `Amount` to 1
   - `PowerInstanceType.none` maintains uniqueness per `modelId`
   - `PowerInstanceType.instancedPerApplier` maintains uniqueness per `(modelId, applierId)`
   - `Artifact` negates a single visible Debuff application and decrements by 1
+  - `CombatState.allocCreatureId` allocates strictly fresh sequential `CombatId`s
+  - `cleanupDeadPlayer` kills living Osty and clears the player's orb queue while preserving orb capacity
   All theorems proved in Lean 4 kernel with zero `sorry`.
   Reference:
   - `reference/sts2/MegaCrit.Sts2.Core.Commands/PowerCmd.cs`
   - `reference/sts2/MegaCrit.Sts2.Core.Models/PowerModel.cs`
   - `reference/sts2/MegaCrit.Sts2.Core.Models.Powers/ArtifactPower.cs`
+  - `reference/sts2/MegaCrit.Sts2.Core.Combat/CombatState.cs`
+  - `reference/sts2/MegaCrit.Sts2.Core.Commands/CreatureCmd.cs`
 -/
 import Sts2Model.Command.PowerCmd
 import Sts2Model.Command.CreatureCmd
@@ -24,9 +27,9 @@ open Sts2Model.Hook
 open Sts2Model.Command
 open Sts2Model.Content
 
-/-- Well-formedness invariant on a single `PowerInstance` in a creature's `powers` list. -/
+/-- Post-`ModifyAmount` well-formedness invariant on a `PowerInstance` surviving `ShouldRemoveDueToAmount`.
+    Note: `PowerStackType.Single` never clamps `Amount` in `PowerCmd.Apply`/`ModifyAmount` (`PowerCmd.cs:139,240`). -/
 def ValidPowerEntry (p : PowerInstance) : Prop :=
-  (p.stackType = .single → p.amount = 1) ∧
   (p.allowNegative = false → p.amount > 0) ∧
   (p.allowNegative = true → p.amount ≠ 0)
 
@@ -50,22 +53,18 @@ theorem shouldRemoveDueToAmount_false_iff (p : PowerInstance) :
   cases p.allowNegative <;> simp <;> omega
 
 theorem validPowerEntry_of_not_removed (p : PowerInstance)
-    (hSingle : p.stackType = .single → p.amount = 1)
     (hNotRem : p.shouldRemoveDueToAmount = false) :
-    ValidPowerEntry p := by
-  have h := (shouldRemoveDueToAmount_false_iff p).mp hNotRem
-  exact ⟨hSingle, h.1, h.2⟩
+    ValidPowerEntry p :=
+  (shouldRemoveDueToAmount_false_iff p).mp hNotRem
 
-/-- Filtering a list by `!p.shouldRemoveDueToAmount` preserves `Single = 1` if existing items had it,
-    and guarantees `ValidPowerEntry` for every surviving item. -/
-theorem filter_not_removed_preserves_valid (powers : List PowerInstance)
-    (hSingle : ∀ p ∈ powers, p.stackType = .single → p.amount = 1) :
+/-- Filtering a list by `!p.shouldRemoveDueToAmount` guarantees `ValidPowerEntry` for every surviving item. -/
+theorem filter_not_removed_preserves_valid (powers : List PowerInstance) :
     ∀ p ∈ powers.filter (!·.shouldRemoveDueToAmount), ValidPowerEntry p := by
   intro p hp
   have hmem := List.mem_filter.mp hp
   have hNotRem : p.shouldRemoveDueToAmount = false := by
     cases h : p.shouldRemoveDueToAmount <;> simp_all
-  exact validPowerEntry_of_not_removed p (hSingle p hmem.1) hNotRem
+  exact validPowerEntry_of_not_removed p hNotRem
 
 /-- Filtering `powers` preserves `PowerInstanceType.none` and `instancedPerApplier` uniqueness. -/
 theorem filter_preserves_uniqueness (powers : List PowerInstance) (pred : PowerInstance → Bool)
@@ -80,23 +79,17 @@ theorem filter_preserves_uniqueness (powers : List PowerInstance) (pred : PowerI
     exact hUniq2 p (List.mem_filter.mp hp).1 q (List.mem_filter.mp hq).1 hm ht ha
 
 /-- Updating amounts via `map` then filtering out `shouldRemoveDueToAmount` preserves `PowerListInvariant`
-    when `Single` powers remain at `1` and `instanceId` / `modelId` / `instanceType` / `applierId` are preserved. -/
+    whenever `instanceId` / `modelId` / `instanceType` / `applierId` are preserved. -/
 theorem map_filter_preserves_powerListInvariant (powers : List PowerInstance)
     (f : PowerInstance → PowerInstance)
     (hInv : PowerListInvariant powers)
     (hPreserveMeta : ∀ p, (f p).instanceId = p.instanceId ∧
                           (f p).modelId = p.modelId ∧
                           (f p).instanceType = p.instanceType ∧
-                          (f p).applierId = p.applierId ∧
-                          (f p).stackType = p.stackType)
-    (hSingle : ∀ p ∈ powers, p.stackType = .single → (f p).amount = 1) :
+                          (f p).applierId = p.applierId) :
     PowerListInvariant ((powers.map f).filter (!·.shouldRemoveDueToAmount)) := by
   refine ⟨?_, ?_, ?_⟩
-  · apply filter_not_removed_preserves_valid
-    intro q hq hqs
-    rcases List.mem_map.mp hq with ⟨p, hp, rfl⟩
-    rw [(hPreserveMeta p).2.2.2.2] at hqs
-    exact hSingle p hp hqs
+  · exact filter_not_removed_preserves_valid (powers.map f)
   · intro p hp q hq hmid htype
     have hp' := (List.mem_filter.mp hp).1
     have hq' := (List.mem_filter.mp hq).1
@@ -118,7 +111,7 @@ theorem map_filter_preserves_powerListInvariant (powers : List PowerInstance)
     rw [hm1.1, hm2.1]
     rw [hm1.2.1, hm2.2.1] at hmid
     rw [hm1.2.2.1] at htype
-    rw [hm1.2.2.2.1, hm2.2.2.2.1] at happ
+    rw [hm1.2.2.2, hm2.2.2.2] at happ
     exact hInv.2.2 p₀ hp₀ q₀ hq₀ hmid htype happ
 
 /-- Applying a fresh non-removed power whose `instanceId` is fresh preserves `PowerListInvariant`
@@ -452,5 +445,47 @@ theorem extraCardRemovalCount_record_and_isolate (cs : CombatState) (pid other :
   constructor
   · simp [CombatState.recordExtraCardRemovalReward, CombatState.extraCardRemovalCountFor, List.countP_append, hRepEq]
   · simp [CombatState.recordExtraCardRemovalReward, CombatState.extraCardRemovalCountFor, List.countP_append, hRepNe]
+
+/-- `PowerModel.GetTypeForAmount` (`PowerModel.cs:461`): for a negative `AllowNegative` buff,
+    only `PowerStackType.counter` flips to `.debuff` (blocked by Artifact); `PowerStackType.single` stays `.buff`. -/
+theorem getTypeForAmount_single_vs_counter_negative (p : PowerInstance) (amt : Int)
+    (hAllowNeg : p.allowNegative = true) (hBuff : p.powerType = .buff) (hNeg : amt < 0) :
+    (p.stackType = .counter → p.getTypeForAmount amt = .debuff) ∧
+    (p.stackType = .single → p.getTypeForAmount amt = .buff) := by
+  constructor
+  · intro hCounter
+    simp [PowerInstance.getTypeForAmount, hCounter, hAllowNeg, hNeg]
+  · intro hSingle
+    simp [PowerInstance.getTypeForAmount, hSingle, hAllowNeg, hBuff]
+
+/-- `CombatState.allocCreatureId` (`CombatState.cs:264-269`) returns a `CombatId` strictly greater
+    than every existing ally, enemy, or escaped creature's ID and advances `nextCreatureId` by 1. -/
+theorem allocCreatureId_fresh_and_sequential (cs : CombatState) :
+    let (cid, cs') := cs.allocCreatureId
+    cs'.nextCreatureId = some (cid + 1) ∧
+    (∀ c ∈ cs.allCreatures ++ cs.escapedCreatures, c.id < cid) := by
+  have fold_ge : ∀ (xs : List Creature) (init : Nat),
+      init ≤ xs.foldl (fun n c => max n (c.id + 1)) init ∧
+      ∀ c ∈ xs, c.id < xs.foldl (fun n c => max n (c.id + 1)) init := by
+    intro xs
+    induction xs with
+    | nil => intro init; exact ⟨Nat.le_refl _, fun _ h => nomatch h⟩
+    | cons hd tl ih =>
+        intro init
+        have hstep := ih (max init (hd.id + 1))
+        constructor
+        · exact Nat.le_trans (Nat.le_max_left _ _) hstep.1
+        · intro c hc
+          rcases List.mem_cons.mp hc with rfl | htl
+          · exact Nat.lt_of_lt_of_le (Nat.lt_succ_self _) (Nat.le_trans (Nat.le_max_right _ _) hstep.1)
+          · exact hstep.2 c htl
+  dsimp only [CombatState.allocCreatureId, CombatState.nextFreeCreatureId]
+  constructor
+  · rfl
+  · intro c hc
+    have hlt := (fold_ge (cs.allCreatures ++ cs.escapedCreatures) 0).2 c hc
+    cases cs.nextCreatureId with
+    | none => exact hlt
+    | some n => exact Nat.lt_of_lt_of_le hlt (Nat.le_max_right _ _)
 
 end Sts2Proofs

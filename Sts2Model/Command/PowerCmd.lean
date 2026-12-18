@@ -134,13 +134,13 @@ private def applyPowerLifecycleEffect (cs : CombatState) (eff : PowerLifecycleEf
           let mates := (cs.getTeammatesOf owner.side).filter fun c =>
             c.isAlive && c.isPlayer && c.id != applier
           mates.foldl (fun s mate =>
-            let (iid, sAlloc) := s.allocInstanceId
-            let clamped := PowerInstance.clampAmount (if sType == .single then 1 else amt)
-            let p : PowerInstance :=
-              { instanceId := iid, modelId := pid, ownerId := mate.id, applierId := some applier
-              , powerType := pType, stackType := sType, instanceType := iType, amount := clamped }
-            if p.shouldRemoveDueToAmount then sAlloc
+            if amt == 0 then s
             else
+              let (iid, sAlloc) := s.allocInstanceId
+              let clamped := PowerInstance.clampAmount amt
+              let p : PowerInstance :=
+                { instanceId := iid, modelId := pid, ownerId := mate.id, applierId := some applier
+                , powerType := pType, stackType := sType, instanceType := iType, amount := clamped }
               let added := sAlloc.updateCreature mate.id fun c => { c with powers := c.powers ++ [p] }
               added.recordHistory (.powerReceived added.turnStamp pid mate.id (some applier) (Dec.ofInt clamped))) cs
   | .removeTeammatePowersByApplier applier pid =>
@@ -244,19 +244,13 @@ private def finishPowerAmountChange (cs : CombatState) (owner : Creature) (power
     afterPowerRemoved detached owner power
   else changed
 
--- ShrinkPower.StackType is derived from Amount, not a cap on PowerCmd.ModifyAmount.
+-- ShrinkPower.StackType is derived from Amount; PowerStackType.Single is UI/GetTypeForAmount-only
+-- and never clamps Amount in `PowerCmd.Apply` or `PowerCmd.ModifyAmount` (`PowerCmd.cs:139,240`).
 private def withPowerAmount (p : PowerInstance) (amount : Int) : PowerInstance :=
   { p with amount, stackType :=
       if p.modelId == ModelId.mkPower "SHRINK_POWER" then
         if amount < 0 then .single else .counter
       else p.stackType }
-
-private def isFixedSingle (p : PowerInstance) : Bool :=
-  p.stackType == .single &&
-    p.modelId != ModelId.mkPower "SHRINK_POWER" &&
-    p.modelId != ModelId.mkPower "REATTACH_POWER" &&
-    p.modelId != ModelId.mkPower "YOU_ARE_MINE_POWER" &&
-    p.modelId != ModelId.mkPower "HEX_POWER"
 
 private def decrementPowerWithoutHooks (cs : CombatState) (targetId : CreatureId) (instId : PowerInstanceId) : CombatState :=
   cs.updateCreature targetId fun c =>
@@ -354,8 +348,7 @@ private def modifyPowerAmountCore (cs : CombatState) (reg : BehaviorRegistry)
             let received := modifyPowerAmountReceived cs0 reg pow target offset1 applier modSubscribers
             let offset2 := received.1
             let cs1 := consumeTriggeredModifiers cs0 reg pow received.2
-            let deltaInt :=
-              if isFixedSingle pow then 0 else offset2.truncate
+            let deltaInt := offset2.truncate
             let newAmount := PowerInstance.clampAmount (pow.amount + deltaInt)
             let updatedPow :=
               { withPowerAmount pow newAmount with
@@ -379,13 +372,15 @@ private def applyEnsurePower (cs : CombatState) (target : Creature)
       , stackType := sType, ownerIsSecondaryEnemy := isSec, amount := amt }
     csAlloc.updateCreature target.id fun c => { c with powers := c.powers ++ [extra] }
 
+/-- Fresh `PowerCmd.Apply` (`PowerCmd.cs:139-161`, `PowerModel.cs:569-578`):
+    skips installation iff `modified == 0`; does NOT call `ShouldRemoveDueToAmount`
+    (only `PowerCmd.ModifyAmount` removes non-positive/zero stacks). -/
 private def installPower (cs : CombatState) (reg : BehaviorRegistry) (owner : Creature)
     (power : PowerInstance) (modified : Dec) (cardSource : Option CardInstance)
     (subs : List (ModId × ModelId)) : CombatState × Option PowerInstance :=
-  let recorded := if Dec.eqVal modified Dec.zero then cs
-    else cs.recordHistory (.powerReceived cs.turnStamp power.modelId power.ownerId power.applierId modified)
-  if power.shouldRemoveDueToAmount then (recorded, none)
+  if Dec.eqVal modified Dec.zero then (cs, none)
   else
+    let recorded := cs.recordHistory (.powerReceived cs.turnStamp power.modelId power.ownerId power.applierId modified)
     let next := recorded.updateCreature power.ownerId fun c => { c with powers := c.powers ++ [power] }
     let afterAff := match (reg power.modelId).onPowerAppliedAfflictAll with
       | some aff => owner.playerId.elim next fun pid => afflictAllPlayerCards next pid aff
@@ -451,10 +446,7 @@ private def applyPowerCore (cs : CombatState) (reg : BehaviorRegistry)
               -- and its linked stat is applied before the temporary power is installed.
               let followed := runLinkedStat (linked template) cs0 scaled
               let cs1 := consumeTriggeredModifiers followed reg template recvMods
-              let rawInt := if isFixedSingle template then
-                  if scaled.truncate == 0 then 0 else 1
-                else scaled.truncate
-              let clamped := PowerInstance.clampAmount rawInt
+              let clamped := PowerInstance.clampAmount scaled.truncate
               let newPow : PowerInstance :=
                 { withPowerAmount template clamped with
                   instanceId := newInstId
@@ -682,9 +674,11 @@ private theorem applyPowerLifecycleEffect_preserves_orbCapacities (cs : CombatSt
         | nil => rfl
         | cons _ _ ih =>
             rw [List.foldl_cons, ih]
-            unfold CombatState.allocInstanceId
-            dsimp only
-            split <;> (try split) <;> rfl
+            split
+            · rfl
+            · unfold CombatState.allocInstanceId
+              dsimp only
+              rfl
   | removeTeammatePowersByApplier applier pid =>
       simp only [applyPowerLifecycleEffect]
       split
@@ -836,13 +830,8 @@ private theorem installPower_preserves_orbCapacities (cs : CombatState) (reg : B
     (subs : List (ModId × ModelId)) :
     playerOrbCapacities (installPower cs reg owner power amount cardSource subs).1 = playerOrbCapacities cs := by
   unfold installPower
-  dsimp only
-  have hRec : playerOrbCapacities (if Dec.eqVal amount Dec.zero then cs
-      else cs.recordHistory (.powerReceived cs.turnStamp power.modelId power.ownerId power.applierId amount)) =
-      playerOrbCapacities cs := by
-    split <;> rfl
   split
-  · exact hRec
+  · rfl
   · dsimp only
     rw [dispatchPowerAmountData_preserves_orbCapacities, applyPowerLifecycleEffects_preserves_orbCapacities,
       applyCardUpgradeEffects_preserves_orbCapacities, afterPowerAmountChanged_preserves_orbCapacities]
@@ -864,7 +853,7 @@ private theorem installPower_preserves_orbCapacities (cs : CombatState) (reg : B
       | none => rfl
       | some spec => exact applyEnsurePower_preserves_orbCapacities _ _ _
     rw [hEns, hAff]
-    exact hRec
+    rfl
 
 private theorem consumeTriggeredModifiers_preserves_orbCapacities (cs : CombatState)
     (reg : BehaviorRegistry) (pow : PowerInstance) (refs : List ListenerRef) :
@@ -991,9 +980,9 @@ private theorem installPower_ownerIsSecondaryEnemy (cs : CombatState) (reg : Beh
     (hp : (installPower cs reg owner power modified cardSource subs).2 = some p) :
     p.ownerIsSecondaryEnemy = power.ownerIsSecondaryEnemy := by
   unfold installPower at hp
-  by_cases hRem : power.shouldRemoveDueToAmount = true
-  · simp [hRem] at hp
-  · simp [hRem] at hp
+  split at hp
+  · simp at hp
+  · simp at hp
     subst hp
     rfl
 
