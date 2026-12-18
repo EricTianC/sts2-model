@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <AssemblyName>Sts2CoreExtractor</AssemblyName>
+    <RootNamespace>Sts2StateRecorder</RootNamespace>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Sts2HeadlessOracle" />
+    <InternalsVisibleTo Include="Sts2OracleProbe" />
+  </ItemGroup>
+</Project>

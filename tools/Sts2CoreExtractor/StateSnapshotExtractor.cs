@@ -732,8 +732,7 @@ internal static class StateSnapshotExtractor
                             ["index"] = aIdx++,
                             ["instance_id"] = InstanceIdOf(arrow),
                             ["status"] = GetString(arrow, "Status"),
-                            ["is_available"] = GetBool(arrow, "IsAvailable"),
-                            ["destroy_after_impaled"] = GetBool(arrow, "DestroyAfterImpaled")
+                            ["is_available"] = GetBool(arrow, "IsAvailable")
                         });
                     }
                 }
@@ -1753,7 +1752,6 @@ internal static class StateSnapshotExtractor
                 object? slot = GetMember(entry, "Slot");
                 obj["arrow_instance_id"] = InstanceIdOf(slot);
                 obj["arrow_status"] = GetString(slot, "Status");
-                obj["destroy_after_impaled"] = GetBool(slot, "DestroyAfterImpaled");
                 break;
             }
             case "PotionUsedEntry":
