@@ -513,9 +513,6 @@ private theorem releaseArrow_preserves_orbCapacities (cs : CombatState) (reg : B
           · apply orbCapacities_of_players
             exact gainBlockNoReactions_preserves_players _ _ _ _ _ _ _
           · apply gainPlayerEnergy_preserves_orbCapacities
-          · split
-            · rw [gainPlayerEnergy_preserves_orbCapacities]; rfl
-            · rfl
         · rfl
   · rfl
 
@@ -2336,26 +2333,26 @@ theorem spawnEncounterMonsters_sets_spawnedThisTurn_iff_same_side (cs : CombatSt
   dsimp only [List.foldl_cons, List.foldl_nil, List.reverse_cons, List.reverse_nil, List.nil_append]
   refine ⟨_, List.mem_append.mpr (Or.inr (List.mem_singleton.mpr rfl)), rfl, _, rfl, rfl, rfl⟩
 
-/-- `HardToKillPower` caps incoming damage strictly for its owner (`HardToKillPower.ModifyDamageCap`). -/
+/-- `HardToKillPower` caps non-zero HP lost before Osty strictly for its owner (`HardToKillPower.ModifyHpLostBeforeOstyLate`). -/
 theorem hardToKill_caps_damage (cs : CombatState) (ctx : ListenerCtx) (target : Creature)
-    (props : ValueProp) (dealer : Option Creature) (source : Option CardInstance) :
-    (ctx.ownerId = some target.id →
-      (vanillaBehaviorRegistry cs (ModelId.mkPower "HARD_TO_KILL_POWER")).modifyDamageCap
-        ctx (some target) props dealer source = Dec.ofInt ctx.amount) ∧
+    (amount : Dec) (props : ValueProp) (dealer : Option Creature) (source : Option CardInstance) :
+    (ctx.ownerId = some target.id → Dec.eqVal amount Dec.zero = false →
+      (vanillaBehaviorRegistry cs (ModelId.mkPower "HARD_TO_KILL_POWER")).modifyHpLostBeforeOstyLate
+        ctx target amount props dealer source = Dec.min amount (Dec.ofInt ctx.amount)) ∧
     (ctx.ownerId ≠ some target.id →
-      (vanillaBehaviorRegistry cs (ModelId.mkPower "HARD_TO_KILL_POWER")).modifyDamageCap
-        ctx (some target) props dealer source = Dec.maxDecimal) := by
+      (vanillaBehaviorRegistry cs (ModelId.mkPower "HARD_TO_KILL_POWER")).modifyHpLostBeforeOstyLate
+        ctx target amount props dealer source = amount) := by
   have hReg : vanillaBehaviorRegistry cs (ModelId.mkPower "HARD_TO_KILL_POWER") = hardToKillBehavior := by
     have hLook : lookupPowerBehavior "HARD_TO_KILL_POWER" = some (fun _ => hardToKillBehavior) := rfl
     simp [vanillaBehaviorRegistry, ModelId.mkPower, ModelCategory.slug, hLook]
   rw [hReg]
   unfold hardToKillBehavior
   constructor
-  · intro hEq
-    simp [hEq]
+  · intro hEq hNz
+    simp [hEq, hNz]
   · intro hNe
-    have hBeq : (ctx.ownerId == some target.id) = false := beq_false_of_ne hNe
-    simp [hBeq]
+    have hBne : (ctx.ownerId != some target.id) = true := bne_iff_ne.mpr hNe
+    simp [hBne]
 
 /-- `stunMonster` installs a pending `"STUNNED"` move with optional custom `stunMoveId` and is idempotent. -/
 theorem stunMonster_installs_custom_stunMove_and_is_idempotent (cs : CombatState)

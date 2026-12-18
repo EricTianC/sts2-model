@@ -111,7 +111,6 @@ inductive HookEffect where
   | moveDiscardCardToHand (player : PlayerId) (card : CardInstanceId)
   | moveCombatCardToHand (player : PlayerId) (card : CardInstanceId)
   | discardHandCards (player : PlayerId) (cards : List CardInstanceId)
-  | markArrowForDestruction (owner : PlayerId) (slot : Nat)
   | heal (target : CreatureId) (amount : Dec)
   | loseGold (player : PlayerId) (amount : Nat)
   | patchCardData (player : PlayerId) (card : CardInstanceId) (patches : List (String × Option InternalVal))
@@ -192,7 +191,6 @@ inductive DamageReceivedEffect where
 inductive ArrowDislodgeEffect where
   | gainBlock (owner : CreatureId) (amount : Dec)
   | gainEnergy (owner : PlayerId) (amount : Dec)
-  | triggerYah (owner : CreatureId) (power : PowerInstanceId) (player : PlayerId) (amount : Dec)
 
 inductive DamageGivenEffect where
   | applyPower (target : CreatureId) (power : PowerInstance) (amount : Dec)
@@ -490,6 +488,7 @@ structure HookBehavior where
   afterEnergyReset : ListenerCtx → Player → List HookEffect := fun _ _ => []
   afterEnergyResetLate : ListenerCtx → Player → List HookEffect := fun _ _ => []
   beforeHandDraw : ListenerCtx → CombatState → Player → List BeforeHandDrawEffect := fun _ _ _ => []
+  afterPlayerTurnStartEarly : ListenerCtx → CombatState → Player → List HookEffect := fun _ _ _ => []
   afterPlayerTurnStart : ListenerCtx → CombatState → Player → Except String (List HookEffect) :=
     fun _ _ _ => pure []
   afterPlayerTurnStartPile : ListenerCtx → CombatState → Player → List CardPileHookStep :=
@@ -615,6 +614,8 @@ structure HookBehavior where
   afterDamageGiven : ListenerCtx → CombatState → DamageResult → Option CreatureId →
     Option CardInstance → Option DamageGivenEffect := fun _ _ _ _ _ => none
   afterDeath : ListenerCtx → CombatState → Creature → Bool → Bool → List AfterDeathEffect := fun _ _ _ _ _ => []
+  afterDeathWithSource : ListenerCtx → CombatState → Creature → Option CardInstance → Bool → Bool → List AfterDeathEffect :=
+    fun _ _ _ _ _ _ => []
   afterDiedToDoom : ListenerCtx → CombatState → List (Creature × Bool) → List AfterDiedToDoomEffect :=
     fun _ _ _ => []
   afterCurrentHpChanged : ListenerCtx → CombatState → Creature → Dec → List CurrentHpChangedEffect :=

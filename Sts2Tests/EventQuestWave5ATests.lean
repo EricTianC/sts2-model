@@ -91,13 +91,13 @@ private def byrdonisNestAndHatchTest : Except String Bool := do
     !(step hatched .restHatch).isOk
 
 /-- 2. `BYRDONIS_EGG` is modeled (`inheritsEmptyOnPlay := true`), unplayable in combat, and
-    all 717 vanilla cards have an explicit `onPlay`. -/
+    all 718 vanilla cards have an explicit `onPlay`. -/
 private def byrdonisEggCardSemanticsTest : Bool :=
   let eggDef? := lookupCardDef "BYRDONIS_EGG"
   let eggInst? := instantiateCard "BYRDONIS_EGG" 1 42
   eggDef?.any (fun d => d.inheritsEmptyOnPlay && d.onPlay.isSome && d.restSiteHatchRelic == some (ModelId.mkRelic "BYRDPIP")) &&
     eggInst?.any (fun c => c.hasKeyword .unplayable && (vanillaCardEffect c).isSome) &&
-    (allCardDefs.filter (·.onPlay.isSome)).length == 717
+    (allCardDefs.filter (·.onPlay.isSome)).length == 718
 
 /-- 3. `THE_LANTERN_KEY` Option 0 (`RETURN_THE_KEY`): grants 100 gold (respecting gold hooks) and settles. -/
 private def lanternKeyReturnGoldTest : Except String Bool := do
@@ -336,7 +336,7 @@ private def pullNextEventAndRngTest : Except String Bool := do
     sharedSlot0 == sharedSlot2 &&
     privSlot0 != privSlot2
 
-/-- 12. Wave 5A runtime sanity: 717/717 cards, 110 monsters, 4 quest events, and strict rejections. -/
+/-- 12. Wave 5A runtime sanity: 718/718 cards, 110 monsters, 4 quest events, and strict rejections. -/
 private def wave5ACatalogAndRejectionsTest : Except String Bool := do
   let s0 ← startBase 0 (List.replicate 5 "STRIKE_SILENT")
   let atEv ← step s0 (.enterPoint ⟨3, 1⟩ .event)
@@ -344,8 +344,8 @@ private def wave5ACatalogAndRejectionsTest : Except String Bool := do
   let active ← step atEv (.enterEvent "BYRDONIS_NEST")
   let oobRejected := !(step active (.chooseEventOption 9)).isOk
   let earlyLeaveRejected := !(step active .leaveRoom).isOk
-  return allCardDefs.length == 717 &&
-    (allCardDefs.filter (·.onPlay.isSome)).length == 717 &&
+  return allCardDefs.length == 718 &&
+    (allCardDefs.filter (·.onPlay.isSome)).length == 718 &&
     allMonsterDefs.length ≥ 110 &&
     questEventEntries.length == 4 &&
     unknownRejected && oobRejected && earlyLeaveRejected
@@ -362,6 +362,6 @@ def allEventQuestWave5ATests : List (String × Bool) :=
   , ("spoils_map_act2_attach_and_open_treasure_chest_payout", spoilsMapAct2TreasurePayoutTest.toOption == some true)
   , ("spoils_map_poverty_a3_double_copy_blitz_and_silver_crucible", spoilsMapEdgeCasesTest.toOption == some true)
   , ("act_room_set_pull_next_event_skips_disallowed_and_visited", pullNextEventAndRngTest.toOption == some true)
-  , ("wave5a_catalog_717_cards_110_monsters_4_events_sanity", wave5ACatalogAndRejectionsTest.toOption == some true) ]
+  , ("wave5a_catalog_718_cards_110_monsters_4_events_sanity", wave5ACatalogAndRejectionsTest.toOption == some true) ]
 
 end Sts2Tests.EventQuestWave5ATests

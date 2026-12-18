@@ -262,50 +262,56 @@ private def checkRegentAndFoolPowers : Bool :=
         let hand := (playerPiles t2).hand
         hand.length == 8 && (hand.countP (·.modelId == ModelId.mkCard "SADNESS") == 1) &&
           (playerPiles t2).draw.length == 1
-  -- 4. MYTHIC_FORM+: generates 1 upgraded Tarot card into hand before draw; fails if combatCardSelectionRng missing
+  -- 4. MYTHIC_FORM+: removes Ethereal, generates 1 Tarot card into hand before draw; fails if combatCardSelectionRng missing
   let mf := mkCard! "MYTHIC_FORM" 1 10 true
+  let mfBase := mkCard! "MYTHIC_FORM" 1 11
   let csMf := mkState [mkPlayer 1 101 6 0 [mf] draw8] [mkAlly 101 1] [mkEnemy 200 80]
   let rMf := execPlayCardHeadless vanillaEffectEnv csMf 1 10 none
   let csMfNoRng := { rMf.combat with combatCardSelectionRng := none }
   let mfMissingErr := !(execEnemyTurnHeadless vanillaEffectEnv csMfNoRng).isOk
-  let mfOk := rMf.accepted && mfMissingErr &&
+  let mfOk := mfBase.hasKeyword .ethereal && !mf.hasKeyword .ethereal &&
+    rMf.accepted && mfMissingErr &&
     match execEnemyTurnHeadless vanillaEffectEnv rMf.combat with
     | .error _ => false
     | .ok (t2, _, _, _, _) =>
         let generated := (playerPiles t2).hand.filter (·.rarity == .token)
-        generated.length == 1 && generated.all (·.upgradeLevel == 1)
-  -- 5. SHOW_OFF: 5 Aim + SHOW_OFF_POWER (3); non-minion fatal increments deck & combat card Aim to 5 + 3 = 8; minion doesn't
+        generated.length == 1 && generated.all (·.upgradeLevel == 0)
+  -- 5. SHOW_OFF+: 0 cost, 5 Aim + SHOW_OFF_POWER (4); non-arrow kill does not trigger; next arrow kill increments Aim to 5 + 4 = 9; non-killing shot removes power
   let soDeck := mkCard! "SHOW_OFF" 1 50 true
   let soHand := { soDeck with instanceId := 10, deckVersionId := some 50 }
-  let lethal := mkCard! "STRIKE_FOOL" 1 11 -- 6 dmg
-  let minPow := mkPow 1 200 "MINION_POWER" 1 .buff .single
-  let csSoMinion := mkState [mkPlayer 1 101 6 0 [soHand, lethal] [] [] [] [soDeck]]
-    [mkAlly 101 1] [mkEnemy 200 5 0 [minPow], mkEnemy 201 40]
-  let rSoM1 := execPlayCardHeadless vanillaEffectEnv csSoMinion 1 10 none
-  let rSoM2 := execPlayCardHeadless vanillaEffectEnv rSoM1.combat 1 11 (some 200)
-  let minionSkips := rSoM2.accepted &&
-    (findCreature rSoM2.combat 101).getPowerAmount (ModelId.mkPower "AIM_POWER") == 5 &&
-    (findCreature rSoM2.combat 101).hasPower (ModelId.mkPower "SHOW_OFF_POWER")
-  let csSoKill := mkState [mkPlayer 1 101 6 0 [soHand, lethal] [] [] [] [soDeck]]
+  let nonArrowKill := mkCard! "STRIKE_FOOL" 1 11 -- 6 dmg
+  let arrowShot := mkCard! "QUICK_SHOT" 1 12 -- 10 dmg + 5 Aim = 15
+  let withArrow (p : Player) : Player :=
+    { p with combatState := p.combatState.map fun pcs => { pcs with arrows := [{ status := .retrieved }] } }
+  let csSoNonArrow := mkState [withArrow (mkPlayer 1 101 6 0 [soHand, nonArrowKill] [] [] [] [soDeck])]
     [mkAlly 101 1] [mkEnemy 200 5, mkEnemy 201 40]
+  let rSoNA1 := execPlayCardHeadless vanillaEffectEnv csSoNonArrow 1 10 none
+  let rSoNA2 := execPlayCardHeadless vanillaEffectEnv rSoNA1.combat 1 11 (some 200)
+  let nonArrowSkips := rSoNA2.accepted &&
+    (findCreature rSoNA2.combat 101).getPowerAmount (ModelId.mkPower "AIM_POWER") == 5 &&
+    (findCreature rSoNA2.combat 101).hasPower (ModelId.mkPower "SHOW_OFF_POWER")
+  let csSoKill := mkState [withArrow (mkPlayer 1 101 6 0 [soHand, arrowShot] [] [] [] [soDeck])]
+    [mkAlly 101 1] [mkEnemy 200 10, mkEnemy 201 40]
   let rSoK1 := execPlayCardHeadless vanillaEffectEnv csSoKill 1 10 none
-  let rSoK2 := execPlayCardHeadless vanillaEffectEnv rSoK1.combat 1 11 (some 200)
+  let rSoK2 := execPlayCardHeadless vanillaEffectEnv rSoK1.combat 1 12 (some 200)
   let killed := rSoK2.combat
   let exCard := (playerPiles killed).exhaust.find? (·.instanceId == 10)
   let dkCard := (killed.findPlayer 1).bind (·.deck.find? (·.instanceId == 50))
   let movedHand := { (exCard.getD soHand) with instanceId := 10 }
   let csNextPlay := mkState [mkPlayer 1 101 6 0 [movedHand]] [mkAlly 101 1] [mkEnemy 201 40]
   let rSoAgain := execPlayCardHeadless vanillaEffectEnv csNextPlay 1 10 none
-  let unconsumedExpires :=
-    match execEnemyTurnHeadless vanillaEffectEnv rSoM1.combat with
-    | .ok (t2, _, _, _, _) => !(findCreature t2 101).hasPower (ModelId.mkPower "SHOW_OFF_POWER")
-    | .error _ => false
-  let showOffOk := minionSkips && rSoK1.accepted && rSoK2.accepted && rSoAgain.accepted &&
+  let csSoMiss := mkState [withArrow (mkPlayer 1 101 6 0 [soHand, arrowShot] [] [] [] [soDeck])]
+    [mkAlly 101 1] [mkEnemy 200 40]
+  let rSoMiss1 := execPlayCardHeadless vanillaEffectEnv csSoMiss 1 10 none
+  let rSoMiss2 := execPlayCardHeadless vanillaEffectEnv rSoMiss1.combat 1 12 (some 200)
+  let missRemoves := rSoMiss2.accepted &&
+    !(findCreature rSoMiss2.combat 101).hasPower (ModelId.mkPower "SHOW_OFF_POWER")
+  let showOffOk := nonArrowSkips && rSoK1.accepted && rSoK2.accepted && rSoAgain.accepted &&
     !(findCreature killed 101).hasPower (ModelId.mkPower "SHOW_OFF_POWER") &&
-    exCard.any (fun c => c.internalData.getNatD InternalKey.showOffIncreasedAim 0 == 3) &&
-    dkCard.any (fun c => c.internalData.getNatD InternalKey.showOffIncreasedAim 0 == 3) &&
-    (findCreature rSoAgain.combat 101).getPowerAmount (ModelId.mkPower "AIM_POWER") == 8 &&
-    unconsumedExpires
+    exCard.any (fun c => c.internalData.getNatD InternalKey.showOffIncreasedAim 0 == 4) &&
+    dkCard.any (fun c => c.internalData.getNatD InternalKey.showOffIncreasedAim 0 == 4) &&
+    (findCreature rSoAgain.combat 101).getPowerAmount (ModelId.mkPower "AIM_POWER") == 9 &&
+    missRemoves
   monoOk && vfOk && ennOk && mfOk && showOffOk
 
 private def checkAutoPhasesAndMultiplayer : Bool :=

@@ -197,8 +197,7 @@ private def encodeArrowSlot (slot : ArrowSlot) : WireArrowSlot :=
   let status := match slot.status with
     | .retrieved => "retrieved"
     | .away => "away"
-    | .destroyed => "destroyed"
-  { status, destroyAfterImpaled := slot.destroyAfterImpaled }
+  { status }
 
 def encodeRng (r : Rng) : WireRng :=
   { counter := r.counter

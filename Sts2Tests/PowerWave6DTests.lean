@@ -288,11 +288,11 @@ private def testTyrannyAndAll304Powers : Bool :=
                 rDone.pending.isNone &&
                   (pilesOf rDone.combat 1).hand.map (·.instanceId) == [21, 22] &&
                   (pilesOf rDone.combat 1).exhaust.map (·.instanceId) == [20]
-  let all304 := Sts2Model.Catalog.allPowers.length == 304 &&
-    powerEntries.length == 282 &&
+  let all303 := Sts2Model.Catalog.allPowers.length == 303 &&
+    powerEntries.length == 281 &&
     Sts2Model.Catalog.allPowers.all fun e =>
       (lookupPowerBehavior e.id).isSome || (lookupTemporaryPower e.id).isSome
-  okTyranny && all304
+  okTyranny && all303
 
 def allPowerWave6DTests : List (String × Bool) :=
   [ ("wave6d_aggression_pulls_and_upgrades_discard_attacks", testAggression)
@@ -307,7 +307,7 @@ def allPowerWave6DTests : List (String × Bool) :=
   , ("wave6d_spectrum_shift_generates_distinct_colorless", testSpectrumShift)
   , ("wave6d_stratagem_interactive_shuffle_choose_draw", testStratagem)
   , ("wave6d_trash_to_treasure_owner_status_and_aeonglass_null_creator", testTrashToTreasure)
-  , ("wave6d_tyranny_extra_draw_exhaust_and_all_304_powers_complete", testTyrannyAndAll304Powers)
+  , ("wave6d_tyranny_extra_draw_exhaust_and_all_303_powers_complete", testTyrannyAndAll304Powers)
   ]
 
 end Sts2Tests.PowerWave6DTests

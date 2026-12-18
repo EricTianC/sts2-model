@@ -7,6 +7,40 @@ import Sts2Tests.VectorEval
 
 namespace Sts2Tests.Corpus
 
+inductive CorpusTier where
+  | internalContract
+  | microPendingProbe
+  | legacyV01131
+  deriving DecidableEq, Repr
+
+def familyTier : String → CorpusTier
+  | "MOD_SORT" | "TIMELINE_SEEK" | "TRACE_JSON" => .internalContract
+  | "RNG_SEQ" | "RNG_SHUFFLE" | "RARITY_ODDS" | "QUEUE_SET"
+  | "DMG_PIPE" | "BLK_PIPE" | "CREATURE_DMG" | "POWER_STACK" | "CARD_COST" => .microPendingProbe
+  | _ => .legacyV01131
+
+inductive CorpusMode where
+  | activeOnly
+  | legacyOnly
+  | all
+  deriving DecidableEq, Repr
+
+def CorpusMode.includes (mode : CorpusMode) (tier : CorpusTier) : Bool :=
+  match mode, tier with
+  | .activeOnly, .legacyV01131 => false
+  | .activeOnly, _ => true
+  | .legacyOnly, .legacyV01131 => true
+  | .legacyOnly, _ => false
+  | .all, _ => true
+
+structure CorpusRunStats where
+  ok : Bool
+  passed : Nat
+  evaluated : Nat
+  deferredLegacy : Nat
+  failed : Nat
+  deriving Repr
+
 structure CorpusSpec where
   domain : String
   path : System.FilePath
@@ -25,13 +59,15 @@ def parseCorpusLines (content : String) : List String :=
     let lines := content.splitOn "\n"
     if lines.getLast? == some "" then lines.dropLast else lines
 
-def runCorpusSpec (spec : CorpusSpec) : IO (Bool × Nat × Nat) := do
+def runCorpusSpecMode (spec : CorpusSpec) (mode : CorpusMode) : IO CorpusRunStats := do
   unless (← spec.path.pathExists) do
     IO.println s!"[FAIL] corpus_{spec.domain}: missing corpus file {spec.path}"
-    return (false, 0, 0)
+    return { ok := false, passed := 0, evaluated := 0, deferredLegacy := 0, failed := 1 }
   let content ← IO.FS.readFile spec.path
   let lines := parseCorpusLines content
   let mut passed : Nat := 0
+  let mut evaluated : Nat := 0
+  let mut deferredLegacy : Nat := 0
   let mut failed : Nat := 0
   let mut counts : Std.HashMap String Nat := {}
   let mut idx : Nat := 0
@@ -44,13 +80,18 @@ def runCorpusSpec (spec : CorpusSpec) : IO (Bool × Nat × Nat) := do
     | some (expected, input) =>
         let fam := (input.splitOn "\t").headD ""
         counts := counts.insert fam (counts.getD fam 0 + 1)
-        let actual := Sts2Tests.VectorEval.evalLine input
-        if actual == expected then
-          passed := passed + 1
-        else
-          failed := failed + 1
-          if failed ≤ 10 then
-            IO.println s!"[FAIL] corpus_{spec.domain} #{idx} ({fam}): expected={expected} actual={actual}"
+        let tier := familyTier fam
+        if mode.includes tier then
+          evaluated := evaluated + 1
+          let actual := Sts2Tests.VectorEval.evalLine input
+          if actual == expected then
+            passed := passed + 1
+          else
+            failed := failed + 1
+            if failed ≤ 10 then
+              IO.println s!"[FAIL] corpus_{spec.domain} #{idx} ({fam}): expected={expected} actual={actual}"
+        else if tier == .legacyV01131 then
+          deferredLegacy := deferredLegacy + 1
     idx := idx + 1
   let mut countMismatch := lines.length != spec.expectedTotal
   if lines.length != spec.expectedTotal then
@@ -65,11 +106,20 @@ def runCorpusSpec (spec : CorpusSpec) : IO (Bool × Nat × Nat) := do
       countMismatch := true
       IO.println s!"[FAIL] corpus_{spec.domain}: unexpected family {fam}"
   let ok := failed == 0 && !countMismatch
-  if ok then
-    IO.println s!"[PASS] corpus_{spec.domain} ({passed}/{lines.length} vectors)"
-  else
-    IO.println s!"[FAIL] corpus_{spec.domain} ({passed}/{lines.length} vectors, failed={failed})"
-  return (ok, passed, lines.length)
+  let suffix :=
+    if deferredLegacy > 0 then s!", deferred_legacy_v01131={deferredLegacy}" else ""
+  if evaluated > 0 || !ok then
+    if ok then
+      IO.println s!"[PASS] corpus_{spec.domain} ({passed}/{evaluated} active vectors{suffix})"
+    else
+      IO.println s!"[FAIL] corpus_{spec.domain} ({passed}/{evaluated} vectors, failed={failed}{suffix})"
+  else if deferredLegacy > 0 then
+    IO.println s!"[DEFERRED] corpus_{spec.domain} (0 active, {deferredLegacy} legacy v0.113.1 vectors)"
+  return { ok, passed, evaluated, deferredLegacy, failed }
+
+def runCorpusSpec (spec : CorpusSpec) : IO (Bool × Nat × Nat) := do
+  let stats ← runCorpusSpecMode spec .all
+  return (stats.ok, stats.passed, stats.evaluated)
 
 def coreCorpus : CorpusSpec :=
   { domain := "core"

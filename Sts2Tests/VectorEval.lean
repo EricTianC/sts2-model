@@ -467,8 +467,7 @@ private def evalArrowTrace (fields : List String) : String := Id.run do
         let pcs := p.combatState.getD {}
         let block := (cs.findCreature p.creatureId).elim 0 Creature.block
         let arrows := if pcs.arrows.isEmpty then "-" else String.ofList (pcs.arrows.map fun arrow =>
-          let c := match arrow.status with | .retrieved => 'r' | .away => 'a' | .destroyed => 'd'
-          if arrow.destroyAfterImpaled then c.toUpper else c)
+          match arrow.status with | .retrieved => 'r' | .away => 'a')
         s!"{p.playerId}:{pcs.energy}:{block}:{arrows}:{ids pcs.piles.hand}:{ids pcs.piles.discard}"
       let enemies := cs.enemies.map fun enemy =>
         let attached := enemy.powers.filterMap fun power => do
@@ -933,8 +932,8 @@ private def evalTier2Card (fields : List String) : String := Id.run do
     | _ => none
   let arrows := (arg 37).toList.filterMap fun flag =>
     let status : Option ArrowStatus := match flag.toLower with
-      | 'r' => some .retrieved | 'a' => some .away | 'd' => some .destroyed | _ => none
-    status.map (fun status => { status, destroyAfterImpaled := flag.isUpper : ArrowSlot })
+      | 'r' => some .retrieved | 'a' => some .away | _ => none
+    status.map (fun status => { status : ArrowSlot })
   let allyCard := fun tag id => { pileCard tag id with ownerId := 2 }
   let allyDraw := if arg 44 == "-" then [] else
     (arg 44).toList.zipIdx.map fun (kind, i) => allyCard kind (1140 + i)
@@ -1124,8 +1123,7 @@ private def evalTier2Card (fields : List String) : String := Id.run do
         owner.relics.map (fun r => s!"{r.modelId.entry}:{r.counter}"))] else []) ++
     (if arg 37 == "-" then [] else
       [String.ofList (p.arrows.map fun arrow =>
-        let flag := match arrow.status with | .retrieved => 'r' | .away => 'a' | .destroyed => 'd'
-        if arrow.destroyAfterImpaled then flag.toUpper else flag)]) ++
+        match arrow.status with | .retrieved => 'r' | .away => 'a')]) ++
     (if arg 38 != "retained" then [] else
       [joined (p.piles.hand.filterMap fun c => if c.hasKeyword .retain then some (toString c.instanceId) else none)]) ++
     (if arg 44 == "-" then [] else

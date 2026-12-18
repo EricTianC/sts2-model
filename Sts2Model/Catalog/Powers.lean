@@ -124,7 +124,6 @@ def powersChunk3 : List PowerCatalogEntry := [
   ⟨"FOREGONE_CONCLUSION_POWER", "ForegoneConclusionPower", .buff, .counter, .none, false⟩,
   ⟨"FRAIL_POWER", "FrailPower", .debuff, .counter, .none, false⟩,
   ⟨"FREE_ATTACK_POWER", "FreeAttackPower", .buff, .counter, .none, false⟩,
-  ⟨"FREE_CARD_POWER", "FreeCardPower", .buff, .counter, .none, false⟩,
   ⟨"FREE_POWER_POWER", "FreePowerPower", .buff, .counter, .none, false⟩,
   ⟨"FREE_SKILL_POWER", "FreeSkillPower", .buff, .counter, .none, false⟩,
   ⟨"FRIENDSHIP_POWER", "FriendshipPower", .buff, .counter, .none, false⟩,

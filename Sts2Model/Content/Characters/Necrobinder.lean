@@ -62,7 +62,7 @@ def necrobinderRewardCardRows : List (String × CardType × CardRarity × Nat ×
   ("END_OF_DAYS", .skill, .rare, 0, false),
   ("ENFEEBLING_TOUCH", .skill, .uncommon, 0, false),
   ("ERADICATE", .attack, .rare, 0, false),
-  ("FEAR", .attack, .common, 0, false),
+  ("FEAR", .skill, .common, 0, false),
   ("FETCH", .attack, .uncommon, 0, false),
   ("FLATTEN", .attack, .common, 0, false),
   ("FORBIDDEN_GRIMOIRE", .power, .ancient, 0, false),

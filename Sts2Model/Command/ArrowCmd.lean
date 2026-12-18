@@ -17,12 +17,12 @@ open Sts2Model.Hook
 def impaledPowerModelId : ModelId := ModelId.mkPower "IMPALED_POWER"
 
 /-- `ArrowCmd.GainArrowSlot`. -/
-def gainArrowSlot (cs : CombatState) (pid : PlayerId) (destroyAfterImpaled : Bool := false) : CombatState :=
+def gainArrowSlot (cs : CombatState) (pid : PlayerId) : CombatState :=
   cs.updatePlayer pid fun p =>
     match p.combatState with
     | none => p
     | some pcs =>
-        { p with combatState := some { pcs with arrows := pcs.arrows ++ [{ status := .retrieved, destroyAfterImpaled := destroyAfterImpaled }] } }
+        { p with combatState := some { pcs with arrows := pcs.arrows ++ [{ status := .retrieved }] } }
 
 /-- Number of available arrows ready to shoot (`ArrowStatus.retrieved`). -/
 def availableArrowCount (cs : CombatState) (pid : PlayerId) : Nat :=
@@ -78,14 +78,11 @@ def attachArrow (cs : CombatState) (reg : BehaviorRegistry) (target applier : Cr
       let (next, applied) := applyPower cs reg template target Dec.one (some applier) subs
       (next, applied.map (·.instanceId))
 
-/-- Retrieve an arrow slot unless already `destroyed` or `retrieved` (`ArrowCmd.RetrieveArrow`). -/
+/-- Retrieve an arrow slot unless already `retrieved` (`ArrowCmd.RetrieveArrow`). -/
 def retrieveArrowSlot (slot : ArrowSlot) : Option ArrowSlot :=
   match slot.status with
-  | .destroyed => none
   | .retrieved => none
-  | .away =>
-      if slot.destroyAfterImpaled then some { status := .destroyed, destroyAfterImpaled := true }
-      else some { status := .retrieved, destroyAfterImpaled := false }
+  | .away => some { status := .retrieved }
 
 def settleArrowSlot (cs : CombatState) (pid : PlayerId) (slot : Nat) : CombatState :=
   updateArrowSlot cs pid slot fun arrow => (retrieveArrowSlot arrow).getD arrow

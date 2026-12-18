@@ -35,8 +35,7 @@ structure PotionInstance where
 
 /-- Fool character arrow slot. Ref: `Core.Entities.FoolArrows/ArrowSlot.cs`. -/
 structure ArrowSlot where
-  status             : ArrowStatus := .retrieved
-  destroyAfterImpaled : Bool := false
+  status : ArrowStatus := .retrieved
   deriving Repr, DecidableEq, Inhabited
 
 def ArrowSlot.isAvailable (a : ArrowSlot) : Bool :=

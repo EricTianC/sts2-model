@@ -141,15 +141,24 @@ private def testHappyFlower : Bool :=
   let hf : RelicInstance := { modelId := ModelId.mkRelic "HAPPY_FLOWER" }
   let p1 := mkPlayer 1 101 "IRONCLAD" 3 1 [] [] [hf]
   let cs0 := mkState [p1] [mkAlly 101 1 "IRONCLAD"] [mkEnemy 200]
-  let (cs1, _) := runSideTurnStartLifecycle cs0 (vanillaBehaviorRegistry cs0) .player
-  let (cs2, _) := runSideTurnStartLifecycle cs1 (vanillaBehaviorRegistry cs1) .player
-  let (cs3, _) := runSideTurnStartLifecycle cs2 (vanillaBehaviorRegistry cs2) .player
-  let c1 := ((cs1.findPlayer 1).bind (·.relics.head?)).map (·.counter)
-  let c2 := ((cs2.findPlayer 1).bind (·.relics.head?)).map (·.counter)
-  let c3 := ((cs3.findPlayer 1).bind (·.relics.head?)).map (·.counter)
-  c1 == some 1 && playerEnergy cs1 1 == 3 &&
-    c2 == some 2 && playerEnergy cs2 1 == 3 &&
-    c3 == some 0 && playerEnergy cs3 1 == 4
+  let runTurn (cs : CombatState) : Option CombatState :=
+    let prep := prepareSideTurn cs (vanillaBehaviorRegistry cs) .player
+    (setupPlayerTurn prep (vanillaBehaviorRegistry prep) 1 0).toOption
+  match runTurn cs0 with
+  | none => false
+  | some cs1 =>
+    match runTurn cs1 with
+    | none => false
+    | some cs2 =>
+      match runTurn cs2 with
+      | none => false
+      | some cs3 =>
+          let c1 := ((cs1.findPlayer 1).bind (·.relics.head?)).map (·.counter)
+          let c2 := ((cs2.findPlayer 1).bind (·.relics.head?)).map (·.counter)
+          let c3 := ((cs3.findPlayer 1).bind (·.relics.head?)).map (·.counter)
+          c1 == some 1 && playerEnergy cs1 1 == 3 &&
+            c2 == some 2 && playerEnergy cs2 1 == 3 &&
+            c3 == some 0 && playerEnergy cs3 1 == 4
 
 private def testCentennialPuzzle : Bool :=
   let puzzle : RelicInstance := { modelId := ModelId.mkRelic "CENTENNIAL_PUZZLE" }

@@ -36,9 +36,9 @@ def necrobinderCardsChunk0 : List CardDef := [
   , rarity := .common
   , targetType := .anyEnemy
   , tags := [.strike]
-  , baseDamage := Dec.ofInt 8
+  , baseDamage := Dec.ofInt 9
   , upgradeOps := some [.damage (Dec.ofInt 2)]
-  , onPlay := some (attackFollowUpSpec 8 10 fun _ results => do
+  , onPlay := some (attackFollowUpSpec 9 11 fun _ results => do
         let total := results.foldl (fun s r => s + r.totalDamage) 0
         EffectM.applyPower .chosenTarget (mkDoomPower 0) (Dec.ofNat total)) },
   { id := "BODYGUARD"
@@ -190,11 +190,11 @@ def necrobinderCardsChunk0 : List CardDef := [
         for _ in [:rep] do EffectM.gainBlock .self (Dec.ofNat n)) },
   { id := "DEATH_MARCH"
   , className := "DeathMarch"
-  , baseCost := 1
+  , baseCost := 0
   , cardType := .attack
   , rarity := .uncommon
   , targetType := .anyEnemy
-  , onPlay := some (historyAttackSpec .extraDrawsThisTurn 8 4 9 6) },
+  , onPlay := some (historyAttackSpec .extraDrawsThisTurn 4 4 6 6) },
   { id := "DEBILITATE"
   , className := "Debilitate"
   , baseCost := 1
@@ -365,19 +365,13 @@ def necrobinderCardsChunk1 : List CardDef := [
   { id := "FEAR"
   , className := "Fear"
   , baseCost := 1
-  , cardType := .attack
+  , cardType := .skill
   , rarity := .common
   , targetType := .anyEnemy
   , keywords := [.ethereal]
-  , baseDamage := Dec.ofInt 7
-  , upgradeOps := some [.damage (Dec.ofInt 1)]
   , onPlay := some (effSpec fun up =>
-      if up then (do
-        EffectM.attack .chosenTarget (Dec.ofInt 8) 1
-        EffectM.applyPower .chosenTarget (mkGenPower "VULNERABLE_POWER" .debuff .counter .none false) (Dec.ofInt 2))
-      else (do
-        EffectM.attack .chosenTarget (Dec.ofInt 7) 1
-        EffectM.applyPower .chosenTarget (mkGenPower "VULNERABLE_POWER" .debuff .counter .none false) (Dec.ofInt 1))) },
+      EffectM.applyPower .chosenTarget (mkGenPower "VULNERABLE_POWER" .debuff .counter .none false)
+        (Dec.ofInt (if up then 3 else 2))) },
   { id := "FETCH"
   , className := "Fetch"
   , baseCost := 0
@@ -794,7 +788,7 @@ def necrobinderCardsChunk2 : List CardDef := [
   , upgradeOps := some [.damage (Dec.ofInt 3)]
   , onPlay := some (effSpec fun up => do
       EffectM.attack .chosenTarget (Dec.ofInt (if up then 12 else 9))
-      EffectM.addKeywordToHand .ethereal) },
+      EffectM.addKeywordToHand .ethereal (if up then 2 else 1)) },
   { id := "SEANCE"
   , className := "Seance"
   , baseCost := 1
@@ -904,16 +898,16 @@ def necrobinderCardsChunk3 : List CardDef := [
         EffectM.attack .chosenTarget (Dec.ofNat (9 + (if up then 6 else 4) * cnt))) },
   { id := "SOW"
   , className := "Sow"
-  , baseCost := 1
+  , baseCost := 2
   , cardType := .attack
   , rarity := .common
   , targetType := .allEnemies
   , keywords := [.retain]
-  , baseDamage := Dec.ofInt 8
-  , upgradeOps := some [.damage (Dec.ofInt 3)]
+  , baseDamage := Dec.ofInt 12
+  , upgradeOps := some [.damage (Dec.ofInt 4)]
   , onPlay := some (effSpec fun up =>
-      if up then (EffectM.attack .allEnemies (Dec.ofInt 11) 1)
-      else (EffectM.attack .allEnemies (Dec.ofInt 8) 1)) },
+      if up then (EffectM.attack .allEnemies (Dec.ofInt 16) 1)
+      else (EffectM.attack .allEnemies (Dec.ofInt 12) 1)) },
   { id := "SPIRIT_OF_ASH"
   , className := "SpiritOfAsh"
   , baseCost := 1

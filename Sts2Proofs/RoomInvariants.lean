@@ -1036,11 +1036,17 @@ theorem hatchRestSiteOption_deduplicated
   unfold availableRestSiteOptions
   simp only [hAct, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
   change (([RestSiteOptionKind.heal, RestSiteOptionKind.smith] ++ p.relics.foldl stepRelic [] ++
-      if p.deck.any (·.restSiteHatchRelic.isSome) && !(p.relics.foldl stepRelic []).contains .hatch then
+      ((if (p.deck.any fun c => c.enchantment.any (·.modelId == DeckEnchantment.clone.modelId)) &&
+          !(p.relics.foldl stepRelic []).contains .clone then
+        [RestSiteOptionKind.clone]
+      else []) ++
+      (if p.deck.any (·.restSiteHatchRelic.isSome) && !(p.relics.foldl stepRelic []).contains .hatch then
         [RestSiteOptionKind.hatch]
-      else []).countP (· == RestSiteOptionKind.hatch)) =
+      else []))).countP (· == RestSiteOptionKind.hatch)) =
     if p.deck.any (·.restSiteHatchRelic.isSome) then 1 else 0
-  rw [hExBool, List.countP_append, List.countP_append, hExCnt]
+  rw [hExBool, List.countP_append, List.countP_append, List.countP_append, hExCnt]
+  cases ((p.deck.any fun c => c.enchantment.any (·.modelId == DeckEnchantment.clone.modelId)) &&
+    !(p.relics.foldl stepRelic []).contains .clone) <;>
   cases p.deck.any (·.restSiteHatchRelic.isSome) <;> rfl
 
 /-- `LanternKey.cs:21–28`: an active `ForcedEventQuest` targeting the current act forces

@@ -654,7 +654,7 @@ def tl_24_quiver_preserves_arrow_slots_after_snapshot : Bool := Id.run do
     { sampleBashCard with
       modelId := ModelId.mkCard "QUIVER", cardType := .power, targetType := .self
       energyCost := CardEnergyCost.mkCanonical 1, upgradeLevel := 1 }
-  let arrows : List ArrowSlot := [{status := .away, destroyAfterImpaled := true}, {status := .destroyed}]
+  let arrows : List ArrowSlot := [{status := .away}, {status := .retrieved}]
   let combat := initial.updatePlayer 1 fun p =>
     { p with combatState := some { energy := 3, piles.hand := [quiver], arrows } }
   let .ok wire := Lean.fromJson? (Lean.toJson (encodeCombatSnapshot combat)) | return false
@@ -662,7 +662,7 @@ def tl_24_quiver_preserves_arrow_slots_after_snapshot : Bool := Id.run do
   let played := execPlayCardHeadless vanillaEffectEnv restored 1 quiver.instanceId none
   let ready : ArrowSlot := { status := .retrieved }
   return played.accepted && ((played.combat.findPlayer 1).bind (·.combatState)).any (fun p =>
-    p.arrows == arrows ++ [ready, ready] && p.availableArrowCount == 2)
+    p.arrows == arrows ++ [ready] && p.availableArrowCount == 2)
 
 def tl_25_cho_barbs_reflects_through_enemy_turn : Bool := Id.run do
   let some initial := sampleCoopInit.combat | return false
@@ -675,7 +675,7 @@ def tl_25_cho_barbs_reflects_through_enemy_turn : Bool := Id.run do
   let initial := initial.updateCreature 101 fun c => { c with powers := [mkThornsPower 2 101] }
   let played := execPlayCardHeadless vanillaEffectEnv initial 1 barbs.instanceId none
   let .ok (next, _, _, _, _) := execEnemyTurnHeadless vanillaEffectEnv played.combat | return false
-  return played.accepted && (next.findCreature 200).any (·.currentHp == 29) &&
+  return played.accepted && (next.findCreature 200).any (·.currentHp == 30) &&
     (next.findCreature 101).any (fun c =>
       c.getPowerAmount (ModelId.mkPower "THORNS_POWER") == 2 &&
       !c.hasPower (ModelId.mkPower "CHO_BARBS_POWER"))
@@ -779,6 +779,7 @@ def tl_29_team_cards_preserve_creator_and_skip_ineligible_targets : Bool :=
         | _ => pure ()
       state := played.combat
     let amount := if upgraded then 3 else 2
+    let joy := if upgraded then 2 else 1
     let souls := amount + 1
     let blk := if upgraded then 19 else 14
     let deferred := ModelId.mkPower "DRAW_CARDS_NEXT_TURN_POWER"
@@ -789,7 +790,7 @@ def tl_29_team_cards_preserve_creator_and_skip_ineligible_targets : Bool :=
     let entry := fun name (card : CardInstance) => card.modelId == ModelId.mkCard name
     return draws.reverse == List.replicate amount 1 ++ (if dead then [] else [2, 2]) &&
       generated.reverse == [(1, some 1)] ++
-        (if dead then [] else List.replicate amount (2, some 1)) ++
+        (if dead then [] else List.replicate joy (2, some 1)) ++
         List.replicate souls (1, some 1) ++ (if dead then [] else List.replicate souls (2, some 1)) &&
       checkCreature 101 blk (Int.ofNat amount) &&
       checkCreature 102 (if dead then 0 else blk) (if dead then 0 else Int.ofNat amount) &&
@@ -798,7 +799,7 @@ def tl_29_team_cards_preserve_creator_and_skip_ineligible_targets : Bool :=
         (p.piles.draw.filter (entry "SOUL")).length == souls) &&
       p2.any (fun p => p.energy == (if dead then 3 else 3 + amount) &&
         p.piles.hand.length == (if dead then 8 else 10) &&
-        (p.piles.discard.filter (entry "JOY")).length == (if dead then 0 else amount) &&
+        (p.piles.discard.filter (entry "JOY")).length == (if dead then 0 else joy) &&
         (p.piles.draw.filter (entry "SOUL")).length == (if dead then 0 else souls)) &&
       state.rng.counter == combat.rng.counter + (if dead then souls else 2 * souls)
   scenario false false && scenario true false && scenario true true
@@ -1139,26 +1140,15 @@ def tl_42_recall_retrieves_before_choice : Bool := Id.run do
       powerType := .none, instanceType := .instancedPerApplier, amount := 1
       internalData := ImpaledArrows.writeTo {} (some { slots, hitCounter := 2 }) }
   let cs := cs.updateCreature 200 fun c => { c with powers := [attachment 25 101 [1, 0], attachment 26 102 [0]] }
-  let started := replayStep vanillaEffectEnv { sampleCoopInit with combat := some cs }
+  let ended := replayStep vanillaEffectEnv { sampleCoopInit with combat := some cs }
     (mkSamplePlayEv 0 1 recallCard.instanceId 200)
-  let some before := started.combat | return false
-  let some pending := started.pendingCards.head? | return false
-  let some action := (started.queueSet.queues.find? (·.ownerId == 1)).bind (·.actions.head?) | return false
-  let choice : ChoiceResult := .cards [top.instanceId]
-  let answered := replayStep vanillaEffectEnv started
-    { seqIdx := 1, kind := .combat
-        { eventType := .playerChoice, playerId := some 1, choiceId := some pending.choiceId, choiceResult := some choice } }
-  let ended := replayStep vanillaEffectEnv answered
-    { seqIdx := 2, kind := .combat { eventType := .resumeAction, actionId := some action.actionId } }
   let some after := ended.combat | return false
-  return pending.candidates == [other.instanceId, top.instanceId] &&
-    pending.accepts before 1 pending.choiceId choice && !pending.accepts before 2 pending.choiceId choice &&
-    (before.findCreature 101).any (·.block == 8) && (after.findCreature 101).any (·.block == 8) &&
-    (impaledBy before 200 101).isNone && impaledBy after 200 102 == some (attachment 26 102 [0]) &&
-    ended.pendingCards.isEmpty && ended.actionError.isNone && ended.cardChoiceError.isNone &&
+  return ended.pendingCards.isEmpty && ended.actionError.isNone && ended.cardChoiceError.isNone &&
+    (after.findCreature 101).any (·.block == 8) &&
+    (impaledBy after 200 101).isNone && impaledBy after 200 102 == some (attachment 26 102 [0]) &&
     ((after.findPlayer 1).bind (·.combatState)).any (fun p =>
       p.energy == 3 && p.availableArrowCount == 2 &&
-      p.piles.draw == [top, old] && p.piles.discard.map (·.instanceId) == [other.instanceId, recallCard.instanceId])
+      p.piles.draw == [old] && p.piles.discard.map (·.instanceId) == [other.instanceId, top.instanceId, recallCard.instanceId])
 
 def tl_43_hobbling_debuffs_follow_impaled_hooks : Bool := Id.run do
   let some cs := sampleCoopInit.combat | return false
@@ -1182,14 +1172,14 @@ def tl_43_hobbling_debuffs_follow_impaled_hooks : Bool := Id.run do
     else vanillaEffectEnv.behaviorReg state mid
   let env := { vanillaEffectEnv with behaviorReg := behavior }
   let pcs : PlayerCombatState :=
-    { energy := 3, arrows := [{ status := .retrieved, destroyAfterImpaled := true }], piles.hand := [shot] }
+    { energy := 3, arrows := [{ status := .retrieved }], piles.hand := [shot] }
   let cs := cs.updatePlayer 1 fun p =>
     { p with relics := [{ modelId := observer, counter := 0 }], combatState := some pcs }
   let result := execPlayCardHeadless env cs 1 shot.instanceId (some 200)
   let next := result.combat
-  return result.accepted && (impaledBy next 200 101).isNone &&
+  return result.accepted && (impaledBy next 200 101).isSome &&
     (next.findPlayer 1).any (fun p =>
-      p.relics.any (·.counter == 1) && p.combatState.any (fun s => s.arrows[0]?.any (·.status == .destroyed))) &&
+      p.relics.any (·.counter == 1) && p.combatState.any (fun s => s.arrows[0]?.any (·.status == .away))) &&
     (next.findCreature 200).any (fun c =>
       c.currentHp == 20 && c.getPowerAmount weak == 2 && c.getPowerAmount vuln == 2)
 
@@ -1206,8 +1196,8 @@ def tl_44_stretch_spends_only_starting_amount_after_nested_shot : Bool := Id.run
   let behavior (state : CombatState) (mid : ModelId) : Sts2Model.Hook.HookBehavior :=
     if mid == witness then
       { afterArrowImpaled := fun _ _ =>
-          if (state.findCreature 101).any (fun c => c.getPowerAmount stretch == 16) then
-            [.setRelicCounter 1 witness 16]
+          if (state.findCreature 101).any (fun c => c.getPowerAmount stretch == 19) then
+            [.setRelicCounter 1 witness 19]
           else [] }
     else vanillaEffectEnv.behaviorReg state mid
   let env := { vanillaEffectEnv with behaviorReg := behavior }
@@ -1229,8 +1219,8 @@ def tl_44_stretch_spends_only_starting_amount_after_nested_shot : Bool := Id.run
         (if used then (StretchPlay.fromData p.internalData).any (·.used) else (StretchPlay.fromData p.internalData).isNone))
   return first.pendingCards.any (·.automatic) && check before 5 true &&
     last.actionError.isNone && last.cardChoiceError.isNone && last.pendingCards.isEmpty &&
-    check after 11 false && (after.findCreature 200).any (·.currentHp == 23) && (impaledBy after 200 101).isSome &&
-    (after.findPlayer 1).any (fun p => p.relics.any (·.counter == 16))
+    check after 14 false && (after.findCreature 200).any (·.currentHp == 20) && (impaledBy after 200 101).isSome &&
+    (after.findPlayer 1).any (fun p => p.relics.any (·.counter == 19))
 
 open Sts2Model.Command in
 def tl_45_vigor_spends_only_the_claimed_amount : Bool := Id.run do

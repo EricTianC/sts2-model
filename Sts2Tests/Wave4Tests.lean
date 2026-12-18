@@ -102,7 +102,7 @@ private def checkStrictCoverage : Bool :=
     , "MANIFEST_AUTHORITY", "QUASAR", "BLOT_OUT_THE_SKY", "ALCHEMIZE", "DISCOVERY"
     , "JACKPOT", "JACK_OF_ALL_TRADES", "SPLASH", "THE_HIEROPHANT", "THE_LOVERS"
     , "ABUNDANCE", "DISTRACTION", "MAD_SCIENCE", "METAMORPHOSIS" ]
-  let modeled := (allCardDefs.filter (·.onPlay.isSome)).length == 717
+  let modeled := (allCardDefs.filter (·.onPlay.isSome)).length == 718
   let unmodeled := (allCardDefs.filter (·.onPlay.isNone)).length == 0
   let poolsFull :=
     ironcladCards.length == 90 && ironcladCards.all (·.onPlay.isSome) &&
@@ -110,7 +110,7 @@ private def checkStrictCoverage : Bool :=
     defectCards.length == 91 && defectCards.all (·.onPlay.isSome) &&
     necrobinderCards.length == 91 && necrobinderCards.all (·.onPlay.isSome) &&
     regentCards.length == 91 && regentCards.all (·.onPlay.isSome) &&
-    foolCards.length == 90 && foolCards.all (·.onPlay.isSome) &&
+    foolCards.length == 91 && foolCards.all (·.onPlay.isSome) &&
     colorlessCards.length == 66 && colorlessCards.all (·.onPlay.isSome) &&
     tokensCards.length == 39 && (tokensCards.filter (·.onPlay.isSome)).length == 39 &&
     specialCards.length == 68 && (specialCards.filter (·.onPlay.isSome)).length == 68
@@ -214,7 +214,7 @@ private def checkDirectPoolGenerationCards : Bool :=
     (joatHand.map (·.modelId.entry)).eraseDups.length == 2 &&
     joatHand.all (·.modelId.entry != "JACK_OF_ALL_TRADES")
 
-  -- 10. THE_HIEROPHANT+: 4 distinct Colorless cards with -1 energy cost this turn or until played
+  -- 10. THE_HIEROPHANT+: 4 distinct Colorless cards at canonical energy cost
   let hier := mkCard! "THE_HIEROPHANT" 1 10 true
   let csHier := mkState [mkPlayer 1 101 "FOOL" 6 0 [hier]] [mkAlly 101 1 "FOOL"] [mkEnemy 200]
   let rHier := execPlayCardHeadless vanillaEffectEnv csHier 1 10 none
@@ -224,7 +224,7 @@ private def checkDirectPoolGenerationCards : Bool :=
     hierHand.all fun c =>
       let canon := max 0 c.energyCost.canonical
       let eff := (effectiveEnergyCost rHier.combat reg c).toNat
-      canon == 0 && eff == 0 || eff + 1 == canon
+      eff == canon
 
   -- 11. THE_LOVERS+: fills hand to 10 from other characters (or own pool if only Ironclad unlocked)
   let lov := mkCard! "THE_LOVERS" 1 10 true

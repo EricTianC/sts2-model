@@ -52,7 +52,7 @@ abbrev AttackClaims := List (PowerInstanceId × List HookEffect)
 /-- Bind the powers that observe this command and capture their starting amounts.
     The returned claims belong to this command only; damage modifiers read live amounts. -/
 def begin (cs : CombatState) (attacker : CreatureId) (props : ValueProp)
-    (source : Option CardInstance) : CombatState × AttackClaims := Id.run do
+    (source : Option CardInstance) (singleTarget : Option CreatureId := none) : CombatState × AttackClaims := Id.run do
   if !props.isPoweredAttack then return (cs, [])
   let cardOwner := (source.filter (·.cardType == .attack)).bind fun card =>
     (cs.findPlayer card.ownerId).map (·.creatureId)
@@ -69,6 +69,13 @@ def begin (cs : CombatState) (attacker : CreatureId) (props : ValueProp)
               if owner == attacker && props.fromArrow then [.modifyPowerAmount owner p.instanceId (-p.amount)] else []
           | "QUIETUS_POWER" =>
               if owner == attacker && props.fromArrow then [.removePower owner p.instanceId] else []
+          | "DISLIKE_YOU_POWER" =>
+              if singleTarget == some owner && props.fromArrow then [.removePower owner p.instanceId] else []
+          | "SHOW_OFF_POWER" =>
+              if owner == attacker && source.isSome &&
+                  p.internalData.getNat? InternalKey.showOffShotSource == source.map (·.instanceId) then
+                [.removePower owner p.instanceId]
+              else []
           | "GIGANTIFICATION_POWER" =>
               if cardOwner == some owner then
                 [ .updatePowerData owner p.instanceId [(InternalKey.boundAttackSource, none)]
@@ -83,7 +90,11 @@ def begin (cs : CombatState) (attacker : CreatureId) (props : ValueProp)
           else p
         (state.updateCreature owner fun c => { c with powers := bound }, fresh ++ claims)
   let started := claim (cs, []) attacker
-  return if cardOwner == some attacker then started else cardOwner.elim started (claim started)
+  let afterOwner := if cardOwner == some attacker then started else cardOwner.elim started (claim started)
+  return match singleTarget with
+    | some tid =>
+        if tid == attacker || some tid == cardOwner then afterOwner else claim afterOwner tid
+    | none => afterOwner
 
 structure Completion where
   combat : CombatState

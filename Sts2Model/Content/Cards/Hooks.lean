@@ -34,13 +34,6 @@ def returnFromDefaultDiscard (pile : PileType) (position : CardPilePosition) : H
       if play.resultPile == .discard then (cs, { play with resultPile := pile, resultPosition := position })
       else (cs, play) }
 
-def trickShotBehavior : HookBehavior :=
-  { getCardPlayResultLocation := fun cs play =>
-      if play.resultPile == .discard &&
-          ((cs.findPlayer play.playerId).bind (·.combatState)).any (·.arrows.any ArrowSlot.isAvailable) then
-        (cs, { play with resultPile := .hand })
-      else (cs, play) }
-
 def voidCardBehavior : HookBehavior :=
   { afterCardDrawn := fun ctx _ card _ =>
       match ctx.ref with
@@ -383,6 +376,14 @@ def madScienceBehavior : HookBehavior :=
   { cardTargetType := fun _ card =>
       if card.cardType == .attack then .anyEnemy else .self }
 
+def guiltyBehavior : HookBehavior :=
+  { afterCombatEnd := fun ctx cs =>
+      match ctx.ref with
+      | .card pid cid _ =>
+          if containsRunDeckListener cs ctx.ref then [.tickDeckCard pid cid InternalKey.guiltyCombats 5]
+          else []
+      | _ => [] }
+
 def cardHookEntries : List (String × (CombatState → HookBehavior)) :=
   [ ("CODA", mkMelodyDiscountBehavior .distinct)
   , ("CHO_LIMBS", mkMelodyDiscountBehavior .wahOrKi)
@@ -390,7 +391,6 @@ def cardHookEntries : List (String × (CombatState → HookBehavior)) :=
   , ("SHIV", fun _ => powerScaledCardTarget "FAN_OF_KNIVES_POWER")
   , ("PARTICLE_WALL", fun _ => returnFromDefaultDiscard .hand .bottom)
   , ("SHINING_STRIKE", fun _ => returnFromDefaultDiscard .draw .top)
-  , ("TRICK_SHOT", fun _ => trickShotBehavior)
   , ("VOID", fun _ => voidCardBehavior)
   , ("BURN", fun _ => handEndSelfDamage (fun _ => Dec.ofNat 2) DamageProps.cardUnpowered)
   , ("DECAY", fun _ => handEndSelfDamage (fun _ => Dec.ofNat 2) DamageProps.cardUnpowered)
@@ -401,13 +401,7 @@ def cardHookEntries : List (String × (CombatState → HookBehavior)) :=
   , ("BAD_LUCK", fun _ => handEndSelfDamage (fun _ => Dec.ofNat 13) DamageProps.cardHpLoss)
   , ("DOUBT", fun _ => handEndDebuff (ModelId.mkPower "WEAK_POWER"))
   , ("SHAME", fun _ => handEndDebuff (ModelId.mkPower "FRAIL_POWER"))
-  , ("GUILTY", fun _ =>
-      { afterCombatEnd := fun ctx cs =>
-          match ctx.ref with
-          | .card pid cid _ =>
-              if containsRunDeckListener cs ctx.ref then [.tickDeckCard pid cid InternalKey.guiltyCombats 5]
-              else []
-          | _ => [] })
+  , ("GUILTY", fun _ => guiltyBehavior)
   , ("WHISTLING_ARROWS", fun _ => whistlingArrowsBehavior)
   , ("EPIC_RETRIEVAL", fun _ => epicRetrievalBehavior)
   , ("FLATTEN", fun _ => flattenBehavior)

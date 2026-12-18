@@ -154,8 +154,9 @@ def availableRestSiteOptions (runRelics : RunRelicRegistry) (p : Player) : List 
         | some opt => acc ++ [opt]
         | none => acc) []
     let extraCards :=
-      if p.deck.any (·.restSiteHatchRelic.isSome) && !extraRelics.contains .hatch then [.hatch]
-      else []
+      (if p.deck.any (fun c => c.enchantment.any (·.modelId == DeckEnchantment.clone.modelId)) &&
+          !extraRelics.contains .clone then [.clone] else []) ++
+      (if p.deck.any (·.restSiteHatchRelic.isSome) && !extraRelics.contains .hatch then [.hatch] else [])
     base ++ extraRelics ++ extraCards
 
 /-- Execute `LiftRestSiteOption` for an active relic with remaining lift capacity (`Girya`). -/

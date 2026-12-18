@@ -246,21 +246,28 @@ private def boneFluteBehavior : HookBehavior :=
 
 def conductorsBatonBehavior : HookBehavior :=
   let clear := fun (ctx : ListenerCtx) =>
-    if ctx.internalData.getBoolD InternalKey.conductorsBatonTriggered false then
+    if ctx.internalData.getBoolD InternalKey.conductorsBatonTriggered false ||
+        !(ctx.internalData.getNatListD InternalKey.conductorsBatonPaidCompletions []).isEmpty then
       ctx.playerId.elim [] fun pid =>
-        [.updateRelicData pid ctx.ref.modelId [(InternalKey.conductorsBatonTriggered, none)]]
+        [.updateRelicData pid ctx.ref.modelId
+          [(InternalKey.conductorsBatonPaidCompletions, none), (InternalKey.conductorsBatonTriggered, none)]]
     else []
   { beforeSideTurnStart := fun ctx _ _ participants =>
       if ctx.ownerId.any participants.contains then clear ctx else []
     afterCombatEnd := fun ctx _ => clear ctx
-    afterCardPlayed := fun ctx cs card _ =>
+    afterCardPlayed := fun ctx cs card play =>
       match ctx.ownerId, ctx.playerId with
       | some owner, some pid =>
-          if cs.isInProgress && card.ownerId == pid &&
-              !ctx.internalData.getBoolD InternalKey.conductorsBatonTriggered false &&
-              melodiesThisTurn cs pid ≥ 3 then
-            [ .updateRelicData pid ctx.ref.modelId [(InternalKey.conductorsBatonTriggered, some (.bool true))]
-            , .applyPowerById owner (ModelId.mkPower "CONDUCTORS_BATON_POWER") 1 .buff false (some owner) false .single ]
+          if cs.isInProgress && card.ownerId == pid then
+            match allMelodiesCompletionPlay cs play card.tags with
+            | some completion =>
+                let paid := ctx.internalData.getNatListD InternalKey.conductorsBatonPaidCompletions []
+                if paid.contains completion then []
+                else
+                  [ .updateRelicData pid ctx.ref.modelId
+                      [(InternalKey.conductorsBatonPaidCompletions, some (.natList (paid ++ [completion])))]
+                  , .applyPowerById owner (ModelId.mkPower "CONDUCTORS_BATON_POWER") 1 .buff false (some owner) false .single ]
+            | none => []
           else []
       | _, _ => [] }
 

@@ -351,8 +351,6 @@ private def executeHookEffectOne (acc : CombatState) (reg : BehaviorRegistry) (e
           | some owner =>
               played.updatePlayer owner.playerId fun p =>
                 { p with deck := p.deck.modify (p.deck.findIdx (·.instanceId == id)) grow }
-  | .markArrowForDestruction pid slot =>
-      updateArrowSlot acc pid slot fun arrow => { arrow with destroyAfterImpaled := true }
   | .moveDiscardCardToHand pid cid =>
       if !acc.isInProgress || acc.isEnding || isCombatEnding acc reg modSubscribers then acc
       else acc.updatePlayer pid fun p =>

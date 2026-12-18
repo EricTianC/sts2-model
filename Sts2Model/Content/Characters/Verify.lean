@@ -33,7 +33,7 @@ theorem silentRewardCardRows_length : silentRewardCardRows.length = 91 := by dec
 theorem defectRewardCardRows_length : defectRewardCardRows.length = 91 := by decide
 theorem necrobinderRewardCardRows_length : necrobinderRewardCardRows.length = 91 := by decide
 theorem regentRewardCardRows_length : regentRewardCardRows.length = 91 := by decide
-theorem foolRewardCardRows_length : foolRewardCardRows.length = 90 := by decide
+theorem foolRewardCardRows_length : foolRewardCardRows.length = 91 := by decide
 
 theorem ironcladRewardCardRows_nodup : (ironcladRewardCardRows.map (·.1)).Nodup :=
   nodup_of_sortStr _ (by decide)

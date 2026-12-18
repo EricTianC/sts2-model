@@ -52,20 +52,14 @@ private def suckBehavior : HookBehavior :=
   { afterAttack := fun ctx cs attack =>
       if !attackPowerTriggers ctx cs attack then []
       else
-        let groups := attack.receiptGroups.map fun group =>
-          let bodies := group.filterMap fun hit => do
-            let pet ← cs.findCreature hit.receiverId
-            let pid ← pet.petOwnerId
-            let player ← cs.findPlayer pid
-            pure player.creatureId
-          if bodies.isEmpty then group else group.filter fun hit => !bodies.contains hit.receiverId
-        let hits := groups.countP (·.any (·.unblockedDamage > 0))
-        .replaceReceiptGroups groups :: (if hits == 0 then [] else
-          [.run (.applyPowerById attack.attacker (ModelId.mkPower "STRENGTH_POWER") (ctx.amount * Int.ofNat hits) .buff true)]) }
+        let hits := attack.receiptGroups.countP fun group =>
+          group.any fun hit =>
+            hit.unblockedDamage > 0 && (cs.findCreature hit.receiverId).any (·.petOwnerId.isNone)
+        if hits == 0 then [] else
+          [.run (.applyPowerById attack.attacker (ModelId.mkPower "STRENGTH_POWER") (ctx.amount * Int.ofNat hits) .buff true)] }
 
 private def painfulStabsBehavior : HookBehavior :=
-  { shouldPowerBeRemovedOnDeath := fun _ _ => false
-    afterAttack := fun ctx cs attack =>
+  { afterAttack := fun ctx cs attack =>
       if !attackPowerTriggers ctx cs attack then []
       else
         let counts := attack.receiptGroups.foldl (fun totals group =>
@@ -805,7 +799,7 @@ def combatPowerEntries : List (String × (CombatState → HookBehavior)) :=
   , ("BURST_POWER", fun _ => limitedReplayPower (·.cardType == .skill))
   , ("ONE_TWO_PUNCH_POWER", fun _ => limitedReplayPower (·.cardType == .attack))
   , ("KI_VERSE_POWER", fun _ =>
-      limitedReplayPower fun c => c.tags.contains .wah || c.tags.contains .cho || c.tags.contains .ki)
+      limitedReplayPower (fun c => c.tags.contains .wah || c.tags.contains .cho) false)
   , ("SIGNAL_BOOST_POWER", fun _ => limitedReplayPower (·.cardType == .power) false)
   , ("ECHO_FORM_POWER", fun _ => echoFormBehavior)
   , ("TAG_TEAM_POWER", fun _ => tagTeamReplayBehavior)

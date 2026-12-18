@@ -236,12 +236,12 @@ private def checkFoolWave1 : Bool :=
   let rStab1 := execPlayCardHeadless vanillaEffectEnv csArrow 1 11 (some 200)
   let rFirm1 := execPlayCardHeadless vanillaEffectEnv rStab1.combat 1 13 none
   let arrowGateOk := rStab0.accepted && rFirm0.accepted &&
-    (findCreature rFirm0.combat 101).block == 6 &&
-    !(playerPiles rStab0.combat).hand.any (·.instanceId == 20) &&
+    (findCreature rStab0.combat 200).currentHp == 66 &&
+    (findCreature rStab0.combat 101).getPowerAmount (ModelId.mkPower "AIM_POWER") == 6 &&
+    (findCreature rFirm0.combat 101).block == 5 &&
     rStab1.accepted && rFirm1.accepted &&
-    (findCreature rFirm1.combat 101).block == 12 &&
-    (playerPiles rStab1.combat).hand.any (·.instanceId == 20) &&
-    !(playerPiles rStab1.combat).hand.any (·.instanceId == 21)
+    (findCreature rFirm1.combat 101).block == 10 &&
+    (findCreature rStab1.combat 101).getPowerAmount (ModelId.mkPower "AIM_POWER") == 6
   -- 2. BOW_SMACK & KI_HOP: wasImpaled captured before killing blow still grants energy / draws cards
   let impPow := { mkPow 90 200 "IMPALED_POWER" 1 .none .counter .instancedPerApplier (some 101) with
     internalData := ImpaledArrows.writeTo {} (some { slots := [0] }) }
@@ -271,7 +271,7 @@ private def checkFoolWave1 : Bool :=
     (findCreature rBrace.combat 101).getPowerAmount (ModelId.mkPower "AIM_POWER") == 22 &&
     rNail0.accepted && (findCreature rNail0.combat 200).currentHp == 80 &&
     (findCreature rNail0.combat 200).getPowerAmount (ModelId.mkPower "WEAK_POWER") == 0 &&
-    rNail1.accepted && (findCreature rNail1.combat 201).currentHp == 60 &&
+    rNail1.accepted && (findCreature rNail1.combat 201).currentHp == 55 &&
     (findCreature rNail1.combat 201).getPowerAmount (ModelId.mkPower "WEAK_POWER") == 2 &&
     (findCreature rNail1.combat 201).getPowerAmount (ModelId.mkPower "VULNERABLE_POWER") == 2
   -- 4. WAH_HAMMER (2x impaled), WAH_SYMPHONY (counts all piles incl self), CHO_CHORUS, GROWTH
@@ -288,25 +288,29 @@ private def checkFoolWave1 : Bool :=
     [mkPlayer 1 101 5 0 [sym, mkCard! "WAH_TOUCH" 1 20] [mkCard! "KI_REST" 1 21] [mkCard! "CHO_FIRM" 1 22] []]
     [mkAlly 101 1] [mkEnemy 200 80]
   let rSym := execPlayCardHeadless vanillaEffectEnv symCs 1 10 none
-  let symOk := rSym.accepted && (findCreature rSym.combat 200).currentHp == 58 -- 6 + 4*4 = 22
+  let symOk := rSym.accepted && (findCreature rSym.combat 200).currentHp == 66 -- 6 + 4*2 = 14 (Cho + Ki only)
   let chorus := mkCard! "CHO_CHORUS" 1 10
   let wTouch := mkCard! "WAH_TOUCH" 1 20
   let kHop := mkCard! "KI_HOP" 1 21
   let cReady := mkCard! "CHO_FIRM" 1 22
   let csChor := mkState [mkPlayer 1 101 5 0 [chorus, wTouch, kHop, cReady]] [mkAlly 101 1] [mkEnemy 200 80]
   let rChor := execPlayCardHeadless vanillaEffectEnv csChor 1 10 none
-  let chorOk := rChor.accepted && (findCreature rChor.combat 101).block == 12 &&
+  let chorOk := rChor.accepted && (findCreature rChor.combat 101).block == 10 &&
     (playerPiles rChor.combat).hand.map (·.instanceId) == [22] &&
     (findCreature rChor.combat 200).currentHp < 80
   let growth := mkCard! "GROWTH" 1 10 true
   let sad1 := mkCard! "SADNESS" 1 20
   let sad2 := mkCard! "SADNESS" 1 21
   let keep := mkCard! "STRIKE_FOOL" 1 22
-  let csGro := mkState [mkPlayer 1 101 3 0 [growth, sad1, sad2, keep]] [mkAlly 101 1] [mkEnemy 200 80]
+  let csGro := { mkState [mkPlayer 1 101 3 0 [growth, sad1, sad2, keep]] [mkAlly 101 1] [mkEnemy 200 80] with
+    combatCardSelectionRng := some (Rng.ofSeed 99) }
   let rGro := execPlayCardHeadless vanillaEffectEnv csGro 1 10 none
+  let groHand := (playerPiles rGro.combat).hand
   let groOk := rGro.accepted &&
-    (playerPiles rGro.combat).hand.map (·.instanceId) == [22] &&
-    (findCreature rGro.combat 101).getPowerAmount (ModelId.mkPower "STRETCH_POWER") == 12
+    (findCreature rGro.combat 101).block == 12 &&
+    groHand.countP (fun c => c.modelId == ModelId.mkCard "GROWTH" && c.upgradeLevel == 1) == 1 &&
+    groHand.countP (·.modelId == ModelId.mkCard "SADNESS") == 1 &&
+    groHand.any (·.instanceId == 22)
   arrowGateOk && bowOk && hopOk && braceNailOk && whOk && symOk && chorOk && groOk
 
 private def checkRegentAndIroncladWave1 : Bool :=
@@ -370,15 +374,15 @@ private def checkTokensWave1 : Bool :=
   let jOk := rJ1.accepted && (findCreature rJ1.combat 200).isAlive &&
     rJ2.accepted && (findCreature rJ2.combat 201).isDead &&
     rJ3.accepted && (findCreature rJ3.combat 202).isDead
-  -- 2. THE_HERMIT: Curse goes to Exhaust; non-Curse goes to Discard & triggers Sly; then draws 2
+  -- 2. THE_HERMIT: Curse goes to Exhaust; non-Curse goes to Discard & triggers Sly; then draws 3
   let her1 := mkCard! "THE_HERMIT" 1 10
   let curse := mkCard! "ASCENDERS_BANE" 1 20
-  let drawCards := [mkCard! "STRIKE_IRONCLAD" 1 30, mkCard! "DEFEND_IRONCLAD" 1 31]
+  let drawCards := [mkCard! "STRIKE_IRONCLAD" 1 30, mkCard! "DEFEND_IRONCLAD" 1 31, mkCard! "STRIKE_IRONCLAD" 1 32]
   let csHerCurse := mkState [mkPlayer 1 101 3 0 [her1, curse] drawCards] [mkAlly 101 1] [mkEnemy 200 80]
   let rHerCurse := execPlayCardHeadless vanillaEffectEnv csHerCurse 1 10 none
   let herCurseOk := rHerCurse.accepted &&
     (playerPiles rHerCurse.combat).exhaust.any (·.instanceId == 20) &&
-    (playerPiles rHerCurse.combat).hand.map (·.instanceId) == [30, 31]
+    (playerPiles rHerCurse.combat).hand.map (·.instanceId) == [30, 31, 32]
   let her2 := mkCard! "THE_HERMIT" 1 10
   let slyDef := { mkCard! "DEFEND_IRONCLAD" 1 20 with singleTurnSly := true }
   let csHerSly := mkState [mkPlayer 1 101 3 0 [her2, slyDef] drawCards] [mkAlly 101 1] [mkEnemy 200 80]
@@ -386,11 +390,11 @@ private def checkTokensWave1 : Bool :=
   let herSlyOk := rHerSly.accepted &&
     (playerPiles rHerSly.combat).discard.any (·.instanceId == 20) &&
     (findCreature rHerSly.combat 101).block == 5 &&
-    (playerPiles rHerSly.combat).hand.map (·.instanceId) == [30, 31]
+    (playerPiles rHerSly.combat).hand.map (·.instanceId) == [30, 31, 32]
   let herEmpty := mkCard! "THE_HERMIT" 1 10
   let csHerEmpty := mkState [mkPlayer 1 101 3 0 [herEmpty] drawCards] [mkAlly 101 1] [mkEnemy 200 80]
   let rHerEmpty := execPlayCardHeadless vanillaEffectEnv csHerEmpty 1 10 none
-  let herEmptyOk := rHerEmpty.accepted && (playerPiles rHerEmpty.combat).hand.map (·.instanceId) == [30, 31]
+  let herEmptyOk := rHerEmpty.accepted && (playerPiles rHerEmpty.combat).hand.map (·.instanceId) == [30, 31, 32]
   -- 3. WHEEL_OF_FORTUNE: discards hand, draws 7, triggers Sly (also draws on empty hand)
   let wof := mkCard! "WHEEL_OF_FORTUNE" 1 10
   let slyHand := { mkCard! "DEFEND_IRONCLAD" 1 20 with singleTurnSly := true }

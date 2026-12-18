@@ -134,7 +134,7 @@ private def checkEpochUnlocksAndPools : Bool :=
     , (defectPoolData, 86, ["FOCUS_POTION", "ESSENCE_OF_DARKNESS", "POTION_OF_CAPACITY"])
     , (necrobinderPoolData, 86, ["POTION_OF_DOOM", "POT_OF_GHOULS", "BONE_BREW"])
     , (regentPoolData, 86, ["STAR_POTION", "COSMIC_CONCOCTION", "KINGS_COURAGE"])
-    , (foolPoolData, 84, ["PRECISION_POTION", "BOTTLED_SONG", "CRYSTALLINE_EUPHORIA"]) ]
+    , (foolPoolData, 85, ["PRECISION_POTION", "BOTTLED_SONG", "CRYSTALLINE_EUPHORIA"]) ]
   newChars.all fun (d, expectedSoloCount, expectedClassPots) =>
     let lockedCards := d.orderedCards {}
     let fullCards := d.orderedCards allCharacterRewardUnlocks

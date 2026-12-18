@@ -26,15 +26,14 @@ private def beaconOfHopeBehavior : HookBehavior :=
       | _ => [] }
 
 private def compostBehavior : HookBehavior :=
-  { afterDeath := fun ctx cs dead _ _ =>
-      match ctx.ownerId.bind cs.findCreature with
+  { afterDeath := fun ctx cs _ wasRemovalPrevented _ =>
+      if wasRemovalPrevented then []
+      else match ctx.ownerId.bind cs.findCreature with
       | some owner =>
-          if dead.side == owner.side then []
-          else
-            (cs.getTeammatesOf owner.side).filterMap fun c =>
-              if c.isAlive && c.isPlayer && ctx.amount > 0 then
-                c.playerId.map fun pid => .gainEnergy pid ctx.amount.toNat
-              else none
+          (cs.getTeammatesOf owner.side).filterMap fun c =>
+            if c.isAlive && c.isPlayer && ctx.amount > 0 then
+              c.playerId.map fun pid => .gainEnergy pid ctx.amount.toNat
+            else none
       | none => [] }
 
 private def coveredBehavior : HookBehavior :=

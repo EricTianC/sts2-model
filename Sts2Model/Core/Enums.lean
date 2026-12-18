@@ -19,6 +19,7 @@ structure ValueProp where
   move         : Bool := false  -- bit 8
   skipHurtAnim : Bool := false  -- bit 0x10
   fromArrow    : Bool := false  -- bit 0x20
+  isAoe        : Bool := false  -- bit 0x40
   deriving Repr, DecidableEq, Inhabited
 
 namespace ValueProp
@@ -30,14 +31,16 @@ def toBitmask (p : ValueProp) : Nat :=
   (if p.unpowered then 4 else 0) +
   (if p.move then 8 else 0) +
   (if p.skipHurtAnim then 16 else 0) +
-  (if p.fromArrow then 32 else 0)
+  (if p.fromArrow then 32 else 0) +
+  (if p.isAoe then 64 else 0)
 
 def ofBitmask (m : Nat) : ValueProp :=
   { unblockable  := (m &&& 2) != 0
   , unpowered    := (m &&& 4) != 0
   , move         := (m &&& 8) != 0
   , skipHurtAnim := (m &&& 16) != 0
-  , fromArrow    := (m &&& 32) != 0 }
+  , fromArrow    := (m &&& 32) != 0
+  , isAoe        := (m &&& 64) != 0 }
 
 /-- Ref: `ValuePropExtensions.IsPoweredAttack`. -/
 @[inline] def isPoweredAttack (p : ValueProp) : Bool :=
@@ -353,7 +356,6 @@ inductive OrbKind where
 inductive ArrowStatus where
   | retrieved
   | away
-  | destroyed
   deriving Repr, DecidableEq, Inhabited
 
 inductive CardRarityOddsType where

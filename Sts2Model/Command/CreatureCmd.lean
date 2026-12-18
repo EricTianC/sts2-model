@@ -327,7 +327,7 @@ def finalizeDamageDeath (cs : CombatState) (reg : BehaviorRegistry) (r : DamageR
             else if (p.internalData.getStr? InternalKey.clearAfflictionOnRemove).isSome then true
             else match p.modelId.entry with
               | "VIGOR_POWER" | "AIM_POWER" | "QUIETUS_POWER" | "GIGANTIFICATION_POWER" | "SKITTISH_POWER"
-              | "TUNE_POWER" | "FREE_CARD_POWER" | "DARK_EMBRACE_POWER" | "SPEEDSTER_POWER"
+              | "TUNE_POWER" | "DARK_EMBRACE_POWER" | "SPEEDSTER_POWER"
               | "CORROSIVE_WAVE_POWER" | "POISON_POWER" | "ACCELERANT_POWER" | "SHRINK_POWER"
               | "NOXIOUS_FUMES_POWER" | "ENVENOM_POWER" | "CONCOCT_POWER" | "INFESTED_POWER"
               | "AUTOMATION_POWER" | "CACOPHONY_POWER" | "PANACHE_POWER" | "CONFUSED_POWER" | "SUCK_POWER" => true
@@ -421,15 +421,15 @@ def dispatchDamageGiven (cs : CombatState) (reg : BehaviorRegistry) (result : Da
           m.stateLog.getLast?.getD m.currentMoveId
         stunMonster s tid (followUp.getD fallback)
 
-/-- A normal dislodge notifies listeners before returning the slot. Destroyed arrows
-    never invoke the dislodge hook. `applier` is absent for a rejected power application. -/
+/-- A normal dislodge notifies listeners before returning the slot.
+    `applier` is absent for a rejected power application. -/
 def releaseArrow (cs : CombatState) (reg : BehaviorRegistry) (shooter : Player)
     (applier : Option CreatureId) (slot : Nat) (source : Option CardInstance)
     (subs : List (ModId × ModelId) := []) : CombatState := Id.run do
   let some arrow := (cs.findPlayer shooter.playerId).bind (·.combatState) |>.bind (fun pcs => pcs.arrows[slot]?)
     | return cs
   if arrow.status != .away then return cs
-  let reacted := if arrow.destroyAfterImpaled || !cs.isInProgress || cs.isEnding ||
+  let reacted := if !cs.isInProgress || cs.isEnding ||
       isCombatEnding cs reg subs then cs else
     runSnapshotHooks (snapshotCombatListeners cs subs) cs fun s ref =>
       let ctx := resolveListenerCtx s ref
@@ -437,16 +437,6 @@ def releaseArrow (cs : CombatState) (reg : BehaviorRegistry) (shooter : Player)
       | none => s
       | some (.gainBlock owner amount) => (gainBlockNoReactions s reg owner amount BlockProps.nonCardUnpowered none subs).1
       | some (.gainEnergy player amount) => gainPlayerEnergy s reg player amount subs
-      | some (.triggerYah owner id player amount) =>
-          let power := (s.findCreature owner).bind (fun c => c.powers.find? (·.instanceId == id))
-          if power.any (fun p => !p.internalData.getBoolD InternalKey.yahTriggered false) then
-            let marked := s.updateCreature owner fun c =>
-              { c with powers := c.powers.map fun p =>
-                  if p.instanceId == id then
-                    { p with internalData := p.internalData.setBool InternalKey.yahTriggered true }
-                  else p }
-            gainPlayerEnergy marked reg player amount subs
-          else s
   return settleArrowSlot reacted shooter.playerId slot
 
 def dislodgeImpaledArrow (cs : CombatState) (reg : BehaviorRegistry) (target : CreatureId)
@@ -695,7 +685,10 @@ def dispatchConfirmedDeath (cs : CombatState) (reg : BehaviorRegistry) (target :
       else
         let fatalEligible := shouldOwnerDeathTriggerFatal afterShrink reg dead
         runSnapshotHooks (snapshotCombatListeners afterShrink subs) afterShrink fun state ref =>
-          let effects := (reg ref.modelId).afterDeath (resolveListenerCtx state ref) state dead false fatalEligible
+          let ctx := resolveListenerCtx state ref
+          let beh := reg ref.modelId
+          let effects := beh.afterDeath ctx state dead false fatalEligible ++
+            beh.afterDeathWithSource ctx state dead source false fatalEligible
           effects.foldl (fun s eff =>
             match eff with
             | .modifyCardEnergyCost pid cid modifier =>

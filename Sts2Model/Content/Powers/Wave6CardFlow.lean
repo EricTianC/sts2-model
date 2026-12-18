@@ -4,12 +4,14 @@
   Reference: `reference/sts2/MegaCrit.Sts2.Core.Models.Powers/*.cs`
 -/
 import Sts2Model.Content.Powers.Core
+import Sts2Model.Mechanics.Melody
 
 namespace Sts2Model.Content
 
 open Sts2Model.Core
 open Sts2Model.Model
 open Sts2Model.Hook
+open Sts2Model.Mechanics
 
 private def playResolvedEnergy (play : CardPlay) : Nat :=
   if play.isAutoPlay then play.energyValue.getD 0 else play.energySpent
@@ -87,7 +89,8 @@ private def ensembleBehavior (cs : CombatState) : HookBehavior :=
   , afterCardPlayed := fun ctx state _ play =>
       match ctx.ref with
       | .power owner iid _ =>
-          if (state.findPlayer play.playerId).any (·.creatureId != owner) then
+          if (state.findPlayer play.playerId).any (·.creatureId != owner) &&
+              play.playIndex + 1 == play.playCount then
             [.decrementPower owner iid]
           else []
       | _ => [] }
@@ -208,14 +211,14 @@ private def jugglingBehavior : HookBehavior :=
       | _ => [] }
 
 private def motifBehavior : HookBehavior :=
-  { afterCardPlayedPile := fun ctx cs card _ =>
+  { afterCardPlayedPile := fun ctx cs card play =>
       match ctx.ownerId with
       | some owner =>
           if !(cs.findPlayer card.ownerId).any (·.creatureId == owner) || ctx.amount ≤ 0 then []
           else
-            let n1 := if card.hasTag .wah && cs.countStartedTagThisTurn card.ownerId .wah == 1 then 1 else 0
-            let n2 := if card.hasTag .cho && cs.countStartedTagThisTurn card.ownerId .cho == 1 then 1 else 0
-            let n3 := if card.hasTag .ki && cs.countStartedTagThisTurn card.ownerId .ki == 1 then 1 else 0
+            let n1 := if card.hasTag .wah && isFirstMelodyPlayThisTurn cs play .wah then 1 else 0
+            let n2 := if card.hasTag .cho && isFirstMelodyPlayThisTurn cs play .cho then 1 else 0
+            let n3 := if card.hasTag .ki && isFirstMelodyPlayThisTurn cs play .ki then 1 else 0
             let total := (n1 + n2 + n3) * ctx.amount.toNat
             if total > 0 then [.draw card.ownerId total] else []
       | none => [] }
@@ -306,11 +309,11 @@ private def rageBehavior : HookBehavior :=
       | _ => [] }
 
 private def songPathBehavior : HookBehavior :=
-  { afterCardPlayed := fun ctx cs card _ =>
+  { afterCardPlayed := fun ctx cs card play =>
       match ctx.ownerId with
       | some owner =>
           if (cs.findPlayer card.ownerId).any (·.creatureId == owner) &&
-              card.hasTag .cho && cs.countStartedTagThisTurn card.ownerId .cho == 1 then
+              card.hasTag .cho && isFirstMelodyPlayThisTurn cs play .cho then
             [.gainBlock owner (Dec.ofInt ctx.amount) BlockProps.nonCardUnpowered]
           else []
       | none => [] }

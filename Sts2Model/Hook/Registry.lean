@@ -30,11 +30,11 @@ structure HookCatalogEntry where
   deriving Repr, DecidableEq, Inhabited
 
 def beforeHookNames : List String :=
-  [ "BeforeAttack", "BeforeBlockGained", "BeforeCardAutoPlayed", "BeforeCardPlayed"
-  , "BeforeCardRemoved", "BeforeCombatStart", "BeforeCombatRewardOffered"
-  , "BeforeDamageReceived", "BeforeDeath", "BeforeFlush", "BeforeHandDraw"
-  , "BeforePotionUsed", "BeforePowerAmountChanged", "BeforeRoomEntered"
-  , "BeforeSideTurnStart", "BeforeSideTurnEnd" ]
+  [ "BeforeActEntered", "BeforeAttack", "BeforeBlockGained", "BeforeCardAutoPlayed"
+  , "BeforeCardPlayed", "BeforeCardRemoved", "BeforeCombatStart"
+  , "BeforeCombatRewardOffered", "BeforeDamageReceived", "BeforeDeath"
+  , "BeforeFlush", "BeforeHandDraw", "BeforePotionUsed", "BeforePowerAmountChanged"
+  , "BeforeRoomEntered", "BeforeSideTurnStart", "BeforeSideTurnEnd" ]
 
 def afterHookNames : List String :=
   [ "AfterActEntered", "AfterArrowDislodged", "AfterArrowImpaled", "AfterArrowShot"
@@ -95,7 +95,7 @@ def shouldHookNames : List String :=
 def tryHookNames : List String :=
   [ "TryModifyCardRewardOptions", "TryReplaceDefaultRoomRewards" ]
 
-/-- All 154 public hooks from `reference/sts2/MegaCrit.Sts2.Core.Hooks/Hook.cs`. -/
+/-- All 155 public hooks from `reference/sts2/MegaCrit.Sts2.Core.Hooks/Hook.cs`. -/
 def allHookEntries : List HookCatalogEntry :=
   beforeHookNames.map (⟨·, .before⟩) ++
   afterHookNames.map (⟨·, .after⟩) ++
@@ -103,12 +103,12 @@ def allHookEntries : List HookCatalogEntry :=
   shouldHookNames.map (⟨·, .should⟩) ++
   tryHookNames.map (⟨·, .«try»⟩)
 
-theorem hookCatalog_before_count : beforeHookNames.length = 16 := rfl
+theorem hookCatalog_before_count : beforeHookNames.length = 17 := rfl
 theorem hookCatalog_after_count  : afterHookNames.length = 68 := rfl
 theorem hookCatalog_modify_count : modifyHookNames.length = 41 := rfl
 theorem hookCatalog_should_count : shouldHookNames.length = 27 := rfl
 theorem hookCatalog_try_count    : tryHookNames.length = 2 := rfl
-theorem hookCatalog_total        : allHookEntries.length = 154 := by
+theorem hookCatalog_total        : allHookEntries.length = 155 := by
   simp [allHookEntries, hookCatalog_before_count, hookCatalog_after_count,
         hookCatalog_modify_count, hookCatalog_should_count, hookCatalog_try_count]
 

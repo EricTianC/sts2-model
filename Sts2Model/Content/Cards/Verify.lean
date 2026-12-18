@@ -1,5 +1,5 @@
 /-
-  Kernel-verified Card catalog invariants (717 total, 717 modeled = 100%, 0 sorry, 0 native_decide).
+  Kernel-verified Card catalog invariants (718 total, 718 modeled = 100%, 0 sorry, 0 native_decide).
 -/
 import Sts2Model.Core.SortedList
 import Sts2Model.Content.Cards.Ironclad
@@ -54,8 +54,8 @@ theorem regentCards_length : regentCards.length = 91 := by
 private theorem foolCardsChunk0_len : foolCardsChunk0.length = 25 := rfl
 private theorem foolCardsChunk1_len : foolCardsChunk1.length = 25 := rfl
 private theorem foolCardsChunk2_len : foolCardsChunk2.length = 25 := rfl
-private theorem foolCardsChunk3_len : foolCardsChunk3.length = 15 := rfl
-theorem foolCards_length : foolCards.length = 90 := by
+private theorem foolCardsChunk3_len : foolCardsChunk3.length = 16 := rfl
+theorem foolCards_length : foolCards.length = 91 := by
   simp only [foolCards, List.length_append, foolCardsChunk0_len, foolCardsChunk1_len, foolCardsChunk2_len, foolCardsChunk3_len]
 
 private theorem colorlessCardsChunk0_len : colorlessCardsChunk0.length = 25 := rfl
@@ -81,7 +81,7 @@ def cardPools : List (List CardDef) :=
 def allCardDefs : List CardDef :=
   cardPools.flatten
 
-theorem allCardDefs_length : allCardDefs.length = 717 := by
+theorem allCardDefs_length : allCardDefs.length = 718 := by
   simp only [allCardDefs, cardPools, List.flatten_cons, List.flatten_nil, List.append_nil, List.length_append,
     ironcladCards_length, silentCards_length, defectCards_length, necrobinderCards_length, regentCards_length, foolCards_length, colorlessCards_length, tokensCards_length, specialCards_length]
 
@@ -113,11 +113,11 @@ private def tc12 : List (Nat × String) := [(1, "LEADING_STRIKE"), (2, "LEAP"), 
 private theorem tc12_sorted : isStrictlySorted (tc12.map Prod.snd) = true := by decide
 private def tc13 : List (Nat × String) := [(8, "MIGHTY_SHIELD"), (8, "MIGHTY_WEAPON"), (6, "MIMIC"), (6, "MIND_BLAST"), (7, "MIND_ROT"), (7, "MINION_DIVE_BOMB"), (7, "MINION_SACRIFICE"), (7, "MINION_STRIKE"), (1, "MIRAGE"), (3, "MISERY"), (2, "MODDED"), (0, "MOLTEN_FIST"), (2, "MOMENTUM_STRIKE"), (4, "MONARCHS_GAZE"), (4, "MONOLOGUE"), (5, "MOTIF"), (5, "MOURNING_BLOW"), (2, "MULTI_CAST"), (1, "MURDER"), (5, "MYTHIC_FORM"), (6, "MY_SHINIES"), (5, "NAIL"), (3, "NECRO_MASTERY"), (3, "NEGATIVE_PULSE"), (8, "NEOWS_FURY"), (3, "NEUROSURGE"), (1, "NEUTRALIZE"), (4, "NEUTRON_AEGIS"), (1, "NIGHTMARE"), (5, "NOCK")]
 private theorem tc13_sorted : isStrictlySorted (tc13.map Prod.snd) = true := by decide
-private def tc14 : List (Nat × String) := [(8, "NORMALITY"), (6, "NOSTALGIA"), (0, "NOT_YET"), (1, "NOXIOUS_FUMES"), (3, "NO_ESCAPE"), (2, "NULL"), (3, "OBLIVION"), (0, "OFFERING"), (6, "OMNISLICE"), (2, "ONE_FOR_ALL"), (0, "ONE_TWO_PUNCH"), (4, "ORBIT"), (1, "OUTBREAK"), (8, "OUTMANEUVER"), (0, "OUTRAGE"), (2, "OVERCLOCK"), (0, "PACTS_END"), (3, "PAGESTORM"), (4, "PALE_BLUE_DOT"), (6, "PANACHE"), (6, "PANIC_BUTTON"), (4, "PARRY"), (3, "PARSE"), (4, "PARTICLE_WALL"), (4, "PATTER"), (8, "PECK"), (0, "PERFECTED_STRIKE"), (1, "PHANTOM_BLADES"), (4, "PHOTON_CUT"), (1, "PIERCING_WAIL")]
+private def tc14 : List (Nat × String) := [(8, "NORMALITY"), (6, "NOSTALGIA"), (0, "NOT_YET"), (1, "NOXIOUS_FUMES"), (3, "NO_ESCAPE"), (2, "NULL"), (3, "OBLIVION"), (0, "OFFERING"), (6, "OMNISLICE"), (2, "ONE_FOR_ALL"), (0, "ONE_TWO_PUNCH"), (5, "OPTIMISM"), (4, "ORBIT"), (1, "OUTBREAK"), (8, "OUTMANEUVER"), (0, "OUTRAGE"), (2, "OVERCLOCK"), (0, "PACTS_END"), (3, "PAGESTORM"), (4, "PALE_BLUE_DOT"), (6, "PANACHE"), (6, "PANIC_BUTTON"), (4, "PARRY"), (3, "PARSE"), (4, "PARTICLE_WALL"), (4, "PATTER"), (8, "PECK"), (0, "PERFECTED_STRIKE"), (1, "PHANTOM_BLADES"), (4, "PHOTON_CUT"), (1, "PIERCING_WAIL")]
 private theorem tc14_sorted : isStrictlySorted (tc14.map Prod.snd) = true := by decide
 private def tc15 : List (Nat × String) := [(0, "PILLAGE"), (4, "PILLAR_OF_CREATION"), (1, "PINPOINT"), (4, "PLOT"), (1, "POISONED_STAB"), (3, "POKE"), (0, "POMMEL_STRIKE"), (8, "POOR_SLEEP"), (1, "POUNCE"), (1, "PRECISE_CUT"), (1, "PREDATOR"), (1, "PREPARED"), (6, "PREP_TIME"), (0, "PRIMAL_FORCE"), (6, "PRODUCTION"), (6, "PROLONG"), (4, "PROPHESIZE"), (3, "PROTECTOR"), (6, "PROWESS"), (3, "PULL_AGGRO"), (3, "PULL_FROM_BELOW"), (5, "PUNCH_OF_JOY"), (6, "PURITY"), (3, "PUTREFY"), (0, "PYRE"), (2, "QUADCAST"), (4, "QUASAR"), (5, "QUICK_SHOT"), (5, "QUIETUS"), (5, "QUIVER")]
 private theorem tc15_sorted : isStrictlySorted (tc15.map Prod.snd) = true := by decide
-private def tc16 : List (Nat × String) := [(4, "RADIATE"), (0, "RAGE"), (2, "RAINBOW"), (5, "RAIN_SHOT"), (6, "RALLY"), (0, "RAMPAGE"), (5, "RAPID_SHOT"), (3, "RATTLE"), (3, "REANIMATE"), (3, "REAP"), (3, "REAPER_FORM"), (3, "REAVE"), (2, "REBOOT"), (8, "REBOUND"), (5, "RECALL"), (4, "REFINE_BLADE"), (4, "REFLECT"), (1, "REFLEX"), (2, "REFRACT"), (8, "REGRET"), (8, "RELAX"), (6, "REND"), (5, "REPEAT_SHOT"), (4, "RESONANCE"), (6, "RESTLESSNESS"), (5, "RHYTHM_STRIKE"), (1, "RICOCHET"), (3, "RIGHT_HAND_HAND"), (8, "RIP_AND_TEAR"), (2, "ROCKET_PUNCH")]
+private def tc16 : List (Nat × String) := [(4, "RADIATE"), (0, "RAGE"), (2, "RAINBOW"), (5, "RAIN_SHOT"), (6, "RALLY"), (0, "RAMPAGE"), (3, "RATTLE"), (3, "REANIMATE"), (3, "REAP"), (3, "REAPER_FORM"), (3, "REAVE"), (2, "REBOOT"), (8, "REBOUND"), (5, "RECALL"), (4, "REFINE_BLADE"), (4, "REFLECT"), (1, "REFLEX"), (2, "REFRACT"), (8, "REGRET"), (8, "RELAX"), (6, "REND"), (5, "REPEAT_SHOT"), (4, "RESONANCE"), (6, "RESTLESSNESS"), (5, "RHYTHM_STRIKE"), (1, "RICOCHET"), (3, "RIGHT_HAND_HAND"), (8, "RIP_AND_TEAR"), (2, "ROCKET_PUNCH")]
 private theorem tc16_sorted : isStrictlySorted (tc16.map Prod.snd) = true := by decide
 private def tc17 : List (Nat × String) := [(6, "ROLLING_BOULDER"), (4, "ROYALTIES"), (4, "ROYAL_GAMBLE"), (5, "RUMMAGE"), (0, "RUPTURE"), (3, "SACRIFICE"), (8, "SADNESS"), (6, "SALVO"), (2, "SCAVENGE"), (3, "SCOURGE"), (2, "SCRAPE"), (6, "SCRAWL"), (3, "SCULPTING_STRIKE"), (3, "SEANCE"), (0, "SECOND_WIND"), (6, "SECRET_TECHNIQUE"), (6, "SECRET_WEAPON"), (6, "SEEKER_STRIKE"), (4, "SEEKING_EDGE"), (5, "SELF_DEPRECATE"), (3, "SENTRY_MODE"), (1, "SERPENT_FORM"), (5, "SERRATED_ARROWS"), (0, "SETUP_STRIKE"), (4, "SEVEN_STARS"), (3, "SEVERANCE"), (1, "SHADOWMELD"), (2, "SHADOW_SHIELD"), (1, "SHADOW_STEP"), (8, "SHAME")]
 private theorem tc17_sorted : isStrictlySorted (tc17.map Prod.snd) = true := by decide
@@ -129,7 +129,7 @@ private def tc20 : List (Nat × String) := [(4, "STRIKE_REGENT"), (1, "STRIKE_SI
 private theorem tc20_sorted : isStrictlySorted (tc20.map Prod.snd) = true := by decide
 private def tc21 : List (Nat × String) := [(7, "THE_EMPRESS"), (7, "THE_FOOL"), (6, "THE_GAMBIT"), (7, "THE_HANGED_MAN"), (7, "THE_HERMIT"), (7, "THE_HIEROPHANT"), (7, "THE_HIGH_PRIESTESS"), (1, "THE_HUNT"), (7, "THE_LOVERS"), (7, "THE_MAGICIAN"), (7, "THE_MOON"), (3, "THE_SCYTHE"), (4, "THE_SEALED_THRONE"), (7, "THE_SHOT"), (4, "THE_SMITH"), (7, "THE_STAR"), (7, "THE_SUN"), (7, "THE_TOWER"), (7, "THE_WORLD"), (6, "THINKING_AHEAD"), (0, "THRASH"), (6, "THRUMMING_HATCHET"), (2, "THUNDER"), (0, "THUNDERCLAP"), (5, "TIMBER"), (3, "TIMES_UP"), (1, "TOOLS_OF_THE_TRADE"), (8, "TORIC_TOUGHNESS"), (8, "TOXIC"), (1, "TRACKING")]
 private theorem tc21_sorted : isStrictlySorted (tc21.map Prod.snd) = true := by decide
-private def tc22 : List (Nat × String) := [(3, "TRANSFIGURE"), (2, "TRASH_TO_TREASURE"), (0, "TREMBLE"), (5, "TRICK_SHOT"), (0, "TRUE_GRIT"), (5, "TUNE"), (2, "TURBO"), (4, "TUTOR"), (0, "TWIN_STRIKE"), (4, "TYRANNY"), (6, "ULTIMATE_DEFEND"), (6, "ULTIMATE_STRIKE"), (3, "UNDEATH"), (3, "UNDERWORLD"), (3, "UNLEASH"), (0, "UNMOVABLE"), (0, "UNRELENTING"), (1, "UNTOUCHABLE"), (0, "UPPERCUT"), (2, "UPROAR"), (5, "UPROOT"), (1, "UP_MY_SLEEVE"), (3, "VEILPIERCER"), (4, "VENERATE"), (0, "VICIOUS"), (5, "VIOLENT_CHORD"), (5, "VITRIOL"), (8, "VOID"), (4, "VOID_FORM"), (6, "VOLLEY")]
+private def tc22 : List (Nat × String) := [(3, "TRANSFIGURE"), (2, "TRASH_TO_TREASURE"), (0, "TREMBLE"), (5, "TRICK_SHOT"), (0, "TRUE_GRIT"), (5, "TUNE"), (2, "TURBO"), (4, "TUTOR"), (5, "TWIN_SHOT"), (0, "TWIN_STRIKE"), (4, "TYRANNY"), (6, "ULTIMATE_DEFEND"), (6, "ULTIMATE_STRIKE"), (3, "UNDEATH"), (3, "UNDERWORLD"), (3, "UNLEASH"), (0, "UNMOVABLE"), (0, "UNRELENTING"), (1, "UNTOUCHABLE"), (0, "UPPERCUT"), (2, "UPROAR"), (5, "UPROOT"), (1, "UP_MY_SLEEVE"), (3, "VEILPIERCER"), (4, "VENERATE"), (0, "VICIOUS"), (5, "VIOLENT_CHORD"), (5, "VITRIOL"), (8, "VOID"), (4, "VOID_FORM"), (6, "VOLLEY")]
 private theorem tc22_sorted : isStrictlySorted (tc22.map Prod.snd) = true := by decide
 private def tc23 : List (Nat × String) := [(2, "VOLTAIC"), (5, "WAH_BLAST"), (5, "WAH_CHO"), (5, "WAH_CHO_KI"), (5, "WAH_HAMMER"), (5, "WAH_KI"), (5, "WAH_SWEEP"), (5, "WAH_SYMPHONY"), (5, "WAH_TOUCH"), (7, "WASTE_AWAY"), (1, "WELL_LAID_PLANS"), (7, "WHEEL_OF_FORTUNE"), (0, "WHIRLWIND"), (8, "WHISTLE"), (5, "WHISTLING_ARROWS"), (2, "WHITE_NOISE"), (8, "WISH"), (3, "WISP"), (8, "WITHER"), (8, "WOUND"), (1, "WRAITH_FORM"), (5, "WREST"), (8, "WRITHE"), (4, "WROUGHT_IN_WAR"), (5, "YAH"), (5, "YOGA"), (2, "ZAP")]
 private theorem tc23_sorted : isStrictlySorted (tc23.map Prod.snd) = true := by decide
@@ -267,9 +267,9 @@ private def foolCardsChunk0Ids : List String := ["ALL_IS_WELL", "ANGUISH", "ARCH
 private theorem foolCardsChunk0Ids_eq : foolCardsChunk0.map (·.id) = foolCardsChunk0Ids := rfl
 private def foolCardsChunk1Ids : List String := ["ENNUI", "ENRAPTURE", "ENSEMBLE", "EPIC_RETRIEVAL", "EXPLOSIVE_ARROWS", "FLORESCENCE", "FOOLISH_SHOT", "GROWTH", "HARMONIC_SHIELD", "HEAVY_SHOT", "HIDDEN_ROOTS", "HOBBLING_SHOT", "HONING", "JEST", "KI_CHANT", "KI_HOP", "KI_REST", "KI_VERSE", "KI_WHIP", "LOCKED_IN", "LOST_LUTE", "LULLABY", "MELODIC_SHOT", "MOTIF", "MOURNING_BLOW"]
 private theorem foolCardsChunk1Ids_eq : foolCardsChunk1.map (·.id) = foolCardsChunk1Ids := rfl
-private def foolCardsChunk2Ids : List String := ["MYTHIC_FORM", "NAIL", "NOCK", "PUNCH_OF_JOY", "QUICK_SHOT", "QUIETUS", "QUIVER", "RAIN_SHOT", "RAPID_SHOT", "RECALL", "REPEAT_SHOT", "RHYTHM_STRIKE", "RUMMAGE", "SELF_DEPRECATE", "SERRATED_ARROWS", "SHOW_OFF", "SIMPLETON", "SKY_SHOT", "SONG_PATH", "SORROWFUL_STRIKE", "STEADY_CADENCE", "STRIKE_FOOL", "TIMBER", "TRICK_SHOT", "TUNE"]
+private def foolCardsChunk2Ids : List String := ["MYTHIC_FORM", "NAIL", "NOCK", "OPTIMISM", "PUNCH_OF_JOY", "QUICK_SHOT", "QUIETUS", "QUIVER", "RAIN_SHOT", "RECALL", "REPEAT_SHOT", "RHYTHM_STRIKE", "RUMMAGE", "SELF_DEPRECATE", "SERRATED_ARROWS", "SHOW_OFF", "SIMPLETON", "SKY_SHOT", "SONG_PATH", "SORROWFUL_STRIKE", "STEADY_CADENCE", "STRIKE_FOOL", "TIMBER", "TRICK_SHOT", "TUNE"]
 private theorem foolCardsChunk2Ids_eq : foolCardsChunk2.map (·.id) = foolCardsChunk2Ids := rfl
-private def foolCardsChunk3Ids : List String := ["UPROOT", "VIOLENT_CHORD", "VITRIOL", "WAH_BLAST", "WAH_CHO", "WAH_CHO_KI", "WAH_HAMMER", "WAH_KI", "WAH_SWEEP", "WAH_SYMPHONY", "WAH_TOUCH", "WHISTLING_ARROWS", "WREST", "YAH", "YOGA"]
+private def foolCardsChunk3Ids : List String := ["TWIN_SHOT", "UPROOT", "VIOLENT_CHORD", "VITRIOL", "WAH_BLAST", "WAH_CHO", "WAH_CHO_KI", "WAH_HAMMER", "WAH_KI", "WAH_SWEEP", "WAH_SYMPHONY", "WAH_TOUCH", "WHISTLING_ARROWS", "WREST", "YAH", "YOGA"]
 private theorem foolCardsChunk3Ids_eq : foolCardsChunk3.map (·.id) = foolCardsChunk3Ids := rfl
 private theorem fool_filter_eq : (allTagged.filter (fun x => x.1 == 5)).map Prod.snd = foolCards.map (·.id) := by
   simp only [allTagged, foolCards, List.filter_append, List.map_append, foolCardsChunk0Ids_eq, foolCardsChunk1Ids_eq, foolCardsChunk2Ids_eq, foolCardsChunk3Ids_eq]
@@ -319,7 +319,7 @@ private theorem allChunks_modeled :
     , specialCardsChunk0, specialCardsChunk1, specialCardsChunk2 ].all
       (fun chunk => chunk.all (·.onPlay.isSome)) = true := by decide
 
-/-- Pure-kernel proof that all 717 vanilla cards have an explicit executable `onPlay` spec
+/-- Pure-kernel proof that all 718 vanilla cards have an explicit executable `onPlay` spec
     (including `inheritsEmptyOnPlay` unplayable/quest cards; zero `native_decide`). -/
 theorem allCardDefs_allModeled : ∀ d ∈ allCardDefs, d.onPlay.isSome = true := by
   have hFlat : allCardDefs =
@@ -341,7 +341,7 @@ theorem allCardDefs_allModeled : ∀ d ∈ allCardDefs, d.onPlay.isSome = true :
   have hChunkAll := (List.all_eq_true.mp allChunks_modeled) chunk hChunk
   exact (List.all_eq_true.mp hChunkAll) d hMem
 
-theorem allCardDefs_modeled_length : (allCardDefs.filter (·.onPlay.isSome)).length = 717 := by
+theorem allCardDefs_modeled_length : (allCardDefs.filter (·.onPlay.isSome)).length = 718 := by
   have hEq : allCardDefs.filter (·.onPlay.isSome) = allCardDefs :=
     List.filter_eq_self.mpr allCardDefs_allModeled
   rw [hEq]

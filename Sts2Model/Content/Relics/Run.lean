@@ -167,7 +167,6 @@ def eventAncientRunEntries : List (String × RunRelicBehavior) :=
       [ ("BASH", "BREAK"), ("NEUTRALIZE", "SUPPRESS"), ("UNLEASH", "PROTECTOR")
       , ("FALLING_STAR", "METEOR_SHOWER"), ("DUALCAST", "QUADCAST"), ("FOOLISH_SHOT", "DIVINE_SHOT") ]))
   , ("PAELS_GROWTH", { rarity := some .ancient, pickup := .enchantDeck .clone 4 (.range 1 1)
-                       , addsRestSiteOption := some .clone
                        , modeledInStandardRoom := true, modeledInStandardReward := true })
   , ("MEAT_CLEAVER", { rarity := some .ancient, addsRestSiteOption := some .cook
                        , modeledInStandardRoom := true, modeledInStandardReward := true })

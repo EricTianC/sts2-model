@@ -384,8 +384,9 @@ def colorlessCardsChunk1 : List CardDef := [
   , cardType := .attack
   , rarity := .rare
   , targetType := .anyEnemy
-  , baseDamage := Dec.ofInt 1
-  , onPlay := some (effSpec fun up => EffectM.attackHitsPerGold (Dec.ofInt 1) (if up then 10 else 20)) },
+  , baseDamage := Dec.ofInt 2
+  , upgradeOps := some [.damage (Dec.ofInt 1)]
+  , onPlay := some (effSpec fun up => EffectM.attackHitsPerGold (Dec.ofInt (if up then 3 else 2)) 25 1) },
   { id := "NOSTALGIA"
   , className := "Nostalgia"
   , baseCost := 1

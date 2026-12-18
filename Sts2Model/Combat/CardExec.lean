@@ -902,13 +902,16 @@ private def runCardTasksCore (env : EffectEnv) (actionOwner : PlayerId) (stepIdx
                 if hasInteractiveDrawOrShuffleHook cs0 reg [] then
                   let (beforeDraw, drawCount) := preparePlayerTurnHandDraw cs0 reg pid baseDraw []
                   let work := CardTask.drawTurnCards pid drawCount true
-                    (fun drawn => [.continueTurnSetup pid baseDraw true [] (snapshotCombatListeners drawn [])]) :: rest
+                    (fun drawn =>
+                      let early := runPlayerTurnStartEarly drawn (env.behaviorReg drawn) pid []
+                      [.continueTurnSetup pid baseDraw true [] (snapshotCombatListeners early [])]) :: rest
                   runCardTasksCore env actionOwner stepIdx deferAutomatic vakuuAutoSelect n work { r with combat := beforeDraw }
                 else
                   let drawn := drawPlayerTurnHand cs0 reg pid baseDraw []
+                  let early := runPlayerTurnStartEarly drawn (env.behaviorReg drawn) pid []
                   runCardTasksCore env actionOwner stepIdx deferAutomatic vakuuAutoSelect n
-                    (.continueTurnSetup pid baseDraw true [] (snapshotCombatListeners drawn []) :: rest)
-                    { r with combat := drawn }
+                    (.continueTurnSetup pid baseDraw true [] (snapshotCombatListeners early []) :: rest)
+                    { r with combat := early }
       else
         let reg := env.behaviorReg cs0
         match pendingRefs with

@@ -358,10 +358,11 @@ private def testConductorsBaton : Bool :=
   let batonRelic := (nextTurnStart.findPlayer 1).bind (·.relics.find? (·.modelId == ModelId.mkRelic "CONDUCTORS_BATON"))
   let okPlay := fun (r : HeadlessCardResult) => r.accepted && r.error.isNone
   okPlay r1 && okPlay r2 && okPlay r3 && okPlay r4 && noEarly && hasPower &&
-    hitPow.map (fun r => (r.blockedDamage, r.unblockedDamage)) == [(7, 8)] &&
-    hitUnpow.map (fun r => (r.blockedDamage, r.unblockedDamage)) == [(7, 13)] &&
+    hitPow.map (fun r => (r.blockedDamage, r.unblockedDamage)) == [(8, 7)] &&
+    hitUnpow.map (fun r => (r.blockedDamage, r.unblockedDamage)) == [(8, 12)] &&
     (findCreature nextTurnStart 101).getPowerAmount (ModelId.mkPower "CONDUCTORS_BATON_POWER") == 0 &&
-    batonRelic.any (fun r => !r.internalData.getBoolD InternalKey.conductorsBatonTriggered false)
+    batonRelic.any (fun r =>
+      (r.internalData.getNatListD InternalKey.conductorsBatonPaidCompletions []).isEmpty)
 
 private def testExerciseMat : Bool :=
   let p1 := mkPlayer 1 101 "FOOL" (relics := [{ modelId := ModelId.mkRelic "EXERCISE_MAT" }])

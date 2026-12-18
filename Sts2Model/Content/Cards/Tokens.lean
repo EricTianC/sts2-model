@@ -47,8 +47,8 @@ def tokensCardsChunk0 : List CardDef := [
   , targetType := .anyEnemy
   , keywords := [.exhaust]
   , onPlay := some (effSpec fun up =>
-      if up then (EffectM.applyPower .chosenTarget (mkGenPower "DOOM_POWER" .debuff .counter .none false) (Dec.ofInt 99))
-      else (EffectM.applyPower .chosenTarget (mkGenPower "DOOM_POWER" .debuff .counter .none false) (Dec.ofInt 75))) },
+      if up then (EffectM.applyPower .chosenTarget (mkGenPower "DOOM_POWER" .debuff .counter .none false) (Dec.ofInt 81))
+      else (EffectM.applyPower .chosenTarget (mkGenPower "DOOM_POWER" .debuff .counter .none false) (Dec.ofInt 66))) },
   { id := "DISINTEGRATION"
   , className := "Disintegration"
   , baseCost := -1
@@ -250,12 +250,12 @@ def tokensCardsChunk0 : List CardDef := [
   , rarity := .token
   , targetType := .self
   , keywords := [.exhaust]
-  , baseBlock := Dec.ofInt 30
+  , baseBlock := Dec.ofInt 20
   , gainsBlock := true
   , upgradeOps := some [.block (Dec.ofInt 5)]
   , onPlay := some (effSpec fun up =>
-      if up then (EffectM.gainBlock .self (Dec.ofInt 35))
-      else (EffectM.gainBlock .self (Dec.ofInt 30))) },
+      if up then (EffectM.gainBlock .self (Dec.ofInt 25))
+      else (EffectM.gainBlock .self (Dec.ofInt 20))) },
   { id := "THE_CHARIOT"
   , className := "TheChariot"
   , baseCost := 0
@@ -285,8 +285,8 @@ def tokensCardsChunk0 : List CardDef := [
   , targetType := .self
   , keywords := [.exhaust]
   , onPlay := some (effSpec fun up =>
-      if up then (EffectM.gainEnergy 9)
-      else (EffectM.gainEnergy 7)) },
+      if up then (EffectM.gainEnergy 4)
+      else (EffectM.gainEnergy 3)) },
   { id := "THE_EMPRESS"
   , className := "TheEmpress"
   , baseCost := 0
@@ -308,7 +308,7 @@ def tokensCardsChunk0 : List CardDef := [
   , rarity := .token
   , targetType := .self
   , keywords := [.exhaust]
-  , onPlay := some (effSpec fun up => EffectM.autoPlayRandomFromPile .hand (fun _ => true) (if up then 3 else 2)) }
+  , onPlay := some (effSpec fun up => EffectM.autoPlayRandomFromPile .hand (fun _ => true) (if up then 3 else 2) false) }
 ]
 
 def tokensCardsChunk1 : List CardDef := [
@@ -335,7 +335,7 @@ def tokensCardsChunk1 : List CardDef := [
   , keywords := [.exhaust]
   , onPlay := some (effSpec fun up => do
       EffectM.discardOrExhaustCurseFromHand
-      let _ ← EffectM.draw (if up then 3 else 2)) },
+      let _ ← EffectM.draw (if up then 4 else 3)) },
   { id := "THE_HIEROPHANT"
   , className := "TheHierophant"
   , baseCost := 0
@@ -344,8 +344,7 @@ def tokensCardsChunk1 : List CardDef := [
   , targetType := .self
   , keywords := [.exhaust]
   , onPlay := some (effSpec fun up =>
-      EffectM.generatePoolCards .colorless .all (if up then 4 else 3) true false
-        (.addEnergyThisTurnOrUntilPlayed (-1))) },
+      EffectM.generatePoolCards .colorless .all (if up then 4 else 3) true false .none) },
   { id := "THE_HIGH_PRIESTESS"
   , className := "TheHighPriestess"
   , baseCost := 0
@@ -391,14 +390,15 @@ def tokensCardsChunk1 : List CardDef := [
         EffectM.createShivs n up) },
   { id := "THE_SHOT"
   , className := "TheShot"
-  , baseCost := 1
+  , baseCost := 0
   , cardType := .attack
   , rarity := .token
   , targetType := .anyEnemy
+  , keywords := [.exhaust]
   , tags := [.shoot]
-  , onPlay := some (fun up =>
-      { effect := EffectM.shootArrow .chosenTarget (Dec.ofNat (if up then 13 else 10)) .commandFromFlorescence
-      , requiresFlorescence := true }) },
+  , baseDamage := Dec.ofInt 20
+  , upgradeOps := some [.damage (Dec.ofInt 5)]
+  , onPlay := some (simpleShot 20 25) },
   { id := "THE_STAR"
   , className := "TheStar"
   , baseCost := 0
@@ -424,11 +424,11 @@ def tokensCardsChunk1 : List CardDef := [
       if up then (do
         let _ ← EffectM.draw 3
         EffectM.gainEnergy 3
-        EffectM.addGeneratedCard "SOOT" .discard 1 .bottom false)
+        EffectM.addGeneratedCard "SOOT" .draw 2 .random false)
       else (do
         let _ ← EffectM.draw 2
         EffectM.gainEnergy 2
-        EffectM.addGeneratedCard "SOOT" .discard 1 .bottom false)) },
+        EffectM.addGeneratedCard "SOOT" .draw 2 .random false)) },
   { id := "THE_TOWER"
   , className := "TheTower"
   , baseCost := 0
@@ -436,7 +436,7 @@ def tokensCardsChunk1 : List CardDef := [
   , rarity := .token
   , targetType := .anyEnemy
   , keywords := [.exhaust]
-  , onPlay := some (effSpec fun up => EffectM.attackScaledByTotalFloors (if up then 3 else 2)) },
+  , onPlay := some (effSpec fun up => EffectM.attackScaledByTotalFloors (if up then 2 else 1)) },
   { id := "THE_WORLD"
   , className := "TheWorld"
   , baseCost := 0

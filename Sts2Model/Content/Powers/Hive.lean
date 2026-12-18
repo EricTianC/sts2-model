@@ -32,11 +32,12 @@ def curlUpBehavior : HookBehavior :=
           else []
       | _ => [] }
 
-/-- `HardToKillPower`: caps incoming damage to `Amount` when `target == Owner`.
-    Ref: `HardToKillPower.cs:9-28`. -/
+/-- `HardToKillPower`: caps HP lost before Osty to `Amount` when `target == Owner`.
+    Ref: `HardToKillPower.cs:11-28` (`v0.115.0`). -/
 def hardToKillBehavior : HookBehavior :=
-  { modifyDamageCap := fun ctx target _ _ _ =>
-      if target.any (fun t => ctx.ownerId == some t.id) then Dec.ofInt ctx.amount else Dec.maxDecimal }
+  { modifyHpLostBeforeOstyLate := fun ctx target amount _ _ _ =>
+      if ctx.ownerId != some target.id || Dec.eqVal amount Dec.zero then amount
+      else Dec.min amount (Dec.ofInt ctx.amount) }
 
 /-- `HatchPower`: decrements by 1 at the end of its owner's side turn.
     Ref: `HatchPower.cs:12-25`. -/
@@ -292,17 +293,17 @@ def swipeBehavior : HookBehavior :=
         | _, _ => []
       else [] }
 
-/-- `TaintedPower`: adds `Amount` incoming powered attack damage to owner; expires at enemy turn end.
-    Ref: `TaintedPower.cs:19-39`. -/
+/-- `TaintedPower`: adds `Amount` incoming powered attack damage to owner; expires at owner side turn start.
+    Ref: `TaintedPower.cs:19-40` (`v0.115.0`). -/
 def taintedBehavior : HookBehavior :=
   { modifyDamageAdditive := fun ctx target _ props _ _ _ =>
       if target.any (fun t => ctx.ownerId == some t.id) && props.isPoweredAttack then
         Dec.ofInt ctx.amount
       else Dec.zero
-  , afterSideTurnEnd := fun ctx _ side _ =>
+  , beforeSideTurnStart := fun ctx _ _ participants =>
       match ctx.ref with
       | .power owner instId _ =>
-          if side == .enemy then [.removePower owner instId] else []
+          if participants.contains owner then [.removePower owner instId] else []
       | _ => [] }
 
 /-- `VitalSparkPower`: afflicts player Skills with `TAINTED` on combat start & entry;

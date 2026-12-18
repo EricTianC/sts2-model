@@ -91,7 +91,7 @@ private theorem powersChunk1_len : powersChunk1.length = 30 := rfl
 private theorem powersChunk1_sorted : isStrictlySorted (powersChunk1.map (·.id)) = true := by decide
 private theorem powersChunk2_len : powersChunk2.length = 30 := rfl
 private theorem powersChunk2_sorted : isStrictlySorted (powersChunk2.map (·.id)) = true := by decide
-private theorem powersChunk3_len : powersChunk3.length = 30 := rfl
+private theorem powersChunk3_len : powersChunk3.length = 29 := rfl
 private theorem powersChunk3_sorted : isStrictlySorted (powersChunk3.map (·.id)) = true := by decide
 private theorem powersChunk4_len : powersChunk4.length = 30 := rfl
 private theorem powersChunk4_sorted : isStrictlySorted (powersChunk4.map (·.id)) = true := by decide
@@ -150,7 +150,7 @@ private theorem powersSuffix0_sorted :
   apply strictlySorted_join _ _ _ powersChunk0_sorted powersSuffix1_sorted
   decide
 
-theorem allPowers_count : allPowers.length = 304 := by
+theorem allPowers_count : allPowers.length = 303 := by
   rw [allPowers]
   simp only [List.length_append, powersChunk0_len, powersChunk1_len, powersChunk2_len, powersChunk3_len, powersChunk4_len, powersChunk5_len, powersChunk6_len, powersChunk7_len, powersChunk8_len, powersChunk9_len, powersChunk10_len]
 

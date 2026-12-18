@@ -16,7 +16,7 @@ namespace Sts2Model.Model
 
 open Sts2Model.Core
 
-/-- All 18 semantic combat history entries matching `Core.Combat.History.Entries/*.cs`. -/
+/-- All 19 semantic combat history entries matching `Core.Combat.History.Entries/*.cs`. -/
 inductive CombatHistoryEntryEx where
   | arrowShot (round : Nat) (side : CombatSide) (playerId : PlayerId) (slotIdx : Nat)
   | blockGained (round : Nat) (side : CombatSide) (receiverId : CreatureId) (amount : Int) (props : ValueProp) (cardId : Option CardInstanceId)
@@ -30,6 +30,7 @@ inductive CombatHistoryEntryEx where
   | creatureAttacked (round : Nat) (side : CombatSide) (attackerId : CreatureId) (results : List DamageResult)
   | damageReceived (round : Nat) (side : CombatSide) (receiverId : CreatureId) (dealerId : Option CreatureId) (cardModelId : Option ModelId) (result : DamageResult)
   | energySpent (round : Nat) (side : CombatSide) (playerId : PlayerId) (amount : Nat)
+  | melodiesLost (round : Nat) (side : CombatSide) (playerId : PlayerId)
   | monsterPerformedMove (round : Nat) (side : CombatSide) (monsterId : CreatureId) (monsterModel : ModelId) (moveId : String) (targets : List CreatureId)
   | orbChanneled (round : Nat) (side : CombatSide) (playerId : PlayerId) (orbKind : OrbKind)
   | potionUsed (round : Nat) (side : CombatSide) (playerId : PlayerId) (potionId : ModelId) (targetId : Option CreatureId)
@@ -64,6 +65,7 @@ def CombatHistoryEntryEx.kindName : CombatHistoryEntryEx → String
   | .creatureAttacked ..     => "CreatureAttacked"
   | .damageReceived ..       => "DamageReceived"
   | .energySpent ..          => "EnergySpent"
+  | .melodiesLost ..         => "MelodiesLost"
   | .monsterPerformedMove .. => "MonsterPerformedMove"
   | .orbChanneled ..         => "OrbChanneled"
   | .potionUsed ..           => "PotionUsed"
@@ -74,14 +76,14 @@ def CombatHistoryEntryEx.kindName : CombatHistoryEntryEx → String
 def allCombatHistoryKindNames : List String :=
   [ "ArrowShot", "BlockGained", "CardAfflicted", "CardDiscarded", "CardDrawn"
   , "CardExhausted", "CardGenerated", "CardPlayFinished", "CardPlayStarted"
-  , "CreatureAttacked", "DamageReceived", "EnergySpent", "MonsterPerformedMove"
+  , "CreatureAttacked", "DamageReceived", "EnergySpent", "MelodiesLost", "MonsterPerformedMove"
   , "OrbChanneled", "PotionUsed", "PowerReceived", "StarsModified", "Summoned" ]
 
 def allRunHistoryKindNames : List String :=
   [ "AncientChoice", "BlitzMerchant", "CardChoice", "CardEnchantment"
   , "CardTransformation", "EventOption", "MapPoint", "MapPointRoom", "ModelChoice" ]
 
-theorem combatHistoryKindCount : allCombatHistoryKindNames.length = 18 := rfl
+theorem combatHistoryKindCount : allCombatHistoryKindNames.length = 19 := rfl
 theorem runHistoryKindCount : allRunHistoryKindNames.length = 9 := rfl
 
 /-- Generic timeline-indexed wrapper attaching the event sequence index (`stepIdx`)

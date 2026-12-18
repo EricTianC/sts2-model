@@ -151,21 +151,26 @@ theorem gainPlayerStars_ending_noop (cs : CombatState) (reg : BehaviorRegistry)
 -- Fool & Dread Invariants
 -- ============================================================================
 
-theorem retrieveArrowSlot_destroyed_none (slot : ArrowSlot)
-    (hDest : slot.status = .destroyed) :
+theorem retrieveArrowSlot_retrieved_none (slot : ArrowSlot)
+    (hRet : slot.status = .retrieved) :
     retrieveArrowSlot slot = none := by
-  simp [retrieveArrowSlot, hDest]
+  simp [retrieveArrowSlot, hRet]
+
+theorem retrieveArrowSlot_away_some (slot : ArrowSlot)
+    (hAway : slot.status = .away) :
+    retrieveArrowSlot slot = some { slot with status := .retrieved } := by
+  simp [retrieveArrowSlot, hAway]
 
 /-- Gaining an arrow appends a ready slot without disturbing any previous slot. -/
 theorem gainArrowSlot_appends (cs : CombatState) (pid : PlayerId) (p : Player)
     (pcs : PlayerCombatState) (found : cs.findPlayer pid = some p)
     (active : p.combatState = some pcs) :
     ((gainArrowSlot cs pid).findPlayer pid).bind (·.combatState.map (·.arrows)) =
-      some (pcs.arrows ++ [ArrowSlot.mk .retrieved false]) := by
+      some (pcs.arrows ++ [ArrowSlot.mk .retrieved]) := by
   let update : Player → Player := fun p =>
     match p.combatState with
     | none => p
-    | some state => { p with combatState := some { state with arrows := state.arrows ++ [ArrowSlot.mk .retrieved false] } }
+    | some state => { p with combatState := some { state with arrows := state.arrows ++ [ArrowSlot.mk .retrieved] } }
   change ((cs.updatePlayer pid update).findPlayer pid).bind (·.combatState.map (·.arrows)) = _
   rw [updatePlayer_findPlayer cs pid update (fun p => by cases h : p.combatState <;> simp [update, h]) p found]
   simp [update, active]
@@ -178,34 +183,60 @@ theorem impaledCounterAfterHit_bounded (arrows : ImpaledArrows) (bound : arrows.
 theorem melodiesThisTurn_le_three (cs : CombatState) (pid : PlayerId) :
     melodiesThisTurn cs pid ≤ 3 := by
   unfold melodiesThisTurn
+  dsimp only
   split <;> split <;> split <;> omega
 
-theorem playedAnyTagThisTurn_ignores_started (cs : CombatState) (pid : PlayerId)
-    (wanted tags : List CardTag) (play : CardPlay) :
-    playedAnyTagThisTurn (cs.recordHistory (.cardPlayStarted cs.turnStamp play tags)) pid wanted =
-      playedAnyTagThisTurn cs pid wanted := by
-  simp [playedAnyTagThisTurn, CombatState.recordHistory, CombatState.matchesTurnStamp, CombatState.findPlayer]
-
-theorem firstStartedMelodyCount_ignores_finished (cs : CombatState) (pid : PlayerId)
-    (wanted tags : List CardTag) (play : CardPlay) (kind : CardType) (ethereal : Bool) :
-    firstStartedMelodyCount (cs.recordHistory (.cardPlayFinished cs.turnStamp play tags kind ethereal)) pid wanted =
-      firstStartedMelodyCount cs pid wanted := by
-  simp [firstStartedMelodyCount, CombatState.recordHistory, CombatState.matchesTurnStamp,
-    CombatState.findPlayer] <;> rfl
+private theorem walkMelodies_go_ignores_result_pile (cs : CombatState) (play : CardPlay)
+    (pile : PileType) : ∀ (rem i : Nat) (held : List CardTag) (resets : Nat),
+    cs.history.size - i = rem →
+    walkMelodies.go cs play.playerId (some { play with resultPile := pile }) i held resets =
+      walkMelodies.go cs play.playerId (some play) i held resets
+  | 0, i, held, resets, hRem => by
+      have hGe : ¬ i < cs.history.size := by omega
+      conv => lhs; rw [walkMelodies.go]
+      conv => rhs; rw [walkMelodies.go]
+      simp [hGe]
+  | k + 1, i, held, resets, hRem => by
+      have hLt : i < cs.history.size := by omega
+      conv => lhs; rw [walkMelodies.go]
+      conv => rhs; rw [walkMelodies.go]
+      simp only [hLt, ↓reduceDIte]
+      have hNext : cs.history.size - (i + 1) = k := by omega
+      cases cs.history[i] with
+      | melodiesLost turn owner =>
+          dsimp only
+          split <;> exact walkMelodies_go_ignores_result_pile cs play pile k (i + 1) _ _ hNext
+      | cardPlayStarted turn p tags =>
+          simp only [Option.any_some]
+          split
+          · split
+            · rfl
+            · exact walkMelodies_go_ignores_result_pile cs play pile k (i + 1) _ _ hNext
+          · exact walkMelodies_go_ignores_result_pile cs play pile k (i + 1) _ _ hNext
+      | _ => exact walkMelodies_go_ignores_result_pile cs play pile k (i + 1) _ _ hNext
 
 /-- Pile routing is mutable play metadata, not the identity used by first-play listeners. -/
 theorem isFirstMelodyPlayThisTurn_ignores_result_pile (cs : CombatState) (play : CardPlay)
     (tag : CardTag) (pile : PileType) :
     isFirstMelodyPlayThisTurn cs { play with resultPile := pile } tag =
-      isFirstMelodyPlayThisTurn cs play tag := rfl
+      isFirstMelodyPlayThisTurn cs play tag := by
+  unfold isFirstMelodyPlayThisTurn walkMelodies
+  dsimp only
+  rw [walkMelodies_go_ignores_result_pile cs play pile cs.history.size 0 [] 0 (by omega)]
 
-theorem freeCard_lateCost_ignores_discarded_card (cs : CombatState) (ctx : ListenerCtx)
+theorem firstStartedMelodyCount_ignores_result_pile (cs : CombatState) (play : CardPlay)
+    (tags : List CardTag) (pile : PileType) :
+    firstStartedMelodyCount cs { play with resultPile := pile } tags =
+      firstStartedMelodyCount cs play tags := by
+  simp [firstStartedMelodyCount, isFirstMelodyPlayThisTurn_ignores_result_pile]
+
+theorem freeSkill_lateCost_ignores_discarded_card (cs : CombatState) (ctx : ListenerCtx)
     (card : CardInstance) (amount : Dec) (p : Player) (pcs : PlayerCombatState)
     (found : cs.findPlayer card.ownerId = some p) (active : p.combatState = some pcs)
     (noHand : pcs.piles.hand.any (·.instanceId == card.instanceId) = false)
     (noPlay : pcs.piles.play.any (·.instanceId == card.instanceId) = false) :
-    (vanillaBehaviorRegistry cs freeCardPowerId).modifyEnergyCostInCombatLate ctx card amount = amount := by
-  change (if (cs.findPlayer card.ownerId).any (fun gamer =>
+    (vanillaBehaviorRegistry cs (ModelId.mkPower "FREE_SKILL_POWER")).modifyEnergyCostInCombatLate ctx card amount = amount := by
+  change (if (CardType.skill == card.cardType) && (cs.findPlayer card.ownerId).any (fun gamer =>
       ctx.ownerId == some gamer.creatureId && gamer.combatState.any (fun state =>
         state.piles.hand.any (·.instanceId == card.instanceId) ||
         state.piles.play.any (·.instanceId == card.instanceId))) then Dec.zero else amount) = amount

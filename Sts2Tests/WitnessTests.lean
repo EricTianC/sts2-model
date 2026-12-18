@@ -22,7 +22,7 @@ private def checkVec (label input expected : String) : String × Bool :=
   (label, Sts2Tests.VectorEval.evalLine input == expected)
 
 def cardUpgradeWitnesses : List (String × Bool) :=
-  [ checkEval "witness_upgrade_melodic_shot" CardUpgradeCatalogFixture.evalLine "CARD_UPGRADE_SPEC\tMELODIC_SHOT" "1|energy:-1,damage:1"
+  [ checkEval "witness_upgrade_melodic_shot" CardUpgradeCatalogFixture.evalLine "CARD_UPGRADE_SPEC\tMELODIC_SHOT" "1|damage:2"
   , checkEval "witness_upgrade_graveblast" CardUpgradeCatalogFixture.evalLine "CARD_UPGRADE_SPEC\tGRAVEBLAST" "1|damage:2,remove:exhaust"
   , checkEval "witness_upgrade_afterimage" CardUpgradeCatalogFixture.evalLine "CARD_UPGRADE_SPEC\tAFTERIMAGE" "1|add:innate"
   , checkEval "witness_upgrade_survivor" CardUpgradeCatalogFixture.evalLine "CARD_UPGRADE_SPEC\tSURVIVOR" "1|block:3"

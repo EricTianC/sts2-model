@@ -130,8 +130,8 @@ def foolPoolCardIds : List String :=
   , "HOBBLING_SHOT", "HONING", "JEST", "KI_CHANT", "KI_HOP"
   , "KI_REST", "KI_VERSE", "KI_WHIP", "LOCKED_IN", "FOOLISH_SHOT"
   , "LOST_LUTE", "LULLABY", "MELODIC_SHOT", "MOTIF", "MOURNING_BLOW"
-  , "MYTHIC_FORM", "NAIL", "NOCK", "PUNCH_OF_JOY", "QUICK_SHOT"
-  , "QUIETUS", "QUIVER", "RAIN_SHOT", "RAPID_SHOT", "RECALL"
+  , "MYTHIC_FORM", "NAIL", "NOCK", "OPTIMISM", "PUNCH_OF_JOY", "QUICK_SHOT"
+  , "QUIETUS", "QUIVER", "RAIN_SHOT", "TWIN_SHOT", "RECALL"
   , "REPEAT_SHOT", "RHYTHM_STRIKE", "RUMMAGE", "SELF_DEPRECATE", "SERRATED_ARROWS"
   , "SHOW_OFF", "SIMPLETON", "SKY_SHOT", "SONG_PATH", "SORROWFUL_STRIKE"
   , "STEADY_CADENCE", "STRIKE_FOOL", "TIMBER", "TRICK_SHOT", "TUNE"
@@ -160,7 +160,7 @@ theorem silentPoolCardIds_length : silentPoolCardIds.length = 91 := by decide
 theorem defectPoolCardIds_length : defectPoolCardIds.length = 91 := by decide
 theorem necrobinderPoolCardIds_length : necrobinderPoolCardIds.length = 91 := by decide
 theorem regentPoolCardIds_length : regentPoolCardIds.length = 91 := by decide
-theorem foolPoolCardIds_length : foolPoolCardIds.length = 90 := by decide
+theorem foolPoolCardIds_length : foolPoolCardIds.length = 91 := by decide
 theorem colorlessPoolCardIds_length : colorlessPoolCardIds.length = 66 := by decide
 
 private def characterCardPoolOrder : List String :=
@@ -225,7 +225,7 @@ private def cannotBeGeneratedInCombatSet : Std.HashSet String :=
   Std.HashSet.ofList
     [ "ABUNDANCE", "ALCHEMIZE", "AMNESIA", "ASCENDERS_BANE", "DISINTEGRATION"
     , "EIDOLON", "FEED", "FRANTIC_ESCAPE", "HAND_OF_GREED", "HIDDEN_GEM"
-    , "MIND_ROT", "MYTHIC_FORM", "NEOWS_FURY", "NIGHTMARE", "NOT_YET"
+    , "MIND_ROT", "NEOWS_FURY", "NIGHTMARE", "NOT_YET"
     , "ROYALTIES", "SADNESS", "SLOTH", "SOOT", "THE_HUNT"
     , "TRANSFIGURE", "WASTE_AWAY" ]
 
@@ -289,6 +289,8 @@ def vanillaCombatCardPool (lookupDef : String → Option CardDef) (kind : Combat
   let raw : List String := match kind with
     | .character =>
         getUnlockedPoolCards owner isMultiplayer (characterCardPoolByEntry owner.characterId.entry)
+    | .fool =>
+        getUnlockedPoolCards owner isMultiplayer foolPoolCardIds
     | .colorless =>
         getUnlockedPoolCards owner isMultiplayer colorlessPoolCardIds
     | .otherCharacters =>

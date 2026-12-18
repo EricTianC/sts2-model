@@ -98,7 +98,7 @@ private def combatPowerIds : List String :=
 private def characterPowerIds : List String :=
   [ "DIE_FOR_YOU_POWER", "SIC_EM_POWER", "NECRO_MASTERY_POWER", "HAUNT_POWER", "DEVOUR_LIFE_POWER", "HANG_POWER"
   , "CHILD_OF_THE_STARS_POWER", "STRETCH_POWER", "IMPALED_POWER", "COVERING_FIRE_POWER", "EXPLOSIVE_ARROWS_POWER"
-  , "YAH_POWER", "AIM_POWER", "QUIETUS_POWER", "HONING_POWER", "DISLIKE_YOU_POWER", "FREE_CARD_POWER", "FREE_SKILL_POWER"
+  , "YAH_POWER", "AIM_POWER", "QUIETUS_POWER", "HONING_POWER", "DISLIKE_YOU_POWER", "FREE_SKILL_POWER"
   , "NIGHTMARE_POWER", "THE_HUNT_POWER", "FLANKING_POWER", "INFINITE_BLADES_POWER", "PHANTOM_BLADES_POWER"
   , "SERPENT_FORM_POWER", "SHADOWMELD_POWER", "STRANGLE_POWER", "TOOLS_OF_THE_TRADE_POWER", "TRACKING_POWER"
   , "WRAITH_FORM_POWER", "TUNE_POWER", "LOST_LUTE_POWER", "VIOLENT_CHORD_POWER", "LULLABY_POWER", "ENNUI_POWER"
@@ -208,13 +208,13 @@ private theorem powerIds_sorted_eq_catalog :
       Sts2Model.Catalog.allPowers.map (·.id) := by
   decide
 
-theorem powerEntries_length : powerEntries.length = 282 := by
+theorem powerEntries_length : powerEntries.length = 281 := by
   rw [← List.length_map Prod.fst, powerEntries_ids_eq]
   simp only [allPowerEntryIds, List.length_append]
   rfl
 
-/-- Pure-kernel 1:1 bijection witness: all 304 vanilla `Catalog.allPowers` are partitioned
-    exact 1:1 between `powerEntries` (282) and `Temporary.lean` (22). Zero `native_decide`. -/
+/-- Pure-kernel 1:1 bijection witness: all 303 vanilla `Catalog.allPowers` are partitioned
+    exact 1:1 between `powerEntries` (281) and `Temporary.lean` (22). Zero `native_decide`. -/
 theorem allCatalogPowers_perm :
     (powerEntries.map Prod.fst ++ temporaryPowerIds).Perm (Sts2Model.Catalog.allPowers.map (·.id)) := by
   rw [powerEntries_ids_eq]
@@ -628,7 +628,7 @@ theorem allShopRelics_obtainable :
   decide
 
 /-- Pure-kernel proof that all 304 vanilla `Catalog.allPowers` are modeled in
-    `powerEntries` (282) or `Temporary.lean` (22). Zero `native_decide`. -/
+    `powerEntries` (281) or `Temporary.lean` (22). Zero `native_decide`. -/
 theorem allCatalogPowers_modeled :
     ∀ p ∈ Sts2Model.Catalog.allPowers,
       p.id ∈ powerEntries.map Prod.fst ∨ (lookupTemporaryPower p.id).isSome = true := by

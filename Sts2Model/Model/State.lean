@@ -50,6 +50,7 @@ inductive CombatHistoryEntry where
       (props : ValueProp) (playOwner : Option PlayerId) (playId : Option Nat)
   | cardDiscarded (turn : CombatTurnStamp) (playerId : PlayerId) (cardId : CardInstanceId)
   | cardExhausted (turn : CombatTurnStamp) (owner : CreatureId) (cardId : CardInstanceId)
+  | melodiesLost (turn : CombatTurnStamp) (playerId : PlayerId)
   deriving Repr, DecidableEq
 
 /-- Deferred gameplay reaction emitted by `Hook.AfterPowerAmountChanged` (e.g. Shroud, Sleight of Flesh, Vicious)
@@ -284,11 +285,15 @@ def recordCardPlayFinished (cs : CombatState) (play : CardPlay) (card : CardInst
 
 def countBlockGainedFromCardPlaysThisTurn (cs : CombatState) (ownerPid : PlayerId)
     (excludePlayId : Option Nat) : Nat :=
-  cs.history.countP fun
-    | .blockGained turn _ _ props playOwner playId =>
-        cs.matchesTurnStamp turn && playOwner == some ownerPid &&
-          props.isCardOrMonsterMove && playId.isSome && playId != excludePlayId
-    | _ => false
+  let seen : List Nat := cs.history.foldl (fun acc entry =>
+    match entry with
+    | .blockGained turn _ _ props playOwner (some pid) =>
+        if cs.matchesTurnStamp turn && playOwner == some ownerPid &&
+            props.isCardOrMonsterMove && some pid != excludePlayId && !acc.contains pid then
+          pid :: acc
+        else acc
+    | _ => acc) []
+  seen.length
 
 def countStatusCardsDrawnThisTurn (cs : CombatState) (pid : PlayerId) : Nat :=
   cs.history.countP fun

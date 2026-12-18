@@ -75,6 +75,7 @@ private def stealGold : EffectM Unit := do
   if cs.isBlitz then return ()
   let actor := (← EffectM.getCtx).actorCid
   let some merc := cs.findCreature actor | EffectM.fail "missing Gremlin Merc"
+  if !merc.isAlive then return ()
   for power in merc.powers do
     if power.modelId == ModelId.mkPower "THIEVERY_POWER" then
       let state ← EffectM.getCombat

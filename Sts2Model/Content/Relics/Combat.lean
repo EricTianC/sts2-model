@@ -326,15 +326,24 @@ def undyingSigilBehavior : HookBehavior :=
       | _, _, _ => Dec.one }
 
 private def happyFlowerBehavior (period : Nat) : HookBehavior :=
-  { afterSideTurnStart := fun ctx _ _ participants =>
+  { beforeSideTurnStart := fun ctx _ _ participants =>
       match ctx.ownerId, ctx.playerId with
       | some owner, some pid =>
           if !participants.contains owner then []
           else
             let next := (ctx.amount.toNat + 1) % period
-            if next == 0 then
-              [.setRelicCounter pid ctx.ref.modelId 0, .gainEnergy pid 1]
-            else [.setRelicCounter pid ctx.ref.modelId next]
+            [ .setRelicCounter pid ctx.ref.modelId next
+            , .updateRelicData pid ctx.ref.modelId
+                [(InternalKey.happyFlowerGrantEnergy, if next == 0 then some (.bool true) else none)] ]
+      | _, _ => []
+    afterPlayerTurnStartEarly := fun ctx _ player =>
+      match ctx.ownerId, ctx.playerId with
+      | some owner, some pid =>
+          if player.creatureId == owner &&
+              ctx.internalData.getBoolD InternalKey.happyFlowerGrantEnergy false then
+            [ .updateRelicData pid ctx.ref.modelId [(InternalKey.happyFlowerGrantEnergy, none)]
+            , .gainEnergy pid 1 ]
+          else []
       | _, _ => [] }
 
 def lizardTailBehavior : HookBehavior :=

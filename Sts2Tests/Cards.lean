@@ -14,10 +14,10 @@ namespace Sts2Tests.CardsDomain
 open Sts2Model.Catalog Sts2Model.Content
 
 def catalogTests : List (String × Bool) :=
-  [ ("catalog_cards_717", allCardDefs.length == 717)
-  , ("modeled_card_onplay_717", (allCardDefs.filter (·.onPlay.isSome)).length == 717)
+  [ ("catalog_cards_718", allCardDefs.length == 718)
+  , ("modeled_card_onplay_718", (allCardDefs.filter (·.onPlay.isSome)).length == 718)
   , ("catalog_relics_316", allRelics.length == 316)
-  , ("catalog_powers_304", allPowers.length == 304)
+  , ("catalog_powers_303", allPowers.length == 303)
   , ("content_potions_68", allPotionDefs.length == 68)
   , ("content_monsters_114", allMonsterDefs.length == 114) ]
 

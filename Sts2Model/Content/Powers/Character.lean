@@ -95,11 +95,13 @@ def stretchBehavior (cs : CombatState) : HookBehavior :=
       | some card =>
           let owner := (cs.findPlayer card.ownerId).map (·.creatureId)
           if owner != ctx.ownerId then Dec.zero else
-          let eligible := match play, StretchPlay.fromData ctx.internalData with
-            | none, none => qualifiesForStretch card
-            | some active, some bound => stretchMatchesPlay bound active && active.playerId == card.ownerId
-            | _, _ => false
-          if eligible then Dec.ofInt ctx.amount else Dec.zero
+          match play, StretchPlay.fromData ctx.internalData with
+          | none, none => if qualifiesForStretch card then Dec.ofInt ctx.amount else Dec.zero
+          | some active, some bound =>
+              if stretchMatchesPlay bound active && active.playerId == card.ownerId then
+                Dec.ofInt bound.startedAmount
+              else Dec.zero
+          | _, _ => Dec.zero
     afterModifyBlockForPlay := fun ctx play =>
       match StretchPlay.fromData ctx.internalData with
       | some bound =>
@@ -116,14 +118,16 @@ def stretchBehavior (cs : CombatState) : HookBehavior :=
       | _, _ => [] }
 
 private def impaledBehavior : HookBehavior :=
-  { afterDamageReceived := fun ctx cs result dealer _ =>
+  { afterDamageReceived := fun ctx cs result dealer source =>
       let effect : Option DamageReceivedEffect := do
         if !result.props.isPoweredAttack then none else
         let .power target id _ := ctx.ref | none
         if target != result.receiverId then none else
-        let applier ← dealer
+        let _ ← dealer
+        let card ← source
+        let ownerP ← cs.findPlayer card.ownerId
         let power ← (cs.findCreature target).bind (fun c => c.powers.find? (·.instanceId == id))
-        if power.applierId == some applier then some (.impaledHit id) else none
+        if power.applierId == some ownerP.creatureId then some (.impaledHit id) else none
       effect.toList }
 
 private def coveringFireBehavior : HookBehavior :=
@@ -145,28 +149,23 @@ private def explosiveArrowsBehavior : HookBehavior :=
 private def yahBehavior : HookBehavior :=
   { afterArrowDislodged := fun ctx shooter _ _ =>
       match ctx.ref with
-      | .power owner id _ =>
-          if owner == shooter.creatureId then some (.triggerYah owner id shooter.playerId (Dec.ofInt ctx.amount))
+      | .power owner _ _ =>
+          if owner == shooter.creatureId then some (.gainEnergy shooter.playerId (Dec.ofInt ctx.amount))
           else none
-      | _ => none
-  , beforeSideTurnStart := fun ctx _ _ participants =>
-      match ctx.ref with
-      | .power owner id _ =>
-          if participants.contains owner then [.updatePowerData owner id [(InternalKey.yahTriggered, none)]] else []
-      | _ => [] }
+      | _ => none }
 
 private def aimBehavior : HookBehavior :=
   { modifyDamageAdditive := fun ctx _ _ props dealer source _ =>
       if props.isPoweredAttack && props.fromArrow && dealer.any (fun c => ctx.ownerId == some c.id) &&
           matchesAttackSource ctx source then
-        Dec.ofInt (if source.any (fun c => c.modelId == ModelId.mkCard "HEAVY_SHOT") then 2 * ctx.amount else ctx.amount)
+        let mult : Int := match source with
+          | some c => if c.modelId == ModelId.mkCard "HEAVY_SHOT" then Int.ofNat (3 + c.upgradeLevel) else 1
+          | none => 1
+        Dec.ofInt (mult * ctx.amount)
       else Dec.zero }
 
 private def quietusBehavior : HookBehavior :=
-  { afterArrowShot := fun ctx _ shooter slot source =>
-      if ctx.ownerId != some shooter.creatureId || source.isNone then []
-      else slot.elim [] (fun idx => [.markArrowForDestruction shooter.playerId idx])
-  , modifyDamageMultiplicative := fun ctx _ _ props dealer source =>
+  { modifyDamageMultiplicative := fun ctx _ _ props dealer source =>
       if props.isPoweredAttack && props.fromArrow && dealer.any (fun c => ctx.ownerId == some c.id) &&
           matchesAttackSource ctx source then
         Dec.ofInt ctx.amount
@@ -177,15 +176,12 @@ private def quietusBehavior : HookBehavior :=
       | _ => [] }
 
 private def arrowPercentDamageBehavior (atTarget : Bool) : HookBehavior :=
-  { modifyDamageMultiplicative := fun ctx target _ props dealer _ =>
+  { modifyDamageMultiplicative := fun ctx target _ props dealer source =>
       let creature := if atTarget then target else dealer
-      if props.isPoweredAttack && props.fromArrow && creature.any (fun c => ctx.ownerId == some c.id) then
+      if props.isPoweredAttack && props.fromArrow && creature.any (fun c => ctx.ownerId == some c.id) &&
+          (!atTarget || matchesAttackSource ctx source) then
         Dec.ofScaled (100 + ctx.amount) 2
-      else Dec.one
-  , afterSideTurnEnd := fun ctx _ side _ =>
-      match ctx.ref with
-      | .power owner id _ => if atTarget && side == .player then [.removePower owner id] else []
-      | _ => [] }
+      else Dec.one }
 
 private def freeCardApplies (onlyType : Option CardType) (cs : CombatState) (ctx : ListenerCtx)
     (card : CardInstance) : Bool :=
@@ -313,12 +309,12 @@ private def wraithFormBehavior : HookBehavior :=
       | none => [] }
 
 private def tuneBehavior : HookBehavior :=
-  { afterSideTurnEnd := fun ctx cs side _ =>
-      if side == .enemy then [] else
-      match ctx.ownerId.bind cs.findCreature with
+  { afterCardPlayed := fun ctx cs card play =>
+      match ctx.ownerId with
       | some owner =>
-          if owner.playerId.any (fun pid => playedTagThisTurn cs pid .ki) then
-            [.applyPowerById owner.id freeCardPowerId ctx.amount]
+          if (cs.findPlayer card.ownerId).any (·.creatureId == owner) &&
+              card.tags.contains .ki && isFirstMelodyPlayThisTurn cs play .ki then
+            [.applyPowerById owner (ModelId.mkPower "AIM_POWER") ctx.amount .buff false (some owner)]
           else []
       | none => [] }
 
@@ -327,7 +323,7 @@ def lostLuteBehavior : HookBehavior :=
       if !card.tags.any isMelodyTag || (cs.findPlayer play.playerId).map (·.creatureId) != ctx.ownerId then
         return 0
       unless cs.historyComplete do throw s!"missing combat history for card: {card.modelId.entry}"
-      return firstStartedMelodyCount cs play.playerId card.tags * ctx.amount.toNat }
+      return firstStartedMelodyCount cs play card.tags * ctx.amount.toNat }
 
 def violentChordBehavior : HookBehavior :=
   { afterCardPlayed := fun ctx cs card play =>
@@ -335,29 +331,34 @@ def violentChordBehavior : HookBehavior :=
       | some owner =>
           if (cs.findPlayer card.ownerId).any (·.creatureId == owner) &&
               card.tags.contains .wah && isFirstMelodyPlayThisTurn cs play .wah then
-            [.damageEnemies owner (Dec.ofInt ctx.amount) DamageProps.nonCardUnpowered]
+            [.damageRandomEnemy (some owner) (Dec.ofInt ctx.amount) DamageProps.nonCardUnpowered]
           else []
       | none => [] }
 
 def lullabyBehavior : HookBehavior :=
   { initPowerData := fun cs target d =>
-      if target.playerId.any (completedMelody cs) then
-        d.setBool InternalKey.lullabyTriggered true
-      else d
+      match target.playerId.bind (allMelodiesCompletionPlayer cs) with
+      | some completion => d.setNatList InternalKey.lullabyPaidCompletions [completion]
+      | none => d
     beforeSideTurnStart := fun ctx _ _ participants =>
       match ctx.ref with
       | .power owner id _ =>
-          if ctx.internalData.getBoolD InternalKey.lullabyTriggered false && participants.contains owner then
-            [.updatePowerData owner id [(InternalKey.lullabyTriggered, none)]]
+          if participants.contains owner then
+            [.updatePowerData owner id [(InternalKey.lullabyPaidCompletions, none), (InternalKey.lullabyTriggered, none)]]
           else []
       | _ => []
-    afterCardPlayed := fun ctx cs card _ =>
+    afterCardPlayed := fun ctx cs card play =>
       match ctx.ref with
       | .power owner id _ =>
-          if cs.isInProgress && !ctx.internalData.getBoolD InternalKey.lullabyTriggered false &&
-              (cs.findPlayer card.ownerId).any (·.creatureId == owner) && completedMelody cs card.ownerId then
-            [ .updatePowerData owner id [(InternalKey.lullabyTriggered, some (.bool true))]
-            , .gainBlock owner (Dec.ofInt ctx.amount) BlockProps.nonCardUnpowered ]
+          if cs.isInProgress && (cs.findPlayer card.ownerId).any (·.creatureId == owner) then
+            match allMelodiesCompletionPlay cs play card.tags with
+            | some completion =>
+                let paid := ctx.internalData.getNatListD InternalKey.lullabyPaidCompletions []
+                if paid.contains completion then []
+                else
+                  [ .updatePowerData owner id [(InternalKey.lullabyPaidCompletions, some (.natList (paid ++ [completion])))]
+                  , .gainBlock owner (Dec.ofInt ctx.amount) BlockProps.nonCardUnpowered ]
+            | none => []
           else []
       | _ => [] }
 
@@ -387,15 +388,29 @@ private def tarotCardEntries : List String :=
 private def mythicFormBehavior : HookBehavior :=
   { beforeHandDraw := fun ctx _ player =>
       if ctx.ownerId == some player.creatureId && ctx.amount > 0 then
-        let upgraded := ctx.internalData.getNatD InternalKey.mythicFormUpgraded 0
-        [.generateRandomFromList tarotCardEntries ctx.amount.toNat upgraded .hand .bottom]
+        [.generateRandomFromList tarotCardEntries ctx.amount.toNat 0 .hand .bottom]
       else [] }
 
 private def showOffBehavior : HookBehavior :=
-  { afterDeath := fun ctx cs dead _ fatalEligible =>
+  { afterArrowShot := fun ctx _ shooter slot source =>
+      match ctx.ref, slot, source with
+      | .power owner iid _, some _, some card =>
+          if owner == shooter.creatureId && (ctx.internalData.getNat? InternalKey.showOffShotSource).isNone then
+            [.updatePowerData owner iid [(InternalKey.showOffShotSource, some (.nat card.instanceId))]]
+          else []
+      | _, _, _ => []
+  , afterDeathWithSource := fun ctx cs dead source wasRemovalPrevented fatalEligible =>
       match ctx.ref with
       | .power owner iid _ =>
-          if !fatalEligible then []
+          let countsAsKill := !dead.hasPower (ModelId.mkPower "ILLUSION_POWER") &&
+            (fatalEligible || (dead.hasPower (ModelId.mkPower "MINION_POWER") &&
+              !dead.hasPower (ModelId.mkPower "REATTACH_POWER")))
+          let shotMatched := match ctx.internalData.getNat? InternalKey.showOffShotSource, source with
+            | some sid, some card =>
+                sid == card.instanceId &&
+                  ctx.internalData.getOptOptNat InternalKey.boundAttackSource == some (some sid)
+            | _, _ => false
+          if wasRemovalPrevented || !countsAsKill || !shotMatched then []
           else match cs.findCreature owner, ctx.internalData.getNat? InternalKey.showOffCardId with
             | some ownerCreature, some cid =>
                 if ownerCreature.side != dead.side then
@@ -408,7 +423,13 @@ private def showOffBehavior : HookBehavior :=
                 else []
             | _, _ => []
       | _ => []
-  , afterSideTurnEnd := fun ctx _ _ participants => removeAtOwnerTurnEnd ctx participants }
+  , afterCardPlayed := fun ctx _ card _ =>
+      match ctx.ref with
+      | .power owner iid _ =>
+          if ctx.internalData.getNat? InternalKey.showOffShotSource == some card.instanceId then
+            [.removePower owner iid]
+          else []
+      | _ => [] }
 
 def conductorsBatonPowerBehavior : HookBehavior :=
   { modifyDamageMultiplicative := fun ctx target _ props _ _ =>
@@ -439,7 +460,6 @@ def characterPowerEntries : List (String × (CombatState → HookBehavior)) :=
   , ("QUIETUS_POWER", fun _ => quietusBehavior)
   , ("HONING_POWER", fun _ => arrowPercentDamageBehavior false)
   , ("DISLIKE_YOU_POWER", fun _ => arrowPercentDamageBehavior true)
-  , ("FREE_CARD_POWER", freeCardBehavior none)
   , ("FREE_SKILL_POWER", freeCardBehavior (some .skill))
   , ("NIGHTMARE_POWER", fun _ => nightmareBehavior)
   , ("THE_HUNT_POWER", fun _ => HookBehavior.neutral)

@@ -287,7 +287,7 @@ private def checkReactiveHooksWave2A : Bool :=
     | .ok (csT2, _, _, _, _) =>
         let handIds := (playerPiles csT2).hand.map (·.instanceId)
         handIds.contains 10 && handIds.contains 11 && handIds.contains 12 &&
-          (findCreature rB3.combat 101).getPowerAmount (ModelId.mkPower "STRETCH_POWER") == 13
+          (findCreature rB3.combat 101).getPowerAmount (ModelId.mkPower "STRETCH_POWER") == 11
   stompOk && midOk && bcOk && rpOk && melOk && misOk && retOk
 
 private def checkFatalAndRunBoundWave2A : Bool :=
@@ -305,18 +305,18 @@ private def checkFatalAndRunBoundWave2A : Bool :=
     rFatal.accepted && (findCreature rFatal.combat 101).maxHp == 74
   -- 2. HAND_OF_GREED + MY_SHINIES + THE_TOWER in combat
   let hog := mkCard! "HAND_OF_GREED" 1 10 true -- 25 dmg, 25 gold on kill
-  let shinies := mkCard! "MY_SHINIES" 1 11 true -- 1 dmg x (gold / 10) hits
-  let tower := mkCard! "THE_TOWER" 1 12 true -- 3 * totalFloors
+  let shinies := mkCard! "MY_SHINIES" 1 11 true -- 3 dmg x (1 + gold / 25) hits
+  let tower := mkCard! "THE_TOWER" 1 12 true -- 2 * totalFloors
   let csRunCards := mkState
     [mkPlayer 1 101 6 35 [hog, shinies, tower]]
     [mkAlly 101 1] [mkEnemy 200 20, mkEnemy 201 80] (totalFloors := 7)
   let rHog := execPlayCardHeadless vanillaEffectEnv csRunCards 1 10 (some 200)
-  let rShinies := execPlayCardHeadless vanillaEffectEnv rHog.combat 1 11 (some 201) -- gold 60 -> 6 hits -> 80 - 6 = 74
-  let rTower := execPlayCardHeadless vanillaEffectEnv rShinies.combat 1 12 (some 201) -- 3*7=21 -> 74 - 21 = 53
+  let rShinies := execPlayCardHeadless vanillaEffectEnv rHog.combat 1 11 (some 201) -- gold 60 -> 3 hits x 3 = 9 -> 80 - 9 = 71
+  let rTower := execPlayCardHeadless vanillaEffectEnv rShinies.combat 1 12 (some 201) -- 2*7=14 -> 71 - 14 = 57
   let runCardsOk := rHog.accepted && rShinies.accepted && rTower.accepted &&
     (rHog.combat.findPlayer 1).any (·.gold == 60) &&
-    (findCreature rShinies.combat 201).currentHp == 74 &&
-    (findCreature rTower.combat 201).currentHp == 53
+    (findCreature rShinies.combat 201).currentHp == 71 &&
+    (findCreature rTower.combat 201).currentHp == 57
   -- 3. Expedition integration: `totalFloors` & `gold` round-trip through combat victory
   let expCheck : Except String Bool := do
     let c0 : MapCoord := ⟨3, 0⟩
@@ -342,10 +342,10 @@ private def checkFatalAndRunBoundWave2A : Bool :=
       let some pcs := s.combat.bind (·.findPlayer 1) |>.bind (·.combatState) | throw "missing pcs"
       let some c := pcs.piles.hand.find? (·.modelId == ModelId.mkCard entry) | throw s!"missing {entry}"
       return c.instanceId
-    let s3 ← s2.step vanillaEffectEnv (.combatInput (.playCard (← findHandId s2 "THE_TOWER") (some 200))) -- 2 * 5 floors = 10 -> 14 HP left
+    let s3 ← s2.step vanillaEffectEnv (.combatInput (.playCard (← findHandId s2 "THE_TOWER") (some 200))) -- 1 * 5 floors = 5 -> 19 HP left
     let towerRem := (s3.combat.bind (·.findCreature 200)).map (·.currentHp)
-    let s4 ← s3.step vanillaEffectEnv (.combatInput (.playCard (← findHandId s3 "HAND_OF_GREED") (some 200))) -- kills 14 HP -> +20 gold
-    return towerRem == some 14 && s4.phase == .rewards && s4.nav.runState.gold == 119
+    let s4 ← s3.step vanillaEffectEnv (.combatInput (.playCard (← findHandId s3 "HAND_OF_GREED") (some 200))) -- kills 19 HP -> +20 gold
+    return towerRem == some 19 && s4.phase == .rewards && s4.nav.runState.gold == 119
   feedOk && runCardsOk && expCheck.toOption == some true
 
 private def checkTransformIntentStunMiseryWave2A : Bool :=

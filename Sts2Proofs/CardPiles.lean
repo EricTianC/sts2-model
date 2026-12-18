@@ -466,14 +466,10 @@ theorem unexhaustedCardIds_exhaust_irrelevant (p : PlayerPiles) (pred : CardInst
 theorem isSlyAfterTurnCleanup (card : CardInstance) :
     card.endOfTurnCleanup.isSlyThisTurn = card.hasKeyword .sly := rfl
 
-/-- A ready arrow can change only the default discard result, not an exhaust or removal. -/
+/-- In v0.115.0 `TrickShot` no longer overrides `GetResultLocationForCardPlay`. -/
 theorem trickShot_preserves_nonDiscard (cs : CombatState) (play : CardPlay)
-    (h : play.resultPile ≠ .discard) :
-    (vanillaBehaviorRegistry cs (ModelId.mkCard "TRICK_SHOT")).getCardPlayResultLocation cs play = (cs, play) := by
-  change (if play.resultPile == .discard &&
-    ((cs.findPlayer play.playerId).bind (·.combatState)).any (·.arrows.any ArrowSlot.isAvailable)
-    then (cs, { play with resultPile := .hand }) else (cs, play)) = (cs, play)
-  simp [h]
+    (_h : play.resultPile ≠ .discard) :
+    (vanillaBehaviorRegistry cs (ModelId.mkCard "TRICK_SHOT")).getCardPlayResultLocation cs play = (cs, play) := rfl
 
 /-- Even when distinct saved properties compare equal, a return consumes exactly
     one snapshot and synchronizes the relic display with the remaining count. -/

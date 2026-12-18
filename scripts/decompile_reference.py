@@ -26,17 +26,17 @@ CLI_URL = f"https://api.nuget.org/v3-flatcontainer/ilspycmd.win-x64/{ILSPY_VERSI
 CLI_SHA256 = "b67478eb22fedff149c37e7dd4512d716c5e1dbe7425a591ae8cf8eb773da158"
 CLI_MEMBER = "tools/any/win-x64/ilspycmd.exe"
 
-GAME_VERSION = "v0.113.1"
-GAME_COMMIT = "d09d48e5"
-GAME_DATA = "data_sts2_windows_x86_64"
-ASSEMBLY_MVID = "9d417b39-1d40-4fc7-b993-28acdc29e151"
+GAME_VERSION = "v0.115.0"
+GAME_COMMIT = "5b7e59a8"
+GAME_DATA = "data_sts2_linuxbsd_x86_64"
+ASSEMBLY_MVID = "9f2b9c3e-ec54-4f55-9fe6-67693360b7b3"
 ASSEMBLY_FILES = {
-    "sts2.dll": "62ecbe91093e1fa862de4329aac865209dcb297804caf0f0520d92d8c0b4a9c3",
-    "sts2.xml": "3f6b673544929e27d51ce91bc467c427d2a6ade6a9dbd19f77019470ab828291",
+    "sts2.dll": "2472b7255d586efbb6c5cf5bc04aa56c8a90cb9bdf783b8bff0485d92beda2ec",
+    "sts2.xml": "bf6c7683246960aedd7c581f4ed045cec64b571a3f062d38edc877b474eea1e6",
 }
 PROJECT_FLAGS = ("--project", "--languageversion", "CSharp14_0")
-SOURCE_COUNT = 3887
-SOURCE_SHA256 = "7cbd0b6f14a4bdde406995337fab135d1703b948a9b76324889e695c269d440e"
+SOURCE_COUNT = 3934
+SOURCE_SHA256 = "ef7cb3ac0fbe0123dbb0e8e8510fecd8792df1eb27b987510cb17cd60ee6c503"
 DECOMPILER_DIAGNOSTIC = re.compile(rb"^[ \t]*//[ \t]*(?:IL_[0-9a-f]{4}:|Error decompiling\b)", re.I | re.M)
 
 

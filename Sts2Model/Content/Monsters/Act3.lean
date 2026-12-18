@@ -52,8 +52,9 @@ private def aggroSpawns := [bot "ZAPBOT" "ZAP" 18 23, bot "STABBOT" "STAB_MOVE" 
 private def spawnBot (pool : List SpawnMonsterSpec) : EffectM Unit := do
   let ctx ← EffectM.getCtx
   let cs ← EffectM.getCombat
-  let some owner := (cs.findCreature ctx.actorCid).bind (·.monster)
-    | EffectM.fail "missing Fabricator"
+  let some actor := cs.findCreature ctx.actorCid | EffectM.fail "missing Fabricator"
+  if !actor.isAlive then return ()
+  let some owner := actor.monster | EffectM.fail "missing Fabricator"
   let some rng := cs.monsterAiRng | EffectM.fail "missing MonsterAi stream"
   if let some previous := owner.lastSpawned then
     unless (defenseSpawns ++ aggroSpawns).any (·.modelId.entry == previous) do

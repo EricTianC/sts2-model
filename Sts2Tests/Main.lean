@@ -9,7 +9,34 @@ import Sts2Tests.Cards
 import Sts2Tests.Replay
 import Sts2Tests.Run
 
-private def runAllTests : IO UInt32 := do
+private def runCorpora (mode : Sts2Tests.Corpus.CorpusMode) : IO UInt32 := do
+  let corpora :=
+    [ Sts2Tests.CoreDomain.corpus
+    , Sts2Tests.CombatDomain.corpus
+    , Sts2Tests.CardsDomain.corpus
+    , Sts2Tests.ReplayDomain.corpus
+    , Sts2Tests.RunDomain.corpus ]
+  let mut corpusFailed : Nat := 0
+  let mut corpusPassed : Nat := 0
+  let mut corpusEval : Nat := 0
+  let mut corpusDeferred : Nat := 0
+  for spec in corpora do
+    let stats ← Sts2Tests.Corpus.runCorpusSpecMode spec mode
+    corpusPassed := corpusPassed + stats.passed
+    corpusEval := corpusEval + stats.evaluated
+    corpusDeferred := corpusDeferred + stats.deferredLegacy
+    if !stats.ok then
+      corpusFailed := corpusFailed + 1
+  let label := match mode with
+    | .activeOnly => "Active corpus (InternalContract + Micro)"
+    | .legacyOnly => "Legacy v0.113.1 corpus"
+    | .all => "Full corpus (Active + Legacy v0.113.1)"
+  IO.println s!"{label} summary: {corpusPassed}/{corpusEval} vectors passed across {corpora.length} domains (failed_domains={corpusFailed})"
+  if corpusDeferred > 0 then
+    IO.println s!"Legacy v0.113.1 corpus deferred: {corpusDeferred} vectors (not counted as PASS; run `lake exe sts2test --legacy` for diagnostics)"
+  return if corpusFailed == 0 then 0 else 1
+
+private def runAllTests (mode : Sts2Tests.Corpus.CorpusMode) : IO UInt32 := do
   let suite :=
     Sts2Tests.CoreDomain.unitTests ++
       Sts2Tests.CombatDomain.unitTests ++
@@ -24,24 +51,8 @@ private def runAllTests : IO UInt32 := do
       IO.println s!"[FAIL] {name}"
       unitFailed := unitFailed + 1
   IO.println s!"Unit/Witness summary: {suite.length - unitFailed}/{suite.length} passed (failed={unitFailed})"
-
-  let corpora :=
-    [ Sts2Tests.CoreDomain.corpus
-    , Sts2Tests.CombatDomain.corpus
-    , Sts2Tests.CardsDomain.corpus
-    , Sts2Tests.ReplayDomain.corpus
-    , Sts2Tests.RunDomain.corpus ]
-  let mut corpusFailed : Nat := 0
-  let mut corpusPassed : Nat := 0
-  let mut corpusTotal : Nat := 0
-  for spec in corpora do
-    let (ok, passed, total) ← Sts2Tests.Corpus.runCorpusSpec spec
-    corpusPassed := corpusPassed + passed
-    corpusTotal := corpusTotal + total
-    if !ok then
-      corpusFailed := corpusFailed + 1
-  IO.println s!"Corpus summary: {corpusPassed}/{corpusTotal} vectors passed across {corpora.length} domains (failed={corpusFailed})"
-  return if unitFailed == 0 && corpusFailed == 0 then 0 else 1
+  let corpusCode ← runCorpora mode
+  return if unitFailed == 0 && corpusCode == 0 then 0 else 1
 
 def main (args : List String) : IO UInt32 := do
   match args with
@@ -53,7 +64,11 @@ def main (args : List String) : IO UInt32 := do
           IO.println (Sts2Tests.VectorEval.evalLine t)
       return 0
   | [] =>
-      runAllTests
+      runAllTests .activeOnly
+  | ["--legacy"] =>
+      runCorpora .legacyOnly
+  | ["--all"] =>
+      runAllTests .all
   | _ =>
-      IO.eprintln "Usage: sts2test [--eval-vectors <tsv>]"
+      IO.eprintln "Usage: sts2test [--legacy | --all | --eval-vectors <tsv>]"
       return 2

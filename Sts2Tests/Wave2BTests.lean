@@ -151,16 +151,16 @@ private def checkRngSelectionAndOrbsWave2B : Bool :=
     (mkState [mkPlayer 1 101 6 0 0 (world :: h8) [] d4] [mkAlly 101 1] [mkEnemy 200 80]) 1 10 none
   let worldOk := rWorld.accepted && (playerPiles rWorld.combat).hand.length == 10 &&
     (playerPiles rWorld.combat).discard.length == 2
-  -- 4. PUNCH_OF_JOY: deals 17 dmg & transforms 1 random SADNESS in hand -> JOY
+  -- 4. PUNCH_OF_JOY+: deals 16 dmg & transforms 2 random SADNESS in hand -> JOY
   let poj := mkCard! "PUNCH_OF_JOY" 1 10 true
   let sad1 := mkCard! "SADNESS" 1 20
   let sad2 := mkCard! "SADNESS" 1 21
   let rPoj := execPlayCardHeadless vanillaEffectEnv
     (mkState [mkPlayer 1 101 6 0 0 [poj, sad1, sad2]] [mkAlly 101 1] [mkEnemy 200 80]) 1 10 (some 200)
   let pojHand := (playerPiles rPoj.combat).hand
-  let pojOk := rPoj.accepted && (findCreature rPoj.combat 200).currentHp == 63 &&
-    pojHand.countP (·.modelId == ModelId.mkCard "JOY") == 1 &&
-    pojHand.countP (·.modelId == ModelId.mkCard "SADNESS") == 1
+  let pojOk := rPoj.accepted && (findCreature rPoj.combat 200).currentHp == 64 &&
+    pojHand.countP (·.modelId == ModelId.mkCard "JOY") == 2 &&
+    pojHand.countP (·.modelId == ModelId.mkCard "SADNESS") == 0
   -- 5. UPROAR & CATASTROPHE & THE_FOOL & BEAT_DOWN: deterministic random auto-play
   let uproar := mkCard! "UPROAR" 1 10 true -- 8*2 = 16, auto-plays playable attack from draw (+6 = 22)
   let unpAtt := (mkCard! "STRIKE_DEFECT" 1 20).addKeyword .unplayable

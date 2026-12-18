@@ -316,6 +316,30 @@ def transformCombatCard (behaviorReg : CombatState → BehaviorRegistry) (cs : C
       let next ← upgradeCombatPileCards notified (behaviorReg notified) pid [actual] (·.instanceId == fresh)
       return (next, some fresh)
 
+/-- Transform `cid` into a fresh clone of `template` (e.g. `Growth.cs`: `CardCmd.Transform(list[0], CreateClone())`). -/
+def transformCombatCardToClone (behaviorReg : CombatState → BehaviorRegistry) (cs : CombatState) (pid : PlayerId)
+    (cid : CardInstanceId) (template : CardInstance) :
+    Except String (CombatState × Option CardInstanceId) := do
+  let (card, allocated) := allocCombatCardClone cs { template with ownerId := pid }
+  let reg := behaviorReg allocated
+  if allocated.isEnding || isCombatEnding allocated reg then return (allocated, none)
+  let some player := allocated.findPlayer pid | throw s!"missing replacement owner: {pid}"
+  let some pcs := player.combatState | throw s!"missing replacement owner's combat piles: {pid}"
+  let location := ([PileType.hand, .draw, .discard, .exhaust, .play]).findSome? fun pile => do
+    let cards := pcs.piles.getPile pile
+    let idx ← cards.findFinIdx? (·.instanceId == cid)
+    some (pile, cards, idx.val, cards[idx.val]'idx.isLt)
+  let some (pile, cards, idx, old) := location | throw s!"card to transform has no combat pile: {cid}"
+  unless old.ownerId == pid do throw s!"card to transform has a different owner: {cid}"
+  if let some hook := unsupportedReplacementHook allocated player.creatureId card then
+    throw s!"unmodeled combat replacement hook: {hook}"
+  let piles := pcs.piles.setPile pile (cards.set idx card)
+  let inserted := allocated.updatePlayer pid fun p => { p with combatState := some { pcs with piles } }
+  let recorded := inserted.recordHistory (.cardGenerated inserted.roundNumber inserted.currentSide card.modelId (some pid))
+  let entered := dispatchCardEnteredCombat behaviorReg recorded card []
+  let notified := dispatchCardGenerated behaviorReg entered card (some pid) []
+  return (notified, some card.instanceId)
+
 /-- `RunRngSet.CombatCardSelection.NextItem`: an empty set consumes nothing;
     every nonempty set, including a singleton, consumes one sample in pile order. -/
 def sampleCombatCard (cs : CombatState) (candidates : List CardInstance) :

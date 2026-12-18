@@ -416,8 +416,12 @@ def combatVanillaTests : List (String × Bool) :=
   let (reserved, idxOpt) := reserveArrow cs25Slot 1
   let (attached, _) := attachArrow reserved (vanillaBehaviorRegistry reserved) 200 100 1
   let closed := attached.updateCreature 200 fun c => { c with block := 99 }
+  let src25 : CardInstance :=
+    { instanceId := 1001, modelId := ModelId.mkCard "STRIKE_FOOL", ownerId := 1
+    , cardType := .attack, rarity := .basic, targetType := .anyEnemy
+    , energyCost := CardEnergyCost.mkCanonical 1 }
   let hit := fun state => (damageSingleTarget state (vanillaBehaviorRegistry state) 200 (Dec.ofNat 2)
-    DamageProps.card (some 100) none).1
+    DamageProps.card (some 100) (some src25)).1
   let twice := hit (hit closed)
   let three := hit twice
   let t25 := ("25_fool_arrow_shoot_impale_dislodge",

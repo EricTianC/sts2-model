@@ -226,9 +226,9 @@ theorem firstUnblocked_ignores_later_hits (attack : AttackResolution)
     ({ attack with receiptGroups := [first] :: later } : AttackResolution).firstUnblocked first.receiverId = false := by
   simp [AttackResolution.firstUnblocked, h]
 
-/-- Later attack listeners read Suck's filtered group; earlier listeners keep
-    the actual player overflow. The pet still counts for Suck once. -/
-theorem suck_edits_receipts_at_its_listener_position :
+/-- In v0.115.0 `SuckPower` ignores pets directly without mutating the attack's
+    damage receipts, so `PainfulStabs` sees the same receipts in both listener orders. -/
+theorem suck_preserves_receipts_for_later_listeners :
     let hero := ModelId.mkCharacter "NECROBINDER"
     let osty := ModelId.mkMonster "OSTY"
     let body : Creature :=
@@ -255,8 +255,8 @@ theorem suck_edits_receipts_at_its_listener_position :
       let cards := ((done.combat.findPlayer 1).bind (·.combatState)).elim [] fun pcs =>
         pcs.piles.discard.map (·.modelId)
       ((done.combat.findCreature 3).map (·.getPowerAmount strength), done.attack.results.map (·.receiverId), cards)
-    run [power suck 4 2, power stabs 5 1] = (some 2, [2], []) ∧
-    run [power stabs 5 1, power suck 4 2] = (some 2, [2], [ModelId.mkCard "WOUND"]) := by
+    run [power suck 4 2, power stabs 5 1] = (some 2, [2, 1], [ModelId.mkCard "WOUND"]) ∧
+    run [power stabs 5 1, power suck 4 2] = (some 2, [2, 1], [ModelId.mkCard "WOUND"]) := by
   decide
 
 /-- Unblockable damage (`props.unblockable = true`) completely bypasses creature Block. -/

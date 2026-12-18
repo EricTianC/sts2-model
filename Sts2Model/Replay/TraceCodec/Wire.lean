@@ -656,7 +656,6 @@ instance : FromJson WireCreature where
 
 structure WireArrowSlot where
   status : String
-  destroyAfterImpaled : Bool
   deriving Repr, DecidableEq, Inhabited, ToJson, FromJson
 
 structure WireRng where

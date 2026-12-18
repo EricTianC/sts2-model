@@ -308,9 +308,8 @@ private def decodeArrowSlot (w : WireArrowSlot) : Except String ArrowSlot := do
   let status ← match w.status with
     | "retrieved" => .ok ArrowStatus.retrieved
     | "away" => .ok .away
-    | "destroyed" => .ok .destroyed
     | _ => .error s!"unknown arrow status: {w.status}"
-  return { status, destroyAfterImpaled := w.destroyAfterImpaled }
+  return { status }
 
 def decodeRng (w : WireRng) : Except String Rng :=
   if w.s0 == "" && w.s1 == "" && w.s2 == "" && w.s3 == "" then
