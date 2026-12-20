@@ -15,12 +15,16 @@ open Sts2Tests.Fixtures.GloryFixture
 
 private def fabricator := enemy 200 "FABRICATOR" 155 "" "fabricator"
 
+private def factoryRoom (seed : UInt64 := 0) : CombatState :=
+  { combat [fabricator] 9 seed with encounterSlots := vanillaEncounterSlots "FABRICATOR_NORMAL" }
+
 private def assemblyLine : Bool := Id.run do
-  let some first := turn (combat [fabricator] 9) | return false
+  let some first := turn (factoryRoom 0) | return false
   let some second := turn first | return false
   let some third := turn second | return false
-  let [_, stab, guard, stab2] := second.enemies | return false
+  let [stab, guard, owner, stab2] := second.enemies | return false
   return hp first 379 && intent first "FABRICATE_MOVE" && hp second 367 &&
+    owner.id == 200 &&
     [stab, guard, stab2].map (·.modelId.entry) == ["STABBOT", "GUARDBOT", "STABBOT"] &&
     [stab, guard, stab2].map (·.maxHp) == [20, 21, 24] &&
     [stab, guard, stab2].map (fun c => c.monster.map (·.slotName)) == [some "bot1", some "bot2", some "bot3"] &&
@@ -31,13 +35,19 @@ private def assemblyLine : Bool := Id.run do
     third.monsterAiRng.map (·.counter) == some 5 && third.monsterAiRng == second.monsterAiRng
 
 private def exclusionAfterDeath : Bool := Id.run do
-  let some first := turn (combat [fabricator] 9 1) | return false
-  let [_, stab] := first.enemies | return false
+  let some first := turn (factoryRoom 1) | return false
+  let [stab, _] := first.enemies | return false
   let dead := hit first 50 stab.id
   let .ok wire := Lean.fromJson? (Lean.toJson (encodeCombatSnapshot dead)) | return false
   let .ok restored := decodeCombatSnapshot wire | return false
   let some next := turn restored | return false
-  let [_, zap] := next.enemies.filter Creature.isAlive | return false
+  let [zap, _] := next.enemies | return false
+  let [fallen] := restored.deathSnapshots | return false
+  unless fallen.id == stab.id && fallen.isDead && (restored.findCreature stab.id).isNone &&
+      computeCombatChecksum restored == computeCombatChecksum dead && zap.id > stab.id do return false
+  unless restored.encounterSlots == first.encounterSlots do return false
+  let .error _ := decodeCombatSnapshot { wire with deathSnapshots := wire.enemies } | return false
+  let .error _ := decodeCombatSnapshot { wire with nextCreatureId := some stab.id } | return false
   unless restored.shuffleRng == dead.shuffleRng && restored.monsterAiRng == dead.monsterAiRng do return false
   return stab.modelId.entry == "STABBOT" && zap.modelId.entry == "ZAPBOT" &&
     (restored.findCreature 200).any (fun c => c.monster.any (·.lastSpawned == some "STABBOT")) &&
@@ -46,7 +56,7 @@ private def exclusionAfterDeath : Bool := Id.run do
     next.monsterAiRng.map (·.counter) == some 5 && next.nicheRng.map (·.counter) == some 2
 
 private def spawnFailures : Bool := Id.run do
-  let cs := combat [fabricator]
+  let cs := factoryRoom 0
   let some planned := (prepareEnemyIntents vanillaEffectEnv cs).toOption | return false
   let invalid := planned.updateCreature 200 fun c =>
     { c with monster := c.monster.map fun m => { m with lastSpawned := some "UNKNOWN" } }

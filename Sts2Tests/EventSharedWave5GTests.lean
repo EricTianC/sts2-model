@@ -117,7 +117,7 @@ private def fakeMerchantCombatTest : Except String Bool := do
   let mStats := m.modelId == ModelId.mkMonster "FAKE_MERCHANT_MONSTER" && m.maxHp == 165 &&
     m.monster.map (·.slotName) == some "merchant" &&
     (← player inCombat).potions.all Option.isNone
-  let weak := { inCombat with combat := some (cs.updateCreature m.id fun c => { c with currentHp := 1 }) }
+  let weak := { inCombat with battle := inCombat.battle.map fun (d : Sts2Model.Combat.Driver) => { d with combat := (cs.updateCreature m.id fun c => { c with currentHp := 1 }) } }
   let some strike := ((weak.combat.bind (·.findPlayer 1)).bind (·.combatState)).bind
     (·.piles.hand.find? (·.modelId.entry == "STRIKE_SILENT")) | throw "missing strike"
   let won ← step weak (.combatInput (.playCard strike.instanceId (some m.id)))

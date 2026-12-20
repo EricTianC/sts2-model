@@ -8,6 +8,7 @@
   - `reference/sts2/MegaCrit.Sts2.Core.Models/ModelDb.cs`
 -/
 import Sts2Model.Run.Expedition
+import Sts2Model.Content.Encounters.Slots
 import Sts2Model.Content.Monsters.Verify
 import Sts2Model.Content.Events.Quests
 import Sts2Model.Content.Events.Overgrowth
@@ -191,10 +192,10 @@ def generateOvergrowthEncounterMembers (encounterEntry : String) (rng : Rng)
   | "SHRINKER_BEETLE_WEAK"   => singleEntry "SHRINKER_BEETLE" rng asc isDread
   | "VANTOM_BOSS"            => singleEntry "VANTOM" rng asc isDread
   | "VINE_SHAMBLER_NORMAL"   => singleEntry "VINE_SHAMBLER" rng asc isDread
-  | "NIBBITS_WEAK"           => singleEntry "NIBBIT" rng asc isDread (some "BUTT_MOVE")
+  | "NIBBITS_WEAK"           => singleEntry "NIBBIT" rng asc isDread (some "INIT_MOVE")
   | "NIBBITS_NORMAL" =>
-      let e1 ← mkEntry "NIBBIT" asc isDread (some "SLICE_MOVE") "front"
-      let e2 ← mkEntry "NIBBIT" asc isDread (some "HISS_MOVE") "back"
+      let e1 ← mkEntry "NIBBIT" asc isDread (some "INIT_MOVE") "front"
+      let e2 ← mkEntry "NIBBIT" asc isDread (some "INIT_MOVE") "back"
       pure ([e1, e2], rng)
   | "INKLETS_NORMAL" =>
       let e1 ← mkEntry "INKLET" asc isDread (some "JAB_MOVE")
@@ -338,6 +339,7 @@ def Expedition.startOvergrowthEncounter (s : Expedition) (env : EffectEnv)
   let (enemies, niche) ← prepareSpawnEntries env entries rs.rngSet.niche (p.creatureId + 1)
   let run := { s with nav.runState.rngSet.niche := niche }
   run.step env (.startEncounter
-    { id := ModelId.mkEncounter encounterEntry, enemies, rewards, defaultBossRewards })
+    { id := ModelId.mkEncounter encounterEntry, enemies, rewards, defaultBossRewards
+      slots := vanillaEncounterSlots encounterEntry rs.isDread })
 
 end Sts2Model.Run

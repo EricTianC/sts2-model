@@ -406,8 +406,8 @@ private def statusPoolCardIds :=
 
 /-- CardFactory.cs:171–212 uses the original card's pool, including off-class cards.
     Permanent transformations do not apply CanBeGeneratedInCombat. -/
-def vanillaTransformationPool (lookupDef : String → Option CardDef) (owner : Player)
-    (original : CardInstance) : Except String (List String) := do
+def vanillaTransformationPool (lookupDef : String → Option CardDef) (inCombat multiplayer : Bool)
+    (owner : Player) (original : CardInstance) : Except String (List String) := do
   let entry := original.modelId.entry
   let some src := lookupDef entry | throw s!"unknown transformation source: {entry}"
   let pool ←
@@ -418,7 +418,8 @@ def vanillaTransformationPool (lookupDef : String → Option CardDef) (owner : P
       let some pool := pools.find? (·.contains entry) | throw s!"unknown native pool for {entry}"
       pure pool
   let mut options := []
-  for id in getUnlockedPoolCards owner false pool do
+  for id in getUnlockedPoolCards owner multiplayer pool do
+    if inCombat && cannotBeGeneratedInCombatSet.contains id then continue
     let some card := lookupDef id | throw s!"unknown card in transformation pool: {id}"
     if id != entry && (src.rarity == .curse || src.rarity == .status ||
         [CardRarity.common, .uncommon, .rare].contains card.rarity) then

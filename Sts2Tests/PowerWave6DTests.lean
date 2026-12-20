@@ -93,7 +93,16 @@ private def testCalamity : Bool :=
   -- Play Strike (Attack): Calamity generates 2 Ironclad Attack cards in hand
   let rAtk := execPlayCardHeadless vanillaEffectEnv rSkill.combat 1 20 (some 200)
   let handAtk := (pilesOf rAtk.combat 1).hand
+  let lethal := execPlayCardHeadless vanillaEffectEnv
+    { rSkill.combat with enemies := [mkEnemy 200 1 1] } 1 20 (some 200)
+  let missing := execPlayCardHeadless vanillaEffectEnv
+    { rSkill.combat with combatCardGenerationRng := none } 1 20 (some 200)
   (pilesOf rSkill.combat 1).hand.map (·.instanceId) == [20] &&
+    lethal.accepted && lethal.outcome == .victory &&
+    lethal.combat.combatCardGenerationRng == rAtk.combat.combatCardGenerationRng &&
+    lethal.combat.combatCardGenerationRng.any (·.counter == 2) &&
+    lethal.combat.enteredCardIds.isEmpty && lethal.combat.countGeneratedCards 1 == 2 &&
+    (missing.error <|> missing.combat.deathEffectError) == some "missing combat card generation RNG" &&
     handAtk.length == 2 &&
     handAtk.all (·.cardType == .attack)
 
@@ -153,7 +162,12 @@ private def testEntropy : Bool :=
           | .error _ => false
           | .ok rDone =>
               let hand := (pilesOf rDone.combat 1).hand
+              let dazed := mkCard! "DAZED" 1 22
+              let combatPool := (vanillaEffectEnv.transformationPool true false p1 dazed).toOption
+              let deckPool := (vanillaEffectEnv.transformationPool false false p1 dazed).toOption
               rDone.pending.isNone &&
+                deckPool.any (·.contains "SOOT") &&
+                combatPool.any (fun pool => pool.contains "VOID" && !pool.contains "SOOT" && !pool.contains "DAZED") &&
                 hand.length == 2 &&
                 hand.any (·.instanceId == 21) &&
                 !hand.any (·.instanceId == 20)
@@ -197,7 +211,7 @@ private def testHelloWorld : Bool :=
         hand.all (·.rarity == .common)
 
 -- 9. Soulbound adds Amount Souls to owner's draw pile when applier generates a Soul without infinite recursion
-private def testSoulbound : Bool :=
+private def testSoulbound : Bool := Id.run do
   let p1 := mkPlayer 1 101 "NECROBINDER" 3
   let p2 := mkPlayer 2 102 "IRONCLAD" 3 (draw := [mkCard! "STRIKE_IRONCLAD" 2 25])
   let a1 := mkAlly 101 1 "NECROBINDER" 70 70 0
@@ -207,9 +221,28 @@ private def testSoulbound : Bool :=
   let soul := mkCard! "SOUL" 1 30
   let cs1 := finishGeneratedCard vanillaBehaviorRegistry cs0 soul (some 1) .hand .bottom
   let p2Draw := (pilesOf cs1 2).draw
-  (pilesOf cs1 1).hand.map (·.instanceId) == [30] &&
+  -- A cycle must hold each guard through both siblings. Player 2 reserves IDs
+  -- 501 and 502 together, even though 503 and 504 enter before the second Soul.
+  let p3 := mkPlayer 3 103 "SILENT" 3
+  let a3 := mkAlly 103 3 "SILENT" (powers := [mkPow 11 "SOULBOUND_POWER" 103 1 .buff .counter (some 102)])
+  let cycle := mkState [p1, p2, p3]
+    [{ a1 with powers := [mkPow 12 "SOULBOUND_POWER" 101 1 .buff .counter (some 103)] }, a2, a3] [mkEnemy 200]
+  let reg := vanillaBehaviorRegistry cycle
+  let .ok sampled := applyOneBeforeHandDrawEffect cycle reg 1 [] (.generateDistinctFromList ["SOUL"] 1)
+    | return false
+  let original := cycle.updatePlayer 1 fun p =>
+    { p with combatState := p.combatState.map fun pcs => { pcs with piles.hand := [mkCard! "BASH" 1 20] } }
+  let .ok (transformed, some fresh) := transformCombatCard vanillaBehaviorRegistry original 1 20 "SOUL" .none
+    | return false
+  let .error unknown := applyOneBeforeHandDrawEffect cycle reg 1 [] (.generateDistinctFromList ["UNKNOWN"] 1)
+    | return false
+  return (pilesOf cs1 1).hand.map (·.instanceId) == [30] &&
     p2Draw.countP (·.modelId.entry == "SOUL") == 2 &&
-    p2Draw.length == 3
+    p2Draw.length == 3 &&
+    fresh == 500 && sampled.enteredCardIds == #[500, 501, 503, 504, 502, 505, 506] &&
+    transformed.enteredCardIds == sampled.enteredCardIds && transformed.history == sampled.history &&
+    transformed.countGeneratedCards 1 == 3 && transformed.countGeneratedCards 2 == 2 &&
+    transformed.countGeneratedCards 3 == 2 && unknown == "unknown generated card: UNKNOWN"
 
 -- 10. SpectrumShift generates Amount distinct Colorless cards to hand before hand draw
 private def testSpectrumShift : Bool :=

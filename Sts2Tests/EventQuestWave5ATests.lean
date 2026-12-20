@@ -123,16 +123,21 @@ private def lanternKeyFightMysteriousKnightTest : Except String Bool := do
   let a0Stats := knight.modelId == ModelId.mkMonster "MYSTERIOUS_KNIGHT" &&
     knight.currentHp == 101 && knight.maxHp == 101 &&
     knight.getPowerAmount (ModelId.mkPower "STRENGTH_POWER") == 6 &&
-    knight.getPowerAmount (ModelId.mkPower "PLATING_POWER") == 6
+    knight.getPowerAmount (ModelId.mkPower "PLATING_POWER") == 6 && knight.block == 6
   -- Verify A8 HP scaling (`ToughEnemies = 8`: 108 HP).
   let sA8 ← startBase 1 (List.replicate 5 "STRIKE_SILENT") [] 75 80 8
   let inCombatA8 ← step (← step (← enterEventPoint sA8 "THE_LANTERN_KEY") (.chooseEventOption 1)) (.chooseEventOption 0)
   let a8Hp := (inCombatA8.combat.bind (·.enemies.head?)).map (·.maxHp)
-  -- Drop knight to 1 HP, kill with Strike, claim LANTERN_KEY from SpecialCardReward, leave rewards -> `.map`.
-  let weakKnight := { inCombat with combat := some (cs.updateCreature knight.id fun c => { c with currentHp := 1 }) }
+  -- Plating absorbs the first Strike; the second kills the 1 HP knight.
+  let weakKnight := { inCombat with battle := inCombat.battle.map fun (d : Sts2Model.Combat.Driver) => { d with combat := (cs.updateCreature knight.id fun c => { c with currentHp := 1 }) } }
   let some strike := ((weakKnight.combat.bind (·.findPlayer 1)).bind (·.combatState)).bind
     (·.piles.hand.find? (·.modelId.entry == "STRIKE_SILENT")) | throw "missing strike"
-  let won ← step weakKnight (.combatInput (.playCard strike.instanceId (some knight.id)))
+  let blocked ← step weakKnight (.combatInput (.playCard strike.instanceId (some knight.id)))
+  let some live := blocked.combat | throw "first strike bypassed plating"
+  unless (live.findCreature knight.id).any (fun c => c.currentHp == 1 && c.block == 0) do
+    throw "first strike did not consume exactly six block"
+  let some second := ((live.findPlayer 1).bind (·.combatState)).bind (·.piles.hand.head?) | throw "missing second strike"
+  let won ← step blocked (.combatInput (.playCard second.instanceId (some knight.id)))
   let some keyRewardIdx := (won.rewards.findIdx? fun r =>
     match r with
     | .independent (.cards [c] true true) _ => c.modelId == ModelId.mkCard "LANTERN_KEY"

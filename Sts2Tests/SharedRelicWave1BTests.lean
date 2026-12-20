@@ -390,7 +390,7 @@ private def testBeltBuckle : Bool :=
           let csProc := executeHookEffects cs1 (vanillaEffectEnv.behaviorReg cs1)
             [.procurePotion 1 (ModelId.mkPotion "FIRE_POTION")]
           let dex2 := (findCreature csProc 101).getPowerAmount (ModelId.mkPower "DEXTERITY_POWER")
-          let sWithPot := { s1 with combat := some csProc }
+          let sWithPot := { s1 with battle := s1.battle.map fun (d : Sts2Model.Combat.Driver) => { d with combat := csProc } }
           let (csUsed, usedOk, _, _, _, _) := execUsePotionHeadless vanillaEffectEnv csProc 1 0 (some 200)
           let dexUse := (findCreature csUsed 101).getPowerAmount (ModelId.mkPower "DEXTERITY_POWER")
           match sWithPot.step vanillaEffectEnv (.combatInput (.discardPotion 0)) with

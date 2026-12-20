@@ -246,6 +246,14 @@ def thornsBehavior : HookBehavior :=
 
 def platingBehavior : HookBehavior :=
   { HookBehavior.neutral with
+    -- PlatingPower.cs:41–55 runs before the player's first draw, not on application.
+    beforeSideTurnStart := fun ctx cs side _ =>
+      if side != .player || cs.roundNumber > 1 then []
+      else match ctx.ownerId.bind cs.findCreature with
+        | some owner =>
+            if owner.isPlayer then []
+            else [.gainBlock owner.id (Dec.ofInt ctx.amount) BlockProps.nonCardUnpowered]
+        | none => []
     beforeSideTurnEndEarly := fun ctx _ _ participants =>
       match ctx.ownerId with
       | some oid =>

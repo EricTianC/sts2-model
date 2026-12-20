@@ -320,7 +320,22 @@ def combatVanillaTests : List (String × Bool) :=
     , rng := Rng.ofSeed 42 }
   let (cs16', drawn16) := drawCards cs16 (vanillaBehaviorRegistry cs16) 1 11 true
   let pcs16' := (cs16'.findPlayer 1 |>.bind (·.combatState))
+  -- Native discard order contains two identical Strikes. The three-element
+  -- comparison network moves the smaller key past both before Fisher-Yates.
+  let shuffle : Rng := { counter := 7, state :=
+    ⟨7375045646712947682, 12557174125001003215, 6379270240869891319, 5969383822815506206⟩ }
+  let other := { mkStrike 1 with modelId := ModelId.mkCard "SECOND_WIND" }
+  let discard := [mkStrike 5, mkStrike 0, other]
+  let (recycled, next) := shuffleDiscardIntoDraw { discard } shuffle true
+  let seed16 := { cs16 with
+    shuffleRng := some shuffle
+    players := [{ p16 with combatState := some { pcs16 with piles := { discard } } }] }
+  let basic := (drawCardBasicOne seed16 (vanillaBehaviorRegistry seed16) 1 []).1
   let t16 := ("16_draw_reshuffle_and_hand_limit_10",
+    recycled.draw.map (·.instanceId) == [5, 1, 0] && next == shuffle.nextULong.2 &&
+    basic.shuffleRng == some next && basic.rng == seed16.rng &&
+    ((basic.findPlayer 1).bind (·.combatState)).any (fun st =>
+      st.piles.hand.map (·.instanceId) == [5] && st.piles.draw.map (·.instanceId) == [1, 0]) &&
     drawn16.length == 10 &&
     pcs16'.map (fun st => st.piles.hand.length == 10 && st.piles.totalCount == 12) == some true)
 
@@ -362,9 +377,18 @@ def combatVanillaTests : List (String × Bool) :=
         else none }
   let owner20 := mkEnemyCreature 200 20 0
   let r20a := sm20.rollMoveFuel 8 cs18 owner20 (Rng.ofSeed 99)
-  let r20b := sm20.rollMoveFuel 8 cs18 owner20 (Rng.ofSeed 99)
+  -- The native scan uses ≤ after subtraction. A zero roll can hit a zero-weight first entry.
+  let blocked := { sm20 with stateLog := ["COND", "M2"] }
+  let allUsed := blocked.stepTransition cs18 owner20
+    { id := "RAND", kind := .randomBranch [
+        { stateId := "COND", repeatType := .useOnlyOnce },
+        { stateId := "M2", repeatType := .useOnlyOnce }] }
+    (Rng.ofSeed 99)
   let t20 := ("20_monster_ai_deterministic",
-    r20a.isSome && r20a.map (·.1) == r20b.map (·.1) && r20a.map (·.2.1.stateLog) == r20b.map (·.2.1.stateLog))
+    r20a.any (fun (move, sm, rng) => (move == "M1" || move == "M2") &&
+      sm.stateLog == [move] && rng == (Rng.ofSeed 99).nextDouble.2) &&
+    allUsed == (some "COND", (Rng.ofSeed 99).nextDouble.2) &&
+    MonsterStateMachine.selectDynamicTarget [("M1", 1), ("M2", 1)] 1 == some "M1")
 
   -- 21. Defect Orbs: Focus boosts Lightning/Frost/Glass/Dark while Plasma is immune; Glass decays passive by 1
   let glassOrb := OrbInstance.mkDefault 1 .glass
@@ -388,7 +412,7 @@ def combatVanillaTests : List (String × Bool) :=
   let cs22 : CombatState := { allies := [mkPlayerCreature 100 1], enemies := [doomedEnemy, safeEnemy] }
   let cs22' := triggerSideDoomKill cs22 (fun _ => HookBehavior.neutral) .enemy
   let t22 := ("22_necrobinder_doom_kill",
-    (cs22'.findCreature 200).map (·.isDead) == some true &&
+    (cs22'.findCreature 200).isNone && cs22'.escapedCreatures.isEmpty &&
     (cs22'.findCreature 201).map (·.isAlive) == some true)
 
   -- 23. Regent Forge generates SovereignBlade on first forge and scales damage across piles

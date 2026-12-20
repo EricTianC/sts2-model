@@ -93,7 +93,7 @@ def slipperyVector : Except String String := do
   let opened ← begin 70 [spray]
   let some inHand := (← piles opened).hand.head? | throw "no opening Dagger Spray"
   let cs ← state opened
-  let blocked ← play { opened with combat := some (cs.updateCreature 2 fun c => { c with block := 8 }) } inHand
+  let blocked ← play { opened with battle := opened.battle.map fun (d : Sts2Model.Combat.Driver) => { d with combat := (cs.updateCreature 2 fun c => { c with block := 8 }) } } inHand
   let struck ← play opened inHand
   return s!"{(← actor blocked 2).currentHp}:{← stacks blocked "SLIPPERY_POWER"}|{(← actor struck 2).currentHp}:{← stacks struck "SLIPPERY_POWER"}"
 

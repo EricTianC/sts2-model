@@ -52,7 +52,7 @@ private def enterEvent (s : Expedition) (eventId : String) : Except String Exped
 private def killDummy (s : Expedition) : Except String Expedition := do
   let some cs := s.combat | throw "missing dummy combat"
   let some dummy := cs.enemies.head? | throw "missing battle friend"
-  let weak := { s with combat := some (cs.updateCreature dummy.id fun c => { c with currentHp := 1 }) }
+  let weak := { s with battle := s.battle.map fun (d : Sts2Model.Combat.Driver) => { d with combat := (cs.updateCreature dummy.id fun c => { c with currentHp := 1 }) } }
   let some strike := ((weak.combat.bind (·.findPlayer 1)).bind (·.combatState)).bind
     (·.piles.hand.find? (·.modelId.entry == "STRIKE_SILENT")) | throw "missing strike"
   step weak (.combatInput (.playCard strike.instanceId (some dummy.id)))

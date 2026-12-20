@@ -15,11 +15,12 @@ theorem allActDominions_haveCombatHooks :
 def startPartyCombat (run : PartyRun) : Except String PartyBattle := do
   let some id := run.encounter | throw "no pending encounter"
   let rs := run.nav.runState
+  let slots := vanillaEncounterSlots id rs.isDread
   if let some d := rs.dominion then
     unless rs.isDread && d.category == ModelCategory.dominion.slug && (dominionBehavior d.entry).isSome do
       throw s!"invalid combat dominion: {d.entry}"
   if let some enemies := run.eventEnemies then
-    return ← PartyBattle.beginBattle run vanillaEffectEnv enemies false none multiplayerScalingId
+    return ← PartyBattle.beginBattle run vanillaEffectEnv enemies slots false none multiplayerScalingId
   let some act := [overgrowthActSpec,underdocksActSpec,hiveActSpec,gloryActSpec].find? (·.actId == run.actId)
     | throw s!"unknown act: {run.actId}"
   let some spec := act.encounters.find? (·.id == id) | throw s!"unknown encounter: {id}"
@@ -40,6 +41,6 @@ def startPartyCombat (run : PartyRun) : Except String PartyBattle := do
   let escape := if id == "GREMLIN_MERC_NORMAL" then
       some ({ carrier := ModelId.mkMonster "FAT_GREMLIN", transferPower := ModelId.mkPower "HEIST_POWER" } : EscapeGoldRule)
     else none
-  PartyBattle.beginBattle { run with nav.runState.rngSet.niche := niche } vanillaEffectEnv enemies spec.isWeak escape multiplayerScalingId
+  PartyBattle.beginBattle { run with nav.runState.rngSet.niche := niche } vanillaEffectEnv enemies slots spec.isWeak escape multiplayerScalingId
 
 end Sts2Model.Content

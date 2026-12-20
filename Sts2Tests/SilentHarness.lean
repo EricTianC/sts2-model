@@ -202,7 +202,7 @@ private def combatActions (s : Episode) : List OfferedAction := Id.run do
       if kind == .anyEnemy then cs.enemies.map (some ∘ Creature.id) else [none]
     let canPlay := (Command.canPlay cs reg 1 card).1
     targets.map fun target =>
-      option (.play card.instanceId target) (canPlay && Expedition.legalTarget cs p kind target)
+      option (.play card.instanceId target) (canPlay && Driver.legalTarget cs p kind target)
         "card cost, rule or target prevents play"
   return choices ++ [⟨.endTurn, none⟩]
 

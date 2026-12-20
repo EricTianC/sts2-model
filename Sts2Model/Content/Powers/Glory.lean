@@ -53,7 +53,7 @@ private def stockBehavior : HookBehavior :=
             , minHpBase := hp, maxHpBase := hp, minHpAsc := hp + 10, maxHpAsc := hp + 10 }
           let power := if remaining == 0 then none else
             some (mkGenPower "STOCK_POWER" .buff .counter .none false, remaining)
-          [.spawnRolled spec (Dec.ofScaled 12 1) power, .removePower owner iid]
+          [.spawnRolled spec power, .removePower owner iid]
       | _, _ => [] }
 
 def adaptableBehavior : HookBehavior :=

@@ -36,12 +36,10 @@ private def killAfterExplosion : EffectM Unit := do
 
 private def ratId : ModelId := ModelId.mkMonster "TWO_TAILED_RAT"
 
-private def ratSlots : List String := ["first", "second", "third", "fourth", "fifth"]
-
 private def callForBackupId : String := "CALL_FOR_BACKUP_MOVE"
 
 private def ratCanSummon : List MonsterBranchCond :=
-  [.movesPerformedGe 2, .escalationLt 3, .freeEnemySlot ratSlots, .noTeammateNextMove callForBackupId]
+  [.movesPerformedGe 2, .escalationLt 3, .freeEnemySlot, .noTeammateNextMove callForBackupId]
 
 private def ratRegularBranch (id : String) (cooldown : Nat := 0) : DynamicMonsterBranch :=
   { target := { stateId := id, repeatType := .cannotRepeat, cooldown }
@@ -56,7 +54,7 @@ private def ratCountRegularMove : EffectM Unit := do
 private def ratCallForBackup : EffectM Unit := do
   let cs ← EffectM.getCombat
   if !cs.isInProgress || cs.isEnding then return ()
-  EffectM.spawnMonstersInLastFreeSlots ratSlots 1
+  EffectM.spawnMonstersInLastFreeSlots 1
     { modelId := ratId, minHpBase := 17, maxHpBase := 21, minHpAsc := 18, maxHpAsc := 22
     , initialMoveId := "RAND" }
   EffectM.modifyCombat fun state =>
@@ -106,7 +104,7 @@ private def setSteamPhase (active : Bool) (damage : Nat := 0) : EffectM Unit := 
 
 def underdocksMonsterDefs : List MonsterDef :=
   [ { id := "CORPSE_SLUG"
-    , initialStateId := "WHIP_SLAP_MOVE", preRollMoves := true
+    , initialStateId := "WHIP_SLAP_MOVE"
     , nodes :=
         [{ id := "WHIP_SLAP_MOVE", followUpId := "GLOMP_MOVE" },
          { id := "GLOMP_MOVE", followUpId := "GOOP_MOVE" },
@@ -199,8 +197,7 @@ def underdocksMonsterDefs : List MonsterDef :=
         [attackMove "ADVANCED_GAS_MOVE" 8 9 (afterAttack :=
           applyToPlayers (mkGenPower "SMOGGY_POWER" .debuff .single .none false) 1),
          { moveId := "BLOAT_MOVE", isAttackIntent := true, effect := do
-             EffectM.spawnMonstersInLastFreeSlots ["bomb1", "bomb2", "bomb3", "bomb4", "bomb5", "livingFog"]
-               1 gasBombSpawn gasBombEntry (fromEnd := false)
+             EffectM.spawnMonstersInLastFreeSlots 1 gasBombSpawn gasBombEntry (fromEnd := false)
              EffectM.attackAsc .allAllies { threshold := 9, baseVal := 5, ascVal := 6 } },
          attackMove "SUPER_GAS_BLAST_MOVE" 8 9] }
   , { id := "PHANTASMAL_GARDENER"
@@ -208,9 +205,7 @@ def underdocksMonsterDefs : List MonsterDef :=
     , nodes :=
         [{ id := "INIT_MOVE", isConditionalBranch := true
          , slotBranches := [("first", "FLAIL_MOVE"), ("second", "BITE_MOVE"),
-                            ("third", "LASH_MOVE"), ("fourth", "ENLARGE_MOVE")]
-         , fallbackId := "INVALID_SLOT" },
-         { id := "INVALID_SLOT" },
+                            ("third", "LASH_MOVE"), ("fourth", "ENLARGE_MOVE")] },
          { id := "BITE_MOVE", followUpId := "LASH_MOVE" },
          { id := "LASH_MOVE", followUpId := "FLAIL_MOVE" },
          { id := "FLAIL_MOVE", followUpId := "ENLARGE_MOVE" },
@@ -218,8 +213,7 @@ def underdocksMonsterDefs : List MonsterDef :=
     , moves :=
         [attackMove "BITE_MOVE" 5 5, attackMove "LASH_MOVE" 7 7, attackMove "FLAIL_MOVE" 1 1 3,
          { moveId := "ENLARGE_MOVE", effect := EffectM.applyPowerAsc .self (mkStrengthPower 2)
-             { threshold := 9, baseVal := 2, ascVal := 3 } },
-         { moveId := "INVALID_SLOT", effect := EffectM.fail "invalid Phantasmal Gardener slot" }]
+             { threshold := 9, baseVal := 2, ascVal := 3 } }]
     , afterAddedToRoom := EffectM.applyPowerAsc .self
         (mkGenPower "SKITTISH_POWER" .buff .counter .none false)
         { threshold := 8, baseVal := 6, ascVal := 7 } }
@@ -315,9 +309,11 @@ def underdocksMonsterDefs : List MonsterDef :=
         let base := Dec.ofNat (if cs.ascensionLevel ≥ 8 then 75 else 70)
         EffectM.applyPower .self (mkGenPower "SHRIEK_POWER" .debuff .counter .none true) base }
   , { id := "TOADPOLE"
-    , initialStateId := "WHIRL_MOVE"
+    , initialStateId := "INIT_MOVE"
     , nodes :=
-        [{ id := "WHIRL_MOVE", followUpId := "SPIKEN_MOVE" },
+        [{ id := "INIT_MOVE", isConditionalBranch := true
+         , condBranches := [(.openingPosition 2 0, "SPIKEN_MOVE"), (.openingPosition 2 1, "WHIRL_MOVE")] },
+         { id := "WHIRL_MOVE", followUpId := "SPIKEN_MOVE" },
          { id := "SPIKEN_MOVE", followUpId := "SPIKE_SPIT_MOVE" },
          { id := "SPIKE_SPIT_MOVE", followUpId := "WHIRL_MOVE" }]
     , moves :=

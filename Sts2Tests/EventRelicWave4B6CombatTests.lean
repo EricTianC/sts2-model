@@ -86,7 +86,7 @@ private def philosophersStoneTest : Except String Bool := do
   let spec : SpawnMonsterSpec :=
     { modelId := ModelId.mkMonster "BIG_DUMMY", minHpBase := 20, maxHpBase := 20
     , minHpAsc := 20, maxHpAsc := 20, initialMoveId := "" }
-  let spawned := spawnRolled summoned reg spec Dec.one
+  let spawned := spawnRolled summoned reg spec
     (some (mkGenPower "THORNS_POWER" .buff .counter .none false, 3)) []
   let some newEnemy := spawned.enemies.getLast? | throw "missing spawned enemy"
   let some pet := findOsty summoned 1 | throw "missing osty"

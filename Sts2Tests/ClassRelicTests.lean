@@ -274,8 +274,8 @@ private def testBookRepairKnife : Bool :=
   let pD := mkPlayer 1 101 "NECROBINDER" 3 1 [cEnd] [] [{ modelId := ModelId.mkRelic "BOOK_REPAIR_KNIFE" }]
   let csD := mkState [pD] [mkAlly 101 1 "NECROBINDER" 40 70] [mkEnemy 200 20 20]
   let resD := execPlayCardHeadless vanillaEffectEnv csD 1 10 none
-  (findCreature afterA 101).currentHp == 46 &&
-    (findCreature afterB 101).currentHp == 43 &&
+  afterA.enemies.isEmpty && (findCreature afterA 101).currentHp == 46 &&
+    afterB.enemies.isEmpty && (findCreature afterB 101).currentHp == 43 &&
     (findCreature afterC1 101).currentHp == 40 &&
     (findCreature afterC2 101).currentHp == 46 &&
     resD.accepted && resD.error.isNone && (findCreature resD.combat 101).currentHp == 43
@@ -374,8 +374,10 @@ private def testExerciseMat : Bool :=
     (findCreature after2 101).getPowerAmount stretchPowerId == 6
 
 private def testOcarina : Bool :=
-  let p1 := mkPlayer 1 101 "FOOL" (relics := [{ modelId := ModelId.mkRelic "OCARINA" }])
-  let cs0 := mkState [p1] [mkAlly 101 1 "FOOL" 70 70] [mkEnemy 200]
+  let p1 := { mkPlayer 1 101 "FOOL" (relics := [{ modelId := ModelId.mkRelic "OCARINA" }]) with
+    potions := [some { modelId := ModelId.mkPotion "BOTTLED_SONG" }, none, none] }
+  -- The union and the Ki-only pool both select Ki Whip; Wah and Cho independently select Wah Cho.
+  let cs0 := mkState [p1] [mkAlly 101 1 "FOOL" 70 70] [mkEnemy 200] (seed := 393)
   let r1 := setupPlayerTurn cs0 (vanillaBehaviorRegistry cs0) 1 0
   let p2 := mkPlayer 1 101 "FOOL" (turnNumber := 2) (relics := [{ modelId := ModelId.mkRelic "OCARINA" }])
   let cs2 := mkState [p2] [mkAlly 101 1 "FOOL" 70 70] [mkEnemy 200]
@@ -383,9 +385,14 @@ private def testOcarina : Bool :=
   match r1, r2 with
   | .ok s1, .ok s2 =>
       let hand1 := (playerPiles s1 1).hand
-      hand1.length == 1 &&
-        hand1.all (fun c => c.tags.any (fun t => t == .wah || t == .cho || t == .ki)) &&
-        (playerPiles s2 1).hand.isEmpty
+      let (afterSong, used, _, _, _, _) := execUsePotionHeadless vanillaEffectEnv s1 1 0 none
+      let reg := vanillaBehaviorRegistry afterSong
+      hand1.length == 1 && hand1.all (·.hasTag .ki) &&
+        s1.combatCardGenerationRng.map (·.counter) == some 1 &&
+        used && afterSong.combatCardGenerationRng.map (·.counter) == some 4 &&
+        (playerPiles afterSong 1).hand.map (fun c => (c.modelId.entry, effectiveEnergyCost afterSong reg c)) ==
+          [("KI_WHIP", 1), ("WAH_CHO", 0), ("WAH_CHO", 0), ("KI_WHIP", 0)] &&
+        (playerPiles s2 1).hand.isEmpty && s2.combatCardGenerationRng == cs2.combatCardGenerationRng
   | _, _ => false
 
 def allClassRelicTests : List (String × Bool) :=

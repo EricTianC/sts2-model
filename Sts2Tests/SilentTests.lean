@@ -324,7 +324,7 @@ private def checkTheHuntAndRewards : Bool :=
         , playerRngs := [(1, { rewards := some (Rng.ofSeed 99) })]
         , runState := { currentRoom := .monster, players := [{ playerId := 1, creatureId := 101, characterId := ModelId.mkCharacter "SILENT", deck := [hunt] }] } } }
   let csWin := mkState [mkSilentPlayer 1 101 5 [hunt]] [mkSilentCreature 101 1] [mkEnemy 200 10]
-  let expCombat : Expedition := { exp0 with phase := .combat, combat := some csWin }
+  let expCombat : Expedition := { exp0 with phase := .combat, battle := some (Driver.init csWin {}) }
   let expAfter := expCombat.step vanillaEffectEnv (.combatInput (.playCard 10 (some 200)))
   let expOk := match expAfter with
     | .error _ => false
@@ -436,16 +436,41 @@ private def checkSilentCardPowers : Bool :=
           (findEnemy rStr2.combat 200).currentHp == 70 &&
           !(findEnemy strEnd 200).hasPower (ModelId.mkPower "STRANGLE_POWER")
     | .error _ => false
-  -- 8. TOOLS_OF_THE_TRADE_POWER (+1 draw; auto-discard if <=1 non-sly card; errors if >1 cards)
+  -- 8. Tools of the Trade draws first, then discards as one batch before the next power.
   let totPow := mkPow 55 101 "TOOLS_OF_THE_TRADE_POWER" 1
-  let csTotAuto := mkState [mkSilentPlayer 1 101 3 [] [defCard]] [mkSilentCreature 101 1 70 0 [totPow]] [mkEnemy 200 80]
+  let bandages : RelicInstance := { modelId := ModelId.mkRelic "TOUGH_BANDAGES" }
+  let csTotAuto := mkState [mkSilentPlayer 1 101 3 [] [defCard] (relics := [bandages])]
+    [mkSilentCreature 101 1 70 0 [totPow]] [mkEnemy 200 80]
   let totAutoOk := match setupPlayerTurn (snapshotTurnStartPowers csTotAuto .player) (vanillaBehaviorRegistry csTotAuto) 1 0 with
-    | .ok next => (playerPiles next).hand.isEmpty && (playerPiles next).discard.map (·.instanceId) == [10]
+    | .ok next => (playerPiles next).hand.isEmpty && (playerPiles next).discard.map (·.instanceId) == [10] &&
+        (findSilent next).block == 3
     | .error _ => false
-  let csTotChoice := mkState [mkSilentPlayer 1 101 3 [] [defCard, strike]] [mkSilentCreature 101 1 70 0 [totPow]] [mkEnemy 200 80]
-  let totChoiceOk := match setupPlayerTurn (snapshotTurnStartPowers csTotChoice .player) (vanillaBehaviorRegistry csTotChoice) 1 1 with
-    | .error _ => true
-    | .ok _ => false
+  let tyranny := mkPow 56 101 "TYRANNY_POWER" 1
+  let tactician := mkCard! "TACTICIAN" 1 21
+  let hero := mkSilentPlayer 1 101 3 [] [defCard, tactician, strike] (relics := [bandages])
+  let csTotChoice := snapshotTurnStartPowers (mkState
+    [{ hero with combatState := hero.combatState.map fun pcs => { pcs with turnNumber := 2 } }]
+    [mkSilentCreature 101 1 70 0 [{ totPow with amount := 2 }, tyranny, mkPow 57 101 "PLATING_POWER" 4]]
+    [mkEnemy 200 80]) .player
+  let totChoiceOk := Id.run do
+    let .error _ := setupPlayerTurn csTotChoice (vanillaBehaviorRegistry csTotChoice) 1 0 | return false
+    -- Even an empty hand reserves a choice ID without waiting for input.
+    let empty := mkState [mkSilentPlayer 1 101] [mkSilentCreature 101 1 70 0 [totPow]] [mkEnemy 200 80]
+    let .ok auto := setupPlayerTurnResumable vanillaEffectEnv empty 1 0 | return false
+    let .ok paused := setupPlayerTurnResumable vanillaEffectEnv csTotChoice 1 0
+      (sync := auto.sync) (finishOpeningLifecycle := true) | return false
+    let some p := paused.pending | return false
+    -- AfterSideTurnStart runs once, even while the listener awaits input.
+    unless (findSilent paused.combat).getPowerAmount (ModelId.mkPower "PLATING_POWER") == 3 do return false
+    unless auto.pending.isNone && p.choiceId == 1 && p.minimum == 2 && p.maximum == 2 &&
+        p.candidates == [10, 21, 32] && (playerPiles paused.combat).exhaust.isEmpty do return false
+    let .ok done := resumeCardPlay vanillaEffectEnv paused.combat p 0 [(1, p.choiceId, .cards [32, 21])]
+      paused.sync | return false
+    let some pcs := (done.combat.findPlayer 1).bind (·.combatState) | return false
+    return done.error.isNone && done.pending.isNone && done.sync.getChoiceId 1 == 3 &&
+      (findSilent done.combat).getPowerAmount (ModelId.mkPower "PLATING_POWER") == 3 &&
+      pcs.phase == .play && pcs.energy == 4 && (findSilent done.combat).block == 6 &&
+      pcs.piles.discard.map (·.instanceId) == [32, 21] && pcs.piles.exhaust.map (·.instanceId) == [10]
   -- 9. TRACKING_POWER (1.5x powered card dmg vs Weak target, 1x vs non-Weak)
   let trPow := mkPow 56 101 "TRACKING_POWER" 50
   let wkPow := mkPow 57 200 "WEAK_POWER" 1 .debuff

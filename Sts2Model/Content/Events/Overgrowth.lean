@@ -17,6 +17,7 @@
   - `reference/sts2/MegaCrit.Sts2.Core.Models.Events/WoodCarvings.cs`
 -/
 import Sts2Model.Hook.RunBehavior
+import Sts2Model.Content.Encounters.Slots
 
 namespace Sts2Model.Content
 
@@ -61,7 +62,7 @@ def denseVegetationEvent : EventSpec :=
                 let maxHp := if rs.ascensionLevel ≥ 8 then 22 else 21
                 { encounterId := ModelId.mkEncounter "DENSE_VEGETATION_EVENT_ENCOUNTER"
                 , members := List.replicate 4 { entry := "WRIGGLER", minHp, maxHp }
-                , slotName := fun i => s!"wriggler{i + 1}"
+                , slots := vanillaEncounterSlots "DENSE_VEGETATION_EVENT_ENCOUNTER"
                 , shouldResume := false } } ]
       | _ => [] }
 

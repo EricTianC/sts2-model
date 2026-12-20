@@ -121,7 +121,7 @@ private def generateMembers (spec : EncounterSpec) (rng : Rng) (asc : Nat) (isDr
         member "TWO_TAILED_RAT" slot (some move)
       return (rats, next)
   | "TOADPOLES_WEAK" =>
-      return ([← member "TOADPOLE" "" (some "SPIKEN_MOVE"), ← member "TOADPOLE" "" (some "WHIRL_MOVE")], rng)
+      return (List.replicate 2 (← member "TOADPOLE" "" none), rng)
   | "GREMLIN_MERC_NORMAL" => return ([← member "GREMLIN_MERC" "merc" none], rng)
   | "LIVING_FOG_NORMAL" => return ([← member "LIVING_FOG" "livingFog" none], rng)
   | "PHANTASMAL_GARDENERS_ELITE" =>
@@ -184,6 +184,8 @@ def Expedition.startUnderdocksEncounter (s : Expedition) (env : EffectEnv)
       some ({ carrier := ModelId.mkMonster "FAT_GREMLIN", transferPower := ModelId.mkPower "HEIST_POWER" } : EscapeGoldRule)
     else none
   let run := { s with nav.runState.rngSet.niche := niche }
-  run.step env (.startEncounter { id := ModelId.mkEncounter entry, enemies, rewards, defaultBossRewards, escapeGoldRule })
+  run.step env (.startEncounter
+    { id := ModelId.mkEncounter entry, enemies, rewards, defaultBossRewards, escapeGoldRule
+      slots := vanillaEncounterSlots entry rs.isDread })
 
 end Sts2Model.Run

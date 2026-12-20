@@ -162,6 +162,8 @@ def Expedition.startGloryEncounter (s : Expedition) (env : EffectEnv)
   let (members, _) ← generateMembers spec rng rs.ascensionLevel
   let (enemies, niche) ← prepareSpawnEntries env members rs.rngSet.niche (p.creatureId + 1)
   let run := { s with nav.runState.rngSet.niche := niche }
-  run.step env (.startEncounter { id := ModelId.mkEncounter entry, enemies, rewards, defaultBossRewards })
+  run.step env (.startEncounter
+    { id := ModelId.mkEncounter entry, enemies, rewards, defaultBossRewards
+      slots := vanillaEncounterSlots entry rs.isDread })
 
 end Sts2Model.Run

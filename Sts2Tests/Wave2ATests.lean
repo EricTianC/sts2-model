@@ -348,7 +348,7 @@ private def checkFatalAndRunBoundWave2A : Bool :=
     return towerRem == some 19 && s4.phase == .rewards && s4.nav.runState.gold == 119
   feedOk && runCardsOk && expCheck.toOption == some true
 
-private def checkTransformIntentStunMiseryWave2A : Bool :=
+private def checkTransformIntentStunMiseryWave2A : Bool := Id.run do
   -- 1. PRIMAL_FORCE+: transforms Attacks in hand to GIANT_ROCK+ while preserving Skills
   let pf := mkCard! "PRIMAL_FORCE" 1 10 true
   let s1 := mkCard! "STRIKE_IRONCLAD" 1 11
@@ -373,9 +373,12 @@ private def checkTransformIntentStunMiseryWave2A : Bool :=
   let gfte1 := mkCard! "GO_FOR_THE_EYES" 1 10 true
   let whistle := mkCard! "WHISTLE" 1 11
   let gfte2 := mkCard! "GO_FOR_THE_EYES" 1 12
-  let eAtt := mkEnemy 200 80 0 [] true
+  let mid := ModelId.mkMonster "DAMP_CULTIST"
+  let eAtt := { mkEnemy 200 80 with
+    modelId := mid, monster := some { modelId := mid, currentMoveId := "DARK_STRIKE_MOVE" } }
   let ePass := mkEnemy 201 80 0 [] false
-  let csEye := mkState [mkPlayer 1 101 6 0 [gfte1, whistle, gfte2]] [mkAlly 101 1] [eAtt, ePass]
+  let raw := mkState [mkPlayer 1 101 6 0 [gfte1, whistle, gfte2]] [mkAlly 101 1] [eAtt, ePass]
+  let .ok csEye := prepareEnemyIntents vanillaEffectEnv raw | return false
   let rE1 := execPlayCardHeadless vanillaEffectEnv csEye 1 10 (some 201) -- passive: no Weak
   let rE2 := execPlayCardHeadless vanillaEffectEnv rE1.combat 1 12 (some 200) -- intending attack: +1 Weak
   let rWhis := execPlayCardHeadless vanillaEffectEnv rE2.combat 1 11 (some 200) -- 33 dmg + stun
@@ -389,7 +392,8 @@ private def checkTransformIntentStunMiseryWave2A : Bool :=
     match stunTurn with
     | .ok (csAfter, hist, _, _, _) =>
         hist.any (fun | .monsterPerformedMove _ _ 200 _ moveId _ => moveId == "STUNNED" | _ => false) &&
-          !(findCreature csAfter 200).isStunned
+          !(findCreature csAfter 200).isStunned &&
+          (findCreature csAfter 200).monster.any (fun m => m.nextMoveId == "DARK_STRIKE_MOVE" && m.intendsToAttack)
     | .error _ => false
   -- 4. MISERY: spreads debuffs to other enemies while compensating TemporaryStrength (`DARK_SHACKLES_POWER`)
   let misery := mkCard! "MISERY" 1 10 true -- 9 dmg
@@ -408,7 +412,7 @@ private def checkTransformIntentStunMiseryWave2A : Bool :=
     secAfter.getPowerAmount (ModelId.mkPower "VULNERABLE_POWER") == 3 &&
     secAfter.getPowerAmount (ModelId.mkPower "DARK_SHACKLES_POWER") == 4 &&
     secAfter.getPowerAmount (ModelId.mkPower "STRENGTH_POWER") == (-4)
-  pfOk && cmpOk && eyeWhistleOk && misOk
+  return pfOk && cmpOk && eyeWhistleOk && misOk
 
 def allWave2ATests : List (String × Bool) :=
   [ ("wave2a_strict_cards_24", checkWave2ACardsCoverage)

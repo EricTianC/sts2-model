@@ -507,6 +507,7 @@ def foolCardsChunk1 : List CardDef := [
   , cardType := .attack
   , rarity := .common
   , targetType := .anyEnemy
+  , tags := [.ki]
   , baseDamage := Dec.ofInt 5
   , upgradeOps := some [.damage (Dec.ofInt 1)]
   , onPlay := some (effSpec fun up =>

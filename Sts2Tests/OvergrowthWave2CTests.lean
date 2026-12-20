@@ -189,9 +189,14 @@ private def inkletsMiddleWhirlwindAndNibbitsSlotsTest : Bool :=
     | .ok (entries, _) =>
         match prepareSpawnEntries vanillaEffectEnv entries (Rng.ofSeed 1) 200 with
         | .ok (cs, _) =>
-            cs.length == 2 &&
-            cs.map (fun c => c.monster.map (·.currentMoveId)) == [some "SLICE_MOVE", some "HISS_MOVE"] &&
-            cs.map (fun c => c.monster.map (·.slotName)) == [some "front", some "back"]
+            let state : CombatState := { enemies := cs, encounterSlots := vanillaEncounterSlots "NIBBITS_NORMAL" }
+            match prepareEnemyIntents vanillaEffectEnv state with
+            | .error _ => false
+            | .ok planned =>
+              planned.enemies.filterMap (fun c => c.monster.map (·.nextMoveId)) == ["SLICE_MOVE", "HISS_MOVE"] &&
+              planned.enemies.map (fun c => c.monster.map (·.slotName)) == [some "front", some "back"] &&
+              !(prepareEnemyIntents vanillaEffectEnv { state with enemies := cs.map fun c =>
+                { c with monster := c.monster.map fun m => { m with slotName := "" } } }).isOk
         | .error _ => false
     | .error _ => false
   let fogOk :=

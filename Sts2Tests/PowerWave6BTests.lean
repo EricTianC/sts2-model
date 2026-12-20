@@ -191,7 +191,7 @@ private def testRoyaltiesAndForbiddenGrimoire : Bool :=
     { points := [{ coord := ⟨0, 0⟩, pointType := .monster, children := [] }]
     , startPoint := ⟨0, 0⟩, bossPoint := ⟨0, 0⟩ }
   let exp0 : Expedition :=
-    { currentHp := 70, maxHp := 70, actCount := 1, phase := .combat, combat := some cs0
+    { currentHp := 70, maxHp := 70, actCount := 1, phase := .combat, battle := some (Driver.init cs0 {})
     , encounter := some ⟨"ENCOUNTER", "TEST"⟩
     , nav := { actMap := actMap, currentCoord := ⟨0, 0⟩, runState := { players := [p1] } } }
   match exp0.step vanillaEffectEnv (.combatInput (.playCard 1 (some 200))) with

@@ -87,6 +87,7 @@ private def mkState (players : List Player) (allies : List Creature) (enemies : 
   , rng := Rng.ofSeed seed
   , shuffleRng := some (Rng.ofSeed (seed + 1))
   , monsterAiRng := some (Rng.ofSeed (seed + 2))
+  , nicheRng := some (Rng.ofSeed (seed + 7))
   , combatEnergyCostsRng := some (Rng.ofSeed (seed + 3))
   , combatCardSelectionRng := some (Rng.ofSeed (seed + 4))
   , combatOrbsRng := some (Rng.ofSeed (seed + 5))
@@ -181,8 +182,10 @@ private def cubexConstructTest : Bool :=
     playerHp t4 == 38 && m5 == "REPEATER_BLAST_MOVE"
 
 private def fogmogSummonTest : Bool :=
+  let initial := mkState [mkPlayer 1 101 "IRONCLAD" 3 1 [] (mkDrawFiller 12)] [mkAlly]
+    [mkEnemy 200 "FOGMOG" 74 74 "" "fogmog"]
   let cs0 := runMonsterRoomEntry vanillaEffectEnv
-    (mkState [mkPlayer 1 101 "IRONCLAD" 3 1 [] (mkDrawFiller 12)] [mkAlly] [mkEnemy 200 "FOGMOG" 74 74 "" "fogmog"])
+    { initial with encounterSlots := vanillaEncounterSlots "FOGMOG_NORMAL" }
   -- Turn 1: ILLUSION_MOVE spawns EYE_WITH_TEETH (skipped Turn 1)
   let t1 := enemyTurn! cs0
   let eye? := t1.enemies.find? (·.modelId == ModelId.mkMonster "EYE_WITH_TEETH")
@@ -197,7 +200,10 @@ private def fogmogSummonTest : Bool :=
   let t2 := enemyTurn! t1
   let dazed2 := countDiscardModel t2 1 "DAZED"
   let fogStr := ((t2.findCreature 200).getD default).getPowerAmount (ModelId.mkPower "STRENGTH_POWER")
-  eyeOk && dazed1 == 0 && playerHp t2 == 72 && fogStr == 1 && dazed2 == 3
+  eyeOk && dazed1 == 0 && playerHp t2 == 72 && fogStr == 1 && dazed2 == 3 &&
+    t1.enemies.map (·.id) == [201, 200] && t1.rng == cs0.rng &&
+    t1.nicheRng == cs0.nicheRng.map (·.nextDouble.2) &&
+    !(execEnemyTurnHeadless vanillaEffectEnv { cs0 with nicheRng := none }).isOk
 
 private def eyeWithTeethBackToBackReviveTest : Bool :=
   let hand := [mkCard! "STRIKE_IRONCLAD" 1 10, mkCard! "BLUDGEON" 1 11]

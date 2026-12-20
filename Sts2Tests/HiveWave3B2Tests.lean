@@ -336,6 +336,10 @@ private def knowledgeDemonChoicesAndCycleTest : Bool :=
     match execEnemyTurnHeadless vanillaEffectEnv cs0 0 stream with
     | .error msg => msg == "missing or invalid player choice for player 1"
     | .ok _ => false
+  let reserved := execEnemyTurnResumable vanillaEffectEnv cs0 0 [(1, 7, .index 0)] { nextChoiceIds := [(1, 7)] }
+  let synced := match reserved with
+    | .error _ => false
+    | .ok r => r.sync.getChoiceId 1 == 8 && r.sync.recordedChoices == [(1, 7, .index 0)] && r.stream.isEmpty
   -- Cycle 1: choose Disintegration (0) -> 6; Ponder heals 30 & +2 Str
   let t1 := enemyTurn! cs0 [(1, 0, .index 0)]
   let d1 := ((t1.findCreature 101).getD default).getPowerAmount (ModelId.mkPower "DISINTEGRATION_POWER")
@@ -362,6 +366,7 @@ private def knowledgeDemonChoicesAndCycleTest : Bool :=
   let dreadDisint := [td1, td5, td9].map fun s =>
     ((s.findCreature 101).getD default).getPowerAmount (ModelId.mkPower "DISINTEGRATION_POWER")
   rejects [] && rejects [(1, 0, .index 2)] && rejects [(1, 0, .skipped)] &&
+    rejects [(1, 1, .index 0)] && synced &&
     d1 == 6 && d2 == 13 && demonAfterPonder.currentHp == 330 &&
     demonAfterPonder.getPowerAmount (ModelId.mkPower "STRENGTH_POWER") == 2 &&
     sloth2 == 3 && d3 == 14 && waste == 1 && creatureMove t13 200 == "SLAP_MOVE" &&
@@ -441,7 +446,7 @@ private def thievingHopperPriorityStealAndReturnTest : Bool :=
     ((e5.findCreature 200).getD default).getPowerAmount (ModelId.mkPower "ESCAPE_ARTIST_POWER") == 1
   failMissingRng && prioritiesOk && skippedOk && returnedOk && escOk
 
--- 10. Thieving Hopper Flutter 0.5x powered dmg, stun at 0 preserving HAT_TRICK_MOVE, NAB_MOVE, & ESCAPE_MOVE
+-- Flutter skips the announced move, unlike a default stun which repeats it.
 private def thievingHopperFlutterStunAndEscapeTest : Bool :=
   let uncDeck := mkCard! "INFLAME" 1 3
   let uncCombat := { uncDeck with instanceId := 24, deckVersionId := some 3 }
@@ -462,16 +467,15 @@ private def thievingHopperFlutterStunAndEscapeTest : Bool :=
   let stunnedOk := (t2.findPlayer 1).any (·.deck.isEmpty) &&
     rPot.accepted && hStun.currentHp == 44 && flutterAfterPot == 5 &&
     !hStun.hasPower (ModelId.mkPower "FLUTTER_POWER") && hStun.isStunned &&
-    hStun.monster.any (·.stunFollowUp == some "HAT_TRICK_MOVE")
-  -- T3 STUNNED -> T4 HAT_TRICK_MOVE (21) -> T5 NAB_MOVE (14) -> T6 ESCAPE_MOVE (escaped, card NOT returned)
+    (t2.findCreature 200).any (fun c => c.monster.any (·.nextMoveId == "HAT_TRICK_MOVE")) &&
+    hStun.monster.any (·.stunFollowUp == some "NAB_MOVE")
+  -- T3 STUNNED -> T4 NAB_MOVE (14) -> T5 ESCAPE_MOVE (escaped, card NOT returned)
   let t3 := enemyTurn! after5Strikes
   let t4 := enemyTurn! t3
   let t5 := enemyTurn! t4
-  let t6 := enemyTurn! t5
-  let escapedDeck := ((t6.findPlayer 1).getD default).deck
-  stunnedOk && creatureMove t3 200 == "STUNNED" && creatureMove t4 200 == "HAT_TRICK_MOVE" &&
-    creatureMove t5 200 == "NAB_MOVE" &&
-    t6.enemies.isEmpty && t6.escapedCreatures.length == 1 &&
+  let escapedDeck := ((t5.findPlayer 1).getD default).deck
+  stunnedOk && creatureMove t3 200 == "STUNNED" && creatureMove t4 200 == "NAB_MOVE" &&
+    playerHp t3 == playerHp t4 + 14 && t5.enemies.isEmpty && t5.escapedCreatures.length == 1 &&
     !escapedDeck.contains uncDeck
 
 -- 11. 2-player multiplayer scaling: Reattach 60, Flutter 12, KnowledgeDemon Ponder heal 60 & independent Curse choices

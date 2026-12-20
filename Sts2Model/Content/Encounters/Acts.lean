@@ -50,22 +50,13 @@ def Expedition.startShrinkerBeetleWeak (s : Expedition) (env : EffectEnv) (rewar
   let run := { s with nav.runState.rngSet.niche := niche }
   run.step env (.startEncounter { id := ⟨"ENCOUNTER", "SHRINKER_BEETLE_WEAK"⟩, enemies, rewards })
 
-/-- The encounter fixes the initial branch before combat. The selected moves then
-    drive the same cycle for all Nibbits, regardless of who survives. -/
+/-- The opening branch is selected from the original formation before any player action. -/
 def Expedition.startNibbits (s : Expedition) (env : EffectEnv) (formation : NibbitsFormation)
     (rewards : List ExpeditionReward) : Except String Expedition := do
-  let rs := s.nav.runState
-  unless rs.currentRoom == .monster && rs.currentActIndex == 0 && rs.dominion.isNone do
-    throw "Nibbits require a standard Overgrowth monster room"
-  let [p] := rs.players | throw "Nibbits require one player"
-  let (entry, moves) := match formation with
-    | .weak => ("NIBBITS_WEAK", ["BUTT_MOVE"])
-    | .normal => ("NIBBITS_NORMAL", ["SLICE_MOVE", "HISS_MOVE"])
-  let low := if rs.ascensionLevel >= 8 then 44 else 42
-  let members := moves.map fun _ => (⟨"NIBBIT", low, low + 4⟩ : EncounterMember)
-  let (enemies, niche) ← prepareEncounterEnemies env members rs.rngSet.niche (p.creatureId + 1) (moves[·]?)
-  let run := { s with nav.runState.rngSet.niche := niche }
-  run.step env (.startEncounter { id := ⟨"ENCOUNTER", entry⟩, enemies, rewards })
+  let entry := match formation with
+    | .weak => "NIBBITS_WEAK"
+    | .normal => "NIBBITS_NORMAL"
+  s.startOvergrowthEncounter env entry rewards
 
 /-- A standard A0 first-act Vantom room. The caller supplies resolved default boss rewards;
     members, HP and initial movement come from `VantomBoss.cs:35–38` and `Vantom.cs:60–64`.

@@ -2,7 +2,7 @@
   Act 2 `Hive` monster powers (21 powers, sorted strictly by ID).
   Reference: `reference/sts2/MegaCrit.Sts2.Core.Models.Powers/*.cs`.
 -/
-import Sts2Model.Content.Types
+import Sts2Model.Content.Monsters.Act2
 
 namespace Sts2Model.Content
 
@@ -161,16 +161,10 @@ def flutterBehavior : HookBehavior :=
           if result.receiverId == owner && result.unblockedDamage > 0 && result.props.isPoweredAttack then
             let stunEffects :=
               if ctx.amount ≤ 1 then
-                let followUp := (cs.findCreature owner).bind fun c =>
-                  if c.modelId == ModelId.mkMonster "THIEVING_HOPPER" then
-                    c.monster.bind fun m =>
-                      match m.stateLog.getLast?.getD m.currentMoveId with
-                      | "THIEVERY_MOVE" => some "FLUTTER_MOVE"
-                      | "FLUTTER_MOVE" => some "HAT_TRICK_MOVE"
-                      | "HAT_TRICK_MOVE" => some "NAB_MOVE"
-                      | "NAB_MOVE" | "ESCAPE_MOVE" => some "ESCAPE_MOVE"
-                      | _ => none
-                  else none
+                let followUp : Option String := do
+                  let m ← (cs.findCreature owner).bind (·.monster)
+                  let announced ← m.stateLog.getLast?
+                  (thievingHopperNodes.find? (·.id == announced)).map (·.followUpId)
                 [.stunWithMove none followUp]
               else []
             [.decrementPower instId] ++ stunEffects

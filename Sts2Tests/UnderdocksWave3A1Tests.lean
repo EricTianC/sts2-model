@@ -23,6 +23,7 @@ private def combat (enemies : List Creature) (asc : Nat := 0)
   runMonsterRoomEntry vanillaEffectEnv
     { ascensionLevel := asc, enemies, monsterAiRng := some (Rng.ofSeed seed)
     , shuffleRng := some (Rng.ofSeed 27)
+    , nicheRng := some (Rng.ofSeed 13)
     , allies := [{ id := 101, modelId := model, side := .player, playerId := some 1,
                    currentHp := 200, maxHp := 200 }]
     , players := [{ playerId := 1, creatureId := 101, characterId := model,
@@ -53,8 +54,10 @@ private def slugRavenous : Bool := Id.run do
   let some stunned := (hit.findCreature 200).bind (·.monster) | return false
   let some skipped := turn hit | return false
   let some resumed := turn skipped | return false
-  return played.accepted && stunned.nextMoveId == "STUNNED" &&
+  return played.accepted && hit.enemies.map (·.id) == [200] && stunned.nextMoveId == "STUNNED" &&
     stunned.stunFollowUp == some "GLOMP_MOVE" && stunned.stunMoveId.isNone &&
+    (skipped.findCreature 200).any (fun c => c.monster.any fun m =>
+      m.nextMoveId == "GLOMP_MOVE" && m.intendsToAttack && m.stateLog == ["GLOMP_MOVE", "GLOMP_MOVE"]) &&
     power hit 200 "STRENGTH_POWER" 10 && hp skipped 200 && hp resumed 181 &&
     moveIs resumed 200 "GLOMP_MOVE"
 
@@ -72,7 +75,7 @@ private def gasBombExplodes : Bool := Id.run do
   let cs := combat [enemy 200 "HAUNTED_SHIP" 67, enemy 201 "GAS_BOMB" 8] 9
   let some after := turn cs | return false
   return power cs 201 "MINION_POWER" 1 &&
-    (after.findCreature 201).any Creature.isDead && moveIs after 201 "EXPLODE_MOVE" &&
+    (after.findCreature 201).isNone && after.actingCreatures.isEmpty &&
     hp after 191 && after.isInProgress
 
 private def hauntedShipCycle : Bool := Id.run do
@@ -90,7 +93,8 @@ private def hauntedShipCycle : Bool := Id.run do
 private def livingFogSmogAndBloat : Bool := Id.run do
   let some defend := instantiateCard "DEFEND_IRONCLAD" 1 10 | return false
   let some other := instantiateCard "DEFEND_IRONCLAD" 1 11 | return false
-  let cs := combat [enemy 200 "LIVING_FOG" 82 "" "livingFog"] 9
+  let cs := { combat [enemy 200 "LIVING_FOG" 82 "" "livingFog"] 9 with
+    encounterSlots := vanillaEncounterSlots "LIVING_FOG_NORMAL" }
   let some gas := turn cs | return false
   let withHand := gas.updatePlayer 1 fun p =>
     { p with combatState := p.combatState.map fun pcs =>
@@ -150,7 +154,8 @@ private def ratsCoordinateBackup : Bool := Id.run do
   let readyRat := fun id move slot =>
     let c := enemy id "TWO_TAILED_RAT" 18 move slot
     { c with monster := c.monster.map fun m => { m with movesPerformed := 2, stateLog := [move] } }
-  let cs := combat [readyRat 200 "SCRATCH_MOVE" "third", readyRat 201 "DISEASE_BITE_MOVE" "fourth"]
+  let cs := { combat [readyRat 200 "SCRATCH_MOVE" "third", readyRat 201 "DISEASE_BITE_MOVE" "fourth"] with
+    encounterSlots := vanillaEncounterSlots "TWO_TAILED_RATS_NORMAL" }
   let .ok announced := prepareEnemyIntents vanillaEffectEnv cs | return false
   let some first := (announced.findCreature 200).bind (·.monster) | return false
   let some second := (announced.findCreature 201).bind (·.monster) | return false
@@ -167,6 +172,7 @@ private def ratsCoordinateBackup : Bool := Id.run do
     announced.monsterAiRng.any (·.counter == 2) &&
     (execEnemyTurnHeadless vanillaEffectEnv { cs with monsterAiRng := none }).isOk == false &&
     after.enemies.length == 3 && after.enemies.all (fun c => c.monster.any (·.escalation == 1)) &&
+    after.nicheRng.any (·.counter == 1) && after.rng == cs.rng &&
     newRat.monster.any (fun m => m.slotName == "fifth" && m.currentMoveId == "RAND" && m.movesPerformed == 0) &&
     restored.monster == newRat.monster
 

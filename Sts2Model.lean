@@ -138,6 +138,10 @@ import Sts2Model.Run.Party
 import Sts2Model.Run.PartyCombat
 import Sts2Model.Content.Encounters.PartyCombat
 import Sts2Model.Run.PartyTreasure
+import Sts2Model.Command.CardPile
+import Sts2Model.Content.Encounters.Slots
+import Sts2Model.Core.NativeSort
+import Sts2Model.Combat.Driver
 
 namespace Sts2Model
 

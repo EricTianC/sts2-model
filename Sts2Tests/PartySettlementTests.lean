@@ -31,7 +31,7 @@ private def loss (n : Nat) (profile : SeededProfile) : Except String Bool := do
     if b.outcome != .ongoing then break
     for i in [:n] do
       let some p := b.combat.players[i]? | throw "missing combatant"
-      if PartyBattle.waitingFor b.combat p then b ← b.act env i .endTurn
+      if Driver.waitingFor b.combat p then b ← b.act env i .endTurn
   let r ← b.settle env
   let rs := r.nav.runState
   return b.outcome == .defeat && r.allAt (.terminal .defeat) && r.encounter.isNone &&

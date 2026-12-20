@@ -272,7 +272,8 @@ private def nibbitDeaths (room : Expedition) : Except String Unit := do
   let missing : ExpeditionEncounter :=
     { id := ⟨"ENCOUNTER", "NIBBITS_NORMAL"⟩
       enemies := [{ front with monster := none }, back] }
-  unless replay.monster == back.monster && wire.monsterMoveId == some "HISS_MOVE" &&
+  unless replay.monster == back.monster && wire.monsterMoveId == some "INIT_MOVE" &&
+      wire.monsterNextMoveId == some "HISS_MOVE" && front.monster.any (·.nextMoveId == "SLICE_MOVE") &&
       failedWith (send supplied (.startEncounter missing)) "missing or invalid monster move state: NIBBIT" &&
       failedWith (execEnemyTurnHeadless env (cs.updateCreature 2 fun c => { c with monster := none }))
         "missing or invalid monster move state: NIBBIT" do
@@ -282,7 +283,8 @@ private def nibbitDeaths (room : Expedition) : Except String Unit := do
   let moved ← battle (← finishTurn s)
   let survivor ← creature moved 3
   unless (moved.findCreature 2).all Creature.isDead && (← creature moved 1).currentHp == room.currentHp &&
-      survivor.monster.any (·.stateLog == ["HISS_MOVE"]) &&
+      survivor.monster.any (fun m => m.currentMoveId == "HISS_MOVE" &&
+        m.nextMoveId == "BUTT_MOVE" && m.stateLog == ["HISS_MOVE", "BUTT_MOVE"]) &&
       survivor.getPowerAmount (ModelId.mkPower "STRENGTH_POWER") == 2 do
     throw "dead front Nibbit moved or back Nibbit switched to the solo opening"
 
@@ -320,7 +322,7 @@ private def nativeRewardsCheck : Except String Unit := do
     { id := 3, modelId := ModelId.mkMonster "FAT_GREMLIN", side := .enemy, currentHp := 1, maxHp := 1 }
   let withGremlin := { opened with enemies := opened.enemies ++ [gremlin] }
   let afterEscape := escapeCreature withGremlin (env.behaviorReg withGremlin) 3
-  unless failedWith (winWeakRoom { combat with combat := some afterEscape })
+  unless failedWith (winWeakRoom { combat with battle := combat.battle.map fun (d : Sts2Model.Combat.Driver) => { d with combat := afterEscape } })
       "unmodeled gold share after enemy escape" do
     throw "native rewards paid full gold for an unmodeled escape"
   let first ← winWeakRoom combat

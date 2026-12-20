@@ -88,7 +88,7 @@ def genericMonsterDefs : List MonsterDef := [
   , nodes := [
       { id := "POKE", followUpId := "POKE" } ]
   , moves := [
-      { moveId := "POKE", effect := (EffectM.attackAsc .allAllies (AscensionVal.const 1) 5 DamageProps.monsterMove true) } ] },
+      { moveId := "POKE", isAttackIntent := true, effect := (EffectM.attackAsc .allAllies (AscensionVal.const 1) 5 DamageProps.monsterMove true) } ] },
   -- `MysteriousKnight.cs:8–16` (subclass of `FlailKnight.cs:18–83`): +6 Strength and +6 Plating on entry.
   { id := "MYSTERIOUS_KNIGHT"
   , initialStateId := "RAM_MOVE"
@@ -120,7 +120,7 @@ def genericMonsterDefs : List MonsterDef := [
   , nodes := [
       { id := "POKE", followUpId := "POKE" } ]
   , moves := [
-      { moveId := "POKE", effect := (EffectM.attackAsc .allAllies (AscensionVal.const 1) 1 DamageProps.monsterMove true) } ] },
+      { moveId := "POKE", isAttackIntent := true, effect := (EffectM.attackAsc .allAllies (AscensionVal.const 1) 1 DamageProps.monsterMove true) } ] },
   { id := "TEN_HP_MONSTER"
   , initialStateId := "NOTHING"
   , nodes := [

@@ -59,7 +59,7 @@ private def aromaOfChaosTest : Except String Bool := do
   let p0 ← player s0
   let targetCard := p0.deck[0]!
   let evRng := ActRoomSet.eventRng 43 false 0 "AROMA_OF_CHAOS"
-  let pool ← vanillaEffectEnv.transformationPool p0 targetCard
+  let pool ← vanillaEffectEnv.transformationPool false false p0 targetCard
   let (expectedEntry?, _) := evRng.nextItem pool
   let some expectedEntry := expectedEntry? | throw "empty transform pool"
   let afterTransform ← step ev (.chooseEventOption 0 (some [1]))
@@ -342,7 +342,7 @@ private def whisperingHollowTest : Except String Bool := do
   let (delta, r1) := r0.nextIntRange (-9) 10
   let cost := (35 + delta).toNat
   let p0 ← player s0
-  let pool ← vanillaEffectEnv.transformationPool p0 p0.deck[0]!
+  let pool ← vanillaEffectEnv.transformationPool false false p0 p0.deck[0]!
   let (expTransform?, _) := r1.nextItem pool
   let some expTransform := expTransform? | throw "empty pool"
   let bought ← step ev (.chooseEventOption 0)

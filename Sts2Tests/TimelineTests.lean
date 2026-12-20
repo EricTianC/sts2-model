@@ -266,7 +266,7 @@ def tl_11_lifecycle_debuff_skip_tick_and_poison_doom : Bool := Id.run do
   let vulnDoom := (csAfterDoom.findCreature 101).bind (·.getPower (ModelId.mkPower "VULNERABLE_POWER"))
   let okDoom :=
     !csAfterDoom.isInProgress &&
-    (csAfterDoom.findCreature 200).map (·.currentHp) == some 0 &&
+    (csAfterDoom.findCreature 200).isNone &&
     vulnDoom.map (·.amount) == some 2 &&
     vulnDoom.map (·.skipNextDurationTick) == some true
   let csEnemyPois : CombatState :=
@@ -275,7 +275,7 @@ def tl_11_lifecycle_debuff_skip_tick_and_poison_doom : Bool := Id.run do
   let .ok (csAfterPois, _, _, _, _) := execEnemyTurnHeadless lcEnv csEnemyPois | return false
   let okEnemyPoisKill :=
     !csAfterPois.isInProgress &&
-    (csAfterPois.findCreature 200).map (·.currentHp) == some 0 &&
+    (csAfterPois.findCreature 200).isNone &&
     ((csAfterPois.findCreature 101).bind (·.getPower (ModelId.mkPower "VULNERABLE_POWER"))).isNone
   return okR1 && okDoom && okEnemyPoisKill
 
@@ -1015,7 +1015,8 @@ def tl_38_sic_em_revives_the_appliers_osty_on_a_lethal_hit : Bool := Id.run do
   return played.accepted && played.outcome == .victory &&
     (findOsty played.combat 1).any (fun c =>
       c.id == pet.id && c.currentHp == 3 && c.maxHp == 3 &&
-      c.hasPower dieForYouPowerModelId && !c.hasPower (ModelId.mkPower "STRENGTH_POWER"))
+      -- AttackCommand.cs:552: Sic 'Em revived the attacker before its deferred cleanup.
+      c.hasPower dieForYouPowerModelId && c.getPowerAmount (ModelId.mkPower "STRENGTH_POWER") == 3)
 
 def tl_39_victory_revives_before_healing_relics : Bool := Id.run do
   let some opening := sampleCoopInit.combat | return false
@@ -1111,7 +1112,13 @@ def tl_41_rain_shot_finishes_context_after_attachment : Bool := Id.run do
   let counter (state : CombatState) := ((state.findPlayer 1).bind (·.relics.head?)).map (·.counter)
   let lethal := { cs with enemies := [{ sampleCoopGuardian with currentHp := 5 }] }
   let ended := execPlayCardHeadless env lethal 1 source.instanceId (some 200)
-  return result.accepted && counter result.combat == some 6 &&
+  let splash := execPlayCardHeadless env (cs.updateCreature 200 fun c => { c with currentHp := 5, block := 0 })
+    1 source.instanceId (some 200)
+  return splash.accepted && (splash.combat.findCreature 200).isNone &&
+    (splash.combat.findCreature 201).any (·.currentHp == 17) &&
+    ((splash.combat.findPlayer 1).bind (·.combatState)).any (fun p =>
+      p.arrows.any (·.status == .retrieved)) &&
+    result.accepted && counter result.combat == some 6 &&
     result.combat.enemies.map (fun c => (c.currentHp, c.block)) == [(34, 3), (17, 0), (34, 0)] &&
     (result.combat.findCreature 101).any (fun c => !c.hasPower vigor) &&
     !(result.history.any fun h => match h with | .creatureAttacked .. => true | _ => false) &&

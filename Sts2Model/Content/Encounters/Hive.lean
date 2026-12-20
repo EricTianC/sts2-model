@@ -113,7 +113,7 @@ private def generateMembers (spec : EncounterSpec) (rng : Rng) (asc : Nat) (isDr
         member entry s!"segment{i+1}" (some move)
       return (parts, next)
   | "EXOSKELETONS_NORMAL" | "EXOSKELETONS_WEAK" =>
-      let slots := if spec.isWeak then ["first", "second", "third"] else ["first", "second", "third", "fourth"]
+      let slots := vanillaEncounterSlots spec.id
       return (← slots.mapM (member "EXOSKELETON" · none), rng)
   | "KAISER_CRAB_BOSS" =>
       return ([← member "CRUSHER" "crusher" none, ← member "ROCKET" "rocket" none], rng)
@@ -175,6 +175,8 @@ def Expedition.startHiveEncounter (s : Expedition) (env : EffectEnv)
   let (members, _) ← generateMembers spec rng rs.ascensionLevel rs.isDread
   let (enemies, niche) ← prepareSpawnEntries env members rs.rngSet.niche (p.creatureId + 1)
   let run := { s with nav.runState.rngSet.niche := niche }
-  run.step env (.startEncounter { id := ModelId.mkEncounter entry, enemies, rewards, defaultBossRewards })
+  run.step env (.startEncounter
+    { id := ModelId.mkEncounter entry, enemies, rewards, defaultBossRewards
+      slots := vanillaEncounterSlots entry rs.isDread })
 
 end Sts2Model.Run

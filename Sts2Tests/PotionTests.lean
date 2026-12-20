@@ -495,7 +495,7 @@ private def checkTimelineAndExpeditionResumablePotion : Bool :=
     , maxHp := 70, currentHp := 70
     , actCount := 1
     , phase := .combat
-    , combat := some expCs }
+    , battle := some (Driver.init expCs {}) }
   let expOk := match exp0.step vanillaEffectEnv (.combatInput (.usePotion 0 none)) with
     | .ok expPaused =>
         match expPaused.pendingCard with

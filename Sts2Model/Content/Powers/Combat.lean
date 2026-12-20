@@ -716,7 +716,7 @@ def infestedBehavior : HookBehavior :=
           { modelId := ModelId.mkMonster "WRIGGLER"
           , minHpBase := 17, maxHpBase := 21, minHpAsc := 18, maxHpAsc := 22
           , initialMoveId := "SPAWNED_MOVE", slotName := s!"wriggler{i + 1}" }
-        [.spawnMonsters dead.side specs]
+        specs.map (fun spec => .spawnRolled spec none)
       else [] }
 
 def illusionBehavior : HookBehavior :=

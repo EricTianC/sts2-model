@@ -219,7 +219,7 @@ private def byrdpipAndByrdineTest : Except String Bool := do
     p.relics.any (fun r => r.modelId == ModelId.mkRelic "BYRDPIP" && r.counter == 6)
   -- Drop enemy HP to 1 and finish Combat 1 cleanly to carry counter=6 out of combat.
   let some csEnd := cur.combat | throw "missing combat end"
-  let lowDummy := { cur with combat := some (csEnd.updateCreature 2 fun c => { c with currentHp := 1 }) }
+  let lowDummy := { cur with battle := cur.battle.map fun (d : Sts2Model.Combat.Driver) => { d with combat := (csEnd.updateCreature 2 fun c => { c with currentHp := 1 }) } }
   let won1 ← winDummy lowDummy
   let c2 ← fight won1 ⟨3, 2⟩ 1 true
   let won2 ← winDummy c2
@@ -295,7 +295,7 @@ private def wuppyLifecycleTest : Except String Bool := do
     (csLethal.findCreature 101).any (fun c => c.block == 0 && c.currentHp == 60) &&
     (csLethal.findPlayer 1).any (·.relics.any (fun r => r.modelId == ModelId.mkRelic "WUPPY" && r.counter == 0))
   -- Persist 0 HP across combat end into Combat 2: dead Wuppy does not redirect.
-  let won1 ← winDummy { c1 with combat := some csLethal }
+  let won1 ← winDummy { c1 with battle := c1.battle.map fun (d : Sts2Model.Combat.Driver) => { d with combat := csLethal } }
   let persistedZero := (← player won1).relics.any (fun r => r.modelId == ModelId.mkRelic "WUPPY" && r.counter == 0)
   let c2 ← fight won1 ⟨3, 2⟩ 5 true
   let some cs2 := c2.combat | throw "missing combat 2"

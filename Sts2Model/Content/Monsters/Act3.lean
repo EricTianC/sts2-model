@@ -37,9 +37,6 @@ private def uniform (id : String) (repeatType : MoveRepeatType) : DynamicMonster
 private def highVoltage : EffectM Unit :=
   EffectM.applyPower .self (mkGenPower "HIGH_VOLTAGE_POWER" .buff .counter .none false) (Dec.ofNat 2)
 
-/-- Non-boss Act 3 HP and Rampart multiplier. -/
-private def gloryScale : Dec := Dec.ofScaled 12 1
-
 private def bot (entry move : String) (lo hi : Nat) : SpawnMonsterSpec :=
   { modelId := ModelId.mkMonster entry, initialMoveId := move
   , minHpBase := lo, maxHpBase := hi, minHpAsc := lo + 1, maxHpAsc := hi + 1 }
@@ -61,13 +58,12 @@ private def spawnBot (pool : List SpawnMonsterSpec) : EffectM Unit := do
       EffectM.fail s!"unknown Fabricator spawn {previous}"
   let options := pool.filter fun spec => some spec.modelId.entry != owner.lastSpawned
   let (some spec, next) := rng.nextItem options | EffectM.fail "empty Fabricator spawn pool"
-  let slots := ["bot1", "bot2", "fabricator", "bot3", "bot4"]
   EffectM.setCombat <| ({ cs with monsterAiRng := some next } : CombatState).updateCreature ctx.actorCid fun c =>
     { c with monster := c.monster.map fun m => { m with lastSpawned := some spec.modelId.entry } }
-  EffectM.spawnMonstersInLastFreeSlots slots 1 spec (do
+  EffectM.spawnMonstersInLastFreeSlots 1 spec (do
     if spec.modelId == ModelId.mkMonster "ZAPBOT" then highVoltage
     EffectM.withCtx (fun child => { child with powerApplier := some ctx.actorCid })
-      (EffectM.applyPower .self (mkMinionPower 0) Dec.one)) false (some gloryScale)
+      (EffectM.applyPower .self (mkMinionPower 0) Dec.one)) false
 
 private def bootUp : EffectM Unit := do
   let remaining ← EffectM.getActorPowerAmount (ModelId.mkPower "STOCK_POWER")
@@ -137,10 +133,10 @@ def act3MonsterDefs : List MonsterDef := [
       { id := "EYE_LASERS_MOVE", followUpId := "INCREASING_INTENSITY_MOVE" },
       { id := "INCREASING_INTENSITY_MOVE", followUpId := "EBB_MOVE" } ]
   , moves := [
-      { moveId := "EBB_MOVE", effect := (do
+      { moveId := "EBB_MOVE", isAttackIntent := true, effect := (do
         EffectM.attackAsc .allAllies { threshold := 9, baseVal := 22, ascVal := 26 } 1 DamageProps.monsterMove true
         EffectM.gainBlock .self (Dec.ofNat 33) BlockProps.monsterMove) },
-      { moveId := "EYE_LASERS_MOVE", effect := (EffectM.attackAsc .allAllies { threshold := 9, baseVal := 11, ascVal := 12 } 2 DamageProps.monsterMove true) },
+      { moveId := "EYE_LASERS_MOVE", isAttackIntent := true, effect := (EffectM.attackAsc .allAllies { threshold := 9, baseVal := 11, ascVal := 12 } 2 DamageProps.monsterMove true) },
       { moveId := "INCREASING_INTENSITY_MOVE", requiresShuffleRng := true, effect := (do
         EffectM.escalateCardDamage (ModelId.mkCard "WITHER") (Dec.ofNat 3)
         let dread ← EffectM.isDreadMode
@@ -174,7 +170,7 @@ def act3MonsterDefs : List MonsterDef := [
       { id := "SAVAGE_MOVE", followUpId := "SAVAGE_MOVE" } ]
   , moves := [
       { moveId := "FORBIDDEN_INCANTATION_MOVE", effect := (EffectM.applyPowerAsc .self (mkGenPower "RITUAL_POWER" .buff .counter .none false) (AscensionVal.const 9)) },
-      { moveId := "SAVAGE_MOVE", effect := (EffectM.attackAsc .allAllies { threshold := 9, ascVal := 15, baseVal := 12 } 1 DamageProps.monsterMove true) } ] },
+      { moveId := "SAVAGE_MOVE", isAttackIntent := true, effect := (EffectM.attackAsc .allAllies { threshold := 9, ascVal := 15, baseVal := 12 } 1 DamageProps.monsterMove true) } ] },
   { id := "FABRICATOR"
   , initialStateId := "fabricateBranch"
   , nodes := [
@@ -205,7 +201,7 @@ def act3MonsterDefs : List MonsterDef := [
       strike "FLAIL_MOVE" 9 10 2,
       strike "RAM_MOVE" 15 17 ] },
   { id := "FROG_KNIGHT"
-  , initialStateId := "TONGUE_LASH", preRollMoves := true
+  , initialStateId := "TONGUE_LASH"
   , nodes := [
       { id := "TONGUE_LASH", followUpId := "STRIKE_DOWN_EVIL" },
       { id := "STRIKE_DOWN_EVIL", followUpId := "FOR_THE_QUEEN" },
@@ -245,7 +241,7 @@ def act3MonsterDefs : List MonsterDef := [
         if enemy.modelId == ModelId.mkMonster "FABRICATOR" then
           EffectM.gainBlock (.creature enemy.id) (Dec.ofNat 15) BlockProps.nonCardUnpowered }] },
   { id := "LIVING_SHIELD"
-  , initialStateId := "SHIELD_SLAM_MOVE", preRollMoves := true
+  , initialStateId := "SHIELD_SLAM_MOVE"
   , nodes := [
       { id := "SHIELD_SLAM_MOVE", followUpId := "SHIELD_SLAM_BRANCH" },
       { id := "SHIELD_SLAM_BRANCH", isConditionalBranch := true
@@ -309,7 +305,7 @@ def act3MonsterDefs : List MonsterDef := [
         applyToPlayers (mkVulnerablePower 4) 4
         EffectM.removePower .self (ModelId.mkPower "SOAR_POWER")) ] },
   { id := "QUEEN"
-  , initialStateId := "QUEEN_INIT", preRollMoves := true
+  , initialStateId := "QUEEN_INIT"
   , nodes := [
       { id := "QUEEN_INIT", isConditionalBranch := true
         condBranches := [(.dreadMode, "DREAD_INITIAL_MOVE")], fallbackId := "PUPPET_STRINGS_MOVE" },
@@ -408,7 +404,7 @@ def act3MonsterDefs : List MonsterDef := [
   , nodes := [{ id := "STAB_MOVE", followUpId := "STAB_MOVE" }]
   , moves := [strike "STAB_MOVE" 11 12 1 (applyToPlayers (mkFrailPower 1) 1)] },
   { id := "TEST_SUBJECT"
-  , initialStateId := "BITE_MOVE", shouldDisappearFromDoom := false, preRollMoves := true
+  , initialStateId := "BITE_MOVE", shouldDisappearFromDoom := false
   , nodes := [
       { id := "BITE_MOVE", followUpId := "SKULL_BASH_MOVE" },
       { id := "SKULL_BASH_MOVE", followUpId := "BITE_MOVE" },
@@ -458,7 +454,7 @@ def act3MonsterDefs : List MonsterDef := [
       strike "EYE_LASERS" 4 5 2 ]
   , afterAddedToRoom := possess "POSSESS_STRENGTH_POWER" },
   { id := "TORCH_HEAD_AMALGAM"
-  , initialStateId := "STRONG_TACKLE_MOVE", preRollMoves := true
+  , initialStateId := "STRONG_TACKLE_MOVE"
   , nodes := [
       { id := "STRONG_TACKLE_MOVE", followUpId := "TACKLE_2_MOVE" },
       { id := "TACKLE_2_MOVE", followUpId := "BEAM_MOVE" },
@@ -482,8 +478,8 @@ def act3MonsterDefs : List MonsterDef := [
       { id := "UNLOAD_MOVE_2", followUpId := "RELOAD_MOVE" },
       { id := "RELOAD_MOVE", followUpId := "UNLOAD_MOVE" } ]
   , moves := [
-      { moveId := "UNLOAD_MOVE", effect := (EffectM.attackAsc .allAllies { threshold := 9, ascVal := 4, baseVal := 3 } 5 DamageProps.monsterMove true) },
-      { moveId := "UNLOAD_MOVE_2", effect := (EffectM.attackAsc .allAllies { threshold := 9, ascVal := 4, baseVal := 3 } 5 DamageProps.monsterMove true) },
+      { moveId := "UNLOAD_MOVE", isAttackIntent := true, effect := (EffectM.attackAsc .allAllies { threshold := 9, ascVal := 4, baseVal := 3 } 5 DamageProps.monsterMove true) },
+      { moveId := "UNLOAD_MOVE_2", isAttackIntent := true, effect := (EffectM.attackAsc .allAllies { threshold := 9, ascVal := 4, baseVal := 3 } 5 DamageProps.monsterMove true) },
       { moveId := "RELOAD_MOVE", effect := (EffectM.applyPowerAsc .self (mkGenPower "STRENGTH_POWER" .buff .counter .none true) (AscensionVal.const 1)) } ] },
   { id := "ZAPBOT"
   , initialStateId := "ZAP"

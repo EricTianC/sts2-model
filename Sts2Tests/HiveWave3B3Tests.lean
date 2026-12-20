@@ -131,11 +131,21 @@ private def pairs : Bool := Id.run do
 
 private def exoskeletons : Bool := Id.run do
   let .ok base := room .monster 9 | return false
-  let .ok weak := start base "EXOSKELETONS_WEAK" >>= advance >>= battle | return false
-  let .ok normal := start base "EXOSKELETONS_NORMAL" >>= advance >>= battle | return false
-  return performed weak == ["SKITTER_MOVE", "MANDIBLES_MOVE", "ENRAGE_MOVE"] &&
-    performed normal == performed weak ++ ["SKITTER_MOVE"] && weak.monsterAiRng.any (·.counter == 0) &&
-    normal.monsterAiRng.any (·.counter == 1) && normal.enemies.map (·.maxHp) == [26, 29, 28, 27]
+  let .ok weakRoom := start base "EXOSKELETONS_WEAK" | return false
+  let .ok normalRoom := start base "EXOSKELETONS_NORMAL" | return false
+  let .ok weakOpening := battle weakRoom | return false
+  let .ok normalOpening := battle normalRoom | return false
+  let .ok weak := advance weakRoom >>= battle | return false
+  let .ok normal := advance normalRoom >>= battle | return false
+  let planned := fun (cs : CombatState) => cs.enemies.filterMap fun c => c.monster.map (·.nextMoveId)
+  -- Only slot four opens on RAND. Next turn both Skitters and Enrage lead to RAND.
+  return weakOpening.monsterAiRng.any (·.counter == 0) &&
+    normalOpening.monsterAiRng.any (·.counter == 1) &&
+    planned weakOpening == ["SKITTER_MOVE", "MANDIBLES_MOVE", "ENRAGE_MOVE"] &&
+    planned normalOpening == planned weakOpening ++ ["SKITTER_MOVE"] &&
+    moves weak == planned weakOpening && moves normal == planned normalOpening &&
+    weak.monsterAiRng.any (·.counter == 2) && normal.monsterAiRng.any (·.counter == 4) &&
+    normal.enemies.map (·.maxHp) == [26, 29, 28, 27]
 
 private def segments : Bool := Id.run do
   let .ok base := room .elite 9 | return false
@@ -154,13 +164,13 @@ private def summoned : Bool := Id.run do
   let some laid := t.combat | return false
   let .ok hatched := advance t >>= battle | return false
   let .ok illusion := start base "THE_OBSCURA_NORMAL" >>= advance >>= battle | return false
-  let eggs := laid.enemies.drop 1
-  return slots initial == ["ovicopter"] && slots laid == ["ovicopter", "egg5", "egg4", "egg3"] &&
+  let eggs := laid.enemies.take 3
+  return slots initial == ["ovicopter"] && slots laid == ["egg3", "egg4", "egg5", "ovicopter"] &&
     (eggs.map (·.maxHp)).eraseDups.length == 3 && eggs.all (fun c => 15 ≤ c.maxHp && c.maxHp ≤ 19) &&
     laid.nicheRng.any (·.counter == 4) && laid.rng == initial.rng && hatched.nicheRng.any (·.counter == 7) &&
-    slots illusion == ["obscura", "illusion"] && illusion.nicheRng.any (·.counter == 2) &&
-    !(advance { s with combat := some { initial with nicheRng := none } }).isOk &&
-    !(advance { t with combat := some { laid with nicheRng := none } }).isOk
+    slots illusion == ["illusion", "obscura"] && illusion.nicheRng.any (·.counter == 2) &&
+    !(advance { s with battle := s.battle.map fun (d : Sts2Model.Combat.Driver) => { d with combat := { initial with nicheRng := none } } }).isOk &&
+    !(advance { t with battle := t.battle.map fun (d : Sts2Model.Combat.Driver) => { d with combat := { laid with nicheRng := none } } }).isOk
 
 private def bosses : Bool := Id.run do
   let .ok plain := room .boss | return false

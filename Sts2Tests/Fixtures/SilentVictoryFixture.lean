@@ -93,15 +93,15 @@ private def insatiable : List (List Input) := [
   [.potion 0, .play 1134, .play 1137, .hit 1144],
   [.hit 1138, .hit 1136, .play 1126],
   [.play 1141, .hit 1131, .play 1130, .play 1143, .hit 1140, .hit 1123],
-  [.hit 1133, .hit 1125]]
+  [.hit 1136, .hit 1125]]
 
 private def aeonglass : List (List Input) := [
   [.potion 1, .play 1178, .play 1171, .play 1179, .hit 1181],
   [.potion 0, .play 1165, .play 1180, .play 1174],
   [.play 1183, .hit 1177, .hit 1175],
   [.play 1182, .hit 1168, .play 1163, .play 1164],
-  [.play 1169, .discard 1162, .play 1165, .hit 1177],
-  [.hit 1184, .hit 1181, .hit 1175]]
+  [.play 1169, .discard 1160, .play 1165, .hit 1184],
+  [.hit 1177, .hit 1181, .hit 1173]]
 
 private def fight (arrived opened : Expedition) (rounds : List (List Input)) (hp : Nat) :
     Except String Expedition := do

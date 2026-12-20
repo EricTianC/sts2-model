@@ -279,15 +279,10 @@ private def strangleBehavior : HookBehavior :=
 private def toolsOfTheTradeBehavior : HookBehavior :=
   { modifyHandDraw := fun ctx player count =>
       if ctx.ownerId == some player.creatureId then Dec.add count (Dec.ofInt ctx.amount) else count
-  , afterPlayerTurnStart := fun ctx _ player =>
-      if ctx.ownerId != some player.creatureId then pure []
-      else
-        let hand := (player.combatState.map (·.piles.hand)).getD []
-        if hand.isEmpty then pure []
-        else if hand.length ≤ ctx.amount.toNat && !hand.any (·.isSlyThisTurn) then
-          pure [.discardHandCards player.playerId (hand.map (·.instanceId))]
-        else
-          .error "Tools of the Trade turn-start discard requires interactive card choice" }
+  , afterPlayerTurnStartChoice := fun ctx cs player =>
+      if ctx.ownerId == some player.creatureId && (cs.findCreature player.creatureId).any Creature.isAlive then
+        [.discardHand player.playerId ctx.amount.toNat]
+      else [] }
 
 private def trackingBehavior (cs : CombatState) : HookBehavior :=
   { modifyDamageMultiplicative := fun ctx target _ props dealer cardSource =>

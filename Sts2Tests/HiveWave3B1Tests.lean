@@ -182,7 +182,10 @@ private def exoskeletonTest : Bool :=
   let exo3Str := ((t1.findCreature 202).getD default).getPowerAmount (ModelId.mkPower "STRENGTH_POWER")
   let cs9 := mkState [mkPlayer] [mkAlly] [mkEnemy 200 "EXOSKELETON" 28 28 "INIT_MOVE" "first"] 9
   let t1A9 := enemyTurn! cs9 -- A9 Skitter: 1*4 = 4 dmg
-  exo1Hp == 19 && playerHp t1 == 69 && exo3Str == 2 && playerHp t1A9 == 76
+  exo1Hp == 19 && playerHp t1 == 69 && exo3Str == 2 && playerHp t1A9 == 76 &&
+    t1.monsterAiRng == cs0.monsterAiRng.map (·.nextDouble.2.nextDouble.2) &&
+    ((t1.findCreature 201).bind (·.monster)).any (fun m =>
+      m.stateLog == ["MANDIBLES_MOVE", "ENRAGE_MOVE"] && !m.intendsToAttack)
 
 private def hunterKillerTest : Bool :=
   let hand := [mkCard! "DEFEND_IRONCLAD" 1 10, mkCard! "DEFEND_IRONCLAD" 1 11]
@@ -247,8 +250,9 @@ private def myteTest : Bool :=
 
 private def ovicopterTest : Bool :=
   let ovi0 := mkEnemy 200 "OVICOPTER" 128 128 "" "ovicopter"
-  let cs0 := runMonsterRoomEntry vanillaEffectEnv (mkState [mkPlayer] [mkAlly] [ovi0])
-  -- Turn 1: LAY_EGGS_MOVE spawns 3 TOUGH_EGGs in reverse slots egg5, egg4, egg3
+  let cs0 := runMonsterRoomEntry vanillaEffectEnv
+    { mkState [mkPlayer] [mkAlly] [ovi0] with encounterSlots := vanillaEncounterSlots "OVICOPTER_NORMAL" }
+  -- Egg slots are allocated from the back, but turns run from the front.
   let t1 := enemyTurn! cs0
   let eggs := t1.enemies.filter (·.modelId == ModelId.mkMonster "TOUGH_EGG")
   let slots := eggs.filterMap (·.monster.map (·.slotName))
@@ -263,14 +267,19 @@ private def ovicopterTest : Bool :=
   let t4 := enemyTurn! t3
   let m4 := (((t4.findCreature 200).getD default).monster.getD default).currentMoveId
   let str4 := ((t4.findCreature 200).getD default).getPowerAmount (ModelId.mkPower "STRENGTH_POWER")
-  -- If 2 eggs were killed (2 living <= 3), Turn 4 picks LAY_EGGS_MOVE instead
-  let eggsToKill := (t3.enemies.filter (·.modelId == ModelId.mkMonster "TOUGH_EGG")).take 2
-  let t3Pruned := eggsToKill.foldl (fun s e => (kill s (vanillaBehaviorRegistry s) e.id true).1) t3
-  let t4Lay := enemyTurn! t3Pruned
-  let m4Lay := (((t4Lay.findCreature 200).getD default).monster.getD default).currentMoveId
-  eggs.length == 3 && slots == ["egg5", "egg4", "egg3"] && eggsReady &&
-    playerHp t2 == 64 && playerHp t3 == 39 &&
-    m4 == "NUTRITIONAL_PASTE_MOVE" && str4 == 3 && m4Lay == "LAY_EGGS_MOVE"
+  -- Killing the same eggs before vs. after the fourth intent is published
+  -- must change only the former branch.
+  let prune := fun (cs : CombatState) =>
+    (eggs.take 2).foldl (fun s e => (kill s (vanillaBehaviorRegistry s) e.id true).1) cs
+  let locked := enemyTurn! (prune t3)
+  let announced := enemyTurn! (prune t2)
+  let laid := enemyTurn! announced
+  eggs.map (·.id) == [203, 202, 201] && slots == ["egg3", "egg4", "egg5"] && eggsReady &&
+    playerHp t2 == 64 && playerHp t3 == 45 &&
+    m4 == "NUTRITIONAL_PASTE_MOVE" && str4 == 3 &&
+    (locked.findCreature 200).any (fun c => c.getPowerAmount (ModelId.mkPower "STRENGTH_POWER") == 3) &&
+    (announced.findCreature 200).any (fun c => c.monster.any (·.nextMoveId == "LAY_EGGS_MOVE")) &&
+    laid.enemies.countP (·.modelId == ModelId.mkMonster "TOUGH_EGG") == 4
 
 private def toughEggHatchTest : Bool :=
   let powers :=
@@ -296,30 +305,25 @@ private def toughEggHatchTest : Bool :=
   keptOnly && hpRangeOk && nicheAdvanced && playerHp t2 == 76
 
 private def theObscuraAndParafrightTest : Bool :=
-  let obs := mkEnemy 200 "THE_OBSCURA" 123 123
-  let cs0 := mkState [mkPlayer] [mkAlly] [obs]
+  let obs := mkEnemy 200 "THE_OBSCURA" 123 123 "" "obscura"
+  let cs0 := { mkState [mkPlayer] [mkAlly] [obs] with encounterSlots := vanillaEncounterSlots "THE_OBSCURA_NORMAL" }
   let t1 := enemyTurn! cs0 -- ILLUSION_MOVE spawns PARAFRIGHT
   let para? := t1.enemies.find? (·.modelId == ModelId.mkMonster "PARAFRIGHT")
   let paraOk := para?.any fun c =>
     c.maxHp == 21 && c.hasPower (ModelId.mkPower "ILLUSION_POWER") &&
       c.hasPower (ModelId.mkPower "MINION_POWER") &&
       c.monster.any (fun m => !m.shouldDisappearFromDoom && m.slotName == "illusion")
-  -- Trigger SAIL_MOVE explicitly: both THE_OBSCURA and living PARAFRIGHT gain +3 Str
-  let tSail := match para? with
-    | none => t1
-    | some p =>
-        let armed := t1.updateCreature 200 fun (c : Creature) =>
-          { c with monster := c.monster.map fun (m : MonsterInfo) => { m with nextMoveId := "SAIL_MOVE" } }
-        let s := armed.updateCreature p.id fun (c : Creature) =>
-          { c with monster := c.monster.map fun (m : MonsterInfo) => { m with spawnedThisTurn := true } }
-        enemyTurn! s
+  -- Slam precedes the buff, so its first hit is 16, not 19.
+  let tSail := enemyTurn! (t1.updateCreature 200 fun c =>
+    { c with monster := c.monster.map fun m => { m with nextMoveId := "SAIL_MOVE" } })
   let strObs : Int := ((tSail.findCreature 200).getD default).getPowerAmount (ModelId.mkPower "STRENGTH_POWER")
   let strPara : Int := (para?.bind (fun p => tSail.findCreature p.id)).elim (0 : Int)
     (·.getPowerAmount (ModelId.mkPower "STRENGTH_POWER"))
   -- Killing THE_OBSCURA wins combat despite living secondary PARAFRIGHT
   let csWin := (kill t1 (vanillaBehaviorRegistry t1) 200 false).1
   let (_, outcome) := checkWinCondition csWin (vanillaBehaviorRegistry csWin)
-  paraOk && strObs == (3 : Int) && strPara == (3 : Int) && outcome == .victory
+  paraOk && playerHp t1 == 80 && playerHp tSail == 64 &&
+    strObs == (3 : Int) && strPara == (3 : Int) && outcome == .victory
 
 private def slumberingBeetleDamageWakeupTest : Bool :=
   let hand := [mkCard! "STRIKE_IRONCLAD" 1 10, mkCard! "STRIKE_IRONCLAD" 1 11, mkCard! "STRIKE_IRONCLAD" 1 12]
@@ -345,7 +349,8 @@ private def slumberingBeetleDamageWakeupTest : Bool :=
 
 private def slumberingBeetleNaturalWakeupTest : Bool :=
   let beetle0 := mkEnemy 200 "SLUMBERING_BEETLE" 89 89
-  let cs0 := runMonsterRoomEntry vanillaEffectEnv (mkState [mkPlayer] [mkAlly] [beetle0] 9)
+  let entered := runMonsterRoomEntry vanillaEffectEnv (mkState [mkPlayer] [mkAlly] [beetle0] 9)
+  let cs0 := prepareSideTurn entered (vanillaBehaviorRegistry entered) .player
   let initPlating := ((cs0.findCreature 200).getD default).getPowerAmount (ModelId.mkPower "PLATING_POWER")
   let t1 := enemyTurn! cs0 -- SNORE 3 -> 2
   let t2 := enemyTurn! t1  -- SNORE 2 -> 1
@@ -355,7 +360,8 @@ private def slumberingBeetleNaturalWakeupTest : Bool :=
     !b3.hasPower (ModelId.mkPower "PLATING_POWER") && !b3.isStunned
   let t4 := enemyTurn! t3  -- Direct ROLL_OUT_MOVE (18 dmg A9) with zero stun turn
   let move4 := (((t4.findCreature 200).getD default).monster.getD default).currentMoveId
-  initPlating == 18 && playerHp t3 == 80 && noStunOnT3 && move4 == "ROLL_OUT_MOVE" && playerHp t4 == 62
+  initPlating == 18 && (cs0.findCreature 200).any (·.block == 18) &&
+    playerHp t3 == 80 && noStunOnT3 && move4 == "ROLL_OUT_MOVE" && playerHp t4 == 62
 
 private def spinyToadTest : Bool :=
   let hand := [mkCard! "STRIKE_IRONCLAD" 1 10]

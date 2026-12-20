@@ -120,7 +120,7 @@ private def surpriseBehavior : HookBehavior :=
         if p.modelId == ModelId.mkPower "THIEVERY_POWER" then
           some ({ heist with targetId := p.targetId }, p.internalData.getNatD "stolenGold" 0)
         else none
-      [.spawnPair fat sneaky powers dead.id (Dec.ofScaled 11 1)] ++
+      [.spawnPair fat sneaky powers dead.id] ++
         (dead.powers.map fun p => .removePower dead.id p.instanceId) }
 
 private def heistBehavior : HookBehavior :=

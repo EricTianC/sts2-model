@@ -143,10 +143,11 @@ private def botSlots : Bool := Id.run do
   let .ok cs := battle s | return false
   let .ok next := (advance s).bind battle | return false
   let [bot] := axe.enemies | return false
-  let owner :: bots := next.enemies | return false
+  let some owner := next.enemies.getLast? | return false
+  let bots := next.enemies.dropLast
   return slots axe == ["front"] && bot.maxHp == 80 && power bot "STOCK_POWER" == 2 &&
     slots cs == ["fabricator"] && owner.maxHp == 155 && !bots.isEmpty &&
-    slots next == "fabricator" :: ["bot1", "bot2"].take bots.length &&
+    slots next == ["bot1", "bot2"].take bots.length ++ ["fabricator"] &&
     next.nicheRng.any (·.counter == next.enemies.length) &&
     bots.all fun c => (c.getPower (ModelId.mkPower "MINION_POWER")).any (·.applierId == some owner.id)
 

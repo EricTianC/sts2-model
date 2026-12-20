@@ -63,6 +63,7 @@ private def mercTheft : Bool := Id.run do
     power second 101 "WEAK_POWER" 2 && power third 200 "STRENGTH_POWER" 2 &&
     sneaky.modelId.entry == "SNEAKY_GREMLIN" && sneaky.maxHp == 11 + rollSneaky &&
     fat.modelId.entry == "FAT_GREMLIN" && fat.maxHp == 14 + rollFat &&
+    fat.id == 201 && sneaky.id == 202 &&
     dead.nicheRng == some r' && dead.rng == third.rng && power dead fat.id "HEIST_POWER" 37 &&
     restored.returnedGoldFor 1 == [37] && restored.returnedGoldFor 2 == []
 
@@ -95,7 +96,7 @@ private def blitzAndEscape : Bool := Id.run do
   let some repeatAttack := turn flee | return false
   return (first.findPlayer 1).any (·.gold == 50) && hp wake 186 && hp flee 177 && hp repeatAttack 168 &&
     flee.escapedCreatures.map (·.modelId.entry) == ["FAT_GREMLIN"] && flee.returnedGold.isEmpty &&
-    !rejected.accepted && rejected.error == some "missing Niche stream for death spawn"
+    !rejected.accepted && rejected.error == some "missing Niche stream for monster spawn"
 
 private def matriarch : Bool := Id.run do
   let cs := combat [enemy 200 "LAGAVULIN_MATRIARCH" 233] 9

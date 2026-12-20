@@ -69,27 +69,31 @@ structure PotionDef where
 inductive MonsterBranchCond where
   | dreadMode
   | slotEq (slot : String)
+  /-- Position in an unslotted formation. Only for opening branches published
+      before player actions; never infer a role from surviving teammates. -/
+  | openingPosition (size index : Nat)
   | hasPower (powerEntry : String)
   | powerDataBool (powerEntry : String) (key : String)
   | livingTeammatesLe (maxCount : Nat)
   | hpBelowHalf
   | movesPerformedGe (count : Nat)
   | escalationLt (count : Nat)
-  | freeEnemySlot (slots : List String)
+  | freeEnemySlot
   | noTeammateNextMove (moveId : String)
   deriving Repr, DecidableEq
 
 def MonsterBranchCond.eval (cs : CombatState) (owner : Creature) : MonsterBranchCond → Bool
   | .dreadMode => cs.isDread
   | .slotEq slot => owner.monster.any (·.slotName == slot)
+  | .openingPosition size index => cs.encounterSlots.isEmpty && cs.enemies.length == size &&
+      cs.enemies[index]?.any (·.id == owner.id)
   | .hasPower entry => owner.hasPower (ModelId.mkPower entry)
   | .powerDataBool entry key => (owner.getPower (ModelId.mkPower entry)).any (·.internalData.getBoolD key false)
   | .hpBelowHalf => owner.currentHp < owner.maxHp / 2
   | .livingTeammatesLe maxCount => ((cs.getTeammatesOf owner.side).filter Creature.isAlive).length ≤ maxCount
   | .movesPerformedGe count => owner.monster.any (fun m => m.movesPerformed ≥ count)
   | .escalationLt count => owner.monster.any (fun m => m.escalation < count)
-  | .freeEnemySlot slots => slots.any fun slot =>
-      !cs.enemies.any (fun c => c.isAlive && c.monster.any (·.slotName == slot))
+  | .freeEnemySlot => cs.freeEnemySlot.isSome
   | .noTeammateNextMove moveId =>
       !(cs.getTeammatesOf owner.side).any fun c =>
         c.id != owner.id && c.isAlive && c.monster.any fun m =>
@@ -120,9 +124,12 @@ structure MonsterNodeDef where
   isConditionalBranch : Bool := false
   slotBranches        : List (String × String) := []
   condBranches        : List (MonsterBranchCond × String) := []
-  fallbackId          : String := ""
+  fallbackId          : Option String := none
   mustPerformOnce     : Bool := false
   deriving Repr, DecidableEq
+
+private def MonsterNodeDef.usesRandom (n : MonsterNodeDef) : Bool :=
+  n.isRandomBranch || !n.dynamicBranches.isEmpty
 
 /-- Unified monster definition combining AI state machine, moves, and room-entry setup. -/
 structure MonsterDef where
@@ -133,7 +140,6 @@ structure MonsterDef where
   nodes                   : List MonsterNodeDef
   moves                   : List MonsterMove
   afterAddedToRoom        : EffectM Unit := pure ()
-  preRollMoves            : Bool := false
 
 def MonsterDef.toBlueprint (m : MonsterDef) : MonsterBlueprint :=
   let initId := if m.startEmpty then "" else m.initialStateId
@@ -160,11 +166,10 @@ def MonsterDef.toBlueprint (m : MonsterDef) : MonsterBlueprint :=
                   .randomBranch targets
                 else .move n.followUpId true n.mustPerformOnce
               some { id := n.id, kind := kind, shouldAppearInLogs :=
-                !n.isRandomBranch && !n.isConditionalBranch && n.dynamicBranches.isEmpty } }
+                !n.isConditionalBranch && !n.usesRandom } }
   , moveEffects := fun mid => m.moves.find? (·.moveId == mid)
   , afterAddedToRoom := m.afterAddedToRoom
-  , shouldDisappearFromDoom := m.shouldDisappearFromDoom
-  , preRollMoves := m.preRollMoves || m.nodes.any (!·.dynamicBranches.isEmpty) }
+  , shouldDisappearFromDoom := m.shouldDisappearFromDoom }
 
 /-- Pure kernel-decidable structural well-formedness check for `MonsterDef`. -/
 def monsterDefWellFormed (m : MonsterDef) : Bool :=
@@ -174,7 +179,7 @@ def monsterDefWellFormed (m : MonsterDef) : Bool :=
   m.nodes.all fun n =>
     if n.isConditionalBranch then
       let targets := n.slotBranches.map Prod.snd ++ n.condBranches.map Prod.snd
-      !targets.isEmpty && targets.all hasNode && hasNode n.fallbackId
+      !targets.isEmpty && targets.all hasNode && n.fallbackId.all hasNode
     else if !n.dynamicBranches.isEmpty then
       n.dynamicBranches.all fun b =>
         hasNode b.target.stateId && b.weight.2 > 0 && b.otherwiseWeight.2 > 0

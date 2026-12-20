@@ -8,6 +8,7 @@
 -/
 import Sts2Model.Hook.RunBehavior
 import Sts2Model.Content.CombatPools
+import Sts2Model.Content.Encounters.Slots
 
 namespace Sts2Model.Content
 
@@ -83,7 +84,7 @@ def fakeMerchantEvent : EventSpec :=
                           let hp := if postRs.ascensionLevel ≥ 8 then 175 else 165
                           { encounterId := ModelId.mkEncounter "FAKE_MERCHANT_EVENT_ENCOUNTER"
                           , members := [{ entry := "FAKE_MERCHANT_MONSTER", minHp := hp, maxHp := hp }]
-                          , slotName := fun _ => "merchant"
+                          , slots := vanillaEncounterSlots "FAKE_MERCHANT_EVENT_ENCOUNTER"
                           , fixedGoldReward := some 300
                           , extraRunRewards :=
                               RunRewardSpec.specificRelic (ModelId.mkRelic "FAKE_MERCHANTS_RUG") ::

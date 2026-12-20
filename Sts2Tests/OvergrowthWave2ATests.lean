@@ -80,6 +80,7 @@ private def mkState (players : List Player) (allies : List Creature) (enemies : 
   , rng := Rng.ofSeed seed
   , shuffleRng := some (Rng.ofSeed (seed + 1))
   , monsterAiRng := some (Rng.ofSeed (seed + 2))
+  , nicheRng := some (Rng.ofSeed (seed + 7))
   , combatEnergyCostsRng := some (Rng.ofSeed (seed + 3))
   , combatCardSelectionRng := some (Rng.ofSeed (seed + 4))
   , combatOrbsRng := some (Rng.ofSeed (seed + 5))
@@ -182,7 +183,7 @@ private def powerInfested : Bool :=
   let cs0 := mkState [mkPlayer 1 101 "IRONCLAD" 3 1 hand] [mkAlly] [parent]
   let r1 := execPlayCardHeadless vanillaEffectEnv cs0 1 10 (some 200)
   let wrigglers := r1.combat.enemies.filter fun c => c.modelId == ModelId.mkMonster "WRIGGLER" && c.isAlive
-  let parentInfRemoved := !((r1.combat.findCreature 200).getD default).hasPower (ModelId.mkPower "INFESTED_POWER")
+  let parentRemoved := (r1.combat.findCreature 200).isNone
   let slotsOk := wrigglers.map (fun c => (c.monster.map (·.slotName)).getD "") ==
     ["wriggler1", "wriggler2", "wriggler3", "wriggler4"]
   let hpBoundsOk := wrigglers.all (fun c => 17 ≤ c.maxHp && c.maxHp ≤ 21 &&
@@ -195,7 +196,9 @@ private def powerInfested : Bool :=
   let csKilled := wrigglers.foldl (fun s w => (kill s regEnd w.id true).1) csAfterTurn
   let (_, outcome) := checkWinCondition csKilled (vanillaBehaviorRegistry csKilled)
   r1.outcome == .ongoing && r1.combat.isInProgress &&
-    parentInfRemoved && wrigglers.length == 4 && slotsOk && hpBoundsOk &&
+    parentRemoved && wrigglers.map (·.id) == [201, 202, 203, 204] && slotsOk && hpBoundsOk &&
+    r1.combat.nicheRng.any (·.counter == 4) && r1.combat.rng == cs0.rng &&
+    (wrigglers.map (·.maxHp)).eraseDups.length == 4 &&
     hpAfterSpawnTurn == 80 && outcome == .victory
 
 private def powerIllusion : Bool :=
@@ -252,9 +255,15 @@ private def monsterTrackerRubyRaider : Bool :=
   let dmgA9 := 80 - ((csA9.findCreature 101).getD default).currentHp
   frail == 2 && dmgA0 == 8 && dmgA9 == 9
 
-private def monsterLeafSlimeS : Bool :=
+private def monsterLeafSlimeS : Bool := Id.run do
   let m0 := mkEnemy 200 "LEAF_SLIME_S" 14 14 ""
-  let cs1 := enemyTurn! (mkState [mkPlayer] [mkAlly] [m0])
+  let initial := mkState [mkPlayer] [mkAlly] [m0]
+  let .error "missing MonsterAi stream" :=
+    prepareEnemyIntents vanillaEffectEnv { initial with monsterAiRng := none } | return false
+  let .ok opening := prepareEnemyIntents vanillaEffectEnv initial | return false
+  let .ok again := prepareEnemyIntents vanillaEffectEnv opening | return false
+  let some plan := (opening.findCreature 200).bind (·.monster) | return false
+  let cs1 := enemyTurn! again
   let cs2 := enemyTurn! cs1
   let cs3 := enemyTurn! cs2
   let m1 := (((cs1.findCreature 200).getD default).monster.getD default).currentMoveId
@@ -263,7 +272,14 @@ private def monsterLeafSlimeS : Bool :=
   let slimeds := ((cs3.findPlayer 1).bind (·.combatState)).elim 0 fun pcs =>
     pcs.piles.allCards.countP (·.modelId == ModelId.mkCard "SLIMED")
   let hpLost := 80 - ((cs3.findCreature 101).getD default).currentHp
-  m1 != m2 && m2 != m3 && (m1 == "TACKLE_MOVE" || m1 == "GOOP_MOVE") &&
+  return opening.monsterAiRng == initial.monsterAiRng.map (·.nextDouble.2) &&
+    opening.rng == initial.rng && again.monsterAiRng == opening.monsterAiRng &&
+    again.enemies == opening.enemies && plan.nextMoveId == m1 && plan.stateLog == [m1] &&
+    plan.intendsToAttack == (m1 == "TACKLE_MOVE") &&
+    cs1.monsterAiRng == opening.monsterAiRng.map (·.nextDouble.2) &&
+    ((cs1.findCreature 200).bind (·.monster)).any (fun m =>
+      m.stateLog == [m1, m2] && m.nextMoveId == m2 && m.intendsToAttack == (m2 == "TACKLE_MOVE")) &&
+    m1 != m2 && m2 != m3 && (m1 == "TACKLE_MOVE" || m1 == "GOOP_MOVE") &&
     slimeds ≥ 1 && hpLost % 3 == 0 && hpLost ≥ 3
 
 private def monsterLeafSlimeM : Bool :=
@@ -299,7 +315,8 @@ private def monsterTwigSlimeM : Bool :=
       if log[i]? == some "STICKY_SHOT_MOVE" && log[i + 1]? == some "STICKY_SHOT_MOVE" then
         ok := false
     pure ok
-  slimed1 == 1 && log.length == 6 && noTriplePounce
+  slimed1 == 1 && log.length == 7 && noTriplePounce &&
+    log.getLast? == ((cur.findCreature 200).bind (·.monster)).map (·.nextMoveId)
 
 private def monsterFlyconid : Bool :=
   let m0 := mkEnemy 200 "FLYCONID" 48 48 ""
@@ -324,7 +341,8 @@ private def monsterFlyconid : Bool :=
           if log[i + d]? == some "FRAIL_SPORES_MOVE" then ok := false
     pure ok
   (firstMove == "FRAIL_SPORES_MOVE" || firstMove == "SMASH_MOVE") &&
-    log.length == 6 && constraintsOk
+    log.length == 7 && constraintsOk &&
+    log.getLast? == ((cur.findCreature 200).bind (·.monster)).map (·.nextMoveId)
 
 private def monsterInklet : Bool :=
   let m0 := mkEnemy 200 "INKLET" 14 14 "JAB_MOVE"

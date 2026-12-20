@@ -176,9 +176,14 @@ private def fixedGroups : Bool := Id.run do
   let .ok base := room .monster | return false
   let .ok team := start base "CULTISTS_NORMAL" >>= battle | return false
   let .ok mixed := start base "SEAPUNK_NORMAL" >>= battle | return false
-  let .ok pair := start base "TOADPOLES_WEAK" >>= advance >>= battle | return false
+  let .ok started := start base "TOADPOLES_WEAK" | return false
+  let .ok formation := battle started | return false
+  let .ok pair := advance started >>= battle | return false
   return team.enemies.map (·.modelId.entry) == ["CALCIFIED_CULTIST", "DAMP_CULTIST"] &&
     mixed.enemies.map (·.modelId.entry) == ["CALCIFIED_CULTIST", "SEAPUNK"] &&
+    openingMoves formation == ["INIT_MOVE", "INIT_MOVE"] &&
+    formation.enemies.filterMap (fun c => c.monster.map (·.nextMoveId)) == ["SPIKEN_MOVE", "WHIRL_MOVE"] &&
+    formation.monsterAiRng == pair.monsterAiRng &&
     openingMoves pair == ["SPIKEN_MOVE", "WHIRL_MOVE"] &&
     pair.enemies.map (·.getPowerAmount (ModelId.mkPower "THORNS_POWER")) == [2, 0]
 
@@ -196,7 +201,8 @@ private def fogSummons : Bool := Id.run do
   let some cs := first.combat | return false
   let .ok second := advance first >>= advance >>= battle | return false
   return cs.enemies.map (·.modelId.entry) == ["LIVING_FOG"] &&
-    second.enemies.filterMap (fun c => c.monster.map (·.slotName)) == ["livingFog", "bomb1"] &&
+    second.enemies.filterMap (fun c => c.monster.map (·.slotName)) == ["bomb1", "livingFog"] &&
+    second.nicheRng.any (·.counter == 2) && second.rng == cs.rng &&
     second.enemies.any (fun c => c.modelId.entry == "GAS_BOMB" && c.maxHp == 7)
 
 private def dreadMatriarch : Bool :=

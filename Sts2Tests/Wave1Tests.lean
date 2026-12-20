@@ -145,7 +145,7 @@ private def checkNecrobinderWave1 : Bool :=
     [mkPlayer 1 101 3 0 [eod]] [mkAlly 101 1] [mkEnemy 200 29, mkEnemy 201 35]
   let rEod := execPlayCardHeadless vanillaEffectEnv csEod 1 10 none
   let eodOk := rEod.accepted &&
-    (findCreature rEod.combat 200).isDead &&
+    (rEod.combat.findCreature 200).isNone &&
     (findCreature rEod.combat 201).isAlive &&
     (findCreature rEod.combat 201).getPowerAmount (ModelId.mkPower "DOOM_POWER") == 29
   -- 3. HANG + HANG_POWER: 10 + 20 + 40 = 70 damage; Strike unmultiplied (6 dmg)
@@ -217,7 +217,82 @@ private def checkDefectWave1 : Bool :=
         (findCreature ended 101).getPowerAmount (ModelId.mkPower "FOCUS_POWER") == 0 &&
         (findCreature ended 101).getPowerAmount (ModelId.mkPower "SYNCHRONIZE_POWER") == 0
     | .error _ => false
-  rebOk && scrOk && synMidOk && synEndOk
+  -- CardPile.cs:105–112: the first Shoot insertion, not the shot, grants a slot.
+  let trick := mkCard! "TRICK_SHOT" 1 10
+  let plainDraw := mkCard! "STRIKE_DEFECT" 1 20
+  let extraShoot := mkCard! "QUICK_SHOT" 1 21
+  let bonus1 := mkCard! "DEFEND_DEFECT" 1 30
+  let bonus2 := mkCard! "STRIKE_DEFECT" 1 31
+  let defectAlly : Creature :=
+    { (mkAlly 101 1 70 0 [mkPow 90 101 "STRENGTH_POWER" 1]) with
+        modelId := ModelId.mkCharacter "DEFECT" }
+  let artifactPow := mkPow 91 200 "ARTIFACT_POWER" 1
+  let csShoot := mkState
+    [ { (mkPlayer 1 101 5 0 [] [plainDraw, trick, extraShoot, bonus1, bonus2]) with
+          characterId := ModelId.mkCharacter "DEFECT" } ]
+    [defectAlly] [mkEnemy 200 80 0 [artifactPow]]
+  let (csDraw1, _) := drawCards csShoot (vanillaBehaviorRegistry csShoot) 1 1
+  let (csDraw2, _) := drawCards csDraw1 (vanillaBehaviorRegistry csDraw1) 1 1
+  let (csDraw3, _) := drawCards csDraw2 (vanillaBehaviorRegistry csDraw2) 1 1
+  let drawRuleOk := (playerState csDraw1).arrows.isEmpty &&
+    (playerState csDraw2).arrows.length == 1 &&
+    (playerState csDraw2).availableArrowCount == 1 &&
+    (playerState csDraw3).arrows.length == 1
+  let rShot := execPlayCardHeadless vanillaEffectEnv csDraw3 1 10 (some 200)
+  let shotOk := rShot.accepted &&
+    (playerState rShot.combat 1).energy == 4 &&
+    (findCreature rShot.combat 200).currentHp == 66 &&
+    (findCreature rShot.combat 200).getPowerAmount (ModelId.mkPower "ARTIFACT_POWER") == 1 &&
+    (impaledBy rShot.combat 200 101).any (fun p =>
+      p.amount == 1 &&
+        ImpaledArrows.fromData p.internalData == some { slots := [0], hitCounter := 3 }) &&
+    (playerState rShot.combat 1).arrows == [{ status := .away }] &&
+    (playerState rShot.combat 1).availableArrowCount == 0 &&
+    (playerPiles rShot.combat).draw.isEmpty &&
+    (playerPiles rShot.combat).hand.map (·.instanceId) == [20, 21, 30, 31]
+  let awaySlot : ArrowSlot := { status := .away }
+  let csAway := mkState
+    [ { (mkPlayer 1 101 5 0 [] [trick, bonus1, bonus2] [] [] [] [awaySlot]) with
+          characterId := ModelId.mkCharacter "DEFECT" } ]
+    [defectAlly] [mkEnemy 200 80 0 [artifactPow]]
+  let (csAwayDrawn, _) := drawCards csAway (vanillaBehaviorRegistry csAway) 1 1
+  let awayDrawOk := (playerState csAwayDrawn).arrows == [awaySlot]
+  let rAway := execPlayCardHeadless vanillaEffectEnv csAwayDrawn 1 10 (some 200)
+  let awayOk := rAway.accepted &&
+    (playerState rAway.combat 1).arrows == [awaySlot] &&
+    (findCreature rAway.combat 200).currentHp == 80 &&
+    (impaledBy rAway.combat 200 101).isNone &&
+    (playerPiles rAway.combat).draw.map (·.instanceId) == [30, 31] &&
+    (playerPiles rAway.combat).hand.isEmpty
+  let moveOwner := { mkPlayer 1 101 5 0 [] [] [trick] with characterId := ModelId.mkCharacter "DEFECT" }
+  let csMove := mkState [moveOwner] [defectAlly] [mkEnemy 200 80]
+  let movePcs := playerState csMove 1
+  let preMoved := moveCombatCard { csMove with isInProgress := false } moveOwner movePcs 10 .hand
+  let preCombatOk := preMoved.piles.hand == [trick] && preMoved.arrows.isEmpty
+  let movedToHand := moveCombatCard csMove moveOwner movePcs 10 .hand
+  let movedToNone := moveCombatCard csMove moveOwner movePcs 10 .none
+  let moveOk := movedToHand.piles.hand.any (·.instanceId == 10) &&
+    movedToHand.arrows == [{ status := .retrieved }] &&
+    movedToNone.piles.discard.isEmpty && movedToNone.piles.hand.isEmpty &&
+    movedToNone.arrows.isEmpty
+  let csGen := mkState
+    [ { (mkPlayer 1 101 5 0) with characterId := ModelId.mkCharacter "DEFECT" } ]
+    [defectAlly] [mkEnemy 200 80]
+  let csGenerated := addGeneratedCardsFull vanillaBehaviorRegistry csGen 1 "QUICK_SHOT" .hand .bottom 1
+  let genOk := (playerPiles csGenerated).hand.any (·.modelId == ModelId.mkCard "QUICK_SHOT") &&
+    (playerState csGenerated).arrows.length == 1 &&
+    (playerState csGenerated).availableArrowCount == 1
+  let csFool := mkState
+    [ { (mkPlayer 1 101 5 0 [] [trick]) with
+          characterId := ModelId.mkCharacter "FOOL"
+          baseArrowSlots := 1 } ]
+    [{ (mkAlly 101 1) with modelId := ModelId.mkCharacter "FOOL" }]
+    [mkEnemy 200 80]
+  let (csFoolDrawn, _) := drawCards csFool (vanillaBehaviorRegistry csFool) 1 1
+  let baseSlotsOk := (playerState csFoolDrawn).arrows.isEmpty &&
+    (playerPiles csFoolDrawn).hand.any (·.instanceId == 10)
+  rebOk && scrOk && synMidOk && synEndOk &&
+    drawRuleOk && shotOk && awayDrawOk && awayOk && preCombatOk && moveOk && genOk && baseSlotsOk
 
 private def checkFoolWave1 : Bool :=
   -- 1. ARROW_STAB & CHO_FIRM: check available arrow gating
@@ -249,13 +324,13 @@ private def checkFoolWave1 : Bool :=
   let csBow := mkState [mkPlayer 1 101 3 0 [bow] [] [] [] [] [{ status := .away }]]
     [mkAlly 101 1] [mkEnemy 200 5 0 [impPow], mkEnemy 201 80]
   let rBow := execPlayCardHeadless vanillaEffectEnv csBow 1 10 (some 200)
-  let bowOk := rBow.accepted && (findCreature rBow.combat 200).isDead &&
+  let bowOk := rBow.accepted && (rBow.combat.findCreature 200).isNone &&
     (playerState rBow.combat).energy == 3
   let hop := mkCard! "KI_HOP" 1 10
   let csHop := mkState [mkPlayer 1 101 3 0 [hop] [mkCard! "STRIKE_FOOL" 1 20, mkCard! "DEFEND_FOOL" 1 21] [] [] [] [{ status := .away }]]
     [mkAlly 101 1] [mkEnemy 200 5 0 [impPow], mkEnemy 201 80]
   let rHop := execPlayCardHeadless vanillaEffectEnv csHop 1 10 (some 200)
-  let hopOk := rHop.accepted && (findCreature rHop.combat 200).isDead &&
+  let hopOk := rHop.accepted && (rHop.combat.findCreature 200).isNone &&
     (playerPiles rHop.combat).hand.length == 2
   -- 3. BRACE (X=2 upgraded -> 22 Aim), NAIL (no-op non-impaled vs 20 dmg + 2 Weak + 2 Vuln impaled)
   let braceUp := mkCard! "BRACE" 1 10 true
@@ -372,8 +447,9 @@ private def checkTokensWave1 : Bool :=
   let rJ2 := execPlayCardHeadless vanillaEffectEnv rJ1.combat 1 11 (some 201)
   let rJ3 := execPlayCardHeadless vanillaEffectEnv rJ2.combat 1 12 (some 202)
   let jOk := rJ1.accepted && (findCreature rJ1.combat 200).isAlive &&
-    rJ2.accepted && (findCreature rJ2.combat 201).isDead &&
-    rJ3.accepted && (findCreature rJ3.combat 202).isDead
+    rJ2.accepted && (rJ2.combat.findCreature 201).isNone &&
+    rJ3.accepted && (rJ3.combat.findCreature 202).isNone &&
+    rJ3.combat.allocCreatureId.1 == 203
   -- 2. THE_HERMIT: Curse goes to Exhaust; non-Curse goes to Discard & triggers Sly; then draws 3
   let her1 := mkCard! "THE_HERMIT" 1 10
   let curse := mkCard! "ASCENDERS_BANE" 1 20
