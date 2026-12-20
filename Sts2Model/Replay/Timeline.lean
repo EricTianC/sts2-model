@@ -183,9 +183,11 @@ def computeCombatChecksum (cs : CombatState) (h : UInt64 := fnvOffsetBasis) : UI
   let h9 := fnv1aUInt64 h8 cs.rng.state.s2
   let h10 := fnv1aUInt64 h9 cs.rng.state.s3
   let h11 := fnv1aNat h10 cs.nextInstanceId
-  let creatures := cs.allies ++ cs.enemies
-  let h12 := fnv1aNat h11 creatures.length
-  let h13 := creatures.foldl fnv1aCreature h12
+  -- The v1 checksum covers combat participants, including the final state of a
+  -- slain enemy. Historical references are not part of the live roster.
+  let h12 := fnv1aNat h11 (cs.allies.length + cs.enemies.length + cs.deathSnapshots.length)
+  let allies := cs.allies.foldl fnv1aCreature h12
+  let h13 := cs.deathSnapshots.foldl fnv1aCreature (cs.enemies.foldl fnv1aCreature allies)
   let h14 := fnv1aNat h13 cs.players.length
   cs.players.foldl fnv1aPlayerCards h14
 

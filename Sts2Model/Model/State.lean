@@ -85,8 +85,15 @@ structure CombatState where
   isEnding         : Bool := false
   allies           : List Creature := []
   enemies          : List Creature := []
+  /-- Native encounter order, including positions not occupied at combat setup. -/
+  encounterSlots   : List String := []
+  /-- Synchronous attacks and monster moves, innermost first. No frame survives an action boundary. -/
+  actingCreatures  : List CreatureId := []
   /-- Detached living creatures, in escape order; not combat targets or hook listeners. -/
   escapedCreatures : List Creature := []
+  /-- Enemy references at detachment, before power cleanup, newest first. Only for
+      historical consumers; never targets, slot occupants, or hook listeners. -/
+  deathSnapshots   : List Creature := []
   players          : List Player := []
   modifiers        : List ModelId := []
   badges           : List ModelId := []
@@ -100,6 +107,9 @@ structure CombatState where
   historyLoadedDuringTurns : List (PlayerId × Nat) := []
   rng              : Rng := Rng.ofSeed 0
   nextInstanceId   : Nat := 1000
+  /-- Internal IDs in first combat-pile entry order, excluding the initial deck.
+      NetCombatCardDb retains these assignments even after removal or transform. -/
+  enteredCardIds   : Array CardInstanceId := #[]
   /-- Next `CombatId` to assign when attaching a creature (`CombatState._nextCreatureId`).
       `none` falls back to one past the highest existing creature ID. -/
   nextCreatureId   : Option Nat := none
@@ -130,6 +140,23 @@ structure CombatState where
   deriving Repr, DecidableEq, Inhabited
 
 namespace CombatState
+
+/-- `CombatState.cs:528–534`: IndexOf returns -1 for unlisted positions. Shift
+    every rank by one so the missing position sorts first without signed casts. -/
+def slotRank (slots : List String) (c : Creature) : Nat :=
+  match c.monster.bind (fun m => slots.idxOf? m.slotName) with
+  | none => 0
+  | some i => i + 1
+
+def orderEnemies (slots : List String) (enemies : List Creature) : List Creature :=
+  if slots.isEmpty then enemies
+  else enemies.mergeSort (fun a b => slotRank slots a ≤ slotRank slots b)
+
+/-- `EncounterModel.GetNextSlot`: attached creatures occupy a position even
+    while reviving. Neither death snapshots nor escaped creatures do. -/
+def freeEnemySlot (cs : CombatState) (fromEnd : Bool := false) : Option String :=
+  let free := fun slot => !cs.enemies.any (fun c => c.monster.any (·.slotName == slot))
+  if fromEnd then cs.encounterSlots.findRev? free else cs.encounterSlots.find? free
 
 /-- MultiplayerScalingModel.cs:29–48. The act index is zero-based. -/
 def multiplayerFactor (act : Fin 3) (room : RoomType) : Dec :=
@@ -231,6 +258,17 @@ def nextFreeCreatureId (cs : CombatState) : CreatureId :=
   match cs.nextCreatureId with
   | some n => max n floor
   | none => floor
+
+/-- `CombatState.RemoveCreature` for deaths. Preserve the allocation cursor even for
+    restored combats that inferred it from the roster; deaths are not escapes. -/
+def detachEnemy (cs : CombatState) (dead : Creature) : CombatState :=
+  { cs with
+    enemies := cs.enemies.filter (·.id != dead.id)
+    deathSnapshots := dead :: cs.deathSnapshots
+    nextCreatureId := some cs.nextFreeCreatureId }
+
+def beginCreatureAction (cs : CombatState) (cid : CreatureId) : CombatState :=
+  { cs with actingCreatures := cid :: cs.actingCreatures }
 
 /-- Allocate a fresh sequential `CreatureId` for a newly attached pet or spawned monster. -/
 def allocCreatureId (cs : CombatState) : CreatureId × CombatState :=

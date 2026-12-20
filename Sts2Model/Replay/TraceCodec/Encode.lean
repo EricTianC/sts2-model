@@ -241,6 +241,7 @@ def encodeCombatSnapshot (cs : CombatState) : WireCombatSnapshot :=
   , isInProgress := cs.isInProgress
   , isEnding := cs.isEnding
   , nextInstanceId := cs.nextInstanceId
+  , enteredCardIds := cs.enteredCardIds
   , nextCreatureId := cs.nextCreatureId
   , ascensionLevel := some cs.ascensionLevel
   , rng := encodeRng cs.rng
@@ -254,8 +255,10 @@ def encodeCombatSnapshot (cs : CombatState) : WireCombatSnapshot :=
   , nicheRng := cs.nicheRng.map encodeRng
   , allies := cs.allies.map encodeCreature
   , enemies := cs.enemies.map encodeCreature
+  , encounterSlots := cs.encounterSlots
   , returnedGold := cs.returnedGold, isBlitz := cs.isBlitz, isDread := cs.isDread
   , escapedCreatures := cs.escapedCreatures.map encodeCreature
+  , deathSnapshots := cs.deathSnapshots.map encodeCreature
   , players := cs.players.map encodePlayer }
 
 def encodeRunSnapshot (rs : RunState) : WireRunSnapshot :=

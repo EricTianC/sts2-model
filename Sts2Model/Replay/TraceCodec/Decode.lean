@@ -428,6 +428,11 @@ def decodeCombatSnapshot (w : WireCombatSnapshot) (fallbackAsc : Nat := 0) : Exc
       throw s!"invalid escaped creature {c.id}"
     seen := c.id :: seen
   let escaped ← w.escapedCreatures.mapM decodeCreature
+  let deathSnapshots ← w.deathSnapshots.mapM decodeCreature
+  for c in deathSnapshots do
+    unless c.side == .enemy && c.isDead && !seen.contains c.id && w.nextCreatureId.any (c.id < ·) do
+      throw s!"invalid enemy death snapshot {c.id}"
+    seen := c.id :: seen
   let mut bound : List (CreatureId × Nat) := []
   for target in al ++ en do
     let mut attachedBy : List CreatureId := []
@@ -446,12 +451,15 @@ def decodeCombatSnapshot (w : WireCombatSnapshot) (fallbackAsc : Nat := 0) : Exc
   let pl := pl.map fun p =>
     let petIds := al.filterMap fun c => if c.petOwnerId == some p.playerId then some c.id else none
     { p with combatState := p.combatState.map fun pcs => { pcs with petIds } }
+  unless w.enteredCardIds.all (· < w.nextInstanceId) && w.enteredCardIds.toList.Nodup do
+    throw "invalid first-entry card IDs"
   .ok { combatId := w.combatId
       , roundNumber := w.roundNumber
       , currentSide := sd
       , isInProgress := w.isInProgress
       , isEnding := w.isEnding
       , nextInstanceId := w.nextInstanceId
+      , enteredCardIds := w.enteredCardIds
       , nextCreatureId := w.nextCreatureId
       , ascensionLevel := w.ascensionLevel.getD fallbackAsc
       , isDread := w.isDread
@@ -468,8 +476,10 @@ def decodeCombatSnapshot (w : WireCombatSnapshot) (fallbackAsc : Nat := 0) : Exc
       , nicheRng
       , allies := al
       , enemies := en
+      , encounterSlots := w.encounterSlots
       , returnedGold := w.returnedGold, isBlitz := w.isBlitz
       , escapedCreatures := escaped.map fun c => { c with isHittableFlag := false }
+      , deathSnapshots
       , players := pl }
 
 def decodeRunSnapshot (w : WireRunSnapshot) : Except String RunState := do
