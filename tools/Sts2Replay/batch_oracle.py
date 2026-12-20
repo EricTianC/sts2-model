@@ -14,14 +14,16 @@ import shutil
 import sys
 import tempfile
 import time
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
 if __package__:
-    from . import differential, headless, protocol, recording
+    from . import differential, headless, oracle_audit, protocol, recording
 else:
     import differential
     import headless
+    import oracle_audit
     import protocol
     import recording
 
@@ -32,6 +34,8 @@ SPEC_SCHEMA = "sts2.scenario-spec.v1"
 ALL_CHARACTERS = headless.ALL_CHARACTERS
 VALID_ACT1 = ("OVERGROWTH", "UNDERDOCKS")
 BUILTIN_POLICIES = ("basic_combat", "seeded_random")
+_FUZZ_EXPLORE_STEPS = 12
+_FINISH_PLAYS_PER_TURN = 3
 BOUNDARY_FLAGS: tuple[str, ...] = (
     "hand_full_10",
     "deck_reshuffled",
@@ -58,6 +62,12 @@ STARTER_FILLERS: dict[str, list[str]] = {
     "NECROBINDER": ["STRIKE_NECROBINDER", "DEFEND_NECROBINDER"],
     "REGENT": ["STRIKE_REGENT", "DEFEND_REGENT"],
     "FOOL": ["STRIKE_FOOL", "DEFEND_FOOL"],
+}
+
+# ArchaicTooth.cs:25–53,147–150: the transform consumes a real starter.
+_TRANSCENDENCE_STARTERS = {
+    "IRONCLAD": "BASH", "SILENT": "NEUTRALIZE", "DEFECT": "DUALCAST",
+    "NECROBINDER": "UNLEASH", "REGENT": "FALLING_STAR", "FOOL": "FOOLISH_SHOT",
 }
 
 _ENCOUNTER_RE = re.compile(
@@ -116,12 +126,22 @@ def load_catalog(root: Path = ROOT) -> Record:
     }
 
 
+def _overrides(defn: Record, name: str) -> bool:
+    return any(ov.get("name") == name for ov in defn.get("overrides", []))
+
+
 def _card_is_multiplayer_only(defn: Record) -> bool:
-    return any(ov.get("name") == "MultiplayerConstraint" for ov in defn.get("overrides", []))
+    return _overrides(defn, "MultiplayerConstraint")
 
 
 def _card_has_on_play(defn: Record) -> bool:
-    return any(ov.get("name") == "OnPlay" for ov in defn.get("overrides", []))
+    return _overrides(defn, "OnPlay")
+
+
+def _card_can_upgrade(defn: Record) -> bool:
+    # v0.115.0 CardModel.cs:887 defaults to one upgrade. Among MaxUpgradeLevel
+    # overrides only the repeatable upgrade also implements OnUpgrade; the rest cap at zero.
+    return not _overrides(defn, "MaxUpgradeLevel") or _overrides(defn, "OnUpgrade")
 
 
 def _normalize_deck_item(item: Any, idx: int, field_name: str) -> tuple[str, bool | None]:
@@ -139,6 +159,17 @@ def _normalize_deck_item(item: Any, idx: int, field_name: str) -> tuple[str, boo
             raise ValueError(f"{field_name}[{idx}].upgraded must be boolean")
         return raw_entry.strip().upper(), upg
     raise ValueError(f"{field_name}[{idx}] must be string or {{entry, upgraded}} object")
+
+
+def _explore_steps(spec: Record, max_steps: int) -> int:
+    """Reserve part of a generator's existing hard budget; leave targeted specs alone."""
+    if "explore_steps" in spec:
+        return spec["explore_steps"]
+    policy = spec.get("policy")
+    plugin = isinstance(policy, dict) and policy.get("mode") == "plugin"
+    if not spec.get("red_team") and (spec.get("generator") or plugin):
+        return min(_FUZZ_EXPLORE_STEPS, (max_steps + 1) // 2)
+    return max_steps
 
 
 def validate_scenario_spec(spec: Any, catalog: Record) -> tuple[bool, list[str], Record | None]:
@@ -303,6 +334,10 @@ def validate_scenario_spec(spec: Any, catalog: Record) -> tuple[bool, list[str],
     max_steps = spec.get("max_steps", 80)
     if type(max_steps) is not int or not (1 <= max_steps <= 250):
         errors.append(f"max_steps must be int in 1..250 (got {max_steps!r})")
+    elif "explore_steps" in spec:
+        explore = spec["explore_steps"]
+        if type(explore) is not int or not (0 <= explore <= max_steps):
+            errors.append(f"explore_steps must be int in 0..max_steps (got {explore!r})")
 
     prefer_entries_raw = spec.get("prefer_entries", [])
     if not isinstance(prefer_entries_raw, list) or not all(isinstance(x, str) for x in prefer_entries_raw):
@@ -382,6 +417,7 @@ def validate_scenario_spec(spec: Any, catalog: Record) -> tuple[bool, list[str],
         ("relics", relics_norm),
         ("potions", potions_norm),
         ("action_script", action_script),
+        ("explore_steps", spec.get("explore_steps")),
         ("policy", policy_norm),
         ("generator", generator_meta.strip() if isinstance(generator_meta, str) else None),
         ("red_team", red_team_meta),
@@ -392,6 +428,7 @@ def validate_scenario_spec(spec: Any, catalog: Record) -> tuple[bool, list[str],
             normalized[key] = val
     if not keep_starting_relics:
         normalized["keep_starting_relics"] = False
+    normalized["explore_steps"] = _explore_steps(normalized, max_steps)
     return True, [], normalized
 
 
@@ -551,6 +588,7 @@ def _basic_combat_step(
     *,
     prefer_entries: tuple[str, ...],
     use_potions: bool,
+    finish_plays: int | None = None,
     timeout_sec: float | None = None,
 ) -> tuple[Record, str]:
     """Deterministic survival baseline: honor prefer_entries, play Powers, block incoming attacks, use potions, focus low-HP attacks."""
@@ -603,6 +641,18 @@ def _basic_combat_step(
         if pick["valid_targets"]:
             kwargs["target_id"] = _select_lowest_hp_target(pick["valid_targets"], cs)
         return client.step("use_potion", timeout_sec=timeout_sec, **kwargs), f"use_potion:{pick['entry']}@{pick['slot']}"
+
+    if finish_plays is not None:
+        # Avoid both defensive stalls and unbounded free-card loops. The Oracle
+        # advertises end_turn alongside plays, never during a pending choice.
+        if finish_plays < _FINISH_PLAYS_PER_TURN:
+            hand = _hand_card_info(cs)
+            for play in plays:
+                if hand[int(play["combat_card_index"])]["type"] == "Attack":
+                    return exec_play(play)
+            if pots:
+                return exec_pot(pots[0])
+        return client.step("end_turn", timeout_sec=timeout_sec), "end_turn"
 
     # 1. Always prioritize explicit test targets first (cards or potions in prefer_entries order).
     for entry_name in prefer_entries:
@@ -835,7 +885,7 @@ def _remaining_timeout(deadline: float | None, sid: str, total_sec: float | None
         raise headless.HeadlessOracleTimeoutError(
             f"{sid}: exceeded scenario timeout ({total_sec:.1f}s)"
         )
-    return max(0.25, rem)
+    return rem
 
 
 def execute_scenario(
@@ -861,23 +911,19 @@ def execute_scenario(
             reset_req[k] = spec[k]
 
     res = client.reset(timeout_sec=_remaining_timeout(deadline, sid, scenario_timeout_sec), **reset_req)
-    obs = res["observation"]
 
-    nav_steps = 0
-    while not obs["in_combat"] and nav_steps < 8:
+    def advance_setup(current: Record) -> Record:
         t_rem = _remaining_timeout(deadline, sid, scenario_timeout_sec)
-        res, _ = _basic_combat_step(client, res, prefer_entries=(), use_potions=False, timeout_sec=t_rem)
-        obs = res["observation"]
-        nav_steps += 1
-    if not obs["in_combat"]:
-        raise headless.HeadlessOracleError(
-            f"{sid}: failed to enter combat after {nav_steps} nav steps (room={obs['room_type']})"
-        )
+        return _basic_combat_step(client, current, prefer_entries=(), use_potions=False, timeout_sec=t_rem)[0]
+
+    res, nav_steps = headless.enter_first_combat(res, advance_setup)
+    obs = res["observation"]
 
     prefer_entries = tuple(spec.get("prefer_entries") or ())
     use_potions = bool(spec.get("use_potions_policy", True))
     max_steps = int(spec.get("max_steps", 80))
-    script = list(spec.get("action_script") or [])
+    script = spec.get("action_script") or []
+    explore_steps = max(len(script), _explore_steps(spec, max_steps))
     strict_script = bool(spec.get("strict_script", False))
 
     raw_policy = spec.get("policy")
@@ -897,7 +943,7 @@ def execute_scenario(
     choose_fn = None
     plugin_errors: list[str] = []
     plugin_fallbacks = 0
-    if policy_mode == "plugin" and plugin_path:
+    if policy_mode == "plugin" and plugin_path and explore_steps:
         try:
             choose_fn = _resolve_plugin_choose_action(str(plugin_path), plugin_cache if plugin_cache is not None else {})
         except Exception as exc:
@@ -912,12 +958,28 @@ def execute_scenario(
     script_matched = 0
     script_skipped = 0
 
-    for _ in range(max_steps):
+    finish_turn = None
+    finish_plays = 0
+    for index in range(max_steps):
         if not obs["in_combat"] and obs["pending_choice"] is None:
             break
         t_rem = _remaining_timeout(deadline, sid, scenario_timeout_sec)
         stepped = None
-        if script_idx < len(script):
+        if index >= explore_steps:
+            if obs["pending_choice"] is None:
+                end = next((a for a in res["legal_actions"]["actions"] if a["kind"] == "end_turn"), None)
+                if end is None:
+                    raise headless.HeadlessOracleError(f"{sid}: no legal end_turn in completion phase")
+                if end["turn_number"] != finish_turn:
+                    finish_turn = end["turn_number"]
+                    finish_plays = 0
+            stepped = _basic_combat_step(
+                client, res, prefer_entries=(), use_potions=use_potions,
+                finish_plays=finish_plays, timeout_sec=t_rem,
+            )
+            if obs["pending_choice"] is None:
+                finish_plays += 1
+        elif script_idx < len(script):
             stepped = _try_execute_script_step(client, res, script[script_idx], timeout_sec=t_rem)
             if stepped is not None:
                 script_idx += 1
@@ -942,6 +1004,7 @@ def execute_scenario(
                 if len(plugin_errors) < 5:
                     plugin_errors.append(f"step:{type(exc).__name__}: {exc}")
                 chosen = None
+            t_rem = _remaining_timeout(deadline, sid, scenario_timeout_sec)
             if chosen is not None:
                 stepped = _try_execute_plugin_action(client, res, chosen, timeout_sec=t_rem)
             if stepped is None:
@@ -974,10 +1037,13 @@ def execute_scenario(
     out: Record = {
         "nav_steps": nav_steps,
         "combat_steps": len(actions_taken),
+        "finish_steps": max(0, len(actions_taken) - explore_steps),
         "actions_taken": actions_taken,
         "script_matched": script_matched,
         "script_skipped": script_skipped,
-        "combat_finished": not obs["in_combat"],
+        "in_combat": obs["in_combat"],
+        "combat_finished": obs["combat_ended"] and obs["pending_choice"] is None,
+        "pending_choice": obs["pending_choice"] is not None,
         "run_ended": obs["run_ended"],
         "recorded_events": exported["event_count"],
         "state_origin": obs["state_origin"],
@@ -1001,13 +1067,38 @@ def _choice_is_empty(payload: Record) -> bool:
     return True
 
 
-def extract_trace_coverage(
+_COVERAGE_LIST_KEYS = (
+    "cards_played_base",
+    "cards_played_upgraded",
+    "potions_used",
+    "relics_present",
+    "relics_counter_changed",
+    "powers_observed",
+    "monsters_encountered",
+    "monster_moves_executed",
+    "encounters_seen",
+    "rng_streams_consumed",
+    "boundary_flags",
+)
+
+
+def _empty_coverage() -> Record:
+    out: Record = {k: [] for k in _COVERAGE_LIST_KEYS}
+    out["unplayed_targets"] = []
+    out["choice_steps_executed"] = 0
+    out["combat_ended"] = False
+    return out
+
+
+def _scan_trace_coverage(
     trace_path: Path,
     combat_index: int = 1,
     *,
     spec: Record | None = None,
-) -> Record:
-    """Extract observed semantic execution coverage, monster moves, relic counter changes, and 15 boundary flags."""
+    cutoffs: set[int] | None = None,
+    audit: oracle_audit.TraceAudit | None = None,
+) -> tuple[Record, dict[int, Record]]:
+    """Extract semantic coverage in one trace pass, snapshotting at requested row cutoffs."""
     cards_played_base: set[str] = set()
     cards_played_upgraded: set[str] = set()
     potions_used: set[str] = set()
@@ -1025,15 +1116,70 @@ def extract_trace_coverage(
     initial_relic_state: dict[str, tuple[Any, Any, Any]] = {}
     initial_enemy_ids: set[int] | None = None
     combat_started_seen = False
+    combat_ended = False
     prev_pile_counts: dict[str, tuple[int, int]] = {}
     prev_player_hp: dict[int, int] = {}
     prev_osty_alive: dict[str, bool] = {}
     base_run_state: Record | None = None
+    requested: set[str] = set()
+    if isinstance(spec, dict):
+        for item in spec.get("draw_order") or []:
+            if isinstance(item, str) and item.strip():
+                requested.add(item.strip().upper())
+            elif isinstance(item, dict) and item.get("entry"):
+                requested.add(str(item["entry"]).strip().upper())
+        for item in spec.get("prefer_entries") or []:
+            if isinstance(item, str) and item.strip():
+                requested.add(item.strip().upper())
+
+    def snapshot() -> Record:
+        executed = cards_played_base | cards_played_upgraded | potions_used
+        out: Record = {
+            "cards_played_base": sorted(cards_played_base),
+            "cards_played_upgraded": sorted(cards_played_upgraded),
+            "potions_used": sorted(potions_used),
+            "relics_present": sorted(relics_present),
+            "relics_counter_changed": sorted(relics_counter_changed),
+            "powers_observed": sorted(powers_observed),
+            "monsters_encountered": sorted(monsters_encountered),
+            "monster_moves_executed": sorted(monster_moves_executed),
+            "encounters_seen": sorted(encounters_seen),
+            "rng_streams_consumed": sorted(rng_streams_consumed),
+            "boundary_flags": sorted(boundary_flags),
+            "unplayed_targets": sorted(requested - executed),
+            "choice_steps_executed": choice_steps_executed,
+            "combat_ended": combat_ended,
+        }
+        return out
+
+    pending_cutoffs = sorted(
+        c for c in (cutoffs or ()) if isinstance(c, int) and not isinstance(c, bool) and c > 0
+    )
+    snapshots: dict[int, Record] = {}
+    cutoff_idx = 0
+    last_seq = 0
     first, last = recording.combat_bounds(trace_path, combat_index)
 
-    for raw in recording.recording_range(trace_path, first, last):
+    # The combat prefix is the comparison domain, not the evidence domain:
+    # pre-combat choices and trailing recording errors must also be observed.
+    lines = (recording.recording_lines(trace_path) if audit is not None
+             else recording.recording_range(trace_path, first, last))
+    for raw in lines:
         row = json.loads(raw)
+        if audit is not None:
+            audit.observe(row)
+            if not first <= row["seq"] <= last:
+                continue
+        row_seq = row.get("seq")
+        if isinstance(row_seq, bool) or not isinstance(row_seq, int):
+            row_seq = last_seq + 1
+        last_seq = row_seq
+        while cutoff_idx < len(pending_cutoffs) and pending_cutoffs[cutoff_idx] < row_seq:
+            snapshots[pending_cutoffs[cutoff_idx]] = snapshot()
+            cutoff_idx += 1
         kind = row["event_kind"]
+        if kind == "combat_ended":
+            combat_ended = True
         payload = row.get("payload") or {}
         snap = row.get("state_snapshot")
         if isinstance(snap, dict):
@@ -1247,34 +1393,60 @@ def extract_trace_coverage(
                 if isinstance(st, dict) and name in initial_rng and int(st.get("counter", 0)) > initial_rng[name]:
                     rng_streams_consumed.add(name)
 
-    unplayed_targets: list[str] = []
-    if isinstance(spec, dict):
-        requested: set[str] = set()
-        for item in spec.get("draw_order") or []:
-            if isinstance(item, str) and item.strip():
-                requested.add(item.strip().upper())
-            elif isinstance(item, dict) and item.get("entry"):
-                requested.add(str(item["entry"]).strip().upper())
-        for item in spec.get("prefer_entries") or []:
-            if isinstance(item, str) and item.strip():
-                requested.add(item.strip().upper())
-        executed = cards_played_base | cards_played_upgraded | potions_used
-        unplayed_targets = sorted(requested - executed)
+        while cutoff_idx < len(pending_cutoffs) and pending_cutoffs[cutoff_idx] <= row_seq:
+            snapshots[pending_cutoffs[cutoff_idx]] = snapshot()
+            cutoff_idx += 1
+
+    while cutoff_idx < len(pending_cutoffs):
+        snapshots[pending_cutoffs[cutoff_idx]] = snapshot()
+        cutoff_idx += 1
+    return snapshot(), snapshots
+
+
+def extract_trace_coverage(
+    trace_path: Path,
+    combat_index: int = 1,
+    *,
+    spec: Record | None = None,
+) -> Record:
+    """Extract observed semantic execution coverage, monster moves, relic counter changes, and 15 boundary flags."""
+    coverage, _ = _scan_trace_coverage(trace_path, combat_index, spec=spec)
+    return coverage
+
+
+def trace_coverage_layers(
+    trace_path: Path,
+    diff_report: Record | None,
+    *,
+    spec: Record | None = None,
+    audit: oracle_audit.TraceAudit | None = None,
+) -> Record:
+    """Return Oracle, last-compared (reached), and consecutive-verified prefix coverage from one trace pass."""
+    frames_raw = diff_report.get("frames") if isinstance(diff_report, dict) else None
+    frames: list[Record] = []
+    if isinstance(frames_raw, list):
+        for frame in frames_raw:
+            if not isinstance(frame, dict) or isinstance(frame.get("seq"), bool) or not isinstance(frame.get("seq"), int):
+                break
+            frames.append(frame)
+    reached_seq = frames[-1]["seq"] if frames else None
+    verified_seq = None
+    for frame in frames:
+        if frame.get("differences"):
+            break
+        verified_seq = frame["seq"]
+    cutoffs = {seq for seq in (reached_seq, verified_seq) if seq is not None and seq > 0}
+    full, snapshots = _scan_trace_coverage(trace_path, 1, spec=spec, cutoffs=cutoffs, audit=audit)
+
+    def layer(seq: int | None) -> Record:
+        if seq is None or seq <= 0:
+            return _empty_coverage()
+        return snapshots.get(seq, _empty_coverage())
 
     return {
-        "cards_played_base": sorted(cards_played_base),
-        "cards_played_upgraded": sorted(cards_played_upgraded),
-        "potions_used": sorted(potions_used),
-        "relics_present": sorted(relics_present),
-        "relics_counter_changed": sorted(relics_counter_changed),
-        "powers_observed": sorted(powers_observed),
-        "monsters_encountered": sorted(monsters_encountered),
-        "monster_moves_executed": sorted(monster_moves_executed),
-        "encounters_seen": sorted(encounters_seen),
-        "rng_streams_consumed": sorted(rng_streams_consumed),
-        "boundary_flags": sorted(boundary_flags),
-        "unplayed_targets": unplayed_targets,
-        "choice_steps_executed": choice_steps_executed,
+        "coverage": full,
+        "reached_coverage": layer(reached_seq),
+        "verified_coverage": layer(verified_seq),
     }
 
 
@@ -1310,6 +1482,22 @@ def _classify_status(diff_report: Record) -> str:
     }.get(st, "UNSUPPORTED")
 
 
+def trusted(row: Record) -> bool:
+    audit = row.get("audit") or {}
+    return (audit.get("version") == 1 and audit.get("trusted") is True
+            and audit.get("scenario") == "SATISFIED" and audit.get("oracle") == "VALID"
+            and audit.get("recording") == "COMPLETE" and row.get("stop_reason") == "terminal")
+
+
+def evidence_label(row: Record) -> str:
+    if trusted(row):
+        return "TRUSTED"
+    audit = row.get("audit")
+    if not audit:
+        return "UNKNOWN" if row.get("trace_path") else "NO_TRACE"
+    return "INVALID" if any(audit.get(k) == "INVALID" for k in ("scenario", "oracle", "recording")) else "UNKNOWN"
+
+
 def _worker_chunk(task: Record) -> Record:
     """Run a chunk of validated specs using one persistent HeadlessOracle + one persistent sts2sim worker."""
     specs: list[Record] = task["specs"]
@@ -1339,7 +1527,7 @@ def _worker_chunk(task: Record) -> Record:
     try:
         oracle = open_oracle()
         caps = oracle.describe_capabilities(timeout_sec=max(30.0, float(scenario_timeout_sec or 30.0)))
-        driver_cm = differential._driver()
+        driver_cm = differential._driver(timeout_sec=scenario_timeout_sec)
         run_lean = driver_cm.__enter__()
 
         for spec in specs:
@@ -1348,13 +1536,18 @@ def _worker_chunk(task: Record) -> Record:
             tmp_trace = traces_dir / f".tmp_w{worker_id}_{sid}.sts2rec"
             final_trace = traces_dir / f"{sid}.sts2rec"
             status = "ORACLE_ERROR"
+            stop_reason = "oracle_error"
             error: str | None = None
             exec_info: Record | None = None
             diff_report: Record | None = None
             cov: Record | None = None
+            reached_cov: Record | None = None
+            verified_cov: Record | None = None
             sig: str | None = None
             kept_trace: str | None = None
             diff_json_path: str | None = None
+            observer = oracle_audit.TraceAudit(spec)
+            audit = None
 
             try:
                 exec_info = execute_scenario(
@@ -1364,12 +1557,28 @@ def _worker_chunk(task: Record) -> Record:
                     scenario_timeout_sec=scenario_timeout_sec,
                     plugin_cache=plugin_cache,
                 )
-                cov = extract_trace_coverage(tmp_trace, 1, spec=spec)
                 diff_report, _ = differential._analyze(tmp_trace, 1, run_lean)
+                layers = trace_coverage_layers(tmp_trace, diff_report, spec=spec, audit=observer)
+                audit = observer.finish()
+                cov = layers["coverage"]
+                reached_cov = layers["reached_coverage"]
+                verified_cov = layers["verified_coverage"]
                 status = _classify_status(diff_report)
                 error = diff_report.get("error")
                 sig = divergence_signature(status, diff_report, error)
+            except TimeoutError as exc:
+                status = "LEAN_TIMEOUT"
+                error = str(exc) or f"Lean replay timed out after {scenario_timeout_sec}s"
+                sig = divergence_signature(status, None, error)
+                try:
+                    driver_cm.__exit__(None, None, None)
+                except Exception:
+                    pass
+                driver_cm = differential._driver(timeout_sec=scenario_timeout_sec)
+                run_lean = driver_cm.__enter__()
             except headless.HeadlessOracleError as exc:
+                if isinstance(exc, headless.HeadlessOracleTimeoutError):
+                    stop_reason = "oracle_timeout"
                 status = "ORACLE_ERROR"
                 error = str(exc)
                 sig = divergence_signature(status, None, error)
@@ -1392,8 +1601,31 @@ def _worker_chunk(task: Record) -> Record:
                     driver_cm.__exit__(None, None, None)
                 except Exception:
                     pass
-                driver_cm = differential._driver()
+                driver_cm = differential._driver(timeout_sec=scenario_timeout_sec)
                 run_lean = driver_cm.__enter__()
+
+            if tmp_trace.exists() and cov is None:
+                # A failed comparison does not invalidate a complete capture,
+                # nor should a malformed trace take down the whole worker.
+                audit = oracle_audit.audit_trace(tmp_trace, spec)
+                if audit["recording"] == "COMPLETE":
+                    layers = trace_coverage_layers(tmp_trace, diff_report, spec=spec)
+                    cov = layers["coverage"]
+                    reached_cov = layers["reached_coverage"]
+                    verified_cov = layers["verified_coverage"]
+            if reached_cov is None:
+                reached_cov = _empty_coverage()
+            if verified_cov is None:
+                verified_cov = _empty_coverage()
+
+            if exec_info is not None and cov is not None:
+                if exec_info["pending_choice"]:
+                    stop_reason = "pending_choice"
+                elif exec_info["in_combat"]:
+                    stop_reason = "max_steps"
+                else:
+                    # Leaving the action loop alone is not evidence of settlement.
+                    stop_reason = "terminal" if exec_info["combat_finished"] and cov["combat_ended"] else "missing_terminal"
 
             elapsed_ms = int((time.monotonic() - t0) * 1000)
 
@@ -1402,6 +1634,8 @@ def _worker_chunk(task: Record) -> Record:
                 and (
                     keep_traces == "all"
                     or bool(spec.get("red_team"))
+                    or not trusted({"audit": audit, "stop_reason": stop_reason})
+                    or status == "LEAN_TIMEOUT"
                     or (keep_traces in ("diverged", "diverged_and_novel") and status in ("DIVERGED", "UNSUPPORTED", "INCOMPLETE"))
                 )
             )
@@ -1437,6 +1671,7 @@ def _worker_chunk(task: Record) -> Record:
                             {
                                 "id": sid,
                                 "status": status,
+                                "audit": audit,
                                 "signature": sig,
                                 "spec": spec,
                                 "trace_path": kept_trace,
@@ -1461,9 +1696,13 @@ def _worker_chunk(task: Record) -> Record:
                     "character": spec["character"],
                     "seed": spec["seed"],
                     "status": status,
+                    "audit": audit,
                     "signature": sig,
                     "elapsed_ms": elapsed_ms,
-                    "combat_finished": exec_info["combat_finished"] if exec_info else False,
+                    "stop_reason": stop_reason,
+                    "nav_steps": exec_info["nav_steps"] if exec_info else 0,
+                    "finish_steps": exec_info["finish_steps"] if exec_info else 0,
+                    "combat_finished": stop_reason == "terminal",
                     "combat_steps": exec_info["combat_steps"] if exec_info else 0,
                     "recorded_events": exec_info["recorded_events"] if exec_info else 0,
                     "frames_matched": frames_matched,
@@ -1471,6 +1710,8 @@ def _worker_chunk(task: Record) -> Record:
                     "error": error,
                     "first_divergence": first_div_summary,
                     "coverage": cov,
+                    "reached_coverage": reached_cov,
+                    "verified_coverage": verified_cov,
                     "trace_path": kept_trace,
                     "diff_json_path": diff_json_path,
                     "generator": spec.get("generator"),
@@ -1519,6 +1760,8 @@ def generate_fuzz_specs(
     weak_encounters = [e for e in all_encounters if catalog["encounters"][e]["is_weak"]]
     normal_encounters = [e for e in all_encounters if not catalog["encounters"][e]["is_weak"]]
 
+    if coverage_report and "tiers" in coverage_report:
+        coverage_report = coverage_report["tiers"].get("trusted")
     if coverage_report and isinstance(coverage_report.get("uncovered"), dict):
         uncov = coverage_report["uncovered"]
         priority_cards = [c for c in uncov.get("cards_played_base", []) if c in solo_playable_cards]
@@ -1546,9 +1789,14 @@ def generate_fuzz_specs(
     for i in range(count):
         char = ALL_CHARACTERS[i % len(ALL_CHARACTERS)]
         seed_str = f"FUZZ_{fuzz_seed}_{i:04d}"
+        # Rotate policies on each visit to a character, counting visits per mode.
+        lap, slot = divmod(i if i < natural_count else i - natural_count, len(ALL_CHARACTERS))
+        pol = BUILTIN_POLICIES[(slot + lap) % len(BUILTIN_POLICIES)]
         if i < natural_count:
-            act1 = VALID_ACT1[i % len(VALID_ACT1)]
-            pol = "seeded_random" if (i % 2 == 1) else "basic_combat"
+            # Alternate acts too, reversing the pairing each policy cycle.
+            # Stagger adjacent pairs of characters so even a short run sees both pairings.
+            phase = slot // len(BUILTIN_POLICIES) + lap // len(BUILTIN_POLICIES)
+            act1 = VALID_ACT1[(slot + lap + phase) % len(VALID_ACT1)]
             specs.append(
                 {
                     "schema": SPEC_SCHEMA,
@@ -1560,6 +1808,7 @@ def generate_fuzz_specs(
                     "ascension": rng.choice([0, 0, 0, 1, 5, 10]),
                     "policy": pol,
                     "max_steps": 80,
+                    "explore_steps": _FUZZ_EXPLORE_STEPS,
                     "tags": ["fuzz", "natural_run", act1.lower(), pol],
                 }
             )
@@ -1574,18 +1823,17 @@ def generate_fuzz_specs(
                 card_cursor += 1
             else:
                 c_id = rng.choice(solo_playable_cards)
-            upg = rng.random() < 0.35
+            upg = rng.random() < 0.35 and _card_can_upgrade(catalog["cards"][c_id])
             target_cards.append({"entry": c_id, "upgraded": upg})
             prefer_entries.append(c_id)
 
         fillers = STARTER_FILLERS[char]
-        deck = list(target_cards) + [
+        deck = target_cards + [
             {"entry": fillers[0], "upgraded": False},
             {"entry": fillers[0], "upgraded": False},
             {"entry": fillers[1], "upgraded": False},
             {"entry": fillers[1], "upgraded": False},
         ]
-        draw_order = list(target_cards) + [{"entry": fillers[0], "upgraded": False}]
 
         relics: list[str] = []
         for _ in range(rng.choice([0, 1, 1, 2])):
@@ -1594,8 +1842,14 @@ def generate_fuzz_specs(
                 relic_cursor += 1
             else:
                 r_id = rng.choice(all_relics)
-            if r_id not in relics:
+            # MassiveScroll.cs:19–31 requires a multiplayer-only reward pool.
+            # Keep its catalog entry and coverage gap, not a fabricated solo reward.
+            if r_id != "MASSIVE_SCROLL" and r_id not in relics:
                 relics.append(r_id)
+        if "ARCHAIC_TOOTH" in relics and not any(
+            c["entry"] in _TRANSCENDENCE_STARTERS.values() for c in target_cards
+        ):
+            deck[-1]["entry"] = _TRANSCENDENCE_STARTERS[char]
 
         potions: list[str] = []
         if rng.random() < 0.65:
@@ -1613,7 +1867,6 @@ def generate_fuzz_specs(
         else:
             enc_id = rng.choice(weak_encounters if rng.random() < 0.5 else normal_encounters)
 
-        pol = "seeded_random" if (i % 2 == 1) else "basic_combat"
         spec: Record = {
             "schema": SPEC_SCHEMA,
             "id": f"fuzz_con_{i:04d}_{char.lower()}",
@@ -1622,13 +1875,18 @@ def generate_fuzz_specs(
             "seed": seed_str,
             "encounter": enc_id,
             "deck": deck,
-            "draw_order": draw_order,
             "prefer_entries": prefer_entries,
             "use_potions_policy": True,
             "policy": pol,
             "max_steps": 60,
+            "explore_steps": _FUZZ_EXPLORE_STEPS,
             "tags": ["fuzz", "constructed_combat", pol],
         }
+        # RelicCmd.Obtain awaits AfterObtained before Player.PopulateCombatState
+        # copies the deck. A pickup can remove, transform or upgrade any target.
+        # In that case use native shuffle and keep the policy's requested entries.
+        if not any(_overrides(catalog["relics"][rid], "AfterObtained") for rid in relics):
+            spec["draw_order"] = deck[:len(target_cards) + 1]
         if relics:
             spec["relics"] = relics
         if potions:
@@ -1641,8 +1899,7 @@ def generate_fuzz_specs(
     return specs
 
 
-def build_coverage_report(results: list[Record], catalog: Record) -> Record:
-    """Aggregate observed semantic coverage across all executed scenarios and compute uncovered gaps."""
+def _coverage_report_section(results: list[Record], catalog: Record, field: str) -> Record:
     agg = {
         "cards_played_base": set(),
         "cards_played_upgraded": set(),
@@ -1659,7 +1916,7 @@ def build_coverage_report(results: list[Record], catalog: Record) -> Record:
     unplayed_counts: dict[str, int] = {}
     choice_total = 0
     for r in results:
-        cov = r.get("coverage")
+        cov = r.get(field)
         if not isinstance(cov, dict):
             continue
         for k in agg:
@@ -1680,7 +1937,6 @@ def build_coverage_report(results: list[Record], catalog: Record) -> Record:
         return round((done / total) * 100.0, 2) if total > 0 else 0.0
 
     return {
-        "schema": "sts2.semantic-coverage.v1",
         "metrics": {
             "cards_played_any": {"covered": len(cards_any), "total": len(all_cards), "pct": ratio(len(cards_any), len(all_cards))},
             "cards_played_base": {"covered": len(agg["cards_played_base"]), "total": len(all_cards), "pct": ratio(len(agg["cards_played_base"]), len(all_cards))},
@@ -1708,6 +1964,23 @@ def build_coverage_report(results: list[Record], catalog: Record) -> Record:
             "boundary_flags": [f for f in BOUNDARY_FLAGS if f not in agg["boundary_flags"]],
         },
         "unplayed_targets": dict(sorted(unplayed_counts.items(), key=lambda kv: (-kv[1], kv[0]))),
+    }
+
+
+def build_coverage_report(results: list[Record], catalog: Record) -> Record:
+    """Aggregate Oracle, reached-prefix, and verified-prefix semantic coverage and uncovered gaps."""
+    oracle = _coverage_report_section(results, catalog, "coverage")
+    reached = _coverage_report_section(results, catalog, "reached_coverage")
+    verified = _coverage_report_section(results, catalog, "verified_coverage")
+    accepted = _coverage_report_section([r for r in results if trusted(r)], catalog, "verified_coverage")
+    return {
+        "schema": "sts2.semantic-coverage.v1",
+        **oracle,
+        "tiers": {
+            "reached": reached,
+            "verified": verified,
+            "trusted": accepted,
+        },
     }
 
 
@@ -1808,29 +2081,36 @@ def run_batch(
     id_order = {s["id"]: i for i, s in enumerate(valid_specs)}
     exec_results.sort(key=lambda r: id_order.get(r["id"], 10**9))
 
-    # For diverged_and_novel: retain MATCH traces only when they add brand-new observed coverage or are red_team.
+    # For diverged_and_novel: retain MATCH traces that add brand-new coverage in any tier or are red_team.
     if keep_traces == "diverged_and_novel":
-        seen_cov: dict[str, set[str]] = {
-            k: set()
-            for k in (
-                "cards_played_base",
-                "cards_played_upgraded",
-                "potions_used",
-                "relics_counter_changed",
-                "powers_observed",
-                "monsters_encountered",
-                "monster_moves_executed",
-                "boundary_flags",
-            )
+        novelty_keys = (
+            "cards_played_base",
+            "cards_played_upgraded",
+            "potions_used",
+            "relics_counter_changed",
+            "powers_observed",
+            "monsters_encountered",
+            "monster_moves_executed",
+            "boundary_flags",
+        )
+        seen_cov: dict[str, dict[str, set[str]]] = {
+            tier: {k: set() for k in novelty_keys}
+            for tier in ("coverage", "reached_coverage", "verified_coverage")
         }
         for r in exec_results:
-            cov = r.get("coverage") or {}
+            if not trusted(r):
+                r["novel_coverage"] = False
+                continue
             novel = False
-            for k, bucket in seen_cov.items():
-                vals = set(cov.get(k) or [])
-                if vals - bucket:
-                    novel = True
-                    bucket.update(vals)
+            for tier, seen in seen_cov.items():
+                cov = r.get(tier)
+                if not isinstance(cov, dict):
+                    continue
+                for k, bucket in seen.items():
+                    vals = set(cov.get(k) or [])
+                    if vals - bucket:
+                        novel = True
+                        bucket.update(vals)
             r["novel_coverage"] = novel
             if r["status"] == "MATCH" and not novel and not r.get("red_team") and r.get("trace_path"):
                 tp = out_dir / r["trace_path"]
@@ -1841,16 +2121,21 @@ def run_batch(
     elapsed_sec = round(time.monotonic() - t_start, 3)
 
     status_counts: dict[str, int] = {}
+    stop_reason_counts: dict[str, int] = {}
     clusters: dict[str, Record] = {}
     total_frames = 0
     matched_frames = 0
     for r in all_results:
         st = r["status"]
         status_counts[st] = status_counts.get(st, 0) + 1
+        if st == "INVALID_SCENARIO":
+            r["stop_reason"] = "invalid_scenario"
+        reason = r["stop_reason"]
+        stop_reason_counts[reason] = stop_reason_counts.get(reason, 0) + 1
         total_frames += int(r.get("frames_total") or 0)
         matched_frames += int(r.get("frames_matched") or 0)
         sig = r.get("signature")
-        if sig:
+        if sig and (trusted(r) or st == "ORACLE_ERROR"):
             c = clusters.get(sig)
             if c is None:
                 clusters[sig] = {
@@ -1870,6 +2155,8 @@ def run_batch(
     sorted_clusters = sorted(clusters.values(), key=lambda x: (-x["count"], x["signature"]))
     coverage_report = build_coverage_report(exec_results, cat)
 
+    verifier = differential.verifier_identity() if valid_specs else None
+
     oracle_summary = None
     if oracle_caps is not None:
         rt = oracle_caps.get("runtime") or {}
@@ -1888,6 +2175,7 @@ def run_batch(
     summary: Record = {
         "schema": "sts2.batch-oracle-summary.v1",
         "oracle": oracle_summary,
+        "verifier": verifier,
         "workers": effective_workers,
         "keep_traces": keep_traces,
         "total_scenarios": len(all_results),
@@ -1895,6 +2183,9 @@ def run_batch(
         "elapsed_sec": elapsed_sec,
         "throughput_scenarios_per_sec": round(len(valid_specs) / elapsed_sec, 2) if elapsed_sec > 0 else 0.0,
         "status_counts": status_counts,
+        "evidence_counts": dict(Counter(evidence_label(r) for r in all_results)),
+        "trusted_status_counts": dict(Counter(r["status"] for r in all_results if trusted(r))),
+        "stop_reason_counts": stop_reason_counts,
         "frames_matched": matched_frames,
         "frames_total": total_frames,
         "checkpoint_match_pct": round((matched_frames / total_frames) * 100.0, 2) if total_frames > 0 else 0.0,
@@ -1966,7 +2257,8 @@ def main(argv: list[str] | None = None) -> int:
         scenario_timeout_sec=args.scenario_timeout,
     )
     print(json.dumps(summary, indent=2, ensure_ascii=False))
-    return 0 if summary["status_counts"].get("ORACLE_ERROR", 0) == 0 else 1
+    failing = ("ORACLE_ERROR", "LEAN_TIMEOUT")
+    return int(bool(summary["evidence_counts"].get("INVALID") or any(summary["status_counts"].get(st, 0) for st in failing)))
 
 
 if __name__ == "__main__":
