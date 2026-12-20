@@ -16,7 +16,7 @@ internal static class SchemaHealth
         ("MegaCrit.Sts2.Core.Runs.RunManager", new[] { "State", "History", "ActionQueueSet", "PlayerChoiceSynchronizer" }),
         ("MegaCrit.Sts2.Core.Combat.CombatManager", new[] { "_turnState", "IsInProgress", "IsStarting", "IsEnding" }),
         ("MegaCrit.Sts2.Core.Entities.FoolArrows.ArrowSlot", new[] { "Status", "IsAvailable" }),
-        ("MegaCrit.Sts2.Core.GameActions.Multiplayer.NetCombatCardDb", new[] { "_cardToId" }),
+        ("MegaCrit.Sts2.Core.GameActions.Multiplayer.NetCombatCardDb", new[] { "_cardToId", "_nextId" }),
         ("MegaCrit.Sts2.Core.GameActions.Multiplayer.ActionQueueSet", new[] { "_actionQueues" }),
         ("MegaCrit.Sts2.Core.GameActions.Multiplayer.PlayerChoiceSynchronizer", new[] { "_receivedChoices", "_choiceIds" })
     };

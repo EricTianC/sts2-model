@@ -338,6 +338,7 @@ internal static class StateSnapshotExtractor
             ["room_type"] = GetString(encounter, "RoomType"),
             ["pending_loss_room_id"] = GetInt(GetMember(GetMember(turnState, "PendingLoss"), "Room"), "Id"),
             ["next_creature_id"] = GetUInt(combatState, "_nextCreatureId"),
+            ["next_combat_card_index"] = GetUInt(CombatCardDb, "_nextId"),
             ["is_in_progress"] = GetBool(combatMgr, "IsInProgress"),
             ["is_starting"] = GetBool(combatMgr, "IsStarting"),
             ["is_ending"] = GetBool(combatMgr, "IsEnding"),
@@ -760,6 +761,9 @@ internal static class StateSnapshotExtractor
         return arr;
     }
 
+    private static object? CombatCardDb =>
+        GetStaticMember("MegaCrit.Sts2.Core.GameActions.Multiplayer.NetCombatCardDb", "Instance");
+
     // Choice candidates, generated cards and permanent cards need not be registered in combat.
     private static uint? CombatCardIndex(object? card)
     {
@@ -767,8 +771,7 @@ internal static class StateSnapshotExtractor
         {
             return null;
         }
-        object? db = GetStaticMember("MegaCrit.Sts2.Core.GameActions.Multiplayer.NetCombatCardDb", "Instance");
-        return GetMember(db, "_cardToId") is IDictionary ids ? ids[card] as uint? : null;
+        return GetMember(CombatCardDb, "_cardToId") is IDictionary ids ? ids[card] as uint? : null;
     }
 
     public static JsonObject ExtractCardState(object card, int index, bool inCombat)

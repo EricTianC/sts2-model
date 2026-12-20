@@ -111,6 +111,7 @@ uv run python tools/Sts2Replay/recording.py "<录制目录>/run_example.sts2rec"
 ### 2.3 每步 `state_snapshot` 冗余状态深度
 
 - **实例与引用**：`instance_id` 由录制器按对象身份在本次会话内分配，不能跨读档比较，也不等于 `combat_card_index`、牌堆下标或 Lean 分配的 ID。`deck_version_id` 指向永久牌，`clone_of_id` 指向克隆源。打出记录用 `play_id` 配对开始和结束，用 `card_instance_id` 关联同名牌、伤害来源和选牌结果。能力、遗物的私有字段中的卡牌引用、附魔计数及箭槽引用可据此对照 `InternalData`，字段名仍来自游戏。
+- **造牌游标**：`combat_state.next_combat_card_index` 来自 `NetCombatCardDb._nextId`。它跨玩家共享，不会因消耗或移除卡牌而回退；单步差分用它预测新牌编号。
 - **局外与遭遇**：`run_started.payload.players` 给出各玩家解锁输入；`run_state.room_cursors` 是当前幕各房间队列的访问次数，个人和共享遗物袋的 `mp_fallback` 保留多人备用队列顺序。`combat_setup.payload` 独立记录遭遇 RNG、标签与按创建顺序的 `spawns`（槽位、原始血量、多人缩放后血量和初始 AI 状态），不能用后续含召唤物的生物列表代替。初始状态可能是分支，实际首招看 `next_move`。
 - **多人及额外回合**：对照 `combat_state.players` 中的 `turn_number`、`ready_to_end`、`can_back_out`、`ready_for_enemy_turn`，以及 `players_taking_extra_turn`、`pending_loss_room_id`、`synchronizer_ids.pending_choices`。动作改号后仍可用动作的 `instance_id` 关联。
 - **精度零损失**：所有 64 位无符号整数（`seed_u64`、RNG `s0..s3`、`net_id`）均以十进制字符串编码；所有 32 位浮点概率（`card_rarity_odds`、`potion_reward_odds`、`UnknownMapPoint` 五类房间权重）同时导出浮点值、`f32_bits`（`uint32`）与 `f32_hex`（完美对齐 `Sts2Model/Run/Odds.lean` 的 `Float32.toBits`）。

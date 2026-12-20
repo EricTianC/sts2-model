@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -255,6 +256,26 @@ def _canonical_digest(snapshot: Record, *, strip_process_combat_id: bool = False
     ).hexdigest()
 
 
+def enter_first_combat(res: Record, advance: Callable[[Record], Record]) -> tuple[Record, int]:
+    """Resolve navigation and pickup choices without spending the combat script or its step budget."""
+    moves = choices = 0
+    while True:
+        obs = res["observation"]
+        if obs["in_combat"] or obs.get("combat_ended"):
+            return res, moves + choices
+        if obs["pending_choice"] is not None:
+            if choices == 32:
+                raise HeadlessOracleError("precombat choice limit exceeded")
+            choices += 1
+        else:
+            if obs.get("combat_index"):
+                raise HeadlessOracleError("combat setup did not reach a decision or combat_ended")
+            if moves == 8:
+                raise HeadlessOracleError(f"failed to enter combat after {moves} moves (room={obs['room_type']})")
+            moves += 1
+        res = advance(res)
+
+
 def run_first_combat(
     client: HeadlessOracleClient,
     *,
@@ -270,20 +291,13 @@ def run_first_combat(
     req: Record = {"mode": mode, "character": character, "seed": seed}
     if extra_reset:
         req.update(extra_reset)
-    res = client.reset(**req)
+    res, nav_steps = enter_first_combat(
+        client.reset(**req), lambda state: _deterministic_policy_step(client, state)[0])
     obs = res["observation"]
-
-    nav_steps = 0
-    while not obs["in_combat"] and nav_steps < 8:
-        res, _ = _deterministic_policy_step(client, res, prefer_entries=prefer_entries)
-        obs = res["observation"]
-        nav_steps += 1
-    if not obs["in_combat"]:
-        raise HeadlessOracleError(f"{character}/{seed}: failed to enter combat after {nav_steps} nav steps (room={obs['room_type']}).")
 
     actions_taken: list[str] = []
     for _ in range(max_combat_steps):
-        if not obs["in_combat"] and obs["pending_choice"] is None:
+        if obs["combat_ended"] or (not obs["in_combat"] and obs["pending_choice"] is None):
             break
         res, desc = _deterministic_policy_step(client, res, prefer_entries=prefer_entries)
         actions_taken.append(desc)
@@ -299,7 +313,7 @@ def run_first_combat(
         "nav_steps": nav_steps,
         "combat_steps": len(actions_taken),
         "actions_taken": actions_taken,
-        "combat_finished": not obs["in_combat"],
+        "combat_finished": obs["combat_ended"],
         "run_ended": obs["run_ended"],
         "recorded_events": obs["recorded_events"],
         "final_snapshot_raw_sha256": _canonical_digest(final_snap, strip_process_combat_id=False),
@@ -367,6 +381,52 @@ def verify_determinism(
     }
 
 
+def _pickup_loss_smoke(client: HeadlessOracleClient, seed: str, path: Path) -> Record:
+    """Exercise reset during a pickup, consecutive deck choices, and native pending-loss cleanup."""
+    req = dict(mode="constructed_combat", character="SILENT", seed=seed, hp=1,
+               encounter="SHRINKER_BEETLE_WEAK", deck=["STRIKE_SILENT"] * 5,
+               relics=["CLAWS", "GNARLED_HAMMER"], draw_order=["MAUL", "MAUL"])
+    client.reset(**req)  # Abandon a suspended acquisition in this same worker.
+    res = client.reset(**req)
+    for choice_id, indices in enumerate(([0, 1], [])):
+        obs = res["observation"]
+        choice = obs["pending_choice"]
+        if obs["combat_index"] or obs["in_combat"] or not choice or choice["choice_id"] != choice_id:
+            raise HeadlessOracleError(f"expected precombat deck choice {choice_id} before room entry")
+        if choice_id == 0:
+            try:
+                client.step("answer_choice", option_indices=[0, 0])
+            except HeadlessOracleError as exc:
+                if "same card" not in str(exc):
+                    raise
+            else:
+                raise HeadlessOracleError("duplicate deck selection accepted")
+        res = client.step("answer_choice", option_indices=indices)
+    obs = res["observation"]
+    if not obs["in_combat"] or obs["combat_index"] != 1:
+        raise HeadlessOracleError("room not entered after pickups")
+    for _ in range(2):  # Shrinker, then lethal Chomp. Do not play any cards.
+        obs = client.step("end_turn")["observation"]
+    client.export_trace(path=path)
+    lo, hi = recording.combat_bounds(path, 1)
+    opening = [json.loads(row) for row in recording.recording_range(path, 1, lo)]
+    answers = [e["payload"] for e in opening if e["event_kind"] == "player_choice_received"]
+    if [(a["choice_id"], a["choice_type"], len(a["deck_cards"])) for a in answers] != [
+            (0, "DeckCard", 2), (1, "DeckCard", 0)]:
+        raise HeadlessOracleError("pickup selections not recorded exactly once before combat_setup")
+    setup = opening[-1]["state_snapshot"]
+    draw = setup["combat_state"]["players"][0]["piles"]["Draw"]
+    if setup["run_state"]["total_floor"] != 1 or [c["entry"] for c in draw[:2]] != ["MAUL", "MAUL"]:
+        raise HeadlessOracleError("constructed room missing history or post-pickup draw order")
+    last = json.loads(next(recording.recording_range(path, hi, hi)))
+    if not obs["combat_ended"] or not obs["run_ended"] or last["event_kind"] != "combat_ended":
+        raise HeadlessOracleError("missing native loss settlement")
+    return _summarize_diff_case("constructed:PICKUP_LOSS", {
+        "state_origin": obs["state_origin"], "combat_finished": obs["combat_ended"], "combat_steps": 2,
+        "actions_taken": ["end_turn", "end_turn"], "recorded_events": obs["recorded_events"],
+        "trace_path": str(path)}, differential.analyze(path, 1))
+
+
 def run_diff_smoke(
     *,
     seed: str = "PHASEB_DIFF_001",
@@ -374,7 +434,7 @@ def run_diff_smoke(
     out_dir: Path | None = None,
     data_dir: str | None = None,
 ) -> Record:
-    """Run full Floor-1 combats for all 6 characters + a Survivor choice scenario and diff via Sts2Replay."""
+    """Compare natural starts, combat and precombat choices, and a native defeat."""
     work_dir = out_dir or Path(tempfile.mkdtemp(prefix="sts2_phase_b_"))
     work_dir.mkdir(parents=True, exist_ok=True)
     cases: list[Record] = []
@@ -412,6 +472,7 @@ def run_diff_smoke(
         )
         diff_choice = differential.analyze(trace_choice, 1)
         cases.append(_summarize_diff_case("constructed:SILENT_SURVIVOR_CHOICE", run_choice, diff_choice))
+        cases.append(_pickup_loss_smoke(client, seed, work_dir / f"constructed_pickup_loss_{seed}.sts2rec"))
 
     status_counts: dict[str, int] = {}
     for c in cases:
@@ -529,7 +590,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.diff_smoke:
         rep = run_diff_smoke(seed=args.seed, out_dir=args.out_dir, data_dir=args.data_dir)
         print(json.dumps(rep, indent=2, ensure_ascii=False))
-        return 0 if not rep["failed_harmony_patches"] else 1
+        return 0 if not rep["failed_harmony_patches"] and all(
+            case["combat_finished"] and case["diff_status"] == "match" for case in rep["cases"]) else 1
 
     if args.calibrate_recordings is not None:
         rep = calibrate_against_recordings(args.calibrate_recordings, data_dir=args.data_dir)

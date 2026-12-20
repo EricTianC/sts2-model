@@ -26,6 +26,7 @@ using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Models.Characters;
 using MegaCrit.Sts2.Core.Multiplayer.Game;
 using MegaCrit.Sts2.Core.Random;
+using MegaCrit.Sts2.Core.Rewards;
 using MegaCrit.Sts2.Core.Rooms;
 using MegaCrit.Sts2.Core.Runs;
 using MegaCrit.Sts2.Core.TestSupport;
@@ -80,6 +81,7 @@ internal sealed class PendingCardChoice
 internal sealed class HeadlessCardSelector : ICardSelector
 {
     private readonly HeadlessSession _session;
+    internal IReadOnlyList<CardModel>? RequiredOffer { private get; set; }
 
     internal HeadlessCardSelector(HeadlessSession session)
     {
@@ -88,6 +90,11 @@ internal sealed class HeadlessCardSelector : ICardSelector
 
     public Task<IEnumerable<CardModel>> GetSelectedCards(IEnumerable<CardModel> options, int minSelect, int maxSelect)
     {
+        // FromChooseACardScreen passes the original list but always reports 0..1
+        // to ICardSelector. The native screen disables Skip on mandatory offers.
+        if (ReferenceEquals(options, RequiredOffer))
+            minSelect = 1;
+        RequiredOffer = null;
         List<CardModel> list = options.ToList();
         bool isCombatPile = list.Count > 0 && list.All(c => c.IsMutable && c.Pile != null && c.Pile.IsCombatPile);
         var pending = new PendingCardChoice
@@ -107,6 +114,8 @@ internal sealed class HeadlessCardSelector : ICardSelector
         IReadOnlyList<CardCreationResult> options,
         IReadOnlyList<CardRewardAlternative> alternatives)
     {
+        // CardReward.OnSelect synchronizes this index itself, unlike CardSelectCmd.
+        _session.ConsumeLastReservedChoiceId();
         return new CardRewardSelection
         {
             card = options.Count > 0 ? options[0].Card : null,
@@ -128,12 +137,14 @@ internal sealed class HeadlessSession : IDisposable
     private static HeadlessSession? _active;
 
     private readonly List<RecordedEvent> _events = new();
+    private RunAudit? _audit;
     private string _sessionId = "headless_uninitialized";
     private string _stateOrigin = "none";
     private RunState? _runState;
     private Player? _player;
     private IDisposable? _selectorScope;
     private PendingCardChoice? _pendingChoice;
+    private Task? _suspendedOperation;
     private uint? _lastReservedChoiceId;
     private List<(string Entry, bool? Upgraded)>? _pendingDrawOrder;
 
@@ -147,6 +158,86 @@ internal sealed class HeadlessSession : IDisposable
     private bool _recordingEnabled;
 
     private sealed record RecordedEvent(ulong Seq, int CombatIndex, string EventKind, bool HasFullSnapshot, string JsonLine);
+
+    // TaskHelper reports fire-and-forget failures even when the native caller
+    // drains and swallows them (EventSynchronizer.AwaitPendingOptionTasks).
+    // Keep the first fault with its run, never throw into a native callback.
+    private sealed class RunAudit : IDisposable
+    {
+        private Exception? _fault;
+        private int _completedRewards;
+        internal readonly string Mode;
+        internal JsonObject? Construction;
+        internal JsonArray? AutomaticChoices;
+        // Native grid, pile and hand methods reserve even when selecting
+        // zero/all candidates. Only the completed task can prove that path.
+        internal readonly Dictionary<uint, Task> AutoCandidates = new();
+
+        internal void RecordAutomatic(Player player, uint id)
+        {
+            (AutomaticChoices ??= new JsonArray()).Add(new JsonObject
+            {
+                ["player_net_id"] = player.NetId.ToString(CultureInfo.InvariantCulture),
+                ["choice_id"] = id
+            });
+        }
+
+        internal RunAudit(string mode)
+        {
+            Mode = mode;
+            TaskHelper.UnobservedFault += OnFault;
+        }
+
+        public void Dispose() => TaskHelper.UnobservedFault -= OnFault;
+
+        internal void OnFault(Exception error)
+        {
+            if (error is not OperationCanceledException)
+                Interlocked.CompareExchange(ref _fault, error, null);
+        }
+
+        internal void ThrowIfFaulted()
+        {
+            if (Volatile.Read(ref _fault) is { } fault)
+                throw new InvalidOperationException($"Native run failed ({fault.GetType().Name}): {fault.Message}", fault);
+        }
+
+        // BeginRewardsSet assigns consecutive IDs per player, including nested
+        // offers. Both taking and explicitly skipping a set complete its ID.
+        internal bool RewardsComplete(Player player)
+        {
+            var sync = RunManager.Instance.RewardsSetSynchronizer;
+            int next = sync.GetNextRewardIds().Single();
+            while (_completedRewards < next && sync.IsRewardsSetCompleted(player, _completedRewards))
+                _completedRewards++;
+            return _completedRewards == next;
+        }
+
+        internal JsonObject TakeBoundary(Player player, bool setup)
+        {
+            JsonObject audit = setup && Construction != null ? Construction : new JsonObject();
+            audit["version"] = 1;
+            foreach (var (id, task) in AutoCandidates)
+                if (task.IsCompletedSuccessfully) RecordAutomatic(player, id);
+            AutoCandidates.Clear();
+            audit["automatic_choices"] = AutomaticChoices ?? new JsonArray();
+            AutomaticChoices = null;
+            if (setup)
+            {
+                Construction = null;
+                audit["mode"] = Mode;
+                audit["rewards_complete"] = RewardsComplete(player);
+            }
+            else
+            {
+                audit["healthy"] = Volatile.Read(ref _fault) == null && !CombatManager.Instance.IsInProgress
+                    && RewardsComplete(player) && Interlocked.Read(ref FidelityAndSchedulingPatches.NetworkAttempts) == 0
+                    && Interlocked.Read(ref FidelityAndSchedulingPatches.OffThreadContinuations) == 0
+                    && Interlocked.Read(ref GodotApiStubs.DeferredCallsDropped) == 0;
+            }
+            return audit;
+        }
+    }
 
     internal static readonly string[] SupportedCharacters =
         { "IRONCLAD", "SILENT", "DEFECT", "NECROBINDER", "REGENT", "FOOL" };
@@ -179,12 +270,15 @@ internal sealed class HeadlessSession : IDisposable
     internal uint? ConsumeLastReservedChoiceId()
     {
         uint? id = _lastReservedChoiceId;
+        if (id.HasValue) _audit?.AutoCandidates.Remove(id.Value);
         _lastReservedChoiceId = null;
         return id;
     }
 
     internal void SetPendingChoice(PendingCardChoice pending)
     {
+        if (_pendingChoice != null)
+            throw new InvalidOperationException("Concurrent card choices are not supported by the solo worker.");
         _pendingChoice = pending;
     }
 
@@ -197,6 +291,23 @@ internal sealed class HeadlessSession : IDisposable
         MethodInfo? reserve = typeof(PlayerChoiceSynchronizer).GetMethod("ReserveChoiceId", BindingFlags.Public | BindingFlags.Instance);
         if (reserve != null)
             harmony.Patch(reserve, postfix: new HarmonyMethod(typeof(ObserverPatches), nameof(ObserverPatches.Postfix_ReserveChoiceId)));
+
+        harmony.Patch(AccessTools.Method(typeof(CardSelectCmd), nameof(CardSelectCmd.FromChooseACardScreen)),
+            prefix: new HarmonyMethod(typeof(ObserverPatches), nameof(ObserverPatches.Prefix_ChooseCard)));
+        harmony.Patch(AccessTools.Method(typeof(CardSelectCmd), nameof(CardSelectCmd.FromChooseABundleScreen)),
+            prefix: new HarmonyMethod(typeof(ObserverPatches), nameof(ObserverPatches.Prefix_ObserveReservation)),
+            postfix: new HarmonyMethod(typeof(ObserverPatches), nameof(ObserverPatches.Postfix_ChooseBundle)));
+        // CardSelectCmd.cs:153,220,290,668,757. Patch the actual pile
+        // implementation, not the overload forwarding to it.
+        foreach (var method in typeof(CardSelectCmd).GetMethods(BindingFlags.Static | BindingFlags.Public))
+        {
+            if (method.Name is nameof(CardSelectCmd.FromSimpleGridForRewards) or nameof(CardSelectCmd.FromSimpleGrid)
+                    or nameof(CardSelectCmd.FromHand) or nameof(CardSelectCmd.FromHandForUpgrade)
+                || (method.Name == nameof(CardSelectCmd.FromCombatPile) && method.GetParameters().Length == 5))
+                harmony.Patch(method,
+                    prefix: new HarmonyMethod(typeof(ObserverPatches), nameof(ObserverPatches.Prefix_ObserveReservation)),
+                    postfix: new HarmonyMethod(typeof(ObserverPatches), nameof(ObserverPatches.Postfix_ObserveSelection)));
+        }
 
         MethodInfo? pause = typeof(ActionQueueSet).GetMethod("PauseActionForPlayerChoice", BindingFlags.Public | BindingFlags.Instance);
         if (pause != null)
@@ -245,7 +356,7 @@ internal sealed class HeadlessSession : IDisposable
             s.OnCombatStarted();
             s.ApplyPendingDrawOrder();
             s.RecordEvent("combat_setup", RunDecisionExtractor.Encounter(args.Length > 0 ? args[0] : null),
-                includeFullState: true, drainHistoryFirst: false);
+                includeFullState: true, drainHistoryFirst: false, audit: s._audit!.TakeBoundary(s._player!, setup: true));
         });
 
         SubscribeEvent(combatMgr, "CombatBegan", _ =>
@@ -255,7 +366,12 @@ internal sealed class HeadlessSession : IDisposable
             _active?.RecordIfEnabled("combat_won", null, includeFullState: true));
 
         SubscribeEvent(combatMgr, "CombatEnded", _ =>
-            _active?.RecordIfEnabled("combat_ended", null, includeFullState: true));
+        {
+            HeadlessSession? s = _active;
+            if (s == null || !s._recordingEnabled) return;
+            s.RecordEvent("combat_ended", null, includeFullState: true,
+                audit: s._audit!.TakeBoundary(s._player!, setup: false));
+        });
 
         SubscribeEvent(combatMgr, "CreaturesChanged", _ =>
             _active?.RecordIfEnabled("combat_creatures_changed", null, includeFullState: true));
@@ -388,12 +504,29 @@ internal sealed class HeadlessSession : IDisposable
                 if (s == null || !s._recordingEnabled) return;
                 object? p = args.Length > 0 ? args[0] : null;
                 uint choiceId = (uint)args[1]!;
+                s._audit!.AutoCandidates.Remove(choiceId);
                 object? netResult = args.Length > 2 ? args[2] : null;
                 s.RecordEvent("player_choice_received",
                     StateSnapshotExtractor.ExtractPlayerChoiceResult(p, choiceId, netResult),
-                    includeFullState: true);
+                    includeFullState: true, audit: s.ChoiceAudit(p, choiceId));
             });
         }
+    }
+
+    private JsonObject? ChoiceAudit(object? player, uint choiceId)
+    {
+        if (!ReferenceEquals(player, _player)) return null;
+        // Native CardReward synchronizes its own result without a pending
+        // GetSelectedCards request. Never infer bounds from the answer.
+        if (_pendingChoice is not { } choice)
+            return new JsonObject { ["native"] = true };
+        if (choice.ChoiceId != choiceId) return null;
+        return new JsonObject
+        {
+            ["min"] = choice.MinSelect,
+            ["max"] = choice.MaxSelect,
+            ["options"] = choice.Options.Count
+        };
     }
 
     private static void BindIndividualActionEvents(object? action)
@@ -433,6 +566,43 @@ internal sealed class HeadlessSession : IDisposable
 
     private static class ObserverPatches
     {
+        [HarmonyPrefix]
+        internal static void Prefix_ChooseCard(IReadOnlyList<CardModel> cards, Player player, bool canSkip)
+        {
+            var selectors = RunManager.Instance.CardSelectorStack;
+            if (selectors.LocalSelector is HeadlessCardSelector local && selectors.GetSelector(player) == null)
+                local.RequiredOffer = canSkip ? null : cards;
+        }
+
+        // A manual choice consumes the reservation in GetSelectedCards,
+        // either before this method returns or after its first suspension.
+        [HarmonyPrefix]
+        internal static void Prefix_ObserveReservation(out uint? __state) => __state = _active?._lastReservedChoiceId;
+
+        [HarmonyPostfix]
+        internal static void Postfix_ObserveSelection(Player player, Task __result, uint? __state)
+        {
+            HeadlessSession? s = _active;
+            if (s != null && s._recordingEnabled && ReferenceEquals(player, s._player)
+                && s._lastReservedChoiceId is uint id && id != __state)
+                s._audit!.AutoCandidates.Add(id, __result);
+        }
+
+        // CardSelectCmd.cs:802–841: the test-mode first bundle completes
+        // synchronously without a selector or a network reply.
+
+        [HarmonyPostfix]
+        internal static void Postfix_ChooseBundle(Player player, IReadOnlyList<IReadOnlyList<CardModel>> bundles,
+            Task<IEnumerable<CardModel>> __result, uint? __state)
+        {
+            HeadlessSession? s = _active;
+            if (s == null || !s._recordingEnabled || !ReferenceEquals(player, s._player)
+                || s._lastReservedChoiceId is not uint id || id == __state || !TestMode.IsOn
+                || !__result.IsCompletedSuccessfully || bundles.Count == 0 || !ReferenceEquals(__result.Result, bundles[0]))
+                return;
+            s._audit!.RecordAutomatic(player, id);
+        }
+
         [HarmonyPostfix]
         internal static void Postfix_ReserveChoiceId(Player player, uint __result)
         {
@@ -513,14 +683,15 @@ internal sealed class HeadlessSession : IDisposable
         }
     }
 
-    private void RecordEvent(string eventKind, JsonObject? payload, bool includeFullState, bool drainHistoryFirst = true)
+    private void RecordEvent(string eventKind, JsonObject? payload, bool includeFullState,
+        bool drainHistoryFirst = true, JsonObject? audit = null)
     {
         if (!_recordingEnabled) return;
         if (drainHistoryFirst) DrainPendingCombatHistoryEntries();
-        RecordEventCore(eventKind, payload, includeFullState);
+        RecordEventCore(eventKind, payload, includeFullState, audit);
     }
 
-    private void RecordEventCore(string eventKind, JsonObject? payload, bool includeFullState)
+    private void RecordEventCore(string eventKind, JsonObject? payload, bool includeFullState, JsonObject? audit = null)
     {
         ulong seq = _seq + 1;
         var envelope = new JsonObject
@@ -539,6 +710,8 @@ internal sealed class HeadlessSession : IDisposable
             envelope["version_metadata"] = HeadlessBootstrap.CaptureIdentity();
         if (payload != null)
             envelope["payload"] = payload;
+        if (audit != null)
+            envelope["oracle_audit"] = audit;
         if (includeFullState)
         {
             bool compactRun = _inCombat && eventKind is not ("combat_setup" or "combat_ended" or "room_entered" or "room_exited" or "run_started" or "act_entered");
@@ -560,10 +733,31 @@ internal sealed class HeadlessSession : IDisposable
     internal JsonObject Reset(JsonObject req)
     {
         TeardownCurrentRun();
+        _events.Clear();
+        string mode = req["mode"]?.GetValue<string>() ?? "natural_run";
+        _audit = new RunAudit(mode);
+        bool initialized = false;
+        try
+        {
+            JsonObject response = ResetRun(req, mode);
+            initialized = true;
+            return response;
+        }
+        finally
+        {
+            if (!initialized)
+            {
+                TeardownCurrentRun();
+                _events.Clear();
+            }
+        }
+    }
+
+    private JsonObject ResetRun(JsonObject req, string mode)
+    {
         VeteranProfile.Restore(0);
         FidelityAndSchedulingPatches.ResetLivelockCounter(armed: true);
 
-        string mode = req["mode"]?.GetValue<string>() ?? "natural_run";
         string charName = (req["character"]?.GetValue<string>() ?? "IRONCLAD").Trim().ToUpperInvariant();
         string seed = req["seed"]?.GetValue<string>() ?? "HEADLESS_001";
         int ascension = req["ascension"]?.GetValue<int>() ?? 0;
@@ -588,7 +782,6 @@ internal sealed class HeadlessSession : IDisposable
             seed: seed);
 
         ResetInstanceIds();
-        _events.Clear();
         _seq = 0;
         _combatIndex = 0;
         _combatStepIdx = 0;
@@ -609,24 +802,8 @@ internal sealed class HeadlessSession : IDisposable
         BindPerRunSynchronizers();
         _selectorScope = RunManager.Instance.CardSelectorStack.UseLocalSelector(new HeadlessCardSelector(this));
 
-        RunSync(RunManager.Instance.FinalizeStartingRelics());
-        RunManager.Instance.Launch();
+        RunSync(StartRun(runState, player, mode, req));
         PumpToQuiescence();
-
-        if (mode == "natural_run")
-        {
-            RunSync(RunManager.Instance.EnterAct(0, doTransition: false));
-            PumpToQuiescence();
-        }
-        else if (mode == "constructed_combat")
-        {
-            SetupConstructedCombat(runState, player, req);
-            PumpToQuiescence();
-        }
-        else
-        {
-            throw new ArgumentException($"Unsupported reset mode: '{mode}'. Expected 'natural_run' or 'constructed_combat'.");
-        }
 
         return new JsonObject
         {
@@ -638,9 +815,21 @@ internal sealed class HeadlessSession : IDisposable
         };
     }
 
-    private void SetupConstructedCombat(RunState runState, Player player, JsonObject req)
+    // One root task owns initialization. A selector may suspend any pickup;
+    // only its continuation may start the next pickup or enter the room.
+    private async Task StartRun(RunState runState, Player player, string mode, JsonObject req)
     {
-        RunSync(RunManager.Instance.SetActInternal(0));
+        await RunManager.Instance.FinalizeStartingRelics();
+        RunManager.Instance.Launch();
+        if (mode == "natural_run")
+        {
+            await RunManager.Instance.EnterAct(0, doTransition: false);
+            return;
+        }
+        if (mode != "constructed_combat")
+            throw new ArgumentException($"Unsupported reset mode: '{mode}'. Expected 'natural_run' or 'constructed_combat'.");
+
+        await RunManager.Instance.SetActInternal(0);
 
         if (req["max_hp"] != null)
             player.Creature.SetMaxHpInternal(req["max_hp"]!.GetValue<int>());
@@ -684,14 +873,35 @@ internal sealed class HeadlessSession : IDisposable
                 player.RemoveRelicInternal(existing, silent: true);
         }
 
+        // Freeze the applied baseline before AfterObtained can transform the
+        // deck, replace starting relics, change HP or spend gold.
+        var startingRelics = new JsonArray();
+        foreach (RelicModel relic in player.Relics)
+            startingRelics.Add(relic.Id.Entry);
+        var obtainedRelics = new JsonArray();
+        var procuredPotions = new JsonArray();
+        var construction = new JsonObject
+        {
+            ["deck"] = CaptureCards(player.Deck.Cards, player.Deck.Cards.Count),
+            ["hp"] = player.Creature.CurrentHp,
+            ["max_hp"] = player.Creature.MaxHp,
+            ["gold"] = player.Gold,
+            ["starting_relics"] = startingRelics,
+            ["relics"] = obtainedRelics,
+            ["potions"] = procuredPotions
+        };
+
         if (req["relics"] is JsonArray relicArr)
         {
+            int reservedPotionSlots = (req["potions"] as JsonArray)?.Count ?? 0;
+            using var rewards = new PickupRewards(reservedPotionSlots);
             foreach (JsonNode? item in relicArr)
             {
                 string relicEntry = (item?.GetValue<string>() ?? throw new ArgumentException("Invalid relic entry")).Trim().ToUpperInvariant();
                 RelicModel canonical = ResolveRelic(relicEntry);
                 RelicModel mutable = (RelicModel)canonical.ToMutable();
-                RunSync(RelicCmd.Obtain(mutable, player));
+                RelicModel obtained = await RelicCmd.Obtain(mutable, player);
+                obtainedRelics.Add(obtained.Id.Entry);
             }
         }
 
@@ -702,7 +912,9 @@ internal sealed class HeadlessSession : IDisposable
                 string potEntry = (item?.GetValue<string>() ?? throw new ArgumentException("Invalid potion entry")).Trim().ToUpperInvariant();
                 PotionModel canonical = ResolvePotion(potEntry);
                 PotionModel mutable = (PotionModel)canonical.ToMutable();
-                RunSync(PotionCmd.TryToProcure(mutable, player));
+                PotionProcureResult result = await PotionCmd.TryToProcure(mutable, player);
+                if (result.success)
+                    procuredPotions.Add(result.potion.Id.Entry);
             }
         }
 
@@ -731,6 +943,7 @@ internal sealed class HeadlessSession : IDisposable
             }
             _pendingDrawOrder = desired;
         }
+        _audit!.Construction = construction;
 
         string? encName = req["encounter"]?.GetValue<string>()?.Trim().ToUpperInvariant();
         EncounterModel encounter;
@@ -744,18 +957,101 @@ internal sealed class HeadlessSession : IDisposable
             encounter = (EncounterModel)runState.Act.AllEncounters.First(e => e.RoomType == RoomType.Monster).ToMutable();
         }
 
-        var room = new CombatRoom(encounter, runState);
-        RunSync(RunManager.Instance.EnterRoom(room));
+        // Use the earliest matching point (leftmost on ties), independent of
+        // quest markers. Debug entry keeps the requested encounter, not a new roll.
+        MapPoint point;
+        if (encounter.RoomType == RoomType.Boss)
+            point = runState.Map.BossMapPoint;
+        else
+        {
+            MapPointType type = encounter.RoomType switch
+            {
+                RoomType.Monster => MapPointType.Monster,
+                RoomType.Elite => MapPointType.Elite,
+                _ => throw new ArgumentException($"Not a combat room: {encounter.RoomType}.")
+            };
+            point = runState.Map.GetAllMapPoints().Where(p => p.PointType == type).MinBy(p => p.coord.row)
+                ?? throw new InvalidOperationException($"Generated map has no {type} point.");
+        }
+        await RunManager.Instance.EnterMapCoordDebug(point.coord, encounter.RoomType, point.PointType, encounter, false);
+    }
+
+    // Keep the native test selector installed across choice suspensions but
+    // never leak the constructed run's reserved slots into another operation.
+    private sealed class PickupRewards : IDisposable
+    {
+        private readonly Func<RewardsSet, Task>? _previous = RewardsSet.testSelector;
+
+        internal PickupRewards(int reservedPotionSlots)
+        {
+            RewardsSet.testSelector = set => SelectPickupRewards(set, reservedPotionSlots);
+        }
+
+        public void Dispose() => RewardsSet.testSelector = _previous;
+    }
+
+    private static async Task SelectPickupRewards(RewardsSet set, int reservedPotionSlots)
+    {
+        var manager = RunManager.Instance;
+        var run = set.Player.RunState;
+        // CardReward.OnSelect and PotionReward.OnSkipped write to the current
+        // history entry. Only real reward offers need a room before combat.
+        if (run.CurrentMapPointHistoryEntry == null)
+        {
+            MapPoint start = run.Map.StartingMapPoint;
+            await manager.EnterMapCoordDebug(start.coord, RoomType.Map, start.PointType, showTransition: false);
+        }
+
+        var sync = manager.RewardsSetSynchronizer;
+        var selectors = manager.CardSelectorStack;
+        foreach (Reward reward in set.Rewards)
+        {
+            // The set has already been generated. Leave space for explicitly
+            // requested potions and let the native skip record the remaining offers.
+            if (!set.DisallowSkipping && reward is PotionReward &&
+                set.Player.PotionSlots.Count(p => p == null) <= reservedPotionSlots)
+                continue;
+
+            // Only CardReward reads GetSelector instead of LocalSelector.
+            // A broader scope would bypass choice IDs for nested deck picks.
+            using var scope = reward is CardReward && selectors.LocalSelector is { } local &&
+                              selectors.GetSelector(set.Player) == null
+                ? selectors.PushSelector(set.Player, local)
+                : null;
+            await sync.SelectLocalReward(reward);
+        }
+        if (!sync.IsRewardsSetCompleted(set))
+        {
+            if (set.DisallowSkipping)
+                throw new InvalidOperationException($"Mandatory native rewards set {set.Id} did not complete.");
+            sync.SkipLocalRewardsSet();
+        }
+    }
+
+    private static JsonArray CaptureCards(IReadOnlyList<CardModel> cards, int count)
+    {
+        var result = new JsonArray();
+        for (int i = 0; i < count; i++)
+        {
+            CardModel card = cards[i];
+            result.Add(new JsonObject { ["entry"] = card.Id.Entry, ["upgraded"] = card.CurrentUpgradeLevel > 0 });
+        }
+        return result;
     }
 
     private void ApplyPendingDrawOrder()
     {
-        if (_pendingDrawOrder == null || _player?.PlayerCombatState == null)
+        if (_audit!.Construction is not { } construction)
             return;
-        List<(string Entry, bool? Upgraded)> desired = _pendingDrawOrder;
+        if (_pendingDrawOrder is not { Count: > 0 } desired)
+        {
+            construction["draw_order"] = new JsonArray();
+            return;
+        }
         _pendingDrawOrder = null;
 
-        CardPile drawPile = _player.PlayerCombatState.DrawPile;
+        CardPile drawPile = _player?.PlayerCombatState?.DrawPile
+            ?? throw new InvalidOperationException("No native draw pile for constructed draw_order.");
         var chosen = new List<CardModel>(desired.Count);
         var used = new HashSet<CardModel>();
         foreach (var (entry, upgraded) in desired)
@@ -775,10 +1071,12 @@ internal sealed class HeadlessSession : IDisposable
         // Move in reverse so chosen[0] lands at index 0 (top of draw pile), using the native pile primitive.
         for (int i = chosen.Count - 1; i >= 0; i--)
             drawPile.MoveToTopInternal(chosen[i]);
+        construction["draw_order"] = CaptureCards(drawPile.Cards, desired.Count);
     }
 
     internal JsonObject Observe()
     {
+        _audit?.ThrowIfFaulted();
         AbstractRoom? room = _runState?.CurrentRoom;
         bool inCombat = CombatManager.Instance.IsInProgress && !CombatManager.Instance.IsEnding;
         JsonObject obs = new()
@@ -788,6 +1086,7 @@ internal sealed class HeadlessSession : IDisposable
             ["room_type"] = room?.GetType().Name,
             ["room_kind"] = room?.RoomType.ToString(),
             ["in_combat"] = inCombat,
+            ["combat_ended"] = _combatIndex > 0 && !_inCombat,
             ["combat_index"] = _combatIndex,
             ["run_ended"] = RunManager.Instance.IsGameOver,
             ["recorded_events"] = _events.Count,
@@ -801,6 +1100,7 @@ internal sealed class HeadlessSession : IDisposable
 
     internal JsonObject LegalActions()
     {
+        _audit?.ThrowIfFaulted();
         var actions = new JsonArray();
         if (_runState == null || _player == null)
             return new JsonObject { ["actions"] = actions };
@@ -949,11 +1249,14 @@ internal sealed class HeadlessSession : IDisposable
 
     internal JsonObject Step(JsonObject req)
     {
+        _audit?.ThrowIfFaulted();
         if (_runState == null || _player == null)
             throw new InvalidOperationException("No active run. Call 'reset' first.");
 
         string kind = req["kind"]?.GetValue<string>()
             ?? throw new ArgumentException("step request missing 'kind'.");
+        if (_pendingChoice != null && kind != "answer_choice")
+            throw new InvalidOperationException("A player choice is pending; call 'answer_choice' first.");
         int eventsBefore = _events.Count;
         FidelityAndSchedulingPatches.ResetLivelockCounter(armed: true);
 
@@ -1000,8 +1303,6 @@ internal sealed class HeadlessSession : IDisposable
 
     private void StepPlayCard(JsonObject req)
     {
-        if (_pendingChoice != null)
-            throw new InvalidOperationException("A player choice is pending; call 'answer_choice' first.");
         CombatState cs = CombatManager.Instance.DebugOnlyGetState()
             ?? throw new InvalidOperationException("Not in combat.");
         PlayerCombatState pcs = _player!.PlayerCombatState
@@ -1045,8 +1346,6 @@ internal sealed class HeadlessSession : IDisposable
 
     private void StepUsePotion(JsonObject req)
     {
-        if (_pendingChoice != null)
-            throw new InvalidOperationException("A player choice is pending; call 'answer_choice' first.");
         int slot = req["slot"]?.GetValue<int>() ?? throw new ArgumentException("use_potion requires 'slot'.");
         if (slot < 0 || slot >= _player!.PotionSlots.Count)
             throw new ArgumentOutOfRangeException(nameof(slot));
@@ -1079,22 +1378,19 @@ internal sealed class HeadlessSession : IDisposable
 
     private void StepEndTurn()
     {
-        if (_pendingChoice != null)
-            throw new InvalidOperationException("A player choice is pending; call 'answer_choice' first.");
         PlayerCombatState pcs = _player!.PlayerCombatState
             ?? throw new InvalidOperationException("Not in combat.");
 
-        var action = new EndPlayerTurnAction(_player, pcs.TurnNumber);
-        int prevRound = CombatManager.Instance.DebugOnlyGetState()?.RoundNumber ?? 0;
+        int previousTurn = pcs.TurnNumber;
+        var action = new EndPlayerTurnAction(_player, previousTurn);
         RunManager.Instance.ActionQueueSynchronizer.RequestEnqueue(action);
-        PumpToQuiescence(waitForRoundAdvanceFrom: prevRound);
+        PumpToQuiescence(waitForTurnAdvanceFrom: previousTurn);
     }
 
     private void StepAnswerChoice(JsonObject req)
     {
         PendingCardChoice pending = _pendingChoice
             ?? throw new InvalidOperationException("No pending player choice.");
-        _pendingChoice = null;
 
         List<CardModel> selected = new();
         bool skip = req["skip"]?.GetValue<bool>() ?? false;
@@ -1129,6 +1425,8 @@ internal sealed class HeadlessSession : IDisposable
 
         if (selected.Count < pending.MinSelect || selected.Count > pending.MaxSelect)
             throw new ArgumentException($"Selected {selected.Count} cards, expected [{pending.MinSelect}, {pending.MaxSelect}].");
+        if (selected.Count > 1 && selected.Distinct(ReferenceEqualityComparer.Instance).Count() != selected.Count)
+            throw new ArgumentException("The same card cannot be selected twice.");
 
         // Mirror real UI SyncLocalChoice so PlayerChoiceSynchronizer.PlayerChoiceReceived fires natively.
         if (pending.ChoiceId.HasValue && _player != null)
@@ -1137,6 +1435,11 @@ internal sealed class HeadlessSession : IDisposable
             if (pending.IsCombatPileChoice)
             {
                 syncResult = PlayerChoiceResult.FromMutableCombatCards(selected);
+            }
+            else if (pending.Options.Count > 0 && pending.Options.All(c => c.IsMutable && c.Pile?.Type == PileType.Deck))
+            {
+                // CardSelectCmd.FromDeck*: sync the whole selection, including an empty one.
+                syncResult = PlayerChoiceResult.FromMutableDeckCards(selected);
             }
             else if (selected.Count == 0)
             {
@@ -1158,7 +1461,13 @@ internal sealed class HeadlessSession : IDisposable
             RunManager.Instance.PlayerChoiceSynchronizer.SyncLocalChoice(_player, pending.ChoiceId.Value, syncResult);
         }
 
+        _pendingChoice = null;
         pending.Completion.SetResult(selected);
+        if (_suspendedOperation is { } operation)
+        {
+            _suspendedOperation = null;
+            RunSync(operation);
+        }
         PumpToQuiescence();
     }
 
@@ -1166,9 +1475,16 @@ internal sealed class HeadlessSession : IDisposable
     {
         int index = req["index"]?.GetValue<int>()
             ?? throw new ArgumentException("choose_event_option requires 'index'.");
-        RunManager.Instance.EventSynchronizer.ChooseLocalOption(index);
-        RunSync(RunManager.Instance.EventSynchronizer.AwaitPendingOptionTasks());
+        RunSync(ChooseEventOption(index));
         PumpToQuiescence();
+    }
+
+    private static async Task ChooseEventOption(int index)
+    {
+        using var rewards = new PickupRewards(0);
+        var events = RunManager.Instance.EventSynchronizer;
+        events.ChooseLocalOption(index);
+        await events.AwaitPendingOptionTasks();
     }
 
     private void StepSelectMapNode(JsonObject req)
@@ -1182,6 +1498,7 @@ internal sealed class HeadlessSession : IDisposable
 
     internal JsonObject ExportTrace(JsonObject req)
     {
+        _audit?.ThrowIfFaulted();
         string? outPath = req["path"]?.GetValue<string>();
         string format = req["format"]?.GetValue<string>()
             ?? (outPath != null && outPath.EndsWith(".ndjson", StringComparison.OrdinalIgnoreCase) ? "ndjson" : "sts2rec");
@@ -1248,53 +1565,62 @@ internal sealed class HeadlessSession : IDisposable
         {
             HeadlessBootstrap.SyncCtx.Pump();
             if (task.IsCompleted) break;
-            if (_pendingChoice != null) return;
+            if (_pendingChoice != null)
+            {
+                _suspendedOperation = task;
+                return;
+            }
+            _audit?.ThrowIfFaulted();
             Thread.Sleep(1);
             if (++spins > 10000)
-                throw new TimeoutException("Timed out awaiting headless engine task.");
+                throw RunTimeout("Timed out awaiting headless engine task.");
         }
         HeadlessBootstrap.SyncCtx.Pump();
+        if (task.IsFaulted)
+            _audit?.OnFault(task.Exception!.GetBaseException());
         task.GetAwaiter().GetResult();
+        _audit?.ThrowIfFaulted();
     }
 
-    private void PumpToQuiescence(int? waitForRoundAdvanceFrom = null)
+    private TimeoutException RunTimeout(string message)
     {
-        for (int iter = 0; iter < 500; iter++)
+        var error = new TimeoutException(message);
+        _audit?.OnFault(error);
+        return error;
+    }
+
+    private void PumpToQuiescence(int? waitForTurnAdvanceFrom = null)
+    {
+        for (int iter = 0; ; iter++)
         {
             HeadlessBootstrap.SyncCtx.Pump();
-            if (_pendingChoice != null) break;
+            _audit?.ThrowIfFaulted();
+            if (_pendingChoice != null) return;
 
             ActionQueueSet? aqs = RunManager.Instance.ActionQueueSet;
             ActionExecutor? exec = RunManager.Instance.ActionExecutor;
-            bool queueBusy = exec?.CurrentlyRunningAction != null
+            bool queueBusy = exec?.IsRunning == true || exec?.CurrentlyRunningAction != null
                              || (aqs != null && !aqs.IsEmpty);
 
-            bool combatTransitioning = false;
-            if (CombatManager.Instance.IsInProgress && !CombatManager.Instance.IsEnding)
-            {
-                CombatState? cs = CombatManager.Instance.DebugOnlyGetState();
-                if (cs != null)
-                {
-                    if (cs.CurrentSide != CombatSide.Player
-                        || CombatManager.Instance.EndingPlayerTurnPhaseOne
-                        || CombatManager.Instance.EndingPlayerTurnPhaseTwo)
-                    {
-                        combatTransitioning = true;
-                    }
-                    else if (waitForRoundAdvanceFrom.HasValue && cs.RoundNumber <= waitForRoundAdvanceFrom.Value)
-                    {
-                        combatTransitioning = true;
-                    }
-                }
-            }
+            // IsEnding also covers pending loss. Do not export a terminal result
+            // until the native turn loop has reached its CheckWinCondition barrier.
+            // Extra turns advance TurnNumber but not RoundNumber (CombatManager.SwitchSides).
+            var combat = CombatManager.Instance;
+            PlayerCombatState? pcs = _player?.PlayerCombatState;
+            bool combatTransitioning = _inCombat && (combat.IsOverOrEnding
+                || combat.DebugOnlyGetState()?.CurrentSide != CombatSide.Player
+                || combat.EndingPlayerTurnPhaseOne || combat.EndingPlayerTurnPhaseTwo
+                || pcs == null || pcs.Phase != PlayerTurnPhase.Play
+                || (waitForTurnAdvanceFrom.HasValue && pcs.TurnNumber <= waitForTurnAdvanceFrom.Value));
 
             if (!queueBusy && !combatTransitioning && HeadlessBootstrap.SyncCtx.QueueCount == 0)
-                break;
+                return;
+            if (iter == 500)
+                throw RunTimeout("Native run did not settle at a player decision or combat end.");
 
             if (HeadlessBootstrap.SyncCtx.QueueCount == 0)
                 Thread.Sleep(1);
         }
-        HeadlessBootstrap.SyncCtx.Pump();
     }
 
     private static CharacterModel ResolveCharacter(string entry)
@@ -1354,9 +1680,19 @@ internal sealed class HeadlessSession : IDisposable
     private void TeardownCurrentRun()
     {
         _recordingEnabled = false;
+        _audit?.Dispose();
+        _audit = null;
         _pendingDrawOrder = null;
         _pendingChoice?.Completion.TrySetCanceled();
         _pendingChoice = null;
+        _lastReservedChoiceId = null;
+        if (_suspendedOperation is { } operation)
+        {
+            _suspendedOperation = null;
+            try { RunSync(operation); }
+            catch (OperationCanceledException) when (operation.IsCanceled) { }
+        }
+        HeadlessBootstrap.SyncCtx.Pump();
         _selectorScope?.Dispose();
         _selectorScope = null;
         INetGameService? netSvc = RunManager.Instance.NetService;
