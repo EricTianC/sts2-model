@@ -11,6 +11,12 @@ else:
     import recording
 
 Record = dict[str, Any]
+# TinkerTime.cs:115–136: every selectable rider uniquely determines the card type.
+TINKER_RIDERS = {
+    "SAPPING": "Attack", "VIOLENCE": "Attack", "CHOKING": "Attack",
+    "ENERGIZED": "Skill", "WISDOM": "Skill", "CHAOS": "Skill",
+    "EXPERTISE": "Power", "CURIOUS": "Power", "IMPROVEMENT": "Power",
+}
 PILES = ("Hand", "Draw", "Discard", "Exhaust", "Play")
 STREAMS = {
     "Shuffle": "shuffleRng", "MonsterAi": "monsterAiRng", "CombatTargets": "rng",
@@ -179,6 +185,15 @@ def _momentum_damage(ench: Record) -> int | None:
     return None
 
 
+def tinker_rider(card: Record) -> str:
+    fields = card.get("custom_fields") or {}
+    rider = str(fields.get("tinkerTimeRider") or "").upper()
+    if (rider not in TINKER_RIDERS or fields.get("tinkerTimeType") != TINKER_RIDERS[rider]
+            or card.get("type") != TINKER_RIDERS[rider]):
+        raise ValueError("missing or inconsistent MAD_SCIENCE TinkerTime configuration")
+    return rider
+
+
 def _wire_card(card: Record, owner: int, instance: int, deck_ids: dict[int, int] | None = None,
                map_deck_version: bool = True) -> Record:
     if card.get("affliction"):
@@ -190,6 +205,9 @@ def _wire_card(card: Record, owner: int, instance: int, deck_ids: dict[int, int]
         "modelEntry": name,
         "upgradeLevel": int(card.get("current_upgrade_level", 0)),
     }
+    if name == "MAD_SCIENCE":
+        out["tinkerTimeRider"] = tinker_rider(card)
+        out["cardType"] = card["type"].lower()
     if "deck_version_id" in card:
         dv = card["deck_version_id"]
         if dv is None:

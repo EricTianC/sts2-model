@@ -92,6 +92,25 @@ def _audit(rows, spec=_SPEC):
 
 
 class OracleAuditTests(unittest.TestCase):
+    def test_mad_science_rider_must_survive_deck_copy_and_draw_order(self):
+        rows = _trace()
+        setup = rows[3]
+        card = {"entry": "MAD_SCIENCE", "upgraded": True, "tinker_time_rider": "WISDOM"}
+        spec = {**_SPEC, "deck": ["STRIKE_IRONCLAD", card], "draw_order": [card]}
+        for key in ("deck", "draw_order"):
+            setup["oracle_audit"][key][-1] = {**card, "tinker_time_type": "Skill"}
+        snap = setup["state_snapshot"]
+        master = snap["run_state"]["players"][0]["master_deck"][0]
+        draw = snap["combat_state"]["players"][0]["piles"]["Draw"][0]
+        for instance in (master, draw):
+            instance.update(entry="MAD_SCIENCE", type="Skill",
+                            custom_fields={"tinkerTimeType": "Skill", "tinkerTimeRider": "Wisdom"})
+        self.assertTrue(_audit(rows, spec)["trusted"])
+        draw["custom_fields"]["tinkerTimeRider"] = "Chaos"
+        issues = _audit(rows, spec)["issues"]
+        self.assertIn("recording:tinker_time_rider", issues)
+        self.assertIn("scenario:draw_order", issues)
+
     def test_pre_pickup_deck_not_post_transform_deck(self):
         rows = _trace()
         self.assertTrue(_audit(rows)["trusted"])

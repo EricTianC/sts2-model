@@ -103,6 +103,8 @@ uv run python -m tools.Sts2Replay.omp_shards --triage-divergences .agent_works/o
 
 每个并发 worker 进程内常驻 1 个 `Sts2HeadlessOracle --worker` 与 1 个 `sts2sim --worker`，免除单场景重启开销；`--keep-traces` 支持 `diverged`（默认省空间）、`diverged_and_novel`（保留分歧与新增覆盖度样本）及 `all`。
 
+`MAD_SCIENCE` 由 `TINKER_TIME` 事件配置。`deck` 和 `draw_order` 按实例指定，例如 `{"entry":"MAD_SCIENCE","upgraded":true,"tinker_time_rider":"WISDOM"}`。附加效果唯一确定牌型：攻击 `SAPPING/VIOLENCE/CHOKING`，技能 `ENERGIZED/WISDOM/CHAOS`，能力 `EXPERTISE/CURIOUS/IMPROVEMENT`。不能用裸卡名或预览用的 `NONE`。回放读取实录属性，不从场景请求推断缺失的牌型。
+
 `results.jsonl` 的 `status` 是原始差分结果，`audit` 独立报告请求兑现、原生执行和录像完整性。构造牌组在领取遗物前检查，强制抽牌顺序在实际重排后检查；选择按预留编号和实际范围验证。原生测试模式自动选包须有完成凭据。即使 MATCH，任何未通过审计的录像也会保留供排查，且不计入 `trusted_status_counts`。该审计仅涵盖所记录的边界，不证明无头宿主与 UI 完全等价。
 
 `max_steps` 是整场战斗的动作上限，`explore_steps` 是其中使用探索策略的步数（`0..max_steps`）。内置 fuzz 默认探索 12 步，插件默认取 12 与总步数一半向上取整的较小值，手写场景默认保持原策略。之后按合法动作收尾，每回合最多出三张牌，优先攻击低血量目标；显式脚本仍优先。入战前最多处理 32 次选择与 8 次导航，不消耗战斗动作，所有阶段共用超时。

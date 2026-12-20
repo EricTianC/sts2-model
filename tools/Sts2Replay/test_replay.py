@@ -230,6 +230,21 @@ class ReplayTest(unittest.TestCase):
     def tearDownClass(cls):
         cls.stack.close()
 
+    def test_mad_science_restores_skill_and_rider_from_the_recording(self):
+        fields = {"tinkerTimeType": "Skill", "tinkerTimeRider": "Energized"}
+        snap = make_snapshot(players=[{"draw": ["MAD_SCIENCE", "STRIKE_SILENT"], "card_over": {
+            "MAD_SCIENCE": {"type": "Skill", "target_type": "Self", "custom_fields": fields}}}])
+        steps = [{"stepId": 1, "kind": "begin", "observe": False},
+                 {"stepId": 2, "kind": "play_card", "player": 1, "card": 0, "entry": "MAD_SCIENCE",
+                  "target": None, "observe": True, "checkpointSeq": 10}]
+        state = differential._states(self.call_worker(request_from_snapshot(snap, steps)))[10]
+        self.assertEqual(state["players"]["1"]["energy"], 4)
+        self.assertEqual(state["creatures"]["0"]["block"], 8)
+        for invalid in ("None", "Violence"):
+            fields["tinkerTimeRider"] = invalid
+            with self.assertRaisesRegex(ValueError, "MAD_SCIENCE"):
+                request_from_snapshot(snap, steps)
+
     def test_selected_instance_not_first_equal_card(self):
         response = self.call_worker(request_from_snapshot(make_snapshot(), opening_steps()))
         self.assertNotIn("error", response)

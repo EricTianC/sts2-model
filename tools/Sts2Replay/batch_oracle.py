@@ -144,21 +144,24 @@ def _card_can_upgrade(defn: Record) -> bool:
     return not _overrides(defn, "MaxUpgradeLevel") or _overrides(defn, "OnUpgrade")
 
 
-def _normalize_deck_item(item: Any, idx: int, field_name: str) -> tuple[str, bool | None]:
+def _normalize_deck_item(item: Any, idx: int, field_name: str) -> tuple[str, bool | None, str | None]:
     if isinstance(item, str):
-        name = item.strip().upper()
-        if not name:
-            raise ValueError(f"{field_name}[{idx}] must be a non-empty card ID")
-        return name, None
-    if isinstance(item, dict):
-        raw_entry = item.get("entry")
-        if not isinstance(raw_entry, str) or not raw_entry.strip():
-            raise ValueError(f"{field_name}[{idx}].entry must be a non-empty string")
-        upg = item.get("upgraded")
-        if upg is not None and not isinstance(upg, bool):
-            raise ValueError(f"{field_name}[{idx}].upgraded must be boolean")
-        return raw_entry.strip().upper(), upg
-    raise ValueError(f"{field_name}[{idx}] must be string or {{entry, upgraded}} object")
+        item = {"entry": item}
+    where = f"{field_name}[{idx}]"
+    if not isinstance(item, dict) or not isinstance(item.get("entry"), str) or not item["entry"].strip():
+        raise ValueError(f"{where}.entry must be a non-empty string")
+    name = item["entry"].strip().upper()
+    upg = item.get("upgraded")
+    if upg is not None and not isinstance(upg, bool):
+        raise ValueError(f"{where}.upgraded must be boolean")
+    rider = item.get("tinker_time_rider")
+    if name == "MAD_SCIENCE":
+        if not isinstance(rider, str) or rider.upper() not in protocol.TINKER_RIDERS:
+            raise ValueError(f"{where}: MAD_SCIENCE requires a valid tinker_time_rider")
+        rider = rider.upper()
+    elif "tinker_time_rider" in item:
+        raise ValueError(f"{where}: tinker_time_rider requires MAD_SCIENCE")
+    return name, upg, rider
 
 
 def _explore_steps(spec: Record, max_steps: int) -> int:
@@ -238,8 +241,8 @@ def validate_scenario_spec(spec: Any, catalog: Record) -> tuple[bool, list[str],
             encounter = encounter.strip().upper()
 
     deck_norm: list[Record] | None = None
-    deck_counts: dict[tuple[str, bool], int] = {}
-    deck_entry_counts: dict[str, int] = {}
+    deck_counts: Counter[tuple[str, str | None, bool]] = Counter()
+    deck_entry_counts: Counter[tuple[str, str | None]] = Counter()
     if spec.get("deck") is not None:
         if mode != "constructed_combat":
             errors.append("'deck' is only allowed in constructed_combat mode")
@@ -249,7 +252,7 @@ def validate_scenario_spec(spec: Any, catalog: Record) -> tuple[bool, list[str],
             deck_norm = []
             for idx, item in enumerate(spec["deck"]):
                 try:
-                    c_entry, upg = _normalize_deck_item(item, idx, "deck")
+                    c_entry, upg, rider = _normalize_deck_item(item, idx, "deck")
                 except ValueError as exc:
                     errors.append(str(exc))
                     continue
@@ -258,8 +261,10 @@ def validate_scenario_spec(spec: Any, catalog: Record) -> tuple[bool, list[str],
                     continue
                 upg_bool = bool(upg)
                 deck_norm.append({"entry": c_entry, "upgraded": upg_bool})
-                deck_counts[(c_entry, upg_bool)] = deck_counts.get((c_entry, upg_bool), 0) + 1
-                deck_entry_counts[c_entry] = deck_entry_counts.get(c_entry, 0) + 1
+                if rider:
+                    deck_norm[-1]["tinker_time_rider"] = rider
+                deck_counts[c_entry, rider, upg_bool] += 1
+                deck_entry_counts[c_entry, rider] += 1
 
     draw_order_norm: list[Record] | None = None
     if spec.get("draw_order") is not None:
@@ -269,11 +274,11 @@ def validate_scenario_spec(spec: Any, catalog: Record) -> tuple[bool, list[str],
             errors.append("'draw_order' must be a list")
         else:
             draw_order_norm = []
-            used_exact: dict[tuple[str, bool], int] = {}
-            used_any: dict[str, int] = {}
+            used_exact: Counter[tuple[str, str | None, bool]] = Counter()
+            used_any: Counter[tuple[str, str | None]] = Counter()
             for idx, item in enumerate(spec["draw_order"]):
                 try:
-                    c_entry, upg = _normalize_deck_item(item, idx, "draw_order")
+                    c_entry, upg, rider = _normalize_deck_item(item, idx, "draw_order")
                 except ValueError as exc:
                     errors.append(str(exc))
                     continue
@@ -282,13 +287,15 @@ def validate_scenario_spec(spec: Any, catalog: Record) -> tuple[bool, list[str],
                     continue
                 if deck_norm is not None:
                     if upg is not None:
-                        used_exact[(c_entry, upg)] = used_exact.get((c_entry, upg), 0) + 1
-                        if used_exact[(c_entry, upg)] > deck_counts.get((c_entry, upg), 0):
+                        used_exact[c_entry, rider, upg] += 1
+                        if used_exact[c_entry, rider, upg] > deck_counts[c_entry, rider, upg]:
                             errors.append(f"draw_order[{idx}] ({c_entry}, upgraded={upg}) exceeds count in deck")
-                    used_any[c_entry] = used_any.get(c_entry, 0) + 1
-                    if used_any[c_entry] > deck_entry_counts.get(c_entry, 0):
+                    used_any[c_entry, rider] += 1
+                    if used_any[c_entry, rider] > deck_entry_counts[c_entry, rider]:
                         errors.append(f"draw_order[{idx}] ({c_entry}) exceeds count in deck")
                 out_item: Record = {"entry": c_entry}
+                if rider:
+                    out_item["tinker_time_rider"] = rider
                 if upg is not None:
                     out_item["upgraded"] = upg
                 draw_order_norm.append(out_item)
@@ -1785,6 +1792,8 @@ def generate_fuzz_specs(
     relic_cursor = 0
     potion_cursor = 0
     enc_cursor = 0
+    riders = tuple(protocol.TINKER_RIDERS)
+    rider_cursor = fuzz_seed
 
     for i in range(count):
         char = ALL_CHARACTERS[i % len(ALL_CHARACTERS)]
@@ -1825,6 +1834,9 @@ def generate_fuzz_specs(
                 c_id = rng.choice(solo_playable_cards)
             upg = rng.random() < 0.35 and _card_can_upgrade(catalog["cards"][c_id])
             target_cards.append({"entry": c_id, "upgraded": upg})
+            if c_id == "MAD_SCIENCE":
+                target_cards[-1]["tinker_time_rider"] = riders[rider_cursor % len(riders)]
+                rider_cursor += 1
             prefer_entries.append(c_id)
 
         fillers = STARTER_FILLERS[char]

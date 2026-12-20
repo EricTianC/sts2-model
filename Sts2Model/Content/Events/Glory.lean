@@ -158,7 +158,7 @@ def thermaeNonupeipeEvent : EventSpec :=
                 , .obtainRelic (ModelId.mkRelic drinkRelic) ] } ]
       | _ => [] }
 
-private def tinkerRidersFor : String → List String
+def tinkerRidersFor : String → List String
   | "ATTACK" => ["SAPPING", "VIOLENCE", "CHOKING"]
   | "SKILL"  => ["ENERGIZED", "WISDOM", "CHAOS"]
   | "POWER"  => ["EXPERTISE", "CURIOUS", "IMPROVEMENT"]

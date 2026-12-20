@@ -214,6 +214,26 @@ class BatchOracleAndOmpShardsTests(unittest.TestCase):
             self.assertEqual(layers["verified_coverage"], layers["coverage"])
             self.assertEqual(layers["verified_coverage"]["cards_played_base"], ["BASH", "STRIKE_SILENT", "SURVIVOR"])
 
+    def test_mad_science_generation_and_distinct_draw_requests(self):
+        specs = batch_oracle.generate_fuzz_specs(
+            self.catalog, count=9, natural_ratio=0, fuzz_seed=11,
+            coverage_report={"uncovered": {"cards_played_base": ["MAD_SCIENCE"]}},
+        )
+        riders = {card["tinker_time_rider"] for s in specs for card in s["deck"] if card["entry"] == "MAD_SCIENCE"}
+        self.assertEqual(riders, {"SAPPING", "VIOLENCE", "CHOKING", "ENERGIZED", "WISDOM", "CHAOS",
+                                  "EXPERTISE", "CURIOUS", "IMPROVEMENT"})
+        a = {"entry": "MAD_SCIENCE", "tinker_time_rider": "CURIOUS"}
+        b = {**a, "tinker_time_rider": "SAPPING"}
+        spec = {**specs[0], "deck": [a, b], "draw_order": [b, a]}
+        ok, errors, norm = batch_oracle.validate_scenario_spec(spec, self.catalog)
+        self.assertTrue(ok, errors)
+        self.assertEqual(norm["draw_order"], [b, a])
+        for patch in ({"draw_order": [a, a]}, {"draw_order": ["MAD_SCIENCE"]},
+                      {"deck": ["MAD_SCIENCE"]}, {"deck": [{**a, "tinker_time_rider": "NONE"}]},
+                      {"deck": [{**a, "entry": "BASH"}]}):
+            ok, errors, _ = batch_oracle.validate_scenario_spec({**spec, "draw_order": [], **patch}, self.catalog)
+            self.assertFalse(ok, (patch, errors))
+
     def test_structured_fuzzer_determinism_and_validity(self) -> None:
         s1 = batch_oracle.generate_fuzz_specs(self.catalog, count=18, fuzz_seed=42)
         s2 = batch_oracle.generate_fuzz_specs(self.catalog, count=18, fuzz_seed=42)

@@ -24,6 +24,8 @@ using MegaCrit.Sts2.Core.Helpers;
 using MegaCrit.Sts2.Core.Map;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Models.Characters;
+using MadScience = MegaCrit.Sts2.Core.Models.Cards.MadScience;
+using Rider = MegaCrit.Sts2.Core.Models.Events.TinkerTime.RiderEffect;
 using MegaCrit.Sts2.Core.Multiplayer.Game;
 using MegaCrit.Sts2.Core.Random;
 using MegaCrit.Sts2.Core.Rewards;
@@ -146,7 +148,7 @@ internal sealed class HeadlessSession : IDisposable
     private PendingCardChoice? _pendingChoice;
     private Task? _suspendedOperation;
     private uint? _lastReservedChoiceId;
-    private List<(string Entry, bool? Upgraded)>? _pendingDrawOrder;
+    private List<(string Entry, bool? Upgraded, Rider Rider)>? _pendingDrawOrder;
 
     private ulong _seq;
     private int _combatIndex;
@@ -844,24 +846,15 @@ internal sealed class HeadlessSession : IDisposable
                 player.Deck.RemoveInternal(existing);
             foreach (JsonNode? item in deckArr)
             {
-                string cardEntry;
-                bool upgraded = false;
-                if (item is JsonValue v)
+                var (entry, upgraded, rider) = ReadCardRequest(item);
+                CardModel card = runState.CreateCard(ResolveCard(entry), player);
+                if (card is MadScience science)
                 {
-                    cardEntry = v.GetValue<string>().Trim().ToUpperInvariant();
+                    // TinkerTime.RiderChosen sets both fields before adding the card to the deck.
+                    science.TinkerTimeType = RiderType(rider);
+                    science.TinkerTimeRider = rider;
                 }
-                else if (item is JsonObject obj)
-                {
-                    cardEntry = (obj["entry"]?.GetValue<string>() ?? throw new ArgumentException("deck item missing 'entry'")).Trim().ToUpperInvariant();
-                    upgraded = obj["upgraded"]?.GetValue<bool>() ?? false;
-                }
-                else
-                {
-                    throw new ArgumentException("Invalid deck item.");
-                }
-                CardModel canonical = ResolveCard(cardEntry);
-                CardModel card = runState.CreateCard(canonical, player);
-                if (upgraded && card.IsUpgradable)
+                if (upgraded == true && card.IsUpgradable)
                     CardCmd.Upgrade(card);
                 player.Deck.AddInternal(card);
             }
@@ -920,26 +913,12 @@ internal sealed class HeadlessSession : IDisposable
 
         if (req["draw_order"] is JsonArray drawOrderArr)
         {
-            var desired = new List<(string Entry, bool? Upgraded)>(drawOrderArr.Count);
+            var desired = new List<(string Entry, bool? Upgraded, Rider Rider)>(drawOrderArr.Count);
             foreach (JsonNode? item in drawOrderArr)
             {
-                string cardEntry;
-                bool? upgraded = null;
-                if (item is JsonValue v)
-                {
-                    cardEntry = v.GetValue<string>().Trim().ToUpperInvariant();
-                }
-                else if (item is JsonObject obj)
-                {
-                    cardEntry = (obj["entry"]?.GetValue<string>() ?? throw new ArgumentException("draw_order item missing 'entry'")).Trim().ToUpperInvariant();
-                    upgraded = obj["upgraded"]?.GetValue<bool>();
-                }
-                else
-                {
-                    throw new ArgumentException("Invalid draw_order item.");
-                }
-                _ = ResolveCard(cardEntry);
-                desired.Add((cardEntry, upgraded));
+                var request = ReadCardRequest(item);
+                _ = ResolveCard(request.Entry);
+                desired.Add(request);
             }
             _pendingDrawOrder = desired;
         }
@@ -1028,13 +1007,45 @@ internal sealed class HeadlessSession : IDisposable
         }
     }
 
+    private static CardType RiderType(Rider rider) => rider switch
+    {
+        Rider.Sapping or Rider.Violence or Rider.Choking => CardType.Attack,
+        Rider.Energized or Rider.Wisdom or Rider.Chaos => CardType.Skill,
+        Rider.Expertise or Rider.Curious or Rider.Improvement => CardType.Power,
+        _ => throw new ArgumentException("Invalid MAD_SCIENCE tinker_time_rider")
+    };
+
+    private static (string Entry, bool? Upgraded, Rider Rider) ReadCardRequest(JsonNode? item)
+    {
+        var obj = item as JsonObject;
+        string entry = ((item as JsonValue ?? obj?["entry"])?.GetValue<string>()
+            ?? throw new ArgumentException("Missing card entry")).Trim().ToUpperInvariant();
+        Rider rider = Rider.None;
+        if (entry == "MAD_SCIENCE")
+        {
+            string? name = obj?["tinker_time_rider"]?.GetValue<string>();
+            if (!Enum.TryParse(name, true, out rider) || rider == Rider.None || !Enum.IsDefined(rider)
+                || !string.Equals(rider.ToString(), name, StringComparison.OrdinalIgnoreCase))
+                throw new ArgumentException("MAD_SCIENCE requires a valid tinker_time_rider");
+        }
+        else if (obj?.ContainsKey("tinker_time_rider") == true)
+            throw new ArgumentException("tinker_time_rider is only valid on MAD_SCIENCE");
+        return (entry, obj?["upgraded"]?.GetValue<bool>(), rider);
+    }
+
     private static JsonArray CaptureCards(IReadOnlyList<CardModel> cards, int count)
     {
         var result = new JsonArray();
         for (int i = 0; i < count; i++)
         {
             CardModel card = cards[i];
-            result.Add(new JsonObject { ["entry"] = card.Id.Entry, ["upgraded"] = card.CurrentUpgradeLevel > 0 });
+            var observed = new JsonObject { ["entry"] = card.Id.Entry, ["upgraded"] = card.CurrentUpgradeLevel > 0 };
+            if (card is MadScience science)
+            {
+                observed["tinker_time_rider"] = science.TinkerTimeRider.ToString().ToUpperInvariant();
+                observed["tinker_time_type"] = science.TinkerTimeType.ToString();
+            }
+            result.Add(observed);
         }
         return result;
     }
@@ -1054,11 +1065,12 @@ internal sealed class HeadlessSession : IDisposable
             ?? throw new InvalidOperationException("No native draw pile for constructed draw_order.");
         var chosen = new List<CardModel>(desired.Count);
         var used = new HashSet<CardModel>();
-        foreach (var (entry, upgraded) in desired)
+        foreach (var (entry, upgraded, rider) in desired)
         {
             CardModel? match = drawPile.Cards.FirstOrDefault(c =>
                 !used.Contains(c)
                 && string.Equals(c.Id.Entry, entry, StringComparison.OrdinalIgnoreCase)
+                && (c is not MadScience science || science.TinkerTimeRider == rider)
                 && (!upgraded.HasValue || (c.CurrentUpgradeLevel > 0) == upgraded.Value));
             if (match == null)
             {

@@ -9,8 +9,9 @@ import zlib
 from pathlib import Path
 
 if __package__:
-    from . import recording
+    from . import protocol, recording
 else:
+    import protocol
     import recording
 
 
@@ -55,6 +56,12 @@ def _matches_cards(request: list, actual: list, *, draw: bool) -> bool:
             return False
         if got.get("entry") != want["entry"].strip().upper() or type(got.get("upgraded")) is not bool:
             return False
+        if got["entry"] == "MAD_SCIENCE":
+            rider = want.get("tinker_time_rider")
+            if (not _text(rider) or rider.upper() not in protocol.TINKER_RIDERS
+                    or got.get("tinker_time_rider") != rider.upper()
+                    or got.get("tinker_time_type") != protocol.TINKER_RIDERS[rider.upper()]):
+                return False
         # An unspecified draw upgrade is a wildcard, unlike constructing a card.
         if (not draw or "upgraded" in want) and got["upgraded"] is not want.get("upgraded", False):
             return False
@@ -264,6 +271,7 @@ class TraceAudit:
             prefix = audit["draw_order"]
             if not _matches_cards(spec.get("draw_order", []), prefix, draw=True) or len(prefix) > len(draw) or any(
                     card["entry"] != draw[i]["entry"] or card["upgraded"] is not draw[i]["is_upgraded"]
+                    or (card["entry"] == "MAD_SCIENCE" and card["tinker_time_rider"] != protocol.tinker_rider(draw[i]))
                     for i, card in enumerate(prefix)):
                 self._issue("scenario", "draw_order")
 
@@ -330,6 +338,11 @@ class TraceAudit:
             if (len(ids) != len(deck) or not all(_nat(i) for i in ids) or len(indexes) != len(deck) or cursor != len(deck)
                     or {card["deck_version_id"] for card in piles["Draw"]} != ids):
                 self._issue("recording", "deck_instances")
+            riders = {card["instance_id"]: protocol.tinker_rider(card) for card in deck if card["entry"] == "MAD_SCIENCE"}
+            for card in piles["Draw"]:
+                rider = protocol.tinker_rider(card) if card["entry"] == "MAD_SCIENCE" else None
+                if rider != riders.get(card["deck_version_id"]):
+                    self._issue("recording", "tinker_time_rider")
         return piles["Draw"]
 
     def observe(self, row: dict) -> None:

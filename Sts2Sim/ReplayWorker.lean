@@ -58,10 +58,16 @@ private def materializeCardJson (j : Json) : Except String CardInstance := do
   let enchantment := if has "enchantment" || has "replayEnchantment" then wc.enchantment else base.enchantment
   let unknownPointQuest := if has "unknownPointQuest" then wc.unknownPointQuest else base.unknownPointQuest
   let internalData := if has "florescenceExhausted" || has "unknownPointQuest" then wc.internalData else base.internalData
-  pure { base with
+  let card := { base with
     energyCost, baseStarCost, hasStarCostX, temporaryStarCosts
     baseReplayCount, extraReplayThisTurn, singleTurnSly, keywords, tags
     deckVersionId, enchantment, unknownPointQuest, internalData }
+  if w.modelEntry == "MAD_SCIENCE" then
+    let rider : String ← fromJson? (← objectField j "tinkerTimeRider")
+    unless has "cardType" && (tinkerRidersFor w.cardType.toUpper).contains rider do
+      throw "invalid MAD_SCIENCE TinkerTime configuration"
+    return configureMadScience card wc.cardType rider
+  return card
 
 private def materializeCards (j : Json) (k : String) : Except String (List CardInstance) := do
   let xs ← arrayField j k
