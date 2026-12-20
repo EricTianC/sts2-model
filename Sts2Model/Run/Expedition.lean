@@ -1,5 +1,6 @@
 import Sts2Model.Run.Rooms
 import Sts2Model.Run.CrystalSphere
+import Sts2Model.Combat.Driver
 
 namespace Sts2Model.Run
 
@@ -112,6 +113,7 @@ def EscapeGoldRule.share (rule : EscapeGoldRule) (cs : CombatState) : Except Str
 structure ExpeditionEncounter where
   id : ModelId
   enemies : List Creature
+  slots : List String := []
   escapeGoldRule : Option EscapeGoldRule := none
   rewards : List ExpeditionReward := []
   extraRewards : List ExpeditionReward := []
@@ -131,6 +133,25 @@ inductive ExpeditionCombatInput where
   | undoEndTurn
   | endTurnWithChoices (choices : ChoiceStream)
   deriving Repr, DecidableEq, Inhabited
+
+/-- Run hosts consume both sides of the flush boundary in a single command. -/
+def ExpeditionCombatInput.apply (input : ExpeditionCombatInput) (d : Driver) (env : EffectEnv)
+    (pid : PlayerId) : Except String Driver := do
+  let next ← match input with
+    | .answerCardChoice chooser id result => do
+      unless chooser == pid do throw "wrong chooser"
+      d.answer env pid id result
+    | .playCard card tid => d.step env pid (.playCard card tid)
+    | .usePotion i tid => d.step env pid (.usePotion i tid)
+    | .discardPotion i => d.step env pid (.discardPotion i)
+    | .endTurn | .endTurnWithChoices _ =>
+      d.step env pid (.endPlayerTurn true)
+    | .undoEndTurn => d.step env pid .undoEndPlayerTurn
+  let xs := match input with | .endTurnWithChoices choices => choices | _ => []
+  unless next.awaitingFlush do
+    unless xs.isEmpty do throw "enemy choices before all players ready"
+    return next
+  next.advanceTurn env xs
 
 inductive ExpeditionAction where
   | enterPoint (coord : MapCoord) (resolvedRoom : RoomType)
@@ -195,7 +216,7 @@ structure ExpeditionProgress where
   isBlitz : Bool := false
   escapeGoldRule : Option EscapeGoldRule := none
   parentRooms : List RoomType := []
-  combat : Option CombatState := none
+  battle : Option Driver := none
   encounter : Option ModelId := none
   rewards : List ExpeditionReward := []
   extraRewards : List ExpeditionReward := []
@@ -212,8 +233,7 @@ structure ExpeditionProgress where
   resumeAncient : Bool := false
   resumeEvent : Option EventRoomPhase := none
   openedTreasureChest : Bool := false
-  choiceSync : PlayerChoiceSynchronizer := {}
-  pendingCard : Option PendingCardChoice := none
+  betweenBattles : PlayerChoiceSynchronizer := {}
   resumeMerchantSlot : Option Nat := none
   merchantStock : Option MerchantStock := none
   /-- An already populated personal relic bag; `nav.grabBag` is the shared bag. -/
@@ -235,6 +255,14 @@ structure Expedition extends ExpeditionProgress where
   deriving Repr, BEq
 
 namespace Expedition
+
+def combat (s : Expedition) : Option CombatState := s.battle.map (·.combat)
+
+def choiceSync (s : Expedition) : PlayerChoiceSynchronizer :=
+  s.battle.elim s.betweenBattles (·.sync)
+
+def pendingCard (s : Expedition) : Option PendingCardChoice :=
+  s.battle.bind fun d => d.pending.head?.map Prod.snd
 
 private def isCombatRoom (room : RoomType) : Bool :=
   room == .monster || room == .elite || room == .boss
@@ -752,7 +780,7 @@ def combatRngs (rng : RunRngSet) (cs : CombatState) : Except String RunRngSet :=
 
 private def acceptCombat (env : EffectEnv) (s : Expedition) (cs : CombatState)
     (outcome : CombatOutcome) : Except String Expedition := do
-  if outcome == .ongoing then pure { s with phase := .combat, combat := some cs }
+  if outcome == .ongoing then throw "cannot settle an ongoing battle"
   else
     let persistent ← s.singlePlayer
     let some p := cs.findPlayer persistent.playerId | throw "combat lost its player"
@@ -809,31 +837,37 @@ private def acceptCombat (env : EffectEnv) (s : Expedition) (cs : CombatState)
       | _ => s.resumeEvent
     pure { s with
       nav := { nav with runState := rs' }, personalRelicBag := personalBag, nextInstanceId := after.nextId
-      currentHp := after.hp, maxHp := after.maxHp, combat := none
+      currentHp := after.hp, maxHp := after.maxHp, battle := none
       phase := nextPhase
       rewards := rewards, resumeEvent := finalResumeEv
       extraRewards := [], extraRewardSpecs := []
       shouldGiveRewards := true, fixedGoldReward := none }
+
+private def acceptDriver (env : EffectEnv) (s : Expedition) (d : Driver) : Except String Expedition :=
+  if d.outcome == .ongoing then pure { s with phase := .combat, battle := some d }
+  else acceptCombat env { s with betweenBattles := d.sync } d.combat d.outcome
 
 private def potionSource (env : EffectEnv) (s : Expedition) : Option RunPotionSource :=
   s.standardRewardPools.map fun pool => ⟨pool.potions, fun mid => (env.potionEffect mid).any (!·.isOpaque)⟩
 
 /-- Delicate Frond calls the single-potion factory afresh until full or refused.
     Unlike a bulk grant, this can repeat a model and stops at the first refusal. -/
-private def fillBeforeCombat (env : EffectEnv) (s : Expedition) (p : Player) : Except String Player := do
+def fillBeforeCombat (env : EffectEnv) (p : Player)
+    (resolvePool : Unit → Except String (List RewardPotionCandidate)) : Except String Player := do
   if !p.isActiveForHooks || !p.potions.contains none ||
       !p.relics.any (fun r => !r.isMelted && (env.runRelic r.modelId).fillPotionsBeforeCombat) then return p
-  let some source := potionSource env s | throw "missing out-of-combat potion pool"
-  unless validOrderedPotionPool source.pool do throw "invalid ordered potion reward pool"
+  let pool ← resolvePool ()
+  unless validOrderedPotionPool pool do throw "invalid ordered potion reward pool"
   let some stream := p.nonCombatGenerationRng | throw "missing player NonCombatGeneration RNG"
   let mut rng := stream
   let mut slots := p.potions
   for slot in p.potions, i in [:p.potions.length] do
     if slot.isSome then continue
-    let (candidate, next) ← rollPotionCandidate source.pool rng
+    let (candidate, next) ← rollPotionCandidate pool rng
     rng := next
     if preventsPotionProcurement env.runRelic p then break
-    unless source.modeled candidate.modelId do throw s!"unknown generated potion: {candidate.modelId.entry}"
+    unless (env.potionEffect candidate.modelId).any (!·.isOpaque) do
+      throw s!"unknown generated potion: {candidate.modelId.entry}"
     slots := slots.set i (some ⟨candidate.modelId⟩)
   return { p with potions := slots, nonCombatGenerationRng := some rng }
 
@@ -861,7 +895,9 @@ def prepareCombatPlayer (env : EffectEnv) (s : Expedition) (nextId : Nat) :
     | .markCombatRooms _ => { r with counter := if active.contains r.modelId then 1 else 0 }
     | _ => r
   let p := { p with relics }
-  let entering ← fillBeforeCombat env s { p with gold := rs.gold, nonCombatGenerationRng := ncg, combatState := some pCombat }
+  let entering ← fillBeforeCombat env { p with gold := rs.gold, nonCombatGenerationRng := ncg, combatState := some pCombat } fun _ => do
+    let some pool := s.standardRewardPools | throw "missing out-of-combat potion pool"
+    pure pool.potions
   return (pc, entering, afterDeckId, shuffle, active)
 
 def combatStateFor (rs : RunState) (allies enemies : List Creature) (players : List Player)
@@ -904,8 +940,11 @@ private def startEncounter (env : EffectEnv) (s : Expedition) (e : ExpeditionEnc
     for pow in c.powers do nextId := max nextId (pow.instanceId + 1)
   let rs := s.nav.runState
   let (pc, entering, afterDeckId, shuffle, active) ← prepareCombatPlayer env s nextId
-  let cs := combatStateFor rs [pc] e.enemies [entering] afterDeckId shuffle s.isBlitz
-  let res ← beginCombatResumable env cs rs (runMonsterRoomEntry env) [] s.choiceSync
+  let act ← if h : rs.currentActIndex < 3 then pure (⟨rs.currentActIndex, h⟩ : Fin 3)
+    else throw "invalid combat act"
+  let base := combatStateFor rs [pc] e.enemies [entering] afterDeckId shuffle s.isBlitz
+  let cs := { base with actIndex := act, encounterSlots := e.slots }
+  let d ← (Driver.init cs s.choiceSync).opening env rs
   let s' :=
     { s with
       nav.markedCombatHistory := s.nav.markedCombatHistory ++ active.map (fun mid => (rs.totalFloors, p.playerId, mid))
@@ -916,20 +955,8 @@ private def startEncounter (env : EffectEnv) (s : Expedition) (e : ExpeditionEnc
       extraRewardSpecs := e.extraRewardSpecs
       shouldGiveRewards := e.shouldGiveRewards
       fixedGoldReward := e.fixedGoldReward
-      resumeParent := e.resumeParent
-      choiceSync := res.sync
-      pendingCard := res.pending }
-  acceptCombat env s' res.combat res.outcome
-
-def legalTarget (cs : CombatState) (p : Player) (kind : TargetType) (target : Option CreatureId) : Bool :=
-  let living := target.bind cs.findCreature |>.filter Creature.isAlive
-  match kind with
-  | .anyEnemy => living.any fun c => c.side == .enemy && c.isHittableFlag
-  | .anyAlly => living.any fun c => c.isPlayer && c.id != p.creatureId
-  | .anyPlayer => living.any Creature.isPlayer
-  | .osty => living.any fun c => c.petOwnerId == some p.playerId
-  | .self => target.isNone || target == some p.creatureId
-  | _ => target.isNone
+      resumeParent := e.resumeParent }
+  acceptDriver env s' d
 
 /-- A resolved multiplayer pickup owns only its recipient's deck, personal bag
     and HP. Solo Expedition state must never be substituted for the other players. -/
@@ -989,68 +1016,10 @@ private def selectRewardCard (env : EffectEnv) (owner : PlayerId) (offer : Exped
       materializeOfferedCard env owner "reward" picked.candidate picked.upgraded
   | _ => throw "reward is not a card reward"
 
-private def acceptCardResult (env : EffectEnv) (s : Expedition) (r : HeadlessCardResult) :
-    Except String Expedition := do
-  if let some error := r.error then throw error
-  acceptCombat env { s with choiceSync := r.sync, pendingCard := r.pending } r.combat r.outcome
-
-def withoutOpaqueEffects (env : EffectEnv) : EffectEnv :=
-  { env with cardEffect := fun card => (env.cardEffect card).filter (!·.isOpaque) }
-
-def executeCombatInput (env : EffectEnv) (cs : CombatState) (p : Player)
-    (pendingCard : Option PendingCardChoice) (sync : PlayerChoiceSynchronizer)
-    (input : ExpeditionCombatInput) : Except String HeadlessCardResult := do
-  let some live := cs.findPlayer p.playerId | throw "missing combat player"
-  let some pcs := live.combatState | throw "missing player combat state"
-  unless cs.isInProgress && cs.currentSide == .player &&
-      (pcs.phase == .play || (pendingCard.isSome && pcs.phase == .start)) do
-    throw "not the player play phase"
-  if let .answerCardChoice pid id result := input then
-    let some pending := pendingCard | throw "no pending card choice"
-    unless pending.accepts cs pid id result do throw "invalid or unreserved expedition card choice"
-    let sync := sync.recordChoice pid id result
-    let resumed ← resumeCardPlay (withoutOpaqueEffects env) cs pending 0 [(pid, id, result)] sync
-    return resumed
-  unless pendingCard.isNone do throw "a card choice is pending"
-  match input with
-  | .playCard id target =>
-      let some card := pcs.piles.hand.find? (·.instanceId == id) | throw "card instance is not in hand"
-      let targetType := (env.behaviorReg cs card.modelId).cardTargetType cs card
-      unless legalTarget cs p targetType target do throw "invalid card target"
-      let some spec := env.cardEffect card | throw s!"unmodeled card: {card.modelId.entry}"
-      if spec.isOpaque then throw s!"unmodeled card operation: {card.modelId.entry}"
-      let r := execPlayCardHeadless (withoutOpaqueEffects env) cs p.playerId id
-        (if targetType == .self then some p.creatureId else target) 0 [] sync
-      if !r.accepted && r.error.isNone then throw s!"card cannot be played: {card.modelId.entry}"
-      pure r
-  | .usePotion slot target =>
-      let some pot := live.potions[slot]?.join | throw "empty potion slot"
-      let some prog := env.potionEffect pot.modelId | throw s!"unmodeled potion: {pot.modelId.entry}"
-      if prog.isOpaque then throw s!"unmodeled potion operation: {pot.modelId.entry}"
-      let r := execUsePotionResumable (withoutOpaqueEffects env) cs p.playerId slot target 0 [] sync
-      if !r.accepted && r.error.isNone then throw s!"potion cannot be used: {pot.modelId.entry}"
-      pure r
-  | .discardPotion slot =>
-      let (next, ok) := discardCombatPotion cs env.behaviorReg p.playerId slot
-      unless ok do throw "empty potion slot"
-      let (checked, outcome) := checkWinCondition (checkAllPlayersDead next) (env.behaviorReg next)
-      return { combat := checked, outcome, sync, accepted := true }
-  | .answerCardChoice .. => throw "no pending card choice"
-  | .undoEndTurn => throw "no pending end turn"
-  | .endTurn | .endTurnWithChoices _ =>
-      if rippleBasinTurnNeedsHistory cs then throw "missing combat history for turn-end Ripple Basin"
-      for enemy in cs.enemies do
-        let mid := (enemy.monster.map (·.modelId)).getD enemy.modelId
-        if enemy.isAlive && (env.monsterBlueprint mid).isNone then throw s!"unmodeled enemy: {mid.entry}"
-      let choices := match input with | .endTurnWithChoices xs => xs | _ => []
-      let result ← execEnemyTurnResumable env cs 0 choices sync
-      unless result.stream.isEmpty do throw "unused enemy turn choices"
-      pure result
-
 private def combatInput (env : EffectEnv) (s : Expedition) (input : ExpeditionCombatInput) : Except String Expedition := do
-  let some cs := s.combat | throw "missing expedition combat"
+  let some d := s.battle | throw "missing expedition combat"
   let p ← s.singlePlayer
-  acceptCardResult env s (← executeCombatInput env cs p s.pendingCard s.choiceSync input)
+  acceptDriver env s (← input.apply d env p.playerId)
 
 private def rewardAt (s : Expedition) (i : Nat) : Except String ExpeditionReward := do
   let some r := s.rewards[i]? | throw "reward index out of range"
@@ -1331,7 +1300,8 @@ private def acquireRelic (env : EffectEnv) (s : Expedition) (pid : PlayerId) (mi
     | _ => s.nav
   let (nav, nextHp, nextMaxHp, nextCardId) ←
     obtainRunRelicWithState env.runRelic env.upgradeSpec context s.currentHp s.maxHp s.nextInstanceId pid mid selected
-      (some env.behaviorReg) factory (potionSource env s) env.transformationPool deferOffers isWax initialData
+      (some env.behaviorReg) factory (potionSource env s) (env.transformationPool false (!s.companions.isEmpty))
+      deferOffers isWax initialData
   let nav := { nav with runState.players := nav.runState.players.filter (·.playerId == pid) }
   let personalAfter :=
     let bag0 := if (env.runRelic mid).stackable then s.personalRelicBag
@@ -1831,10 +1801,8 @@ private def applyEventEffect (env : EffectEnv) (s : Expedition) (rng : Rng)
         pure ({ s with nav.runState.players := [{ p with deck }] }, rng', false)
   | .upgradeRandomDeckCardsStable count => do
       let p ← s.singlePlayer
-      let eligible := (p.deck.filter (Command.canOfferCardUpgradeWith env.upgradeSpec)).mergeSort
-        Command.stableCombatCardOrder
-      let (shuffled, rng') := Rng.unstableShuffle eligible rng
-      let ids := (shuffled.take count).map (·.instanceId)
+      let eligible := p.deck.filter (Command.canOfferCardUpgradeWith env.upgradeSpec)
+      let (ids, rng') := stableUpgradeTargets eligible count rng
       let deck ← upgradeDeckInstances env.upgradeSpec p.deck ids
       pure ({ s with nav.runState.players := [{ p with deck }] }, rng', false)
   | .upgradeRandomDeckCardsDistinct count => do
@@ -1887,7 +1855,7 @@ private def applyEventEffect (env : EffectEnv) (s : Expedition) (rng : Rng)
       let p ← s.singlePlayer
       let state : DeckAcquisition := ⟨p, s.nav.runState.gold, s.currentHp, s.maxHp, s.nextInstanceId⟩
       let (nav', res, rng') ← transformDeckCardsWithRng env.runRelic env.upgradeSpec (pickupCardFactory env)
-        env.transformationPool s.nav state count rng selected
+        (env.transformationPool false (!s.companions.isEmpty)) s.nav state count rng selected
       let (players', map') := attachSpoilsMapToActMap [res.owner] nav'.actMap nav'.runState.currentActIndex
       pure ({ s with
         nav := { nav' with runState.players := players', runState.gold := res.gold, actMap := map' }
@@ -2010,7 +1978,7 @@ private def applyEventEffect (env : EffectEnv) (s : Expedition) (rng : Rng)
       else
         pure (base, rng, false)
   | .abandonRun =>
-      pure ({ s with phase := .terminal .abandoned, combat := none, rewards := [], pendingCard := none }, rng, true)
+      pure ({ s with phase := .terminal .abandoned, battle := none, rewards := [] }, rng, true)
   | .completeAndRemoveDeckCards mid firstOnly => do
       let p ← s.singlePlayer
       let act := s.nav.runState.currentActIndex
@@ -2163,7 +2131,8 @@ private def launchEventCombat (env : EffectEnv) (s : Expedition) (spec : EventSp
   let (rawEnemies, niche') ← match s.eventEnemies with
     | some enemies => pure (enemies, rs.rngSet.niche)
     | none =>
-      prepareEncounterEnemies env members rs.rngSet.niche 200 launch.openingMove launch.slotName
+      prepareEncounterEnemies env members rs.rngSet.niche 200 launch.openingMove
+        (fun i => launch.slots[i]?.getD "")
         (CombatState.enemyScale (1 + s.companions.length) act .monster)
   let enemies := List.zipWith (fun (e : Creature) (m : EventCombatMember) =>
     if s.eventEnemies.isNone && m.startingHpReduction > 0 then { e with currentHp := max 1 (e.currentHp - m.startingHpReduction) }
@@ -2191,7 +2160,7 @@ private def launchEventCombat (env : EffectEnv) (s : Expedition) (spec : EventSp
       extraRewards := specialRewards, extraRewardSpecs := launch.extraRunRewards,
       shouldGiveRewards := launch.shouldGiveRewards, fixedGoldReward := launch.fixedGoldReward }
   let started ← startEncounter env preCombat
-    { id := launch.encounterId, enemies, extraRewards := specialRewards
+    { id := launch.encounterId, enemies, slots := launch.slots, extraRewards := specialRewards
     , extraRewardSpecs := launch.extraRunRewards
     , shouldGiveRewards := launch.shouldGiveRewards
     , fixedGoldReward := launch.fixedGoldReward
@@ -2238,7 +2207,7 @@ private def chooseEventOptionStep (env : EffectEnv) (s : Expedition) (eventId pa
 def step (env : EffectEnv) (s : Expedition) (action : ExpeditionAction) : Except String Expedition := do
   match s.phase, action with
   | .terminal _, _ => throw "expedition already ended"
-  | _, .abandon => pure { s with phase := .terminal .abandoned, combat := none, rewards := [], pendingCard := none }
+  | _, .abandon => pure { s with phase := .terminal .abandoned, battle := none, rewards := [] }
   | .map, .enterPoint coord room => enterPoint env s coord room
   | .ancient (.choosing _ offers supported payload), .chooseAncientRelic slot selected =>
       let some mid := offers[slot]? | throw "ancient relic slot out of range"
@@ -2403,7 +2372,8 @@ def step (env : EffectEnv) (s : Expedition) (action : ExpeditionAction) : Except
       unless (availableRestSiteOptions env.runRelic p).contains .evolve do
         throw "rest site evolve option is not available"
       let (nav', hp', maxHp', nextId', nextMid) ← replaceEvolveRelicWithState env.runRelic env.upgradeSpec
-        s.nav s.currentHp s.maxHp s.nextInstanceId p.playerId (pickupCardFactory env) env.transformationPool
+        s.nav s.currentHp s.maxHp s.nextInstanceId p.playerId (pickupCardFactory env)
+        (env.transformationPool false (!s.companions.isEmpty))
       let personalAfter := if (env.runRelic nextMid).stackable then s.personalRelicBag
         else s.personalRelicBag.map (·.removeRelic nextMid)
       let owner := (nav'.runState.players.find? (·.playerId == p.playerId)).getD p

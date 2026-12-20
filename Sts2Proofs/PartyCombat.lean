@@ -27,10 +27,48 @@ theorem party_ally_power (cs : CombatState) (c : Creature) (mid : ModelId) (amt 
 /-- If every living player is ready, no number of downed players can delay
     the enemy side. The converse applies to every survivor. -/
 theorem party_waiting_iff (cs : CombatState) :
-    cs.players.any (PartyBattle.waitingFor cs) = false ↔
+    cs.players.any (Driver.waitingFor cs) = false ↔
     ∀ p ∈ cs.players, (cs.findCreature p.creatureId).any Creature.isAlive = true →
-      PartyBattle.ready cs p.playerId = true := by
-  simp [PartyBattle.waitingFor, List.any_eq_false]
+      Driver.ready cs p.playerId = true := by
+  simp [Driver.waitingFor, List.any_eq_false]
+
+/-- Downed seats do not block flush, but an unanswered choice always does. -/
+theorem driver_flush_iff (d : Driver) :
+    d.canFlush = true ↔ d.outcome = .ongoing ∧ d.awaitingFlush = false ∧ d.pending = [] ∧
+      ∀ p ∈ d.combat.players, (d.combat.findCreature p.creatureId).any Creature.isAlive = true →
+        Driver.ready d.combat p.playerId = true := by
+  rw [← party_waiting_iff]
+  simp [Driver.canFlush, and_assoc]
+
+/-- Once the last ready seat has crossed the barrier, no new player command
+    can enter or re-run auto-post-play before the enemy advance. -/
+theorem driver_flush_excludes_input (d : Driver) (h : d.awaitingFlush = true) :
+    d.canFlush = false ∧ ∀ u, d.checkInput ≠ .ok u := by
+  constructor
+  · simp [Driver.canFlush, h]
+  · intro u
+    unfold Driver.checkInput
+    rw [h]
+    intro eq
+    cases eq
+
+/-- The only difference between starting the post-play barrier and joining
+    it is a live seat whose ready vote was undone by the selector. -/
+theorem driver_post_join_without_vote (d : Driver) :
+    d.postPlayComplete = true ∧ d.canFlush = false ↔
+    d.outcome = .ongoing ∧ d.pending = [] ∧ d.awaitingFlush = false ∧
+      ∃ p ∈ d.combat.players, Driver.waitingFor d.combat p = true := by
+  by_cases h : d.outcome = .ongoing <;>
+    by_cases hp : d.pending = [] <;>
+    cases hf : d.awaitingFlush <;>
+    simp [Driver.postPlayComplete, Driver.canFlush, h, hp, hf]
+
+/-- A paused action (even one owned by another player) excludes both
+    starting a new end phase and completing the existing one. -/
+theorem driver_paused_blocks_both (d : Driver) (id : Nat) (choice : PendingCardChoice)
+    (h : (id, choice) ∈ d.pending) : d.canFlush = false ∧ d.postPlayComplete = false := by
+  have ne : d.pending ≠ [] := by intro eq; simp [eq] at h
+  simp [Driver.canFlush, Driver.postPlayComplete, ne]
 
 /-- An action resumed immediately or buffered for later always gets a new ID. -/
 theorem party_resume_fresh (qs : ActionQueueSet) (old : Nat) (h : old < qs.nextActionId) :
