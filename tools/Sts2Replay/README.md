@@ -30,7 +30,11 @@ uv run python tools/Sts2Replay/differential.py <file> --combat 1 --witness --out
 uv run python tools/Sts2Replay/differential.py case.json --verify-witness
 ```
 
-Worker 协议为 `sts2.replay-input.v2`。步骤使用独立的 `stepId` 与可选 `checkpointSeq`，支持多人交互、Dread 局、已建模附魔/费用修饰、纯局外遗物、暂停与逆序恢复、`GenericHookGameAction` 选牌；缺少必要字段、未知模式（如 Blitz）或未知内容会显式报错或标记 `unsupported`。
+Worker 协议为 `sts2.replay-input.v3`。步骤使用独立的 `stepId` 与可选 `checkpointSeq`，支持多人交互、Dread 局、已建模附魔/费用修饰、纯局外遗物、暂停与逆序恢复、`GenericHookGameAction` 选牌；缺少必要字段、未知模式（如 Blitz）或未知内容会显式报错或标记 `unsupported`。
+
+手动或卡牌强制结束回合后，全员就绪的动作停在 `BeforeFlush` 之后。录像已排入 `ReadyToBeginEnemyTurnAction` 时，对拍此处的手牌、以太牌消耗及钩子结果；独立的 `advance_turn` 再执行弃牌、换边与下一回合。它不是玩家输入。旧录像应重新提取步骤，不直接复用 v2 请求。
+
+牌堆按 `[combat_card_index, entry, current_upgrade_level]` 逐项比较。出牌和选牌也使用网络编号，而非手牌位置或 Lean 内部实例号。整场从开场登记表连续重放，即使原牌被移除也不复用旧编号。
 
 ## 单步差分
 
@@ -39,6 +43,8 @@ uv run python tools/Sts2Replay/differential.py <file> --mode step --limit 10
 ```
 
 使用 `sts2.step-input.v2` 对一个已完成的 `PlayCardAction` 边界独立出牌，输出 `match` / `mismatch` / `unsupported` / `incomplete`。
+
+旧录像若缺少 `next_combat_card_index`，单步仍可比较已有卡牌；需要预测新卡编号时返回 `unsupported`。此时请从开场做战斗差分，不能用局中可见的最大编号推算游标。
 
 ## 批量扫描
 
@@ -62,7 +68,11 @@ uv run python -m tools.Sts2Replay.headless --diff-smoke --seed PHASEB001 --out-d
 uv run python -m tools.Sts2Replay.headless --calibrate-recordings reference/state_recordings
 ```
 
-`headless.py` 经 JSON-lines 协议驱动 `Sts2HeadlessOracle --worker`（支持全 6 角色 Natural Run 与合法 API Constructed Scenario，含 `draw_order` / `keep_starting_relics` / 选牌暂停恢复），导出原生 `sts2_ideal.recorder.v2`（`.sts2rec`）后直接交给 `differential.py` 与 `lake exe sts2sim --worker` 执行差分。
+`headless.py` 经 JSON-lines 协议驱动 `Sts2HeadlessOracle --worker`（支持全 6 角色 Natural Run 与合法 API Constructed Scenario，含 `draw_order` / `keep_starting_relics` / 选牌暂停恢复），导出原生 `sts2_ideal.recorder.v2`（`.sts2rec`）后交给 `differential.py` 与预构建的 `.lake/build/bin/sts2sim --worker` 执行差分。缺帧、乱序、重复帧或多余帧不能判为 `MATCH`。
+
+`constructed_combat` 的 `reset` 不保证已经入房。先处理 `pending_choice`：此时仅允许 `answer_choice`，牌组选择使用 `option_indices`，也可以在允许时跳过。多件遗物会依次等待，`draw_order` 针对领取完成后的牌组。指定遭遇走原版调试入房路径，首个房间有地图历史，`total_floor` 为 1。`in_combat=false` 不等于战斗已结束；`combat_ended` 仅在收到原版结算事件后为真。
+
+`--diff-smoke` 还验证中断重置、连续领取 Claws / Gnarled Hammer、非法重复选择后的恢复、变牌后的抽牌顺序和原生败北结算。未结算、差分不匹配或补丁失败均返回非零。切换游戏版本后须用目标版本的 `STS2_DATA_DIR` 重新构建，不能用旧二进制验证新行为。
 
 ## 批量实机记录生成、结构化 Fuzzing 与 OMP DeepSeek 协作（Tier 4–5）
 
@@ -93,6 +103,17 @@ uv run python -m tools.Sts2Replay.omp_shards --triage-divergences .agent_works/o
 
 每个并发 worker 进程内常驻 1 个 `Sts2HeadlessOracle --worker` 与 1 个 `sts2sim --worker`，免除单场景重启开销；`--keep-traces` 支持 `diverged`（默认省空间）、`diverged_and_novel`（保留分歧与新增覆盖度样本）及 `all`。
 
+`results.jsonl` 的 `status` 是原始差分结果，`audit` 独立报告请求兑现、原生执行和录像完整性。构造牌组在领取遗物前检查，强制抽牌顺序在实际重排后检查；选择按预留编号和实际范围验证。原生测试模式自动选包须有完成凭据。即使 MATCH，任何未通过审计的录像也会保留供排查，且不计入 `trusted_status_counts`。该审计仅涵盖所记录的边界，不证明无头宿主与 UI 完全等价。
+
+`max_steps` 是整场战斗的动作上限，`explore_steps` 是其中使用探索策略的步数（`0..max_steps`）。内置 fuzz 默认探索 12 步，插件默认取 12 与总步数一半向上取整的较小值，手写场景默认保持原策略。之后按合法动作收尾，每回合最多出三张牌，优先攻击低血量目标；显式脚本仍优先。入战前最多处理 32 次选择与 8 次导航，不消耗战斗动作，所有阶段共用超时。
+
+内置生成器按角色分别轮换策略和自然遭遇的地图。带拾取钩子的构造场景保留 `prefer_entries`，让原版洗牌，避免约束已经变形或移除的牌。手写的 `draw_order` 仍是硬约束。拾取奖励会建立地图历史，战斗使用与房型匹配的原生坐标。
+单人生成器不请求仅允许多人的 Massive Scroll，也不把它算作已覆盖。Archaic Tooth 必须有可变形的起始牌；缺少时生成器用对应角色的起始牌替换一张填充牌，不修改显式请求。
+
+回放区分需要暂停动作的 `answer` 和在敌方动作内完成的阻塞选择。后者放在同一 `advance_turn` 的 `choices`，按玩家和预留编号消费。必选项的跳过、错误编号和剩余输入都不是成功回放。
+
+用 `nav_steps`、`finish_steps`、`stop_reason` 和汇总 `stop_reason_counts` 分析产出。`terminal` 表示有原生结算事件且无待选项，不代表 Lean 一致；`missing_terminal` 表示已离开可操作状态但缺结算，`max_steps` / `pending_choice` 表示截断。旧数据缺失标记为 `unknown`。对拍是否完整仍看 `MATCH`。
+
 ## 持久化长程 Fuzzing 档案库与可编程插件（`campaign.py` + `plugin_loader.py`）
 
 用于跨多轮、跨会话（含 OMP 方式 1 + DeepSeek 夜间长跑）持续积累实机验证资产，并将目录锁定到 `game_version + assembly_sha256 + patch_ledger_hash`：
@@ -118,7 +139,8 @@ uv run python -m tools.Sts2Replay.campaign next-tasks --dir .agent_works/campaig
 uv run python -m tools.Sts2Replay.campaign next-tasks --dir .agent_works/campaigns/v01150 --mode red-team --max-tasks 2
 uv run python -m tools.Sts2Replay.campaign next-tasks --dir .agent_works/campaigns/v01150 --mode triage --max-tasks 4
 
-# 6. 修复 Lean 模型后零 .NET Oracle 成本复验全部缓存分歧录像（自动将已修签标为 FIXED，并暴露下游新分歧）
+# 6. 查看修复证据，再用当前构建复验未关闭签名的所有样本（不启动 .NET）
+uv run python -m tools.Sts2Replay.campaign repair-status --dir .agent_works/campaigns/v01150
 uv run python -m tools.Sts2Replay.campaign recheck --dir .agent_works/campaigns/v01150
 
 # 7. 查看档案库紧凑仪表盘
@@ -126,6 +148,12 @@ uv run python -m tools.Sts2Replay.campaign status --dir .agent_works/campaigns/v
 ```
 
 `batch_oracle.py` 同时支持 2 种确定性内置续玩策略（`basic_combat` / `seeded_random`）与插件自定义的 `choose_action(rng, obs, legal_actions, mem)`、`--scenario-timeout` 单场景超时熔断与重启，以及 15 项显式边界状态标记 + 怪物招式 + 遗物计数变化 + `unplayed_targets` 反馈。可直接交由 OMP 主控 Agent 阅读执行的运行手册见 [`docs/omp_fuzz_runbook.md`](../../docs/omp_fuzz_runbook.md)。
+
+`coverage_report.json` 顶层是原版执行覆盖，`tiers.reached` 是比较到的前缀，`tiers.verified` 截止首个分歧之前的最后一致检查点。它们表示事件所在区间的可见状态通过比较，不证明单独的 Hook 或私有状态完全等价。`status` 的 `coverage_counts` 按入库批次累计，历史未分层数据不补猜。`recheck --all-traces` 单独重算留存样本覆盖。只在同一档案内串行操作，同批 `results.jsonl` 重复入库不重复计数。修复权限、签名分组、逐样本判定与退出码见 [修复手册](../../docs/omp_repair_runbook.md)。
+
+`tiers.trusted` 在一致前缀上再要求采集证据完整、原生结算成功。用 `uv run python -m tools.Sts2Replay.campaign audit --dir "$C"` 只读补审原批次，需保留原始请求清单。历史录像缺少必要证据时只供诊断，不自动提升可信度。
+
+归因提交 `triage/reports/<sig_id>.json`，`repair-status` 按责任层和证据状态分流。`recheck` 只给出 `verified` 录像结论；主控审核正反例和写入路径后，才可通过 `accept-repair` 整组结案。
 
 ## 录制索引、还原与 v2 重打包 / 迁移
 

@@ -20,17 +20,20 @@ import json
 import random
 import shutil
 import sys
+from collections import Counter
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
 
 if __package__:
-    from . import batch_oracle, differential, headless, omp_shards, plugin_loader
+    from . import batch_oracle, differential, headless, omp_shards, plugin_loader, repair
 else:
     import batch_oracle
     import differential
     import headless
     import omp_shards
     import plugin_loader
+    import repair
 
 ROOT = batch_oracle.ROOT
 Record = dict[str, Any]
@@ -171,6 +174,31 @@ def _read_json(path: Path) -> Any:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def _finish_ingest(root: Path) -> None:
+    """Single-writer journal: finish a partially published round before consuming it."""
+    journal = root / "state" / "pending_ingest.json"
+    if journal.is_file():
+        for name, data in _read_json(journal).items():
+            _write_json(root / name, data)
+        journal.unlink()
+
+
+def _digest(path: Path) -> str:
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def _merge_coverage(buckets: Record, coverage: Record) -> bool:
+    novel = False
+    for key in OBSERVED_BUCKETS:
+        counts = buckets.setdefault(key, {})
+        for item in coverage.get(key, ()):
+            if key in NOVELTY_BUCKETS and item not in counts:
+                novel = True
+            counts[item] = counts.get(item, 0) + 1
+    return novel
+
+
 def sig_id_for(signature: str) -> str:
     return "sig_" + hashlib.sha256(signature.encode("utf-8")).hexdigest()[:10]
 
@@ -220,6 +248,7 @@ def init_campaign(
     exist_ok: bool = False,
 ) -> Record:
     """Initialize a persistent version-locked campaign directory."""
+    _finish_ingest(campaign_dir)
     meta_path = campaign_dir / "campaign.json"
     if offline_identity is not None:
         identity = _extract_oracle_identity(offline_identity)
@@ -254,31 +283,17 @@ def init_campaign(
 
 
 def _assert_identity_match(expected: Record, actual: Record | None) -> None:
-    if not actual:
-        return
     for key in ("assembly_sha256", "patch_ledger_hash", "game_version"):
         exp_val = expected.get(key)
-        act_val = actual.get(key)
-        if exp_val and act_val and exp_val != act_val:
+        act_val = (actual or {}).get(key)
+        if not exp_val or exp_val != act_val:
             raise ValueError(
                 f"Campaign version lock mismatch on '{key}': campaign={exp_val!r} vs batch={act_val!r}"
             )
 
 
 def _sync_triage_report_status(campaign_dir: Path, sigs: dict[str, Record]) -> int:
-    """Flip OPEN signatures to TRIAGED whenever triage/reports/<sig_id>.md exists and is non-empty."""
-    reports_dir = campaign_dir / "triage" / "reports"
-    flipped = 0
-    if not reports_dir.exists():
-        return 0
-    for sid, rec in sigs.items():
-        rp = reports_dir / f"{sid}.md"
-        if rp.is_file() and rp.stat().st_size > 0:
-            rec["report_path"] = str(rp.relative_to(campaign_dir))
-            if rec.get("status") == "OPEN":
-                rec["status"] = "TRIAGED"
-                flipped += 1
-    return flipped
+    return sum(repair.sync_report(campaign_dir, rec) for rec in sigs.values())
 
 
 def check_and_register_generator(
@@ -318,6 +333,8 @@ def check_and_register_generator(
             "valid": int(prev.get("valid", 0)),
             "novel_hits": int(prev.get("novel_hits", 0)),
             "diverged_hits": int(prev.get("diverged_hits", 0)),
+            "new_signatures": int(prev.get("new_signatures", 0)),
+            "verified_hits": int(prev.get("verified_hits", 0)),
             "last_round": prev.get("last_round"),
         }
         _write_json(gen_state_path, gen_doc)
@@ -372,11 +389,7 @@ def _write_cluster_bundle(
         if item_id in all_defs
     ]
     trace_rel = sig_rec.get("trace_path")
-    repro_cmd = (
-        f"uv run python -m tools.Sts2Replay.differential analyze {campaign_dir / trace_rel} --combat 1"
-        if trace_rel
-        else None
-    )
+    repro_cmd = repair.repro(campaign_dir / trace_rel) if trace_rel else None
     bundle = {
         "schema": "sts2.campaign-cluster.v1",
         "sig_id": sig_rec["sig_id"],
@@ -403,6 +416,7 @@ def ingest_batch(
     catalog: Record | None = None,
 ) -> Record:
     """Ingest a batch_oracle output directory into persistent campaign state with real-time trace filtering."""
+    _finish_ingest(campaign_dir)
     cat = catalog or batch_oracle.load_catalog()
     meta_path = campaign_dir / "campaign.json"
     obs_path = campaign_dir / "state" / "observed.json"
@@ -421,18 +435,30 @@ def ingest_batch(
     if not skip_version_check:
         _assert_identity_match(meta["oracle"], summary.get("oracle"))
 
-    _sync_triage_report_status(campaign_dir, sigs)
-
     results_path = batch_out_dir / "results.jsonl"
-    rows: list[Record] = []
-    if results_path.exists():
-        for line in results_path.read_text(encoding="utf-8").splitlines():
-            s = line.strip()
-            if s:
-                rows.append(json.loads(s))
+    batch_id = _digest(results_path)
+    for prior in meta["rounds"]:
+        previous_id = prior.get("batch_id")
+        if not previous_id:
+            previous_id = prior["batch_id"] = _digest(repair.historical_results(campaign_dir, prior))
+        if previous_id == batch_id:
+            return {**prior, "already_ingested": True}
+        if prior["round_label"] == round_label:
+            raise ValueError(f"Round label already used: {round_label}")
 
-    round_num = int(meta.get("round_count", 0)) + 1
+    rows = [json.loads(line) for line in results_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    if not rows or Counter(r["status"] for r in rows) != summary["status_counts"]:
+        raise ValueError("Missing or inconsistent batch results")
+    stops = Counter(r.get("stop_reason", "unknown") for r in rows)
+    if "stop_reason_counts" in summary and stops != summary["stop_reason_counts"]:
+        raise ValueError("Inconsistent batch stop reasons")
+    round_num = int(meta["round_count"]) + 1
     rlabel = round_label or f"round_{round_num:04d}"
+    if Path(rlabel).name != rlabel or rlabel == ".." or any(prior["round_label"] == rlabel for prior in meta["rounds"]):
+        raise ValueError(f"Invalid or reused round label: {rlabel}")
+    _sync_triage_report_status(campaign_dir, sigs)
+    samples = []
+    verified_novel = 0
 
     buckets: dict[str, dict[str, int]] = obs["buckets"]
     for b in OBSERVED_BUCKETS:
@@ -457,6 +483,7 @@ def ingest_batch(
         "UNSUPPORTED": "unsupported",
         "INCOMPLETE": "incomplete",
         "ORACLE_ERROR": "oracle_error",
+        "LEAN_TIMEOUT": "lean_timeout",
         "INVALID_SCENARIO": "invalid",
     }
 
@@ -465,27 +492,28 @@ def ingest_batch(
         totals["scenarios"] = totals.get("scenarios", 0) + 1
         tk = status_to_total_key.get(st, "oracle_error")
         totals[tk] = totals.get(tk, 0) + 1
+        trusted = batch_oracle.trusted(r)
+        if trusted:
+            totals["trusted"] = totals.get("trusted", 0) + 1
+            if st == "MATCH":
+                totals["trusted_match"] = totals.get("trusted_match", 0) + 1
         totals["frames_matched"] = totals.get("frames_matched", 0) + int(r.get("frames_matched") or 0)
         totals["frames_total"] = totals.get("frames_total", 0) + int(r.get("frames_total") or 0)
 
         cov = r.get("coverage") if isinstance(r.get("coverage"), dict) else {}
         totals["choice_steps"] = totals.get("choice_steps", 0) + int(cov.get("choice_steps_executed") or 0)
 
-        is_novel = False
-        for b in NOVELTY_BUCKETS:
-            bmap = buckets[b]
-            for item in cov.get(b) or []:
-                if item not in bmap:
-                    is_novel = True
-        if is_novel:
-            novel_scenarios += 1
+        oracle_new = _merge_coverage(buckets, cov)
+        reached_new = _merge_coverage(obs.setdefault("reached", {}), r.get("reached_coverage") or {})
+        _merge_coverage(obs.setdefault("verified", {}), r.get("verified_coverage") or {})
+        verified_new = trusted and _merge_coverage(obs.setdefault("trusted", {}), r.get("verified_coverage") or {})
+        verified_novel += int(verified_new)
+        is_novel = trusted and (oracle_new or reached_new or verified_new)
+        novel_scenarios += int(is_novel)
 
-        for b in OBSERVED_BUCKETS:
-            bmap = buckets[b]
-            for item in cov.get(b) or []:
-                bmap[item] = int(bmap.get(item, 0)) + 1
-
-        # Update unplayed_targets feedback (prune entries once actually executed).
+        # A quarantined capture cannot remove an outstanding exploration target.
+        if not trusted:
+            cov = {}
         for executed_item in (
             set(cov.get("cards_played_base") or [])
             | set(cov.get("cards_played_upgraded") or [])
@@ -509,12 +537,16 @@ def ingest_batch(
         if isinstance(gname, str) and gname in gens:
             g = gens[gname]
             g["runs"] = int(g.get("runs", 0)) + 1
-            if st != "INVALID_SCENARIO":
+            if trusted:
                 g["valid"] = int(g.get("valid", 0)) + 1
             if is_novel:
                 g["novel_hits"] = int(g.get("novel_hits", 0)) + 1
-            if st in ("DIVERGED", "UNSUPPORTED"):
+            if trusted and st in ("DIVERGED", "UNSUPPORTED"):
                 g["diverged_hits"] = int(g.get("diverged_hits", 0)) + 1
+            if verified_new:
+                g["verified_hits"] = g.get("verified_hits", 0) + 1
+            if trusted and st == "DIVERGED" and sig_id_for(r["signature"]) not in sigs:
+                g["new_signatures"] = g.get("new_signatures", 0) + 1
             g["last_round"] = rlabel
 
         spec_obj = r.get("spec")
@@ -524,10 +556,10 @@ def ingest_batch(
                 existing_digests.add(d)
                 new_specs.append(spec_obj)
 
-        # Real-time trace retention filter: keep ONLY diverged / unsupported / incomplete / novel / red_team.
+        # Keep quarantined recordings even when the differential matched.
         kept_rel_trace: str | None = None
         src_trace_rel = r.get("trace_path")
-        should_keep = st in ("DIVERGED", "UNSUPPORTED", "INCOMPLETE") or is_novel or bool(r.get("red_team"))
+        should_keep = not trusted or st in repair.FAILURES or st == "INCOMPLETE" or is_novel or bool(r.get("red_team"))
         if should_keep and src_trace_rel:
             src_trace = batch_out_dir / src_trace_rel
             if src_trace.is_file():
@@ -537,8 +569,13 @@ def ingest_batch(
                 kept_rel_trace = str(dst_trace.relative_to(campaign_dir))
                 traces_kept += 1
 
+        if kept_rel_trace or st in repair.FAILURES:
+            sample = repair.sample(r, kept_rel_trace)
+            if trusted and kept_rel_trace:
+                sample["trace_sha256"] = _digest(campaign_dir / kept_rel_trace)
+            samples.append(sample)
         sig = r.get("signature")
-        if sig and st in ("DIVERGED", "UNSUPPORTED", "ORACLE_ERROR"):
+        if sig and ((trusted and st in repair.FAILURES) or st == "ORACLE_ERROR"):
             sid = sig_id_for(sig)
             diff_obj: Record | None = None
             src_diff_rel = r.get("diff_json_path")
@@ -572,13 +609,16 @@ def ingest_batch(
                 if not rec.get("trace_path") and kept_rel_trace:
                     rec["trace_path"] = kept_rel_trace
                 if rec.get("status") == "FIXED":
-                    rec["status"] = "OPEN"
+                    repair.reopen(rec)
                     if kept_rel_trace:
                         rec["trace_path"] = kept_rel_trace
                     reopened_sigs.append(sid)
                     updated_clusters[sid] = diff_obj
                 elif sid not in updated_clusters and diff_obj is not None and not (campaign_dir / "triage" / "clusters" / f"{sid}.json").exists():
                     updated_clusters[sid] = diff_obj
+                if rec["status"] == "TRIAGED":
+                    repair.reopen(rec)
+                repair.sync_report(campaign_dir, rec)
 
     if new_specs:
         with open(specs_jsonl, "a", encoding="utf-8") as fh:
@@ -595,8 +635,15 @@ def ingest_batch(
         for sid, d_obj in updated_clusters.items():
             _write_cluster_bundle(campaign_dir, sigs[sid], d_obj, cat, lean_hints)
 
+    index = f"state/samples/{rlabel}.json"
+    _write_json(campaign_dir / index, samples)
     round_summary = {
         "round_label": rlabel,
+        "batch_id": batch_id,
+        "sample_index": index,
+        "verifier": summary.get("verifier"),
+        "oracle": summary.get("oracle"),
+        "novel_verified_scenarios": verified_novel,
         "ingested_at_utc": _utc_now(),
         "source_batch_dir": str(batch_out_dir),
         "scenarios": len(rows),
@@ -606,14 +653,17 @@ def ingest_batch(
         "new_open_signatures": new_open_sigs,
         "reopened_signatures": reopened_sigs,
         "status_counts": summary.get("status_counts") or {},
+        "stop_reason_counts": dict(stops),
+        "evidence_counts": dict(Counter(batch_oracle.evidence_label(r) for r in rows)),
     }
     meta["round_count"] = round_num
     meta.setdefault("rounds", []).append(round_summary)
 
-    _write_json(meta_path, meta)
-    _write_json(obs_path, obs)
-    _write_json(sig_path, sig_doc)
-    _write_json(gen_path, gen_doc)
+    _write_json(campaign_dir / "state" / "pending_ingest.json", {
+        "state/observed.json": obs, "state/signatures.json": sig_doc,
+        "state/generators.json": gen_doc, "campaign.json": meta,
+    })
+    _finish_ingest(campaign_dir)
     return round_summary
 
 
@@ -624,8 +674,7 @@ def _allocate_counts(enabled_gens: list[Record], total_count: int) -> dict[str, 
     for g in enabled_gens:
         runs = int(g.get("runs", 0))
         novel = int(g.get("novel_hits", 0))
-        div = int(g.get("diverged_hits", 0))
-        score = (1.0 + novel + 3.0 * div) / (1.0 + runs)
+        score = (1.0 + novel + 2 * g.get("verified_hits", 0) + 3 * g.get("new_signatures", 0)) / (1.0 + runs)
         scores.append((g["name"], max(0.05, score)))
 
     alloc: dict[str, int] = {name: 0 for name, _ in scores}
@@ -676,6 +725,8 @@ def run_generators(
 
     rnum = int(meta.get("round_count", 0)) + 1
     rlabel = round_label or f"round_{rnum:04d}_gen"
+    if Path(rlabel).name != rlabel or rlabel == ".." or any(r["round_label"] == rlabel for r in meta["rounds"]):
+        raise ValueError(f"Invalid or reused round label: {rlabel}")
     batch_out = campaign_dir / "rounds" / rlabel / "batch_out"
     batch_out.mkdir(parents=True, exist_ok=True)
 
@@ -687,6 +738,8 @@ def run_generators(
         grec = gens[gname]
         gpath = (campaign_dir / grec["path"]).resolve()
         try:
+            if _digest(gpath) != grec["sha256"]:
+                raise ValueError("Plugin changed after registration; run check-generator --install")
             loaded = plugin_loader.load_plugin(gpath)
             g_seed = int.from_bytes(hashlib.sha256(f"{seed}|{gname}".encode("utf-8")).digest()[:8], "big")
             produced = loaded.generate(random.Random(g_seed), plugin_loader.make_catalog_view(cat), gcount)
@@ -774,7 +827,7 @@ def generate_next_tasks(
     out_dir: Path | None = None,
     catalog: Record | None = None,
 ) -> Record:
-    """Generate focused OMP DeepSeek task prompts in plugin, red-team, or triage mode."""
+    """Generate focused OMP DeepSeek exploration or triage prompts."""
     cat = catalog or batch_oracle.load_catalog()
     obs = _read_json(campaign_dir / "state" / "observed.json")
     sig_doc = _read_json(campaign_dir / "state" / "signatures.json")
@@ -789,6 +842,7 @@ def generate_next_tasks(
     if mode == "triage":
         target_dir = out_dir or (campaign_dir / "triage" / "prompts")
         target_dir.mkdir(parents=True, exist_ok=True)
+        groups = repair.samples(campaign_dir, _read_json(campaign_dir / "campaign.json"), sigs)
         open_sigs = sorted(
             (r for r in sigs.values() if r.get("status") == "OPEN"),
             key=lambda r: (-int(r.get("hit_count", 0)), r["sig_id"]),
@@ -799,14 +853,14 @@ def generate_next_tasks(
             sid = srec["sig_id"]
             cpath = campaign_dir / "triage" / "clusters" / f"{sid}.json"
             bundle = _read_json(cpath) if cpath.exists() else {}
-            report_out = campaign_dir / "triage" / "reports" / f"{sid}.md"
+            report_out = campaign_dir / "triage" / "reports" / f"{sid}.json"
             prompt_path = target_dir / f"{sid}.md"
             lines = [
                 f"# 分歧归因任务：{sid}",
                 "",
                 f"- **Signature**: `{srec['signature']}`",
                 f"- **Status**: `OPEN` (`hit_count={srec['hit_count']}`, examples: `{', '.join(srec.get('example_ids') or [])}`)",
-                f"- **Repro**: `{bundle.get('repro_command') or 'N/A'}`",
+                f"- **Repro**: `{repair.repro(campaign_dir / srec['trace_path']) if srec.get('trace_path') else 'N/A'}`",
                 f"- **请将诊断报告写入**: `{report_out}`",
                 "",
                 "## 首个分歧（Observed = 真实 v0.115.0 `sts2.dll`，Predicted = Lean 模型）",
@@ -819,16 +873,12 @@ def generate_next_tasks(
             for ref in (bundle.get("source_references") or [])[:20]:
                 lh = ", ".join(f"`{p}`" for p in ref.get("lean_hints") or []) or "(按 ID 搜索)"
                 lines.append(f"- `{ref['id']}` ({ref['kind']}): C# `{ref['csharp_source']}` | Lean {lh}")
-            lines.extend(
-                [
-                    "",
-                    "## 诊断报告要求（严禁修改仓库源码）",
-                    "1. **分类**：`LEAN_BUG` / `UNMODELED_FEATURE` / `PROTOCOL_EXTRACTION_BUG` / `ORACLE_ADAPTER_BUG`",
-                    "2. **精确行号证据**：给出 `reference/sts2/.../*.cs:L...` 与 `Sts2Model/.../*.lean:L...` 的对照",
-                    "3. **最小修复方案与回归 witness 建议**",
-                    "",
-                ]
-            )
+            lines.extend(["", "## 全组样本：逐一核对，录像与报告只作证据"])
+            for case in groups[srec["signature"]]:
+                lines.append(f"- {case['id']} seq={case['seq']} {case['trace_path']}")
+            if srec.get("report_error") and srec["report_error"] != "missing report":
+                lines.append(f"上次报告被拒：{srec['report_error']}")
+            lines.extend(repair.diagnosis_prompt(sid, srec["hit_count"], srec.get("revision", 0)))
             prompt_path.write_text("\n".join(lines), encoding="utf-8")
             tasks.append({"task_id": sid, "prompt_md": str(prompt_path), "expected_output": str(report_out), "hit_count": srec["hit_count"]})
         return {"schema": "sts2.campaign-tasks.v1", "mode": "triage", "tasks_created": len(tasks), "tasks": tasks}
@@ -876,6 +926,11 @@ def generate_next_tasks(
         return {"schema": "sts2.campaign-tasks.v1", "mode": "red-team", "tasks_created": len(tasks), "tasks": tasks}
 
     if mode == "plugin":
+        # Only verified prefixes of audited captures close verification gaps.
+        buckets = obs.get("trusted", {})
+        snapshot = campaign_dir / "state" / "replayed.json"
+        if snapshot.is_file():
+            _merge_coverage(buckets, _read_json(snapshot).get("trusted_coverage", {}))
         target_dir = out_dir or (campaign_dir / "tasks" / "plugins")
         target_dir.mkdir(parents=True, exist_ok=True)
 
@@ -933,10 +988,10 @@ def generate_next_tasks(
                 {
                     "slug": "gen_uncovered_slice",
                     "title": "未覆盖卡牌/药水/遭遇探索插件",
-                    "goal": "系统推进尚未在实机 Oracle 中实际执行过的卡牌、药水与高幕遭遇。",
+                    "goal": "优先探索未进入一致比较前缀的卡牌、药水与遭遇，避免重复已知首分歧。",
                     "details": [
-                        f"- 未执行卡牌样本 ({len(uncov_cards)} 剩余): `{', '.join(uncov_cards[:20])}`",
-                        f"- 未执行药水样本 ({len(uncov_potions)} 剩余): `{', '.join(uncov_potions[:15])}`",
+                        f"- 未验证卡牌样本 ({len(uncov_cards)} 剩余): `{', '.join(uncov_cards[:20])}`",
+                        f"- 未验证药水样本 ({len(uncov_potions)} 剩余): `{', '.join(uncov_potions[:15])}`",
                         f"- 未覆盖遭遇样本 ({len(uncov_encounters)} 剩余): `{', '.join(uncov_encounters[:15])}`",
                     ],
                 }
@@ -971,7 +1026,7 @@ def generate_next_tasks(
                 "    '''",
                 "    ...",
                 "",
-                "# 可选：自定义确定性战斗续玩策略（返回动作 dict 或 None 回退到 basic_combat）",
+                "# 可选：探索阶段的确定性策略（返回动作 dict 或 None 回退到 basic_combat）",
                 "def choose_action(rng, obs, legal_actions, mem):",
                 "    '''",
                 "    legal_actions 元素示例:",
@@ -988,6 +1043,7 @@ def generate_next_tasks(
                 "- **严禁**修改仓库源码；只写插件文件。",
                 "- 保证 2× 确定性（只用传入 `rng`，对集合先 `sorted(...)`）。",
                 "- `draw_order` 里的卡牌及 `upgraded` 必须在 `deck` 中存在足够份数；单人模式跳过带 `MultiplayerConstraint` 的卡。",
+                "- `max_steps` 是战斗总硬上限（默认 80），不是探索步数。普通插件默认探索前 12 步或总步数一半（向上取整），取较小值；可显式设置 `explore_steps`。脚本优先，剩余步数由确定性策略争取终局。",
                 "",
                 "写完后校验并注册：",
                 f"```bash\nuv run python -m tools.Sts2Replay.campaign check-generator --dir {campaign_dir} {gen_out} --install\n```",
@@ -1000,88 +1056,222 @@ def generate_next_tasks(
     raise ValueError(f"Unsupported task mode: {mode}")
 
 
+def audit_campaign(root: Path) -> Record:
+    """Read original requests and recordings; never edit the campaign or invoke Lean."""
+    results = []
+    for entry in _read_json(root / "campaign.json")["rounds"]:
+        source = repair.historical_results(root, entry)
+        with source.open(encoding="utf-8") as stream:
+            for line in stream:
+                if not line.strip():
+                    continue
+                row = json.loads(line)
+                trace = root / "corpus/traces" / f"{entry['round_label']}__{row['id']}.sts2rec"
+                if not trace.is_file() and row.get("trace_path"):
+                    trace = source.parent / row["trace_path"]
+                audit = (batch_oracle.oracle_audit.audit_trace(trace, row.get("spec"))
+                         if trace.is_file() else None)
+                results.append({"round": entry["round_label"], "id": row["id"], "status": row["status"],
+                                "evidence": batch_oracle.evidence_label({"audit": audit, "stop_reason": row.get("stop_reason")}),
+                                "audit": audit})
+    return {"schema": "sts2.campaign-audit.v1", "evidence_counts": dict(Counter(r["evidence"] for r in results)),
+            "trusted_status_counts": dict(Counter(r["status"] for r in results if r["evidence"] == "TRUSTED")),
+            "results": results}
+
+
+def _replay_one(path: Path, run_lean: Any, layers: Record | None, *, trusted: bool = False) -> Record:
+    report, _ = differential._analyze(path, 1, run_lean)
+    status = batch_oracle._classify_status(report)
+    frames = report["frames"]
+    if layers is not None:
+        coverage = batch_oracle.trace_coverage_layers(path, report)
+        for name in ("reached_coverage", "verified_coverage"):
+            _merge_coverage(layers[name], coverage[name])
+        if trusted:
+            _merge_coverage(layers["trusted_coverage"], coverage["verified_coverage"])
+    first = report.get("first_divergence")
+    return {
+        "status": status, "error": report.get("error"),
+        "signature": batch_oracle.divergence_signature(status, report, report.get("error")),
+        "matched_seqs": {f["seq"] for f in frames if not f["differences"]},
+        "first_divergence": ({"seq": first["seq"], "label": first["label"],
+                              "differences": first["differences"][:12]} if first else None),
+    }
+
+
 def recheck_signatures(
     campaign_dir: Path,
     *,
     sig_filter: str | None = None,
+    all_traces: bool = False,
+    timeout_sec: float = 30.0,
     catalog: Record | None = None,
 ) -> Record:
-    """Replay cached .sts2rec traces of OPEN/TRIAGED signatures directly against Lean sts2sim (zero .NET Oracle cost)."""
-    cat = catalog or batch_oracle.load_catalog()
+    """Compare each recording once, independently adjudicating every failure it witnessed."""
+    meta = _read_json(campaign_dir / "campaign.json")
     sig_path = campaign_dir / "state" / "signatures.json"
     sig_doc = _read_json(sig_path)
-    sigs: dict[str, Record] = sig_doc.setdefault("signatures", {})
+    sigs = sig_doc["signatures"]
+    _sync_triage_report_status(campaign_dir, sigs)
+    groups = repair.samples(campaign_dir, meta, sigs)
+    if sig_filter and (all_traces or sig_filter not in sigs or sigs[sig_filter]["kind"] not in repair.FAILURES):
+        raise ValueError(f"Expected one replayable signature: {sig_filter}")
+    cases: dict[str, list[tuple[str, Record]]] = {}
+    for sid, rec in sigs.items():
+        if rec["kind"] not in repair.FAILURES or (sig_filter and sid != sig_filter):
+            continue
+        if rec["status"] == "FIXED" and not (all_traces or sig_filter):
+            continue
+        for case in groups[rec["signature"]]:
+            cases.setdefault(case["trace_path"], []).append((sid, case))
+    if all_traces:
+        for case in groups.get("", []):
+            cases.setdefault(case["trace_path"], []).append(("", case))
 
-    targets = [
-        rec for sid, rec in sorted(sigs.items())
-        if (sig_filter is None or sid == sig_filter)
-        and rec.get("status") in ("OPEN", "TRIAGED")
-        and rec.get("trace_path")
-    ]
-
+    verifier = differential.verifier_identity()
+    layers = {k: {} for k in ("reached_coverage", "verified_coverage", "trusted_coverage")} if all_traces else None
+    counts: dict[str, Counter] = {}
+    results, missing, unmasked, regressions = [], [], [], []
     checked = 0
-    fixed: list[str] = []
-    still_failing: list[str] = []
-    unmasked: list[Record] = []
-    missing_traces: list[str] = []
-
-    if targets:
-        with differential._driver() as run_lean:
-            for rec in targets:
-                sid = rec["sig_id"]
-                tpath = campaign_dir / rec["trace_path"]
-                if not tpath.is_file():
-                    missing_traces.append(sid)
-                    continue
+    discovered: dict[str, list[tuple[Record, Record]]] = {}
+    with ExitStack() as stack:
+        run_lean = None
+        for rel, witnesses in cases.items():
+            trusted = False
+            if not rel or not (campaign_dir / rel).is_file():
+                missing.extend(sid or c["id"] for sid, c in witnesses)
+                result = {"status": "MISSING", "signature": None, "error": "missing recording"}
+            else:
                 checked += 1
-                diff_report, _ = differential._analyze(tpath, 1, run_lean)
-                st = batch_oracle._classify_status(diff_report)
-                new_sig = batch_oracle.divergence_signature(st, diff_report, diff_report.get("error"))
-                if st == "MATCH" or new_sig is None:
-                    rec["status"] = "FIXED"
-                    rec["fixed_at_utc"] = _utc_now()
-                    fixed.append(sid)
-                elif new_sig == rec["signature"]:
-                    still_failing.append(sid)
-                else:
-                    # Fixing old bug unmasked a downstream divergence on the same trace!
-                    rec["status"] = "FIXED"
-                    rec["fixed_at_utc"] = _utc_now()
-                    fixed.append(sid)
-                    new_sid = sig_id_for(new_sig)
-                    unmasked.append({"old_sig_id": sid, "new_sig_id": new_sid, "new_signature": new_sig})
-                    if new_sid not in sigs:
-                        fd = diff_report.get("first_divergence")
-                        fd_summary = (
-                            {"seq": fd["seq"], "label": fd["label"], "differences": (fd.get("differences") or [])[:12]}
-                            if fd
-                            else None
-                        )
-                        sigs[new_sid] = {
-                            "sig_id": new_sid,
-                            "signature": new_sig,
-                            "status": "OPEN",
-                            "kind": st,
-                            "hit_count": 1,
-                            "first_round": "recheck",
-                            "last_round": "recheck",
-                            "example_ids": list(rec.get("example_ids") or [])[:4],
-                            "trace_path": rec["trace_path"],
-                            "report_path": None,
-                            "sample_error": diff_report.get("error"),
-                            "first_divergence": fd_summary,
-                        }
-                        _write_cluster_bundle(campaign_dir, sigs[new_sid], None, cat, {})
+                if run_lean is None:
+                    run_lean = stack.enter_context(differential._driver(timeout_sec=timeout_sec))
+                try:
+                    trusted = all(repair.has_evidence(campaign_dir, c) for _, c in witnesses)
+                    result = _replay_one(campaign_dir / rel, run_lean, layers, trusted=trusted)
+                except (OSError, ValueError, RuntimeError, EOFError) as exc:
+                    stack.close()
+                    run_lean = None
+                    result = {"status": "LEAN_TIMEOUT" if isinstance(exc, TimeoutError) else "READ_ERROR",
+                              "signature": None, "error": str(exc)}
+            signature = result["signature"]
+            new_sid = sig_id_for(signature) if signature and result["status"] in repair.FAILURES else None
+            if trusted and new_sid and not any(sid == new_sid for sid, _ in witnesses):
+                discovered.setdefault(new_sid, []).append((witnesses[0][1], result))
+            for sid, case in witnesses:
+                verdict = repair.verdict(case, result)
+                if sid:
+                    counts.setdefault(sid, Counter())[verdict if trusted else "QUARANTINED"] += 1
+                if verdict == "UNMASKED":
+                    unmasked.append({"old_sig_id": sid, "new_sig_id": new_sid, "new_signature": signature,
+                                     "trace_path": rel})
+                was_fixed = sid and sigs[sid]["status"] == "FIXED"
+                if ((was_fixed and (not trusted or verdict != "VERIFIED")) or
+                        (case["status"] == "MATCH" and (verdict != "VERIFIED" or
+                                                       (batch_oracle.trusted(case) and not trusted)))):
+                    regressions.append(rel)
+                results.append({"sig_id": sid or None, "id": case["id"], "trace_path": rel,
+                                "trusted": trusted,
+                                "was": case["status"], "now": result["status"], "verdict": verdict,
+                                "old_seq": case["seq"], "new_seq": (result.get("first_divergence") or {}).get("seq"),
+                                "new_signature": signature, "error": result["error"]})
 
-    _write_json(sig_path, sig_doc)
-    return {
-        "schema": "sts2.campaign-recheck.v1",
-        "checked": checked,
-        "fixed": fixed,
-        "still_failing": still_failing,
-        "unmasked": unmasked,
-        "missing_traces": missing_traces,
+    stamp = _utc_now()
+    for sid, findings in discovered.items():
+        case, result = findings[0]
+        rec = sigs.setdefault(sid, {
+            "sig_id": sid, "signature": result["signature"], "kind": result["status"], "status": "OPEN",
+            "first_round": "recheck", "last_round": "recheck", "hit_count": 0, "example_ids": [],
+            "trace_path": case["trace_path"], "report_path": None, "sample_error": result["error"],
+            "first_divergence": result["first_divergence"],
+        })
+        known = {c["trace_path"] for c in groups.get(rec["signature"], [])}
+        for case, result in findings:
+            if case["trace_path"] in known:
+                continue
+            updated = {**case, "signature": rec["signature"], "status": rec["kind"],
+                       "seq": (result["first_divergence"] or {}).get("seq")}
+            rec.setdefault("discovered_samples", []).append(updated)
+            rec["hit_count"] += 1
+            if len(rec["example_ids"]) < 8:
+                rec["example_ids"].append(case["id"])
+        if rec["status"] == "FIXED":
+            regressions.extend(case["trace_path"] for case, _ in findings)
+        if rec["status"] == "FIXED" or rec["hit_count"] != len(known):
+            repair.reopen(rec)
+            repair.sync_report(campaign_dir, rec)
+        if catalog is None:
+            catalog = batch_oracle.load_catalog()
+        _write_cluster_bundle(campaign_dir, rec, None, catalog, {})
+
+    verified = []
+    for sid, verdicts in counts.items():
+        rec = sigs[sid]
+        if verdicts == {"VERIFIED": rec["hit_count"]} and sid not in discovered:
+            verified.append(sid)
+        elif rec["status"] == "FIXED":
+            repair.reopen(rec)
+            repair.sync_report(campaign_dir, rec)
+        rec["last_check"] = {"at": stamp, "verifier": verifier, "counts": dict(verdicts)}
+    out = {
+        "schema": "sts2.campaign-recheck.v3", "at": stamp, "verifier": verifier, "oracle": meta["oracle"],
+        "checked": checked, "all_traces": all_traces, "round_count": meta["round_count"],
+        "trusted_matches": sum(r["trusted"] and r["now"] == "MATCH" for r in results),
+        "verified": verified, "still_failing": sorted(counts.keys() - set(verified)),
+        "unmasked": unmasked, "missing_traces": missing, "regressions": list(dict.fromkeys(regressions)),
+        "verdicts": dict(Counter(r["verdict"] for r in results)), "results": results,
     }
+    if layers is not None:
+        snapshot = {"at": stamp, "verifier": verifier, "round_count": meta["round_count"], **layers}
+        _write_json(campaign_dir / "state" / "replayed.json", snapshot)
+    _write_json(campaign_dir / "state" / "last_recheck.json", out)
+    _write_json(sig_path, sig_doc)
+    return out
+
+
+def accept_repair(root: Path, review: Record) -> Record:
+    meta = _read_json(root / "campaign.json")
+    replay = _read_json(root / "state/last_recheck.json")
+    if (replay.get("round_count") != meta["round_count"] or replay["oracle"] != meta["oracle"]
+            or replay["verifier"] != differential.verifier_identity()):
+        raise ValueError("Campaign or verifier changed; rerun recheck --all-traces")
+    path = root / "state/signatures.json"
+    doc = _read_json(path)
+    sigs = doc["signatures"]
+    _sync_triage_report_status(root, sigs)
+    groups = repair.samples(root, meta, sigs)
+    selected = repair.validate_review(root, sigs, groups, review, replay)
+    stamp = _utc_now()
+    for sid in selected:
+        sigs[sid].update(status="FIXED", fixed_at_utc=stamp, review=review)
+    _write_json(path, doc)
+    return {"fixed": selected, "task_id": review["task_id"], "at": stamp}
+
+
+def repair_status(campaign_dir: Path) -> Record:
+    sigs = _read_json(campaign_dir / "state" / "signatures.json")["signatures"]
+    _sync_triage_report_status(campaign_dir, sigs)
+    groups = repair.samples(campaign_dir, _read_json(campaign_dir / "campaign.json"), sigs)
+    items = []
+    for sid, rec in sorted(sigs.items(), key=lambda pair: -pair[1]["hit_count"]):
+        cases = groups[rec["signature"]]
+        missing = sum(not c["trace_path"] or not (campaign_dir / c["trace_path"]).is_file() for c in cases)
+        quarantined = sum(not repair.has_evidence(campaign_dir, c) for c in cases
+                          if c["trace_path"] and (campaign_dir / c["trace_path"]).is_file())
+        layer = rec.get("layer")
+        if rec["kind"] in repair.FAILURES and (missing or quarantined):
+            route = "recapture"
+        elif rec["status"] == "FIXED":
+            route = "closed"
+        elif layer in repair.MODEL_LAYERS:
+            route = "design_review" if layer == "structural_gap" else "lean_review"
+        else:
+            route = layer or {"ORACLE_ERROR": "oracle", "LEAN_TIMEOUT": "timeout"}.get(rec["kind"], "triage")
+        items.append({"sig_id": sid, "signature": rec["signature"], "status": rec["status"],
+                      "route": route, "layer": layer, "cause": rec.get("cause"), "report_error": rec.get("report_error"),
+                      "task_id": rec.get("assignment", {}).get("task_id"), "review": rec.get("review"),
+                      "report": rec.get("report_path"), "samples": len(cases), "quarantined": quarantined,
+                      "missing": missing, "last_check": rec.get("last_check")})
+    return {"schema": "sts2.repair-status.v1", "signatures": items}
 
 
 def get_status(campaign_dir: Path, *, catalog: Record | None = None) -> Record:
@@ -1097,6 +1287,12 @@ def get_status(campaign_dir: Path, *, catalog: Record | None = None) -> Record:
     gens: dict[str, Record] = gen_doc.get("generators") or {}
 
     buckets = obs.get("buckets") or {}
+    replay_path = campaign_dir / "state" / "replayed.json"
+    replayed = _read_json(replay_path) if replay_path.is_file() else None
+
+    def sizes(layer: Record) -> Record:
+        return {**{k: len(layer.get(k, {})) for k in OBSERVED_BUCKETS},
+                "cards_played_any": len(set(layer.get("cards_played_base", {})) | set(layer.get("cards_played_upgraded", {})))}
     cards_any = set(buckets.get("cards_played_base", {})) | set(buckets.get("cards_played_upgraded", {}))
 
     def cov_stat(done: int, total: int) -> Record:
@@ -1111,12 +1307,32 @@ def get_status(campaign_dir: Path, *, catalog: Record | None = None) -> Record:
     trace_files = list(traces_dir.glob("*.sts2rec")) if traces_dir.exists() else []
     traces_mb = round(sum(p.stat().st_size for p in trace_files) / (1024 * 1024), 2)
 
+    stops = Counter()
+    evidence = Counter()
+    for rnd in meta["rounds"]:
+        stops.update(rnd.get("stop_reason_counts", {}))
+        evidence.update(rnd.get("evidence_counts", {}))
+    # Older campaigns did not record why the Oracle stopped. In particular
+    # their combat_finished flag cannot establish that CombatEnded fired.
+    unreported = obs["totals"]["scenarios"] - stops.total()
+    if unreported:
+        stops["unknown"] += unreported
+
+    if evidence.total() < obs["totals"]["scenarios"]:
+        evidence["UNKNOWN"] += obs["totals"]["scenarios"] - evidence.total()
     return {
         "schema": "sts2.campaign-status.v1",
         "name": meta.get("name"),
         "oracle": meta.get("oracle"),
         "rounds": meta.get("round_count", 0),
         "totals": obs.get("totals"),
+        "stop_reason_counts": dict(stops),
+        "evidence_counts": dict(evidence),
+        "coverage_counts": {"oracle": sizes(buckets), "reached": sizes(obs.get("reached", {})),
+                            "verified": sizes(obs.get("verified", {})), "trusted": sizes(obs.get("trusted", {}))},
+        "replayed": ({**replayed, "reached_coverage": sizes(replayed["reached_coverage"]),
+                      "verified_coverage": sizes(replayed["verified_coverage"]),
+                      "trusted_coverage": sizes(replayed.get("trusted_coverage", {}))} if replayed else None),
         "coverage": {
             "cards_played_any": cov_stat(len(cards_any), len(cat["cards"])),
             "cards_played_base": cov_stat(len(buckets.get("cards_played_base", {})), len(cat["cards"])),
@@ -1145,6 +1361,8 @@ def get_status(campaign_dir: Path, *, catalog: Record | None = None) -> Record:
                 "valid": g.get("valid", 0),
                 "novel_hits": g.get("novel_hits", 0),
                 "diverged_hits": g.get("diverged_hits", 0),
+                "verified_hits": g.get("verified_hits", 0),
+                "new_signatures": g.get("new_signatures", 0),
                 "has_choose_action": g.get("has_choose_action", False),
             }
             for name, g in sorted(gens.items())
@@ -1162,8 +1380,11 @@ def _format_pretty_status(st: Record) -> str:
     o = st["oracle"]
     lines = [
         f"Campaign: {st['name']} | Rounds: {st['rounds']} | STS2 {o.get('game_version')} ({o.get('game_commit')})",
-        f"Scenarios: {t['scenarios']} (MATCH={t['match']}, DIVERGED={t['diverged']}, UNSUPPORTED={t['unsupported']}, ORACLE_ERROR={t['oracle_error']}) | Frames: {t['frames_matched']}/{t['frames_total']}",
-        f"Coverage: cards={c['cards_played_any']['covered']}/{c['cards_played_any']['total']} ({c['cards_played_any']['pct']}%) | potions={c['potions_used']['covered']}/{c['potions_used']['total']} | powers={c['powers_observed']['covered']}/{c['powers_observed']['total']} | monsters={c['monsters_encountered']['covered']}/{c['monsters_encountered']['total']} (moves={c['monster_moves_executed']}) | relics_changed={c['relics_counter_changed']}",
+        f"Scenarios: {t['scenarios']} (MATCH={t['match']}, DIVERGED={t['diverged']}, UNSUPPORTED={t['unsupported']}, INCOMPLETE={t['incomplete']}, ORACLE_ERROR={t['oracle_error']}, LEAN_TIMEOUT={t.get('lean_timeout', 0)}, INVALID={t['invalid']}) | Frames: {t['frames_matched']}/{t['frames_total']}",
+        "Oracle stops: " + (" ".join(f"{k}={v}" for k, v in sorted(st["stop_reason_counts"].items())) or "none"),
+        f"Trusted MATCH={t.get('trusted_match', 0)} | Evidence: {st['evidence_counts']}",
+        "Cards at ingest: " + " ".join(f"{name}={layer['cards_played_any']}" for name, layer in st["coverage_counts"].items()),
+        f"Oracle: potions={c['potions_used']['covered']}/{c['potions_used']['total']} | powers={c['powers_observed']['covered']}/{c['powers_observed']['total']} | monsters={c['monsters_encountered']['covered']}/{c['monsters_encountered']['total']} (moves={c['monster_moves_executed']}) | relics_changed={c['relics_counter_changed']}",
         f"Boundaries: {c['boundary_flags']['covered']}/{c['boundary_flags']['total']} | Missing: {', '.join(c['missing_boundary_flags']) or 'none'} | Unplayed targets: {c['unplayed_targets_count']}",
         f"Signatures: OPEN={st['signatures']['counts']['OPEN']} TRIAGED={st['signatures']['counts']['TRIAGED']} FIXED={st['signatures']['counts']['FIXED']} | Traces: {st['corpus']['traces_count']} ({st['corpus']['traces_mb']} MB)",
         f"Generators ({len(st['generators'])}): " + (
@@ -1171,6 +1392,9 @@ def _format_pretty_status(st: Record) -> str:
             or "none"
         ),
     ]
+    if st["replayed"]:
+        s = st["replayed"]
+        lines.append(f"Retained replay through round {s['round_count']}: cards reached={s['reached_coverage']['cards_played_any']} verified={s['verified_coverage']['cards_played_any']}")
     return "\n".join(lines)
 
 
@@ -1207,21 +1431,36 @@ def main(argv: list[str] | None = None) -> int:
     p_ing.add_argument("--round-label", default=None)
     p_ing.add_argument("--skip-version-check", action="store_true")
 
-    p_nxt = sub.add_parser("next-tasks", help="Emit next OMP DeepSeek prompts (plugin, red-team, or triage)")
+    p_nxt = sub.add_parser("next-tasks", help="Emit OMP exploration, diagnosis or scoped repair prompts")
     p_nxt.add_argument("--dir", type=Path, required=True)
-    p_nxt.add_argument("--mode", choices=("plugin", "red-team", "triage"), required=True)
+    p_nxt.add_argument("--mode", choices=("plugin", "red-team", "triage", "repair"), required=True)
+    p_nxt.add_argument("--sig", action="append", default=[])
+    p_nxt.add_argument("--allow-file", action="append", default=[])
+    p_nxt.add_argument("--approve-structure", action="store_true", help="Controller approved the unified primitive")
     p_nxt.add_argument("--max-tasks", type=int, default=4)
     p_nxt.add_argument("--out-dir", type=Path, default=None)
 
+    sub.add_parser("audit", help="Audit original requests and recordings without Lean or writes").add_argument("--dir", type=Path, required=True)
     p_rec = sub.add_parser("recheck", help="Replay cached failing traces against rebuilt sts2sim (zero .NET cost)")
     p_rec.add_argument("--dir", type=Path, required=True)
-    p_rec.add_argument("--sig", default=None, help="Optional single sig_id to recheck")
+    targets = p_rec.add_mutually_exclusive_group()
+    targets.add_argument("--sig", help="Recheck every sample of one signature")
+    targets.add_argument("--all-traces", action="store_true", help="Also replay fixed, matched and incomplete recordings")
+    p_rec.add_argument("--timeout", type=float, default=30.0)
+    sub.add_parser("repair-status", help="Report sample availability and last verdicts").add_argument("--dir", type=Path, required=True)
+    p_accept = sub.add_parser("accept-repair", help="Close a reviewed task after a fresh all-traces replay")
+    p_accept.add_argument("--dir", type=Path, required=True)
+    p_accept.add_argument("--review", type=Path, required=True, help="Controller's independent JSON review")
 
     p_st = sub.add_parser("status", help="Show campaign progress dashboard")
     p_st.add_argument("--dir", type=Path, required=True)
     p_st.add_argument("--pretty", action="store_true")
 
     args = parser.parse_args(argv)
+    if args.cmd == "audit":
+        print(json.dumps(audit_campaign(args.dir), ensure_ascii=False))
+        return 0
+    _finish_ingest(args.dir)
 
     if args.cmd == "init":
         ident = _read_json(args.offline_identity) if args.offline_identity else None
@@ -1247,7 +1486,8 @@ def main(argv: list[str] | None = None) -> int:
             round_label=args.round_label,
         )
         print(json.dumps(out, indent=2, ensure_ascii=False))
-        return 0 if out["batch_summary"]["status_counts"].get("ORACLE_ERROR", 0) == 0 and not out["generator_errors"] else 1
+        errors = out["batch_summary"]["status_counts"]
+        return 1 if errors.get("ORACLE_ERROR") or errors.get("LEAN_TIMEOUT") or out["generator_errors"] else 0
 
     if args.cmd == "ingest":
         out = ingest_batch(args.dir, args.batch_out, round_label=args.round_label, skip_version_check=args.skip_version_check)
@@ -1255,13 +1495,43 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cmd == "next-tasks":
-        out = generate_next_tasks(args.dir, mode=args.mode, max_tasks=args.max_tasks, out_dir=args.out_dir)
+        if args.mode == "repair":
+            if args.out_dir:
+                parser.error("repair writes only under tasks/repair")
+            ledger = args.dir / "state/signatures.json"
+            doc = _read_json(ledger)
+            sigs = doc["signatures"]
+            _sync_triage_report_status(args.dir, sigs)
+            groups = repair.samples(args.dir, _read_json(args.dir / "campaign.json"), sigs)
+            try:
+                out = repair.make_task(args.dir, sigs, groups, args.sig, args.allow_file,
+                                       approve_structure=args.approve_structure)
+                _write_json(ledger, doc)
+            except (OSError, ValueError) as exc:
+                parser.error(str(exc))
+        else:
+            if args.sig or args.allow_file or args.approve_structure:
+                parser.error("--sig, --allow-file and --approve-structure require --mode repair")
+            out = generate_next_tasks(args.dir, mode=args.mode, max_tasks=args.max_tasks, out_dir=args.out_dir)
         print(json.dumps(out, indent=2, ensure_ascii=False))
         return 0
 
     if args.cmd == "recheck":
-        out = recheck_signatures(args.dir, sig_filter=args.sig)
+        out = recheck_signatures(args.dir, sig_filter=args.sig, all_traces=args.all_traces, timeout_sec=args.timeout)
         print(json.dumps(out, indent=2, ensure_ascii=False))
+        return int(bool(out["still_failing"] or out["regressions"] or out["missing_traces"]
+                        or any(r["verdict"] in ("CHANGED", "BLOCKED") for r in out["results"])))
+
+    if args.cmd == "accept-repair":
+        try:
+            out = accept_repair(args.dir, _read_json(args.review))
+        except (OSError, ValueError, RuntimeError) as exc:
+            parser.error(str(exc))
+        print(json.dumps(out, indent=2, ensure_ascii=False))
+        return 0
+
+    if args.cmd == "repair-status":
+        print(json.dumps(repair_status(args.dir), indent=2, ensure_ascii=False))
         return 0
 
     if args.cmd == "status":

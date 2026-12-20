@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from tools.Sts2Replay import batch_oracle, campaign, headless, plugin_loader
+from tools.Sts2Replay import batch_oracle, campaign, headless, plugin_loader, repair
 
 
 def _write_fake_trace(path: Path, events: list[dict]) -> None:
@@ -137,6 +137,13 @@ class PluginLoaderAndCampaignTests(unittest.TestCase):
             self.assertTrue(ok, errs)
             assert norm is not None
             self.assertTrue(norm["red_team"])
+
+        for attrs, expected in (({"generator": "pilot"}, 4), ({"red_team": True, "generator": "pilot"}, 7),
+                                ({"generator": "pilot", "explore_steps": 2}, 2)):
+            ok, errs, norm = batch_oracle.validate_scenario_spec({**base, "max_steps": 7, **attrs}, self.catalog)
+            self.assertTrue(ok, errs)
+            assert norm is not None
+            self.assertEqual(norm["explore_steps"], expected)
 
         ok_bad, errs_bad, _ = batch_oracle.validate_scenario_spec({**base, "policy": "gimmick_mode"}, self.catalog)
         self.assertFalse(ok_bad)
@@ -352,13 +359,15 @@ class PluginLoaderAndCampaignTests(unittest.TestCase):
                 encoding="utf-8",
             )
             (b1 / "summary.json").write_text(
-                json.dumps({"oracle": identity, "status_counts": {"MATCH": 2, "DIVERGED": 1}}),
+                json.dumps({"oracle": identity, "status_counts": {"MATCH": 2, "DIVERGED": 1},
+                            "stop_reason_counts": {"terminal": 2, "max_steps": 1}}),
                 encoding="utf-8",
             )
             rows = [
                 {
                     "id": "s_novel",
                     "status": "MATCH",
+                    "stop_reason": "terminal",
                     "frames_matched": 10,
                     "frames_total": 10,
                     "generator": "gen_demo",
@@ -369,6 +378,7 @@ class PluginLoaderAndCampaignTests(unittest.TestCase):
                 {
                     "id": "s_dup",
                     "status": "MATCH",
+                    "stop_reason": "terminal",
                     "frames_matched": 8,
                     "frames_total": 8,
                     "generator": "gen_demo",
@@ -379,6 +389,7 @@ class PluginLoaderAndCampaignTests(unittest.TestCase):
                 {
                     "id": "s_div",
                     "status": "DIVERGED",
+                    "stop_reason": "max_steps",
                     "signature": sig_str,
                     "frames_matched": 3,
                     "frames_total": 5,
@@ -390,12 +401,23 @@ class PluginLoaderAndCampaignTests(unittest.TestCase):
                     "spec": {"id": "s_div", "mode": "natural_run", "character": "IRONCLAD", "seed": "S3"},
                 },
             ]
-            (b1 / "results.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
-
+            for row in rows:
+                row["audit"] = {"version": 1, "trusted": True, "scenario": "SATISFIED",
+                                "oracle": "VALID", "recording": "COMPLETE", "issues": []}
+            # Exercise non-terminal quarantine independently of raw prefix coverage.
+            rows[1]["stop_reason"], rows[2]["stop_reason"] = "max_steps", "terminal"
+            rows[0]["reached_coverage"] = rows[0]["verified_coverage"] = rows[0]["coverage"]
+            rows[2]["reached_coverage"] = rows[2]["coverage"]
+            (b1 / "results.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
             ing = campaign.ingest_batch(cdir, b1, round_label="r01", catalog=self.catalog)
-            self.assertEqual(ing["traces_kept"], 2)  # s_novel + s_div kept; redundant MATCH s_dup skipped!
+            self.assertEqual(ing["stop_reason_counts"], {"terminal": 2, "max_steps": 1})
+            self.assertEqual(ing["traces_kept"], 3)  # The redundant MATCH lacks a terminal checkpoint.
+            self.assertEqual(ing["evidence_counts"], {"TRUSTED": 2, "UNKNOWN": 1})
             self.assertEqual(len(ing["new_open_signatures"]), 1)
             sid = ing["new_open_signatures"][0]
+            repeated = campaign.ingest_batch(cdir, b1, catalog=self.catalog)
+            self.assertTrue(repeated["already_ingested"])
+            self.assertEqual(campaign.get_status(cdir, catalog=self.catalog)["rounds"], 1)
 
             # Version lock mismatch must fail fast!
             b_bad = root_tmp / "batch_wrong_ver"
@@ -420,47 +442,181 @@ class PluginLoaderAndCampaignTests(unittest.TestCase):
             self.assertEqual(t_tri["tasks_created"], 1)
             self.assertEqual(t_tri["tasks"][0]["task_id"], sid)
 
-            # Once report is written, triage skips already-triaged signature!
-            (cdir / "triage" / "reports" / f"{sid}.md").write_text("# Root cause: LEAN_BUG\n", encoding="utf-8")
+            # Prose, malformed JSON and unrelated adapter work cannot authorize a model task.
+            (cdir / "triage/reports" / f"{sid}.md").write_text("# LEAN_BUG")
+            report = Path(t_tri["tasks"][0]["expected_output"])
+            for text in (" ", "{", "{}"):
+                report.write_text(text)
+                self.assertEqual(campaign.repair_status(cdir)["signatures"][0]["status"], "OPEN")
+            hypothesis = {"sig_id": sid, "hit_count": 1, "revision": 0, "layer": "protocol",
+                          "cause": "damage_extraction", "finding": "seq 5 hp 10 vs 12", "plan": "compare payload"}
+            report.write_text(json.dumps(hypothesis))
             t_tri2 = campaign.generate_next_tasks(cdir, mode="triage", max_tasks=4, catalog=self.catalog)
             self.assertEqual(t_tri2["tasks_created"], 0)
 
             st = campaign.get_status(cdir, catalog=self.catalog)
+            self.assertEqual(st["stop_reason_counts"], ing["stop_reason_counts"])
             self.assertEqual(st["signatures"]["counts"]["TRIAGED"], 1)
+            self.assertEqual(campaign.repair_status(cdir)["signatures"][0]["route"], "protocol")
+            with self.assertRaisesRegex(ValueError, "Not a Lean repair"):
+                repair.make_task(cdir, json.loads((cdir / "state/signatures.json").read_bytes())["signatures"],
+                                 {}, [sid], ["Sts2Model/Command/CardCmd.lean"])
             self.assertEqual(st["generators"]["gen_demo"]["runs"], 3)
             self.assertEqual(st["generators"]["gen_demo"]["diverged_hits"], 1)
 
-            # Recheck: mock Lean returning downstream unmasked divergence, then MATCH
-            fake_cm = mock.MagicMock()
-            fake_cm.__enter__.return_value = object()
-            with mock.patch.object(campaign.differential, "_driver", return_value=fake_cm):
-                with mock.patch.object(
-                    campaign.differential,
-                    "_analyze",
-                    return_value=(
-                        {
-                            "status": "diverged",
-                            "first_divergence": {
-                                "seq": 9,
-                                "label": "end_turn",
-                                "differences": [{"path": "creatures.1.block", "observed": 0, "predicted": 5}],
-                            },
-                        },
-                        None,
-                    ),
-                ):
-                    rec1 = campaign.recheck_signatures(cdir, catalog=self.catalog)
-                self.assertEqual(rec1["fixed"], [sid])
-                self.assertEqual(len(rec1["unmasked"]), 1)
+            self.assertEqual(st["generators"]["gen_demo"]["new_signatures"], 1)
+            self.assertEqual(st["coverage_counts"]["verified"]["cards_played_any"], 1)
+            self.assertEqual(st["totals"]["trusted_match"], 1)
+            self.assertEqual(st["coverage_counts"]["trusted"]["cards_played_any"], 1)
+            self.assertEqual(st["coverage_counts"]["reached"]["cards_played_any"], 2)
+
+            # Same coarse symptom, another recording with a different failing checkpoint.
+            b2 = root_tmp / "batch2"
+            (b2 / "traces").mkdir(parents=True)
+            (b2 / "traces/second.sts2rec").write_bytes(b"second")
+            second = {**rows[2], "id": "second", "trace_path": "traces/second.sts2rec",
+                      "first_divergence": {**rows[2]["first_divergence"], "seq": 7}}
+            (b2 / "results.jsonl").write_text(json.dumps(second))
+            (b2 / "summary.json").write_text(json.dumps({"oracle": identity, "status_counts": {"DIVERGED": 1}}))
+            with self.assertRaises(ValueError):
+                campaign.ingest_batch(cdir, b2, round_label="r01", catalog=self.catalog)
+            campaign.ingest_batch(cdir, b2, catalog=self.catalog)
+            self.assertEqual(campaign.get_status(cdir, catalog=self.catalog)["stop_reason_counts"],
+                             {"terminal": 3, "max_steps": 1})
+            self.assertEqual(campaign.get_status(cdir, catalog=self.catalog)["generators"]["gen_demo"]["new_signatures"], 1)
+            stale = campaign.repair_status(cdir)["signatures"][0]
+            self.assertEqual((stale["samples"], stale["status"]), (2, "OPEN"))
+            model = "Sts2Model/Command/CardCmd.lean"
+            diagnosis = dict(hypothesis, layer="structural_gap", hit_count=2, cause="damage_application",
+                             native="reference/sts2/Attack.cs:1", transition="apply damage after block",
+                             change={model + ":1": "route attacks through damage"}, retain={},
+                             positive="other attack", negative="fully blocked", primitive="damage")
+            report.write_text(json.dumps(diagnosis))
+            self.assertEqual(campaign.repair_status(cdir)["signatures"][0]["route"], "design_review")
+            ledger = cdir / "state/signatures.json"
+            doc = json.loads(ledger.read_bytes())
+            sigs = doc["signatures"]
+            repair.sync_report(cdir, sigs[sid])
+            groups = repair.samples(cdir, json.loads((cdir / "campaign.json").read_bytes()), sigs)
+            for invalid in ("tools/Sts2Replay/differential.py", "Sts2Tests/Data/x.tsv", "Sts2Model/../x.lean"):
+                with self.assertRaises(ValueError):
+                    repair.make_task(cdir, sigs, groups, [sid], [invalid])
+            for path in (root_tmp / "reference/sts2/Attack.cs", root_tmp / model):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("// attack")
+            with mock.patch.object(batch_oracle, "ROOT", root_tmp):
+                with self.assertRaisesRegex(ValueError, "approve-structure"):
+                    repair.make_task(cdir, sigs, groups, [sid], [model])
+                with self.assertRaisesRegex(ValueError, "grants"):
+                    repair.make_task(cdir, sigs, groups, [sid], [model, "Sts2Model/Extra.lean"], approve_structure=True)
+                task = repair.make_task(cdir, sigs, groups, [sid], [model], approve_structure=True)
+            ledger.write_text(json.dumps(doc))
+            prompt = Path(task["tasks"][0]["prompt_md"]).read_text()
+            self.assertIn("r01__s_div.sts2rec", prompt)
+            self.assertIn("round_0002__second.sts2rec", prompt)
+            second_path = cdir / "corpus/traces/round_0002__second.sts2rec"
+            second_path.write_bytes(b"replaced")
+            with mock.patch.object(batch_oracle, "ROOT", root_tmp), self.assertRaisesRegex(ValueError, "Unverified Oracle evidence"):
+                repair.make_task(cdir, sigs, groups, [sid], [model], approve_structure=True)
+            second_path.write_bytes(b"second")
+
+            matched = {"status": "match", "frames": [{"seq": s, "differences": []} for s in (5, 7, 9)]}
+            later = {**matched, "status": "diverged", "first_divergence": {
+                "seq": 9, "label": "end_turn", "differences": [{"path": "creatures.1.block", "observed": 0, "predicted": 5}]}}
+            later["frames"] = [*matched["frames"][:2], later["first_divergence"]]
+            with (
+                mock.patch.object(campaign.differential, "verifier_identity", return_value={"build": "test"}),
+                mock.patch.object(campaign.differential, "_driver"),
+                mock.patch.object(campaign.differential, "_analyze") as analyze,
+                mock.patch.object(batch_oracle, "trace_coverage_layers", return_value={"reached_coverage": {}, "verified_coverage": {}}),
+            ):
+                analyze.side_effect = [(matched, None), (later, None)]
+                rec1 = campaign.recheck_signatures(cdir, catalog=self.catalog)
+                self.assertEqual(rec1["verified"], [])
+                self.assertEqual(rec1["verdicts"], {"VERIFIED": 1, "UNMASKED": 1})
                 new_sid = rec1["unmasked"][0]["new_sig_id"]
+                analyze.side_effect = [(matched, None), (matched, None)]
+                rec2 = campaign.recheck_signatures(cdir, catalog=self.catalog)
+                self.assertEqual(set(rec2["verified"]), {sid, new_sid})
+                self.assertEqual(rec2["checked"], 2)
+                review = {"task_id": task["tasks"][0]["task_id"], "reviewer": "controller", "bypass": "no direct writes",
+                          "positive": "other attack: HP -2", "negative": "block: HP unchanged", "proofs": "HP conservation"}
+                self.assertFalse(any(i["status"] == "FIXED" for i in campaign.repair_status(cdir)["signatures"]))
+                with self.assertRaisesRegex(ValueError, "all-traces"):
+                    campaign.accept_repair(cdir, review)
+                analyze.side_effect = [(matched, None)] * 4
+                campaign.recheck_signatures(cdir, all_traces=True, catalog=self.catalog)
+                with self.assertRaisesRegex(ValueError, "negative"):
+                    campaign.accept_repair(cdir, dict(review, negative=" "))
+                with mock.patch.object(campaign.differential, "verifier_identity", return_value={"build": "new"}):
+                    with self.assertRaisesRegex(ValueError, "verifier changed"):
+                        campaign.accept_repair(cdir, review)
+                report.write_text(json.dumps(dict(diagnosis, primitive="other")))
+                with self.assertRaisesRegex(ValueError, "Stale"):
+                    campaign.accept_repair(cdir, review)
+                report.write_text(json.dumps(diagnosis))
+                self.assertEqual(campaign.accept_repair(cdir, review)["fixed"], [sid])
+                analyze.side_effect = [TimeoutError("hung"), (matched, None)]
+                rec3 = campaign.recheck_signatures(cdir, sig_filter=sid, catalog=self.catalog)
+                self.assertEqual(rec3["verdicts"], {"BLOCKED": 1, "VERIFIED": 1})
+                self.assertEqual(rec3["verified"], [])
+                reopened = next(i for i in campaign.repair_status(cdir)["signatures"] if i["sig_id"] == sid)
+                self.assertEqual((reopened["status"], reopened["review"]), ("OPEN", None))
+                (cdir / "corpus/traces/r01__s_div.sts2rec").unlink()
+                analyze.side_effect = [(matched, None)]
+                rec4 = campaign.recheck_signatures(cdir, sig_filter=sid, catalog=self.catalog)
+                self.assertEqual(rec4["missing_traces"], [sid])
+                self.assertEqual(rec4["verified"], [])
 
-                with mock.patch.object(campaign.differential, "_analyze", return_value=({"status": "match"}, None)):
-                    rec2 = campaign.recheck_signatures(cdir, catalog=self.catalog)
-                self.assertEqual(rec2["fixed"], [new_sid])
+    def test_repair_distinguishes_masked_changed_and_partial(self) -> None:
+        old = {"signature": "old", "seq": 12}
+        result = {"status": "DIVERGED", "signature": "other", "matched_seqs": set()}
+        for seq, expected in [(8, "BLOCKED"), (12, "CHANGED"), (14, "BLOCKED")]:
+            self.assertEqual(repair.verdict(old, {**result, "first_divergence": {"seq": seq}}), expected)
+        self.assertEqual(repair.verdict(old, {**result, "status": "MATCH"}), "BLOCKED")
+        self.assertEqual(repair.verdict(old, {**result, "matched_seqs": {12}, "status": "INCOMPLETE"}), "PARTIAL")
+        self.assertEqual(repair.verdict(old, {**result, "signature": "old", "first_divergence": {"seq": 12}}), "STILL_FAILING")
 
-            st_final = campaign.get_status(cdir, catalog=self.catalog)
-            self.assertEqual(st_final["signatures"]["counts"]["OPEN"], 0)
-            self.assertEqual(st_final["signatures"]["counts"]["FIXED"], 2)
+    def test_historical_matching_trace_can_regress_without_rewriting_baseline(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            campaign.init_campaign(root, offline_identity={"game_version": "v0.115.0"})
+            batch = root / "rounds" / "legacy"
+            batch.mkdir(parents=True)
+            row = {"id": "original", "status": "MATCH", "trace_path": "traces/original.sts2rec"}
+            (batch / "results.jsonl").write_text(json.dumps(row))
+            trace = root / "corpus/traces/legacy__original.sts2rec"
+            trace.write_bytes(b"legacy")
+            meta = json.loads((root / "campaign.json").read_bytes())
+            meta["round_count"] = 1
+            meta["rounds"] = [{"source_batch_dir": "old/rounds/legacy", "round_label": "legacy", "traces_kept": 1}]
+            (root / "campaign.json").write_text(json.dumps(meta))
+            failure = {"seq": 42, "label": "begin", "differences": [{"path": "rng.Niche.counter"}]}
+            report = {"status": "diverged", "first_divergence": failure, "frames": [failure]}
+            with (
+                mock.patch.object(campaign.differential, "verifier_identity", return_value={"build": "changed"}),
+                mock.patch.object(campaign.differential, "_driver"),
+                mock.patch.object(campaign.differential, "_analyze", return_value=(report, None)),
+                mock.patch.object(batch_oracle, "trace_coverage_layers", return_value={
+                    "reached_coverage": {"cards_played_base": ["BASH"]}, "verified_coverage": {}}),
+            ):
+                for _ in range(2):
+                    out = campaign.recheck_signatures(root, all_traces=True, catalog=self.catalog)
+                    self.assertEqual(out["regressions"], ["corpus/traces/legacy__original.sts2rec"])
+                    self.assertEqual(out["checked"], 1)
+            self.assertFalse(out["results"][0]["trusted"])
+            self.assertEqual(campaign.repair_status(root)["signatures"], [])
+            status = campaign.get_status(root, catalog=self.catalog)
+            self.assertEqual(status["replayed"]["reached_coverage"]["cards_played_any"], 1)
+            self.assertEqual(status["replayed"]["verified_coverage"]["cards_played_any"], 0)
+            self.assertEqual(status["coverage_counts"]["reached"]["cards_played_any"], 0)
+
+    def test_repeated_failures_do_not_win_generator_budget(self) -> None:
+        alloc = campaign._allocate_counts([
+            {"name": "old", "runs": 50, "diverged_hits": 50},
+            {"name": "new", "runs": 50, "verified_hits": 5, "new_signatures": 1},
+        ], 20)
+        self.assertGreater(alloc["new"], alloc["old"])
 
 
 if __name__ == "__main__":

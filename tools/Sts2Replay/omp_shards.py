@@ -9,9 +9,10 @@ from pathlib import Path
 from typing import Any
 
 if __package__:
-    from . import batch_oracle
+    from . import batch_oracle, repair
 else:
     import batch_oracle
+    import repair
 
 ROOT = batch_oracle.ROOT
 Record = dict[str, Any]
@@ -415,7 +416,7 @@ def triage_divergences(
 
         trace_rel = c.get("example_trace")
         repro_cmd = (
-            f"uv run python -m tools.Sts2Replay.differential analyze {batch_out_dir / trace_rel} --combat 1"
+            f"uv run python -m tools.Sts2Replay.differential {batch_out_dir / trace_rel} --combat 1"
             if trace_rel
             else None
         )
@@ -453,16 +454,7 @@ def triage_divergences(
         for ref in source_refs[:25]:
             lh = ", ".join(f"`{x}`" for x in ref["lean_hints"]) or "(搜索 ID)"
             prompt_lines.append(f"- `{ref['id']}` ({ref['kind']}): C# `{ref['csharp_source']}` | Lean {lh}")
-        prompt_lines.extend(
-            [
-                "",
-                "## 请输出诊断结论（不要直接修改文件）",
-                "1. **分类**：`LEAN_BUG` / `UNMODELED_FEATURE` / `PROTOCOL_EXTRACTION_BUG` / `ORACLE_ADAPTER_BUG`",
-                "2. **根因与行号证据**：分别给出 `reference/sts2/.../*.cs:L...` 和 `Sts2Model/.../*.lean:L...` 的精确行号对比",
-                "3. **最小修复方案**：描述需要修改的 Lean/Python 逻辑以及应补充的回归 witness",
-                "",
-            ]
-        )
+        prompt_lines.extend(repair.diagnosis_prompt(cid, c["count"]))
         ppath.write_text("\n".join(prompt_lines), encoding="utf-8")
         bundles.append({"cluster_id": cid, "signature": c["signature"], "count": c["count"], "bundle_json": str(cpath), "prompt_md": str(ppath)})
 
