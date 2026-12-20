@@ -9,10 +9,7 @@ namespace Sts2Sim.ReplayWorker
 open Lean Sts2Model.Core Sts2Model.Model Sts2Model.Content Sts2Model.Combat
 open Sts2Model.Multiplayer Sts2Model.Replay
 
-private def env : EffectEnv :=
-  { vanillaEffectEnv with
-    cardEffect := fun c => (vanillaEffectEnv.cardEffect c).filter (!·.isOpaque)
-    potionEffect := fun id => (vanillaEffectEnv.potionEffect id).filter (!·.isOpaque) }
+private def env := Driver.executable vanillaEffectEnv
 
 private def objectField (j : Json) (k : String) : Except String Json :=
   match j.getObjVal? k with
@@ -95,184 +92,55 @@ private def checkNamedCombatRng (cs : CombatState) : Except String Unit := do
   for (name, value) in streams do
     if value.isNone then throw s!"missing RNG: {name}"
 
-private structure CombatSession where
-  combat : CombatState
+/-- At a recorded boundary the existing instances use their network IDs.
+    New internal IDs can skip values (powers, orbs, unchosen candidates) and
+    can enter in a different order than they were allocated. -/
+private def showPile (firstLocal : Nat) (firstNet : Option Nat) (entered : Array Nat)
+    (cards : List CardInstance) : Except String Json := do
+  let values ← cards.mapM fun c => do
+    let index ← if c.instanceId < firstLocal then pure c.instanceId else do
+      let some base := firstNet | throw "missing next combat card index for generated card"
+      let some offset := entered.idxOf? c.instanceId | throw s!"unregistered combat card: {c.instanceId}"
+      pure (base + offset)
+    pure (Json.arr #[toJson index, toJson c.modelId.entry, toJson c.upgradeLevel])
+  return toJson values
+
+private structure CombatSession extends Driver where
+  firstNewCard : Nat
   run : RunState
-  queues : ActionQueueSet
-  sync : PlayerChoiceSynchronizer
-  pending : List (Nat × PendingCardChoice) := []
-  outcome : CombatOutcome := .ongoing
 
 namespace CombatSession
 
-private def ready (cs : CombatState) (pid : PlayerId) : Bool :=
-  cs.turnReady.any fun r => r.playerId == pid && r.readyToEnd
+private def resolveCard (s : CombatSession) (index : Nat) : Except String CardInstanceId := do
+  if index < s.firstNewCard then return index
+  let some id := s.combat.enteredCardIds[index - s.firstNewCard]?
+    | throw s!"unassigned combat card index: {index}"
+  return id
 
-private def waitingFor (cs : CombatState) (p : Player) : Bool :=
-  (cs.findCreature p.creatureId).any Creature.isAlive && !ready cs p.playerId
-
-def finishAction (s : CombatSession) (id : Option Nat) (r : HeadlessCardResult) :
-    Except String CombatSession := do
-  if let some err := r.error then throw err
-  if let some err := r.combat.deathEffectError then throw err
-  unless r.stream.isEmpty do throw "unconsumed combat choices"
-  let mut qs := s.queues
-  let mut pending := s.pending
-  if let some choice := r.pending then
-    let actionId ← match id with
-      | some current => pure current
-      | none => do
-        let (q, action, true) := qs.enqueue choice.actionOwner .combat false false (.hookAction qs.nextHookId)
-          | throw "cannot queue turn setup"
-        qs := { q.beginExecuting action with nextHookId := qs.nextHookId + 1 }
-        pure action
-    let (paused, true) := qs.pauseActionForPlayerChoice actionId
-      { cancelPlayCardActions := choice.action.cancelsOtherPlays } | throw "choice has no executing action"
-    qs := paused
-    pending := pending ++ [(actionId, choice)]
-  else if let some action := id then
-    qs := qs.popAction action
-  let cs := if r.outcome == .ongoing then r.combat.players.foldl (fun state p =>
-      if (state.findCreature p.creatureId).any Creature.isDead then setReadyToEndTurn state p.playerId false
-      else state) r.combat else r.combat
-  if r.outcome != .ongoing then
-    qs := qs.combatEnded
-    pending := []
-  pure { s with combat := cs, queues := qs, sync := r.sync, pending, outcome := r.outcome }
-
-private def enterPlay (s : CombatSession) (environment : EffectEnv) (pid : PlayerId) :
-    Except String CombatSession := do
-  if s.outcome != .ongoing || s.pending.any (fun x => x.2.actionOwner == pid) then pure s
-  else
-    let some p := s.combat.findPlayer pid | throw "missing turn participant"
-    if !waitingFor s.combat p then pure s
-    else
-      let (cs, _, _, stream) ← runAutoPrePlayPhase environment s.combat pid s.queues.nextActionId
-      let (combat, outcome) := checkWinCondition (checkAllPlayersDead cs) (environment.behaviorReg cs)
-      s.finishAction none { combat, outcome, stream, sync := s.sync }
-
-def setupPartyTurn (s : CombatSession) (environment : EffectEnv) : Except String CombatSession := do
-  let active := s.combat.players.filter (waitingFor s.combat)
-  let mut next := s
-  for p in active do
-    let r ← setupPlayerTurnResumable environment next.combat p.playerId 5 next.queues.nextActionId [] next.sync
-    next ← next.finishAction none r
-    if next.outcome != .ongoing then return next
-  let (combat, outcome) := runSideTurnStartLifecycle next.combat (environment.behaviorReg next.combat)
-    .player [] (some (active.map (·.creatureId)))
-  next ← next.finishAction none { combat, outcome, sync := next.sync }
-  for p in active do
-    next ← next.enterPlay environment p.playerId
-  pure next
-
-private def maybeAdvanceTurn (s : CombatSession) (environment : EffectEnv) : Except String CombatSession := do
-  if s.outcome != .ongoing || !s.pending.isEmpty then return s
-  if s.combat.players.any (waitingFor s.combat) then return s
-  if rippleBasinTurnNeedsHistory s.combat then throw "missing combat history for turn-end Ripple Basin"
-  for e in s.combat.enemies do
-    let mid := (e.monster.map (·.modelId)).getD e.modelId
-    if e.isAlive && (environment.monsterBlueprint mid).isNone then
-      throw s!"unknown enemy: {mid.entry}"
-  let team := s.combat.players.length > 1
-  let r ← execEnemyTurnResumable environment s.combat s.queues.nextActionId [] s.sync team
-  let post ← s.finishAction none r
-  if team && post.outcome == .ongoing then post.setupPartyTurn environment else pure post
-
-private def executeAction (s : CombatSession) (environment : EffectEnv) (pid : PlayerId)
-    (kind : String) (step : Json) : Except String CombatSession := do
-  unless s.outcome == .ongoing && s.combat.isInProgress do throw "combat is over"
-  let cs := s.combat
-  let some p := cs.findPlayer pid | throw s!"unknown player {pid}"
-  unless (cs.findCreature p.creatureId).any Creature.isAlive do throw "player is down"
-  let some pcs := p.combatState | throw "missing player combat state"
-  unless cs.currentSide == .player && pcs.phase == .play do throw "not in play phase"
-  if let some (_, pending) := s.pending.find? (fun x => x.2.actionOwner == pid) then
-    throw s!"missing choice {pending.choiceId} for {pending.chooser}"
-  if ready cs pid && kind != "undo_end_turn" then throw "player already ended turn"
-  let payload ← match kind with
-    | "play_card" =>
-        let cid : Nat ← getFieldReq step "card"
-        let entry : String ← getFieldReq step "entry"
-        let some card := pcs.piles.hand.find? (·.instanceId == cid) | throw s!"card {cid} not in hand"
-        unless card.modelId.entry == entry do
-          throw s!"card {cid}: expected {entry}, found {card.modelId.entry}"
-        let tt := (environment.behaviorReg cs card.modelId).cardTargetType cs card
-        let target : Option Nat ← getFieldOpt step "target"
-        unless Sts2Model.Run.Expedition.legalTarget cs p tt target do throw s!"invalid target for {entry}"
-        let some spec := environment.cardEffect card | throw s!"unmodeled card: {card.modelId.entry}"
-        if spec.isOpaque then throw s!"unmodeled card operation: {card.modelId.entry}"
-        pure (.playCard cid (if tt == .self then some p.creatureId else target))
-    | "use_potion" =>
-        let slot : Nat ← getFieldReq step "slot"
-        let some pot := p.potions[slot]?.join | throw "empty potion slot"
-        let some prog := environment.potionEffect pot.modelId | throw s!"unmodeled potion: {pot.modelId.entry}"
-        if prog.isOpaque then throw s!"unmodeled potion operation: {pot.modelId.entry}"
-        let target : Option Nat ← getFieldOpt step "target"
-        pure (.usePotion slot target)
-    | "discard_potion" =>
-        let slot : Nat ← getFieldReq step "slot"
-        pure (.discardPotion slot)
-    | "end_turn" => pure (.endPlayerTurn true)
-    | "undo_end_turn" => pure .undoEndPlayerTurn
-    | _ => throw s!"unsupported external input {kind}"
-  let isCard := kind == "play_card"
-  let (qs, id, true) := s.queues.enqueue pid .combatPlayPhaseOnly true isCard payload
-    | throw "action rejected"
-  let (qs, some action) := qs.getReadyAction | throw "queue is paused"
-  unless action.actionId == id do throw "earlier action must execute first"
-  let base := { s with queues := qs.beginExecuting id }
-  let r ← match kind with
-    | "play_card" =>
-        match payload with
-        | .playCard cid target =>
-            let r := execPlayCardHeadless environment cs pid cid target 0 [] base.sync
-            if !r.accepted && r.error.isNone then
-              let entry : String ← getFieldReq step "entry"
-              throw s!"card cannot be played: {entry}"
-            pure r
-        | _ => throw "internal action mismatch"
-    | "use_potion" =>
-        match payload with
-        | .usePotion slot target =>
-            let r := execUsePotionResumable environment cs pid slot target 0 [] base.sync
-            if !r.accepted && r.error.isNone then
-              let some pot := p.potions[slot]?.join | throw "empty potion slot"
-              throw s!"potion cannot be used: {pot.modelId.entry}"
-            pure r
-        | _ => throw "internal action mismatch"
-    | "discard_potion" =>
-        let slot : Nat ← getFieldReq step "slot"
-        let (next, ok) := Sts2Model.Command.discardCombatPotion cs environment.behaviorReg pid slot
-        unless ok do throw "empty potion slot"
-        let (checked, outcome) := checkWinCondition (checkAllPlayersDead next) (environment.behaviorReg next)
-        pure { combat := checked, outcome, sync := base.sync, accepted := true }
-    | "end_turn" =>
-        pure { combat := setReadyToEndTurn cs pid true, sync := base.sync, accepted := true }
-    | "undo_end_turn" => do
-        let (next, ok) := tryUndoReadyToEndTurn cs pid
-        unless ok do throw "cannot undo end turn"
-        pure { combat := next, sync := base.sync, accepted := true }
-    | _ => throw s!"unsupported external input {kind}"
-  let next ← base.finishAction (some id) r
-  next.maybeAdvanceTurn environment
-
-private def answer (s : CombatSession) (environment : EffectEnv) (pid : PlayerId)
-    (choiceId : Nat) (result : ChoiceResult) : Except String CombatSession := do
-  unless s.outcome == .ongoing && s.combat.isInProgress do throw "combat is over"
-  let some (old, choice) := s.pending.find? (fun x => x.2.accepts s.combat pid choiceId result)
-    | throw s!"invalid choice {choiceId} for player {pid}"
-  let (qs, id) := s.queues.resumeAction old
-  let (qs, some action) := qs.getReadyAction | throw "no action to resume"
-  unless action.actionId == id do throw "resumption out of order"
-  let sync := s.sync.recordChoice pid choiceId result
-  let r ← resumeCardPlay environment s.combat choice id [(pid, choiceId, result)] sync
-  let resumed ← finishAction
-    { s with queues := qs.beginExecuting id, pending := s.pending.filter (·.1 != old) } (some id) r
-  let resumed ← match action.payload with
-    | .hookAction _ =>
-        if s.combat.players.length > 1 then resumed.enterPlay environment action.ownerId else pure resumed
-    | _ => pure resumed
-  resumed.maybeAdvanceTurn environment
+private def decodePayload (s : CombatSession) (pid : PlayerId) (kind : String) (step : Json) :
+    Except String ReplayActionPayload := do
+  match kind with
+  | "play_card" =>
+      let index : Nat ← getFieldReq step "card"
+      let cid ← s.resolveCard index
+      let entry : String ← getFieldReq step "entry"
+      let some p := s.combat.findPlayer pid | throw s!"unknown player {pid}"
+      let some pcs := p.combatState | throw "missing player combat state"
+      let some card := pcs.piles.hand.find? (·.instanceId == cid) | throw s!"card {index} not in hand"
+      unless card.modelId.entry == entry do
+        throw s!"card {index}: expected {entry}, found {card.modelId.entry}"
+      let target : Option Nat ← getFieldOpt step "target"
+      pure (.playCard cid target)
+  | "use_potion" =>
+      let slot : Nat ← getFieldReq step "slot"
+      let target : Option Nat ← getFieldOpt step "target"
+      pure (.usePotion slot target)
+  | "discard_potion" =>
+      let slot : Nat ← getFieldReq step "slot"
+      pure (.discardPotion slot)
+  | "end_turn" => pure (.endPlayerTurn true)
+  | "undo_end_turn" => pure .undoEndPlayerTurn
+  | _ => throw s!"unsupported external input {kind}"
 
 end CombatSession
 
@@ -291,16 +159,15 @@ private def project (s : CombatSession) : Except String Json := do
     | .victory => "victory"
     | .defeat => "defeat"
     | .ongoing => "ongoing"
-  let pile := fun (cards : List CardInstance) =>
-    toJson (cards.map fun c => (c.modelId.entry, c.upgradeLevel))
+  let pile := showPile s.firstNewCard (some s.firstNewCard) cs.enteredCardIds
   let playerJson := fun (p : Player) => do
     let some pcs := p.combatState | throw "missing player combat state"
     let ps := pcs.piles
     pure (toString p.playerId, Json.mkObj [
       ("energy", toJson pcs.energy), ("stars", toJson pcs.stars), ("turn_number", toJson pcs.turnNumber),
       ("potions", toJson (p.potions.map (·.map fun pot => pot.modelId.entry))),
-      ("piles", Json.mkObj [("Hand", pile ps.hand), ("Draw", pile ps.draw), ("Discard", pile ps.discard),
-        ("Exhaust", pile ps.exhaust), ("Play", pile ps.play)])])
+      ("piles", Json.mkObj [("Hand", ← pile ps.hand), ("Draw", ← pile ps.draw), ("Discard", ← pile ps.discard),
+        ("Exhaust", ← pile ps.exhaust), ("Play", ← pile ps.play)])])
   let creatureJson := fun (c : Creature) =>
     (toString c.id, Json.mkObj [ ("model", toJson c.modelId.entry), ("current_hp", toJson c.currentHp),
       ("max_hp", toJson c.maxHp), ("block", toJson c.block),
@@ -310,9 +177,24 @@ private def project (s : CombatSession) : Except String Json := do
     ("creatures", Json.mkObj (cs.allCreatures.map creatureJson)),
     ("players", Json.mkObj (← cs.players.mapM playerJson))])
 
+/-- The recording carries the encounter ID, not just the currently occupied slots.
+    Standalone Lean traces instead persist the resolved formation in the snapshot. -/
+private def recordedSlots (j : Json) (dread : Bool) : Except String (List String) := do
+  let entry : String ← getFieldReq j "encounterEntry"
+  let events := ["DENSE_VEGETATION_EVENT_ENCOUNTER", "FAKE_MERCHANT_EVENT_ENCOUNTER",
+    "MYSTERIOUS_KNIGHT_EVENT_ENCOUNTER", "PUNCH_OFF_EVENT_ENCOUNTER",
+    "BATTLEWORN_DUMMY_EVENT_V1_ENCOUNTER", "BATTLEWORN_DUMMY_EVENT_V2_ENCOUNTER",
+    "BATTLEWORN_DUMMY_EVENT_V3_ENCOUNTER"]
+  unless events.contains entry ||
+      [overgrowthActSpec, underdocksActSpec, hiveActSpec, gloryActSpec].any
+        (fun act => act.encounters.any (·.id == entry)) do
+    throw s!"unknown encounter: {entry}"
+  return vanillaEncounterSlots entry dread
+
 private def openSession (initial : Json) : Except String CombatSession := do
   let wire : WireCombatSnapshot ← fromJson? initial
   let cs0 ← decodeCombatSnapshot wire
+  unless cs0.enteredCardIds.isEmpty do throw "expected fresh combat card registry"
   let roomStr : String ← getFieldReq initial "roomType"
   let room ← decodeRoomType roomStr
   let floor : Nat ← getFieldReq initial "totalFloors"
@@ -353,7 +235,16 @@ private def openSession (initial : Json) : Except String CombatSession := do
     let orbCap : Nat ← getFieldReq rj "orbCapacity"
     let p ← materializePlayer rj p (some orbCap)
     let some balance := gold.lookup p.playerId | throw s!"missing player gold: {p.playerId}"
-    players := players ++ [{ p with gold := balance }]
+    -- CombatSetUp has cloned the deck, but BeforeCombatStart has not run yet.
+    let entering ← Sts2Model.Run.Expedition.fillBeforeCombat env { p with gold := balance } fun _ =>
+      (env.outOfCombatPotionPool p).mapM fun (entry, rarity) => do
+        let tier ← match rarity with
+          | .common => pure Sts2Model.Run.PotionRewardRarity.common
+          | .uncommon => pure .uncommon
+          | .rare => pure .rare
+          | _ => throw s!"invalid generated potion rarity: {entry}"
+        return ⟨ModelId.mkPotion entry, tier⟩
+    players := players ++ [entering]
   for enemy in cs0.enemies do
     let some bp := env.monsterBlueprint enemy.modelId | throw s!"unmodeled enemy: {enemy.modelId.entry}"
     let some m := enemy.monster | throw "missing monster state"
@@ -365,6 +256,7 @@ private def openSession (initial : Json) : Except String CombatSession := do
     monsterAiRng := some (← decodeRng ai)
     roomType := room, totalFloors := floor, ascensionLevel := asc
     actIndex := act, encounterSize := cs0.enemies.length, encounterIsWeak := encounterIsWeak
+    encounterSlots := ← recordedSlots initial isDread
     isDread := isDread, dominion := dominion, runModels := runModels }
   checkNamedCombatRng ready
   let run : RunState :=
@@ -372,46 +264,46 @@ private def openSession (initial : Json) : Except String CombatSession := do
       players := players, runModels := runModels, dominion := dominion
       currentRoom := room, totalFloors := floor }
   let choiceIds : List (Nat × Nat) ← getFieldReq initial "nextChoiceIds"
-  let ids := players.map (·.playerId)
-  let qs := (ActionQueueSet.init ids 0 0).setUpForCombat.combatStarted
-  pure { combat := ready, run, queues := qs, sync := { nextChoiceIds := choiceIds } }
-
-private def opening (s : CombatSession) : Except String CombatSession := do
-  let ids := s.combat.players.map (·.playerId)
-  if ids.length > 1 then
-    let combat ← prepareCombatOpening env s.combat s.run (runMonsterRoomEntry env)
-    { s with combat := combat }.setupPartyTurn env
-  else
-    let r ← beginCombatResumable env s.combat s.run (runMonsterRoomEntry env) [] s.sync
-    s.finishAction none r
+  return { toDriver := Driver.init ready { nextChoiceIds := choiceIds }, firstNewCard := cs0.nextInstanceId, run }
 
 private def stepIdOf (step : Json) : Except String Nat := do
   match ← getFieldOpt step "stepId" with
   | some id => pure id
   | none => getFieldReq step "seq"
 
+private def decodeAnswer (s : CombatSession) (step : Json) : Except String (PlayerId × Nat × ChoiceResult) := do
+  let pid ← getFieldReq step "player"
+  let choiceId ← getFieldReq step "choice"
+  let result ← decodeChoiceResult (← getFieldReq step "result")
+  let result ← match result with
+    | .cards ids => pure (ChoiceResult.cards (← ids.mapM s.resolveCard))
+    | other => pure other
+  return (pid, choiceId, result)
+
 private def applyCombatStep (s : CombatSession) (step : Json) (first : Bool) :
     Except String (CombatSession × Bool) := do
   let kind : String ← getFieldReq step "kind"
-  if first then
-    unless kind == "begin" do throw "first step must be begin"
-    pure (← opening s, false)
-  else
-    if kind == "begin" then throw "begin must be the first step"
-    let next ← if kind == "answer" then
-        let pid : Nat ← getFieldReq step "player"
-        let choiceId : Nat ← getFieldReq step "choice"
-        let wresult : WireChoiceResult ← getFieldReq step "result"
-        let result ← decodeChoiceResult wresult
-        s.answer env pid choiceId result
-      else
-        let pid : Nat ← getFieldReq step "player"
-        s.executeAction env pid kind step
-    pure (next, false)
+  if !first && kind != "advance_turn" then s.toDriver.checkInput
+  let d ← if first then
+      unless kind == "begin" do throw "first step must be begin"
+      s.toDriver.opening vanillaEffectEnv s.run
+    else if kind == "begin" then
+      throw "begin must be the first step"
+    else if kind == "advance_turn" then
+      let choices : List Json ← getFieldD step "choices" []
+      s.toDriver.advanceTurn vanillaEffectEnv (← choices.mapM (decodeAnswer s))
+    else if kind == "answer" then
+      let (pid, choiceId, result) ← decodeAnswer s step
+      s.toDriver.answer vanillaEffectEnv pid choiceId result
+    else
+      let pid : Nat ← getFieldReq step "player"
+      let payload ← s.decodePayload pid kind step
+      s.toDriver.step vanillaEffectEnv pid payload
+  pure ({ s with toDriver := d }, false)
 
 private def replayCombat (j : Json) : Except String Json := do
   let schema : String ← getFieldReq j "schema"
-  unless schema == "sts2.replay-input.v2" do throw "unsupported replay input schema"
+  unless schema == "sts2.replay-input.v3" do throw "unsupported replay input schema"
   let initialJson ← objectField j "initial"
   let mut session ← openSession initialJson
   let steps : List Json ← getFieldReq j "steps"
@@ -443,9 +335,6 @@ private def replayCombat (j : Json) : Except String Json := do
       ("error", toJson s!"seq {lastLabel}: missing choice {pending.choiceId} for {pending.chooser}")]
   pure (Json.mkObj [("frames", .arr frames)])
 
-private def showPile (cards : List CardInstance) : Json :=
-  toJson (cards.map fun c => Json.arr #[toJson c.instanceId, toJson c.modelId.entry, toJson c.upgradeLevel])
-
 private def showCreature (c : Creature) : String × Json :=
   (toString c.id, Json.mkObj [
     ("model", toJson (c.modelId.category ++ "." ++ c.modelId.entry)), ("hp", toJson c.currentHp),
@@ -464,6 +353,7 @@ private def runStep (j : Json) : Except String Json := do
   unless schema == "sts2.step-input.v2" do throw "unsupported step input schema"
   let stateJson ← objectField j "state"
   let wire : WireCombatSnapshot ← fromJson? stateJson
+  let firstNet : Option Nat ← getFieldOpt stateJson "nextCombatCardIndex"
   let [wp] := wire.players | throw "expected one player"
   let some _ := lookupCharacterPoolData wp.characterEntry | throw s!"unknown character {wp.characterEntry}"
   for relic in wp.relics do
@@ -501,6 +391,7 @@ private def runStep (j : Json) : Except String Json := do
       piles := { hand, draw, discard, exhaust, play := pcs.piles.play }
       phase := .play, orbQueue := { pcs.orbQueue with capacity := orbCapacity } } }
   let before := { cs with
+    encounterSlots := ← recordedSlots stateJson cs.isDread
     players := [player], totalFloors := totalFloors, roomType := ← decodeRoomType room }
   let cardId : Nat ← getFieldReq j "cardId"
   let targetId : Option Nat ← getFieldOpt j "targetId"
@@ -517,12 +408,13 @@ private def runStep (j : Json) : Except String Json := do
     ("combatCardGenerationRng", showRng cs.combatCardGenerationRng), ("nicheRng", showRng cs.nicheRng),
     ("combatEnergyCostsRng", showRng cs.combatEnergyCostsRng), ("combatOrbsRng", showRng cs.combatOrbsRng),
     ("combatPotionGenerationRng", showRng cs.combatPotionGenerationRng)]
+  let pile := showPile wire.nextInstanceId firstNet cs.enteredCardIds
   let prediction := Json.mkObj [
     ("energy", toJson pcs.energy), ("stars", toJson pcs.stars), ("rng", rng),
     ("creatures", Json.mkObj ((cs.allies ++ cs.enemies).map showCreature)),
-    ("hand", showPile pcs.piles.hand), ("draw", showPile pcs.piles.draw),
-    ("discard", showPile pcs.piles.discard), ("exhaust", showPile pcs.piles.exhaust),
-    ("play", showPile pcs.piles.play)]
+    ("hand", ← pile pcs.piles.hand), ("draw", ← pile pcs.piles.draw),
+    ("discard", ← pile pcs.piles.discard), ("exhaust", ← pile pcs.piles.exhaust),
+    ("play", ← pile pcs.piles.play)]
   pure (Json.mkObj [("prediction", prediction)])
 
 private def handle (j : Json) : Json :=

@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import os
+import select
 import subprocess
 import sys
+import time
 import zlib
 from contextlib import contextmanager
 from pathlib import Path
@@ -21,6 +25,10 @@ ROOT = Path(__file__).resolve().parents[2]
 Record = dict[str, Any]
 SUPPORTED_SCHEMAS = frozenset(("sts2_ideal.full_recorder.v1", "sts2_ideal.recorder.v2"))
 PILES = protocol.PILES
+REPLAY_INPUT_SCHEMA = "sts2.replay-input.v3"
+STEP_INPUT_SCHEMA = "sts2.step-input.v2"
+DIFFERENTIAL_SCHEMA = "sts2.differential.v1"
+WITNESS_SCHEMA = "sts2.witness.v1"
 
 
 def _audit(snapshot: Record, seq: int, previous: Record, events: list) -> None:
@@ -65,6 +73,8 @@ def _extract(path: Path, combat_index: int, context: Record) -> Record:
     ready_round = 0
     turn_started_round = 0
     pending_turn_step: Record | None = None
+    enemy_turn = False
+    flush_queued = False
     finishing = False
     won = False
     base_run_state: Record | None = None
@@ -119,6 +129,7 @@ def _extract(path: Path, combat_index: int, context: Record) -> Record:
             continue
         cs = snapshot.get("combat_state") if snapshot else None
         if cs:
+            enemy_turn = cs["current_side"] == "Enemy"
             _audit(snapshot, seq, previous, context["rng_audit"])
         if category == "unknown_action":
             raise ValueError(f"seq {seq}: unsupported action {payload['action']['action_class']}")
@@ -176,6 +187,16 @@ def _extract(path: Path, combat_index: int, context: Record) -> Record:
                     else:
                         ready_players.discard(input_data["player"])
                 continue
+        elif kind == "player_unended_turn":
+            # CardSelectCmd.UndoEndTurnIfNecessary can revoke readiness
+            # inside EndPlayerTurnAction before the hook starts executing.
+            ready_players.discard(int(payload["player_net_id"]))
+            continue
+        elif kind == "action_enqueued" and (payload.get("action") or {}).get("action_class") == "ReadyToBeginEnemyTurnAction":
+            # BeforeFlush has finished. The triggering action can be a card,
+            # not just EndPlayerTurnAction. Never inject a player input for it.
+            flush_queued = True
+            continue
         elif kind == "action_cancelled":
             action = payload.get("action") or {}
             action_id = action.get("action_id")
@@ -213,7 +234,12 @@ def _extract(path: Path, combat_index: int, context: Record) -> Record:
         elif kind == "player_choice_received":
             ensure_begin()
             choice = protocol.choice_input(payload)
-            emit("answer", {"player": choice["player"], "choice": choice["choice"], "result": choice["result"]})
+            # A BlockingPlayerChoiceContext completes inside the enemy move.
+            # A paused action instead resumes via its own answer step.
+            if pending_turn_step is not None and enemy_turn and not paused:
+                pending_turn_step.setdefault("choices", []).append(choice)
+            else:
+                emit("answer", choice)
             inputs.append({"seq": seq, "kind": "choice", **choice})
             continue
         elif kind == "combat_won":
@@ -234,10 +260,17 @@ def _extract(path: Path, combat_index: int, context: Record) -> Record:
             if cs and (cs.get("is_ending") or not cs.get("is_in_progress")):
                 finishing = True
                 continue
+            if flush_queued and not in_flight and not paused:
+                if cs and steps and not steps[-1]["observe"]:
+                    mark_observe(steps[-1], seq, snapshot, "ongoing", "before_flush")
+                pending_turn_step = emit("advance_turn")
+                flush_queued = False
+                continue
             if meta.get("kind") == "end_turn":
                 alive = _alive_player_ids(snapshot)
-                if alive and alive.issubset(ready_players):
-                    pending_turn_step = steps[-1] if steps else None
+                post_play = cs and any(p["phase"] == "AutoPostPlay" for p in cs["players"])
+                if alive and alive.issubset(ready_players) and not post_play and not paused:
+                    pending_turn_step = emit("advance_turn")
                     continue
             if (cs and not in_flight and not paused and turn_started_round >= cs["round_number"] and steps):
                 last = steps[-1]
@@ -278,9 +311,9 @@ def _extract(path: Path, combat_index: int, context: Record) -> Record:
         if category == "external":
             raise ValueError(f"seq {seq}: unsupported in-combat input {kind}")
 
-    if initial is None or not steps:
+    if initial is None or not steps or not any(step.get("observe") for step in steps):
         raise ValueError("no complete player-turn checkpoints")
-    return {"schema": "sts2.replay-input.v2", "mode": "combat", "initial": initial, "steps": steps}
+    return {"schema": REPLAY_INPUT_SCHEMA, "mode": "combat", "initial": initial, "steps": steps}
 
 
 def _context(path: Path) -> Record:
@@ -301,33 +334,167 @@ def prepare(path: Path, combat_index: int) -> tuple[Record, Record]:
     return _request(path, combat_index, context), context
 
 
-@contextmanager
-def _driver():
+def _worker_executable() -> Path:
+    return Path(ROOT) / ".lake" / "build" / "bin" / "sts2sim"
+
+
+def _file_sha256(path: Path, label: str) -> str:
     try:
-        process = subprocess.Popen(["lake", "exe", "sts2sim", "--worker"], cwd=ROOT,
-                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                   stderr=subprocess.PIPE, encoding="utf-8")
+        digest = hashlib.sha256()
+        with path.open("rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(chunk)
+        return digest.hexdigest()
     except OSError as exc:
-        raise RuntimeError("cannot start `lake exe sts2sim --worker`; run `lake build sts2sim` first") from exc
+        raise RuntimeError(f"{label} unavailable at {path}: {exc}") from exc
+
+
+def verifier_identity() -> Record:
+    """Hashes of the native executable and verifier sources plus the wire/report schemas."""
+    executable = _worker_executable()
+    if not executable.is_file():
+        raise RuntimeError(f"prebuilt Lean replay worker unavailable at {executable}; run `lake build sts2sim` first")
+    protocol_file = getattr(protocol, "__file__", None)
+    if not protocol_file:
+        raise RuntimeError("protocol.py unavailable for verifier identity")
+    return {
+        "schema": "sts2.verifier-identity.v1",
+        "executable": str(executable.resolve()),
+        "executable_sha256": _file_sha256(executable, "Lean replay worker"),
+        "protocol_sha256": _file_sha256(Path(protocol_file).resolve(), "protocol.py"),
+        "differential_sha256": _file_sha256(Path(__file__).resolve(), "differential.py"),
+        "replay_input_schema": REPLAY_INPUT_SCHEMA,
+        "step_input_schema": STEP_INPUT_SCHEMA,
+        "differential_schema": DIFFERENTIAL_SCHEMA,
+        "witness_schema": WITNESS_SCHEMA,
+    }
+
+
+def _terminate(process: subprocess.Popen) -> None:
+    try:
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=2)
+    except Exception:
+        pass
+
+
+def _stderr_text(process: subprocess.Popen, wait: float = 0.2) -> str:
+    if process.stderr is None:
+        return ""
+    fd = process.stderr.fileno()
+    chunks: list[bytes] = []
+    deadline = time.monotonic() + wait
+    try:
+        while True:
+            remaining = max(0.0, deadline - time.monotonic())
+            ready, _, _ = select.select([fd], [], [], remaining)
+            if not ready:
+                break
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            if time.monotonic() >= deadline:
+                break
+    except (BlockingIOError, OSError):
+        pass
+    return b"".join(chunks).decode("utf-8", errors="replace").strip()
+
+
+@contextmanager
+def _driver(timeout_sec: float | None = 30.0):
+    """Persistent prebuilt `sts2sim --worker` process with bounded pipe reads/writes."""
+    executable = _worker_executable()
+    if not executable.is_file():
+        raise RuntimeError(f"prebuilt Lean replay worker unavailable at {executable}; run `lake build sts2sim` first")
+    try:
+        process = subprocess.Popen([str(executable), "--worker"], cwd=ROOT,
+                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE, bufsize=0)
+    except OSError as exc:
+        raise RuntimeError(f"cannot start prebuilt Lean replay worker at {executable}; run `lake build sts2sim` first") from exc
+    for stream in (process.stdin, process.stdout, process.stderr):
+        if stream is not None:
+            try:
+                os.set_blocking(stream.fileno(), False)
+            except OSError:
+                pass
+    stdout_buffer = bytearray()
+
+    def remaining(deadline: float | None, operation: str) -> float | None:
+        if deadline is None:
+            return None
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise TimeoutError(f"Lean replay worker timed out after {timeout_sec:.1f}s while {operation}")
+        return left
+
+    def write_line(data: bytes, deadline: float | None) -> None:
+        assert process.stdin is not None
+        fd = process.stdin.fileno()
+        view = memoryview(data)
+        while view:
+            left = remaining(deadline, "writing request")
+            _, writable, _ = select.select([], [fd], [], left)
+            if not writable:
+                raise TimeoutError(f"Lean replay worker timed out after {timeout_sec:.1f}s while writing request")
+            try:
+                written = os.write(fd, view)
+            except BlockingIOError:
+                continue
+            except (BrokenPipeError, OSError) as exc:
+                raise RuntimeError("Lean replay worker closed unexpectedly") from exc
+            if written <= 0:
+                raise RuntimeError("Lean replay worker closed unexpectedly")
+            view = view[written:]
+
+    def read_line(deadline: float | None) -> bytes | None:
+        assert process.stdout is not None
+        fd = process.stdout.fileno()
+        while True:
+            newline = stdout_buffer.find(b"\n")
+            if newline != -1:
+                line = bytes(stdout_buffer[:newline])
+                del stdout_buffer[:newline + 1]
+                return line
+            left = remaining(deadline, "reading response")
+            readable, _, _ = select.select([fd], [], [], left)
+            if not readable:
+                raise TimeoutError(f"Lean replay worker timed out after {timeout_sec:.1f}s while reading response")
+            try:
+                chunk = os.read(fd, 65536)
+            except BlockingIOError:
+                continue
+            except OSError as exc:
+                raise RuntimeError("Lean replay worker closed unexpectedly") from exc
+            if not chunk:
+                return None
+            stdout_buffer.extend(chunk)
 
     def run(request: Record) -> Record:
-        assert process.stdin is not None and process.stdout is not None
+        payload = (json.dumps(request, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+        deadline = None if timeout_sec is None else time.monotonic() + timeout_sec
         try:
-            process.stdin.write(json.dumps(request, ensure_ascii=False, separators=(",", ":")) + "\n")
-            process.stdin.flush()
-            line = process.stdout.readline()
-        except (BrokenPipeError, OSError) as exc:
-            raise RuntimeError("Lean replay worker closed unexpectedly") from exc
-        if not line:
-            stderr = ""
-            if process.stderr is not None:
-                try:
-                    stderr = process.stderr.read().strip()
-                except Exception:
-                    pass
-            raise RuntimeError(f"Lean replay worker unavailable; run `lake build sts2sim` first. {stderr}")
+            write_line(payload, deadline)
+            raw = read_line(deadline)
+        except TimeoutError:
+            _terminate(process)
+            raise
+        except RuntimeError:
+            _terminate(process)
+            raise
+        if raw is None:
+            stderr = _stderr_text(process)
+            _terminate(process)
+            raise RuntimeError(f"Lean replay worker unavailable; run `lake build sts2sim` first. {stderr}".strip())
+        line = raw.decode("utf-8", errors="replace").strip()
         if not line.startswith("{"):
-            raise RuntimeError(f"Lean replay unavailable; build Sts2Sim first. {line.strip()}")
+            raise RuntimeError(f"Lean replay unavailable; build Sts2Sim first. {line}")
         return json.loads(line)
 
     try:
@@ -341,8 +508,7 @@ def _driver():
         try:
             process.wait(timeout=5)
         except Exception:
-            process.kill()
-            process.wait()
+            _terminate(process)
         for stream in (process.stdout, process.stderr):
             if stream is not None:
                 try:
@@ -386,33 +552,125 @@ def differences(observed: Any, predicted: Any, path: str = ""):
         yield {"path": path, "observed": observed, "predicted": predicted}
 
 
+def _frame_payload(raw_frame: Any, index: int) -> tuple[int | None, Record | None, str | None]:
+    if not isinstance(raw_frame, dict):
+        return None, None, f"malformed frame {index}: expected an object"
+    if "seq" not in raw_frame:
+        return None, None, f"malformed frame {index}: missing seq"
+    seq = raw_frame["seq"]
+    if isinstance(seq, bool) or not isinstance(seq, int):
+        return None, None, f"malformed frame {index}: seq must be an integer"
+    if "state" not in raw_frame:
+        return seq, None, f"malformed checkpoint seq {seq}: missing state"
+    state = raw_frame["state"]
+    if not isinstance(state, dict):
+        return seq, None, f"malformed checkpoint seq {seq}: state must be an object"
+    missing = [key for key in ("outcome", "round_number", "current_side", "rng", "creatures", "players")
+               if key not in state]
+    if missing:
+        return seq, None, f"malformed checkpoint seq {seq}: missing state field(s) {', '.join(missing)}"
+    if not isinstance(state["rng"], dict) or not isinstance(state["creatures"], dict) or not isinstance(state["players"], dict):
+        return seq, None, f"malformed checkpoint seq {seq}: rng, creatures and players must be objects"
+    for name, stream in state["rng"].items():
+        if not isinstance(stream, dict):
+            return seq, None, f"malformed checkpoint seq {seq}: rng stream {name} must be an object"
+        stream.pop("seed", None)
+    return seq, state, None
+
+
+def _compare_frame(checkpoint: Record, predicted: Record) -> list[dict]:
+    observed = checkpoint["observed"]
+    if not isinstance(observed, dict) or "outcome" not in observed:
+        raise ValueError("observed checkpoint is malformed")
+    if observed["outcome"] != "ongoing":
+        observed, predicted = protocol.terminal(observed), protocol.terminal(predicted)
+    return list(differences(observed, predicted))
+
+
 def _analyze(path: Path, combat_index: int, run) -> tuple[Record, Record | None]:
-    report = {"schema": "sts2.differential.v1", "source_file": path.name, "combat_index": combat_index,
+    report = {"schema": DIFFERENTIAL_SCHEMA, "source_file": path.name, "combat_index": combat_index,
               "version_metadata": None, "inputs": [], "rng_audit": [], "frames": [],
-              "first_divergence": None, "status": "unsupported", "error": None}
+              "first_divergence": None, "status": "unsupported", "error": None, "checkpoint_issues": []}
     context = _context(path)
-    for key in ("version_metadata", "inputs", "rng_audit"):
-        report[key] = context[key]
+    report["version_metadata"] = context["version_metadata"]
     try:
         request = _request(path, combat_index, context)
     except ValueError as exc:
         report["error"] = str(exc)
         return report, None
+    report["inputs"] = context["inputs"]
+    report["rng_audit"] = context["rng_audit"]
     response = run(request)
-    for seq, predicted in _states(response).items():
-        checkpoint = context["checkpoints"].get(seq)
-        if checkpoint is None:
+    issues: list[str] = report["checkpoint_issues"]
+    expected: list[int] = []
+    for step in request["steps"]:
+        if not step.get("observe"):
             continue
-        observed = checkpoint["observed"]
-        if observed["outcome"] != "ongoing":
-            observed, predicted = protocol.terminal(observed), protocol.terminal(predicted)
-        frame = {"seq": seq, "label": checkpoint["label"], "observed": observed, "predicted": predicted,
-                 "differences": list(differences(observed, predicted))}
+        seq = step.get("checkpointSeq", step.get("stepId"))
+        if isinstance(seq, bool) or not isinstance(seq, int):
+            issues.append(f"malformed expected checkpoint seq {seq!r}")
+            break
+        expected.append(seq)
+    worker_error = response.get("error") if isinstance(response, dict) else None
+    has_worker_error = bool(worker_error)
+    if not expected:
+        issues.append("no expected checkpoints")
+    raw_frames: Any = []
+    if not isinstance(response, dict):
+        issues.append("worker response must be a JSON object")
+    elif "frames" not in response:
+        if not has_worker_error:
+            issues.append("worker response missing frames")
+    elif not isinstance(response["frames"], list):
+        issues.append("worker frames must be an array")
+    else:
+        raw_frames = response["frames"]
+    seen: set[int] = set()
+    expected_index = 0
+    for index, raw_frame in enumerate(raw_frames):
+        seq, predicted, issue = _frame_payload(raw_frame, index)
+        if issue is not None:
+            issues.append(issue)
+            break
+        assert seq is not None and predicted is not None
+        if seq in seen:
+            issues.append(f"duplicate checkpoint seq {seq} at frame {index}")
+            break
+        seen.add(seq)
+        if expected_index >= len(expected):
+            issues.append(f"extra checkpoint seq {seq} at frame {index}")
+            break
+        expected_seq = expected[expected_index]
+        if seq != expected_seq:
+            if seq in expected:
+                issues.append(f"checkpoint order mismatch at frame {index}: expected seq {expected_seq}, got seq {seq}")
+            else:
+                issues.append(f"unexpected checkpoint seq {seq} at frame {index}; expected seq {expected_seq}")
+            break
+        checkpoint = context["checkpoints"].get(expected_seq)
+        if checkpoint is None:
+            issues.append(f"missing observed checkpoint state for seq {expected_seq}")
+            break
+        try:
+            frame_differences = _compare_frame(checkpoint, predicted)
+        except (KeyError, TypeError, AttributeError, ValueError) as exc:
+            issues.append(f"malformed checkpoint seq {seq}: {exc}")
+            break
+        frame = {"seq": seq, "label": checkpoint["label"], "observed": checkpoint["observed"],
+                 "predicted": predicted, "differences": frame_differences}
         report["frames"].append(frame)
-        if frame["differences"] and report["first_divergence"] is None:
+        if frame_differences and report["first_divergence"] is None:
             report["first_divergence"] = frame
-    report["error"] = response.get("error")
-    if report["first_divergence"]:
+        expected_index += 1
+    if not has_worker_error and expected_index < len(expected):
+        missing = expected[expected_index:]
+        more = f" (+{len(missing) - 1} more)" if len(missing) > 1 else ""
+        issues.append(f"missing checkpoint seq {missing[0]}{more}")
+    if has_worker_error:
+        report["error"] = worker_error
+    elif issues:
+        report["error"] = "; ".join(issues)
+    if report["first_divergence"] or issues:
         report["status"] = "diverged"
     elif not report["error"]:
         report["status"] = "match" if context["complete"] else "incomplete"
@@ -425,7 +683,7 @@ def analyze(path: Path, combat_index: int) -> Record:
 
 
 def _verify(case: Record, run) -> Record:
-    if case["schema"] != "sts2.witness.v1":
+    if case["schema"] != WITNESS_SCHEMA:
         raise ValueError("unsupported witness schema")
     result = run(case["request"])
     if result.get("error"):
@@ -446,7 +704,7 @@ def _witness(path: Path, combat_index: int, run) -> Record:
     cutoff = next((i for i, step in enumerate(steps)
                    if step.get("observe") and step.get("checkpointSeq") == first["seq"]), len(steps) - 1)
     steps = [dict(step) for step in steps[:cutoff + 1]]
-    case = {"schema": "sts2.witness.v1", "source_file": path.name, "combat_index": combat_index,
+    case = {"schema": WITNESS_SCHEMA, "source_file": path.name, "combat_index": combat_index,
             "version_metadata": report["version_metadata"], "seq": first["seq"], "observed": first["observed"],
             "difference": first["differences"][0], "request": {**request, "steps": steps}}
     i = 1
@@ -556,6 +814,8 @@ def run_step_mode(path: Path, limit: int | None) -> tuple[list[Record], int]:
                         for key in ("owner_id", "combat_card_index", "card_model_id", "target_id")):
                     raise ValueError("inconsistent action boundaries")
                 request = protocol.step_request(before, before_base)
+                if request.get("schema") != STEP_INPUT_SCHEMA:
+                    raise ValueError("unsupported step input schema")
                 native = protocol.step_observed(after, after_base)
                 final = after["state_snapshot"]["combat_state"]
                 if (int(final["combat_id"]) != request["state"]["combatId"] or
@@ -570,7 +830,7 @@ def run_step_mode(path: Path, limit: int | None) -> tuple[list[Record], int]:
                 reports.append(report)
                 continue
             response = run(request)
-            if "error" in response:
+            if response.get("error"):
                 report.update(status=response.get("status", "unsupported"), reason=response["error"])
                 reports.append(report)
                 continue

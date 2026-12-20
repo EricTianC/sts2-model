@@ -272,14 +272,25 @@ def _creature(c: Record, ids: Any = None, *, status_fields: bool = False) -> Rec
         machine = c["monster"]["move_state_machine"]
         if machine["performed_first_move"]:
             raise ValueError("already-running monster state at combat_setup")
-        # The native log already has its initial node. Lean's log counts performed moves.
+        # Formation is an input to the opening roll, not an already planned move.
+        result["monsterSlotName"] = c.get("slot_name") or ""
         result["monsterMoveId"] = machine["current_state_id"]
+        if name == "AEONGLASS":
+            # Aeonglass.cs:161–165 increments the two counters on either side
+            # of card generation. Only a settled pair fits Lean's single counter.
+            fields = c["monster"].get("custom_fields")
+            if not isinstance(fields, dict):
+                raise ValueError("missing Aeonglass escalation counters")
+            strength = fields.get("additionalStrength")
+            wither = fields.get("witherUpgradeCount")
+            if type(strength) is not int or type(wither) is not int or strength < 0 or strength != wither:
+                raise ValueError("invalid or unsettled Aeonglass escalation counters")
+            result["monsterEscalation"] = strength
         if status_fields:
             monster = c["monster"]
             result.update(
                 monsterStateLog=machine.get("state_log") or [],
                 monsterNextMoveId=(monster.get("next_move") or {}).get("id"),
-                monsterSlotName=c.get("slot_name") or "",
                 monsterIntendsToAttack=bool(monster.get("intends_to_attack", False)),
                 monsterSpawnedThisTurn=bool(monster.get("spawned_this_turn", False)),
             )
@@ -343,6 +354,12 @@ def _base_max_energy(combat_player: Record, run_player: Record) -> int:
     return value
 
 
+def _relic_counter(relic: Record, display: int) -> int:
+    # Timed relics can suppress their HUD counter while still having charges.
+    counters = (relic.get("saved_properties") or {}).get("ints") or {}
+    return counters.get("CombatsLeft", display)
+
+
 def initial(snapshot: Record, setup_payload: Record | None = None,
             base_run_state: Record | None = None) -> Record:
     snapshot = normalize_snapshot(snapshot, base_run_state)
@@ -364,6 +381,7 @@ def initial(snapshot: Record, setup_payload: Record | None = None,
     rng = streams(snapshot)
     wire = {field: rng[name] for name, field in STREAMS.items()}
     wire.update(combatId=int(combat["combat_id"]), historyStartsAtCombatStart=True,
+                encounterEntry=entry(combat["encounter_id"], "ENCOUNTER"),
                 roomType=run["room_stack"][-1]["room_type"].lower(), ascensionLevel=run["ascension_level"],
                 seed=run["run_rng_set"]["seed_u64"], actIndex=run["current_act_index"], totalFloors=run["total_floor"],
                 allies=[c for c in creatures if c["side"] == "player"],
@@ -427,12 +445,19 @@ def initial(snapshot: Record, setup_payload: Record | None = None,
             "deck": decks[pid], "draw": draw, "nonCombatGenerationRng": rp["player_rng_set"]["NonCombatGeneration"],
             "orbCapacity": p["orb_queue"]["capacity"],
             "relics": [{"modelEntry": r["entry"], "rarity": r["rarity"].lower(), "isMelted": r["is_melted"],
-                        "isWax": bool(r.get("is_wax", False)), "counter": r["display_amount"]} for r in rp["relics"]],
+                        "isWax": bool(r.get("is_wax", False)),
+                        "counter": _relic_counter(r, r["display_amount"])} for r in rp["relics"]],
             "potions": potions, "arrows": arrows,
         })
     if not wire["players"] or not wire["enemies"]:
         raise ValueError("incomplete combat_setup")
-    wire["nextInstanceId"] = max(ids, default=-1) + 1
+    # At setup every registered card is still present. Older recordings lack
+    # the cursor; only here is it recoverable from the initial piles.
+    cursor = combat.get("next_combat_card_index")
+    first_free = max(ids, default=-1) + 1
+    if cursor is not None and cursor != first_free:
+        raise ValueError("inconsistent combat_setup card cursor")
+    wire["nextInstanceId"] = first_free
     if combat.get("next_creature_id") is not None:
         wire["nextCreatureId"] = int(combat["next_creature_id"])
     return wire
@@ -457,7 +482,8 @@ def observed(snapshot: Record, outcome: str, base_run_state: Record | None = Non
         result["players"][pid] = {
             "turn_number": p["turn_number"], "energy": p["energy"], "stars": p["stars"],
             "potions": [slot.get("entry") for slot in players[pid]["potion_slots"]],
-            "piles": {k: [[c["entry"], c["current_upgrade_level"]] for c in p["piles"][k]] for k in PILES}}
+            "piles": {k: [[c["combat_card_index"], c["entry"], c["current_upgrade_level"]]
+                          for c in p["piles"][k]] for k in PILES}}
     return result
 
 
@@ -508,7 +534,7 @@ def step_request(before: Record, base_run_state: Record | None = None) -> Record
         if r["status"] != "Normal" or r["is_used_up"] or r["is_wax"] or r["is_melted"] or r["stack_count"] != 1:
             raise ValueError(f"stateful relic {r['id']}")
         player["relics"].append({"modelEntry": entry(r["id"], "RELIC"), "rarity": r["rarity"].lower(),
-                                 "counter": r["display_amount"] if r["show_counter"] else -1})
+                                 "counter": _relic_counter(r, r["display_amount"] if r["show_counter"] else -1)})
     indices = []
     for pile in PILES[:-1]:
         cards = []
@@ -535,9 +561,15 @@ def step_request(before: Record, base_run_state: Record | None = None) -> Record
     if target is not None and not any(c["id"] == target for c in creatures):
         raise ValueError("unknown target")
     state = dict(combatId=int(combat["combat_id"]), roundNumber=combat["round_number"],
+                 encounterEntry=entry(combat["encounter_id"], "ENCOUNTER"),
                  ascensionLevel=run["ascension_level"], nextInstanceId=next(ids),
                  isDread=bool(combat.get("dominion_id") is not None), players=[player],
                  allies=allies, enemies=enemies, **wire_streams(snapshot))
+    cursor = combat.get("next_combat_card_index")
+    if cursor is not None:
+        if cursor <= max(indices, default=-1):
+            raise ValueError("invalid next combat card index")
+        state["nextCombatCardIndex"] = cursor
     if combat.get("next_creature_id") is not None:
         state["nextCreatureId"] = int(combat["next_creature_id"])
     return {"schema": "sts2.step-input.v2", "mode": "step", "state": state,
