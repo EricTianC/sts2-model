@@ -228,7 +228,9 @@ private def powerIllusion : Bool :=
     !deadMinion.hasPower (ModelId.mkPower "VULNERABLE_POWER") &&
     (deadMinion.monster.bind (·.nextMoveId == "REVIVE_MOVE")) == some true &&
     blockedPow.isNone &&
-    liveMinion.currentHp == 20 && canHitAfterRevive
+    liveMinion.currentHp == 20 && canHitAfterRevive && csRevived.actingCreatures.isEmpty &&
+    liveMinion.monster.any (fun mi => mi.currentMoveId == "REVIVE_MOVE" &&
+      mi.nextMoveId == "SPAWNED_MOVE" && mi.stateLog.getLast? == some "SPAWNED_MOVE" && mi.stunFollowUp.isNone)
 
 private def monsterCrossbowRubyRaider : Bool :=
   let m0 := mkEnemy 200 "CROSSBOW_RUBY_RAIDER" 20 20 "RELOAD_MOVE"

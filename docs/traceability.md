@@ -482,6 +482,8 @@ Lean 的暂停态同时保存外层剩余程序和内层选择；例如 `Survivo
 
 | 定理名 | 核心保证 |
 |---|---|
+| `pending_move_roll_iff` / `prepareEnemyIntents_mandatory` | `MonsterMoveStateMachine.cs:44–78`、`MoveState.cs:27–36`：普通换轮时，已行动者的强制改招只有在允许转出且非必做时才继续选招。必做或临时招式保留，流和日志不变。 |
+| `prepareEnemyIntents_locked` | `CombatManager.cs:767–773,1515–1532`、`Creature.cs:563–569,727–736`：同轮准备不重选。`ReattachPower.cs:52–64`、`DecimillipedeSegment.cs:152–165`：玩家侧击杀先执行 DEAD；行动后被 Doom 处决则下轮直接公布 REATTACH。 |
 | `prepareOpeningDraw_perm` / `prepareOpeningDraw_count_capped` | 起手重排保留全部牌实例，首回合的抽牌请求不超过手牌上限 |
 | `openingHandRelic_other_player` | 两件起手遗物的共用行为不修改其他玩家的抽牌量 |
 | `fiddle_allows_hand_draw` / `iceCream_still_resets_first_turn` / `demesne_does_not_increase_teammate_energy` | Fiddle 放行起手抽牌、Ice Cream 不跳过首回合重置、Demesne 不修改队友最大能量 |

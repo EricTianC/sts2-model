@@ -135,10 +135,6 @@ private def maybeEndPlayerPhase (s : Driver) (env : EffectEnv) : Except String D
 def advanceTurn (s : Driver) (env : EffectEnv) (stream : ChoiceStream) :
     Except String Driver := do
   unless s.awaitingFlush do throw "players are not ready to switch sides"
-  for e in s.combat.enemies do
-    let mid := (e.monster.map (·.modelId)).getD e.modelId
-    if e.isAlive && (env.monsterBlueprint mid).isNone then
-      throw s!"unknown enemy: {mid.entry}"
   let r ← execAfterPlayerTurnPhaseOne env { combat := s.combat, sync := s.sync, stream }
     s.queues.nextActionId true
   let post ← finishAction { s with awaitingFlush := false } none r

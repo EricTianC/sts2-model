@@ -1208,37 +1208,40 @@ def finishPlayerTurnEndPhaseOne (env : EffectEnv) (cs : CombatState)
   let p :: _ := cs.players | throw "missing combat players"
   runPhases env p.playerId 0 [.phase .beforeFlush] { combat := cs, sync, accepted := true }
 
+private def transientMove (id : StateId) : Bool := id == "STUNNED" || id == "REVIVE_MOVE"
+
 private def rollEnemyMove (cs : CombatState) (enemy : Creature) (bp : MonsterBlueprint)
     (mi : MonsterInfo) : Except String (StateId × MonsterStateMachine × Rng) := do
   let baseSm := bp.stateMachine
+  let current := if mi.nextMoveId != "" then mi.nextMoveId
+    else if mi.currentMoveId == "" then baseSm.initialStateId else mi.currentMoveId
   let runtimeSm :=
     { baseSm with
-      currentStateId := if mi.currentMoveId == "" then baseSm.initialStateId else mi.currentMoveId
-      -- Creature.StunInternal installs a transient move, not an already
-      -- published follow-up. Its successor rolls/logs like any other intent.
-      nodes := if mi.currentMoveId == "STUNNED" then fun id =>
-          if id == "STUNNED" then mi.stunFollowUp.map fun target => { id, kind := .move target }
+      currentStateId := current
+      -- StunInternal and IllusionPower install moves outside the blueprint.
+      -- Only the transition out of them publishes/logs the successor.
+      nodes := if transientMove current then fun id =>
+          if id == current then mi.stunFollowUp.map fun target => { id, kind := .move target }
           else baseSm.nodes id
         else baseSm.nodes
-      performedFirstMove := mi.currentMoveId == "STUNNED" || !mi.stateLog.isEmpty
+      performedFirstMove := transientMove current || !mi.stateLog.isEmpty
       stateLog := mi.stateLog }
   let rng := cs.monsterAiRng.getD cs.rng
-  if mi.nextMoveId != "" then return (mi.nextMoveId, runtimeSm, rng)
   let some rolled := MonsterStateMachine.rollMoveFuel 16 runtimeSm cs enemy rng
     | throw s!"missing or invalid monster move state: {bp.modelId.entry}"
   if cs.monsterAiRng.isNone && rolled.2.2.counter != rng.counter then
     throw "missing MonsterAi stream"
   return rolled
 
-/-- `CombatManager.cs:767–772` locks every intent before player actions. Even a
-    deterministic branch can read mutable state such as the number of living allies. -/
-def prepareEnemyIntents (env : EffectEnv) (cs : CombatState) : Except String CombatState :=
+/-- `CombatManager.cs:767–773`: publish for the whole attached roster. Only
+    the ordinary player-turn boundary may advance a pending forced state;
+    repeated preparation during player actions must preserve the intent. -/
+def prepareEnemyIntents (env : EffectEnv) (cs : CombatState) (newRound : Bool := false) : Except String CombatState :=
   cs.enemies.foldlM (fun state initial => do
     let some enemy := state.findCreature initial.id | return state
     let some mi := enemy.monster | return state
     let some bp := env.monsterBlueprint mi.modelId | return state
-    if !enemy.isAlive || mi.spawnedThisTurn || mi.nextMoveId != "" then
-      return state
+    unless bp.stateMachine.needsIntent mi newRound do return state
     let (moveId, sm, rng) ← rollEnemyMove state enemy bp mi
     let some move := bp.moveEffects moveId | throw s!"unmodeled monster move: {mi.modelId.entry}/{moveId}"
     let log := if sm.stateLog.isEmpty then [moveId] else sm.stateLog
@@ -1287,6 +1290,61 @@ def execPlayerTurnEndPhaseOne (env : EffectEnv) (cs : CombatState) (stepIdx : Na
   let p :: _ := combat.players | throw "missing combat players"
   runPhases env p.playerId stepIdx work { r with combat }
 
+/-- `IllusionPower.cs:125–130` supplies a temporary move, not a separate turn. -/
+private def reviveIllusion : EffectM Unit := do
+  let ctx ← EffectM.getCtx
+  let cs ← EffectM.getCombat
+  let some actor := cs.findCreature ctx.actorCid | EffectM.fail "missing illusion actor"
+  let cleared := cs.updateCreature actor.id fun c =>
+    { c with powers := c.powers.map fun p =>
+      { p with internalData := p.internalData.erase InternalKey.illusionReviving } }
+  EffectM.setCombat (healWithHooks cleared (ctx.behaviorReg cleared) actor.id
+    (Dec.ofNat (actor.maxHp - actor.currentHp)))
+
+private def enemyMove (bp : MonsterBlueprint) (mi : MonsterInfo) (id : StateId) : Except String MonsterMove := do
+  if id == "REVIVE_MOVE" then return { moveId := id, effect := reviveIllusion }
+  let some effectId := (if id == "STUNNED" then mi.stunMoveId else some id) | return { moveId := id }
+  let some move := bp.moveEffects effectId | throw s!"unmodeled monster move: {mi.modelId.entry}/{effectId}"
+  return move
+
+/-- `CombatManager.cs:1515–1532`, `Creature.cs:727–736`: iterate the original
+    roster in order, but resolve each actor and its move at its own turn.
+    Retained enemies can act at zero HP, unlike detached enemies and new summons. -/
+private def takeEnemyTurn (env : EffectEnv) (stepIdx : Nat) (acc : HeadlessCardResult)
+    (initial : Creature) : Except String HeadlessCardResult := do
+  let s := acc.combat
+  unless s.isInProgress do return acc
+  let eid := initial.id
+  let some enemy := s.enemies.find? (·.id == eid) | return acc
+  let mi := enemy.monster.getD { modelId := enemy.modelId }
+  if mi.spawnedThisTurn then return acc
+  let some bp := env.monsterBlueprint mi.modelId | throw s!"unknown enemy: {mi.modelId.entry}"
+  let (moveId, log, state) ← if mi.nextMoveId != "" then
+      pure (mi.nextMoveId, mi.stateLog, s)
+    else do
+      let (id, sm, rng) ← rollEnemyMove s enemy bp mi
+      pure (id, sm.stateLog, { s with monsterAiRng := s.monsterAiRng.map (fun _ => rng) })
+  let move ← enemyMove bp mi moveId
+  if state.shuffleRng.isNone && move.requiresShuffleRng then
+    throw "missing Shuffle stream for enemy card placements"
+  let acting := state.updateCreature eid fun c =>
+    { c with monster := some { mi with
+        currentMoveId := moveId, nextMoveId := "", intendsToAttack := false
+        stunFollowUp := if transientMove moveId then mi.stunFollowUp else none
+        stunMoveId := none, stateLog := if log.isEmpty && !transientMove moveId then [moveId] else log } }
+  let target := (acting.allies.find? (fun c => c.isAlive && c.isPlayer)).map (·.id)
+  let moved ← EffectM.runSync (env.toEffectCtx none eid target (stepIdx := stepIdx))
+    { combat := acting.beginCreatureAction eid, stream := acc.stream, sync := acc.sync } move.effect
+  let finished := endCreatureAction moved.combat (env.behaviorReg moved.combat)
+  if let some msg := finished.deathEffectError then throw msg
+  let targets := acting.allies.filterMap fun c => if c.isPlayer then some c.id else none
+  let entry := CombatHistoryEntryEx.monsterPerformedMove acting.roundNumber .enemy eid mi.modelId moveId targets
+  let (checked, outcome) := checkWinCondition (checkAllPlayersDead finished) (env.behaviorReg finished)
+  return { acc with
+    combat := checked, outcome, stream := moved.stream, sync := moved.sync
+    history := acc.history ++ [entry] ++ moved.history
+    attributions := acc.attributions ++ moved.attributions }
+
 /-- Resume the round at the native flush barrier without rerunning turn-end hooks. -/
 def execAfterPlayerTurnPhaseOne (env : EffectEnv) (phaseOne : HeadlessCardResult)
     (stepIdx : Nat := 0) (deferPlayerSetup : Bool := false) : Except String HeadlessCardResult := do
@@ -1323,92 +1381,7 @@ def execAfterPlayerTurnPhaseOne (env : EffectEnv) (phaseOne : HeadlessCardResult
         if let some msg := csEnemyStart.deathEffectError then throw msg
         if !csEnemyStart.isInProgress then return result csEnemyStart postHist postAttrs postStream outcome
         else
-          let canActDead (cs : CombatState) (c : Creature) : Bool :=
-            c.monster.any fun m =>
-              m.nextMoveId == "REVIVE_MOVE" ||
-              (!shouldCreatureBeRemovedFromCombatAfterDeath cs (env.behaviorReg cs) c [] &&
-                (m.nextMoveId == "DEAD_MOVE" || m.currentMoveId == "DEAD_MOVE" ||
-                  (env.monsterBlueprint m.modelId).any fun bp =>
-                    (bp.stateMachine.nodes m.nextMoveId).any fun node =>
-                      match node.kind with
-                      | .move _ _ mandatory => mandatory
-                      | _ => false))
-          let livingEnemyIds := (csEnemyStart.enemies.filter fun c =>
-            (c.isAlive || canActDead csEnemyStart c) && !c.monster.any (·.spawnedThisTurn)).map (·.id)
-          let moved ← livingEnemyIds.foldlM (fun (acc : HeadlessCardResult) eid => do
-              let s := acc.combat
-              if !s.isInProgress then return acc
-              else
-                match s.findCreature eid with
-                | none => return acc
-                | some enemy =>
-                    let revivingMove := enemy.monster.any (·.nextMoveId == "REVIVE_MOVE")
-                    if (enemy.isDead && !canActDead s enemy) || enemy.monster.any (·.spawnedThisTurn) then return acc
-                    else if revivingMove then
-                      let modelId := (enemy.monster.map (·.modelId)).getD enemy.modelId
-                      let mi := enemy.monster.getD { modelId := modelId }
-                      let baseInit := (env.monsterBlueprint modelId).elim mi.currentMoveId (·.stateMachine.initialStateId)
-                      let cleared := s.updateCreature eid fun c =>
-                        { c with
-                          powers := c.powers.map fun p =>
-                            { p with internalData := p.internalData.erase InternalKey.illusionReviving }
-                          monster := c.monster.map fun m =>
-                            { m with
-                              currentMoveId := "REVIVE_MOVE"
-                              nextMoveId := mi.stunFollowUp.getD baseInit
-                              stunFollowUp := none
-                              stunMoveId := none
-                              intendsToAttack := false } }
-                      let healed := healWithHooks cleared (env.behaviorReg cleared) eid
-                        (Dec.ofNat (enemy.maxHp - enemy.currentHp)) []
-                      let targets := healed.allCreatures.filterMap fun c => if c.isPlayer then some c.id else none
-                      let moveEntry := CombatHistoryEntryEx.monsterPerformedMove
-                        healed.roundNumber .enemy eid modelId "REVIVE_MOVE" targets
-                      let (checked, outcome) :=
-                        checkWinCondition (checkAllPlayersDead healed) (env.behaviorReg healed)
-                      return { acc with combat := checked, history := acc.history ++ [moveEntry], outcome }
-                    else
-                      let modelId := (enemy.monster.map (·.modelId)).getD enemy.modelId
-                      match env.monsterBlueprint modelId with
-                      | none => return acc
-                      | some bp =>
-                          let mi := enemy.monster.getD { modelId := modelId }
-                          let pastLog := mi.stateLog
-                          let (moveId, sm', rng') ← rollEnemyMove s enemy bp mi
-                          let stunned := moveId == "STUNNED"
-                          let nextLog := if stunned || (mi.nextMoveId != "" &&
-                              pastLog.getLast? == some moveId) then pastLog
-                            else if sm'.stateLog.length == pastLog.length then pastLog ++ [moveId] else sm'.stateLog
-                          let withRng := { s with monsterAiRng := s.monsterAiRng.map (fun _ => rng') }
-                          let sRng := withRng.updateCreature eid fun c =>
-                            let mi' : MonsterInfo :=
-                              { (c.monster.getD { modelId := modelId }) with
-                                currentMoveId := moveId
-                              , nextMoveId := ""
-                              , stunFollowUp := if stunned then mi.stunFollowUp else none
-                              , stunMoveId := none
-                              , intendsToAttack := false
-                              , stateLog := nextLog }
-                            { c with monster := some mi' }
-                          let defaultPlayerCid :=
-                            (sRng.allies.find? (fun c => c.isAlive && c.isPlayer)).map (·.id)
-                          let moveOpt := if stunned then mi.stunMoveId.bind bp.moveEffects else bp.moveEffects moveId
-                          if sRng.shuffleRng.isNone && moveOpt.any (·.requiresShuffleRng) then
-                            throw "missing Shuffle stream for enemy card placements"
-                          let moveEff : EffectM Unit := moveOpt.elim (pure ()) (·.effect)
-                          let moved ← EffectM.runSync (env.toEffectCtx none eid defaultPlayerCid (stepIdx := stepIdx))
-                            { combat := sRng.beginCreatureAction eid, stream := acc.stream, sync := acc.sync } moveEff
-                          let sMoved := endCreatureAction moved.combat (env.behaviorReg moved.combat)
-                          if let some msg := sMoved.deathEffectError then throw msg
-                          let targets := sRng.allCreatures.filterMap fun c => if c.isPlayer then some c.id else none
-                          let moveEntry := CombatHistoryEntryEx.monsterPerformedMove
-                            sRng.roundNumber .enemy eid modelId moveId targets
-                          let (checked, outcome) :=
-                            checkWinCondition (checkAllPlayersDead sMoved) (env.behaviorReg sMoved)
-                          return { acc with
-                            combat := checked, outcome, stream := moved.stream, sync := moved.sync
-                            history := acc.history ++ [moveEntry] ++ moved.history
-                            attributions := acc.attributions ++ moved.attributions })
+          let moved ← csEnemyStart.enemies.foldlM (takeEnemyTurn env stepIdx)
             (result csEnemyStart postHist postAttrs postStream .ongoing)
           let (csChecked, outcome) := if moved.outcome != .ongoing then (moved.combat, moved.outcome)
             else checkWinCondition (checkAllPlayersDead moved.combat) (env.behaviorReg moved.combat)
@@ -1421,6 +1394,7 @@ def execAfterPlayerTurnPhaseOne (env : EffectEnv) (phaseOne : HeadlessCardResult
               return { moved with combat := csEnemyEnd, outcome }
             else
               let csNextRound ← prepareEnemyIntents env (endEnemyTurn csEnemyEnd (env.behaviorReg csEnemyEnd) [])
+                (newRound := true)
               if deferPlayerSetup then return { moved with combat := csNextRound }
               let next ← setupTurns env csNextRound (csNextRound.players.map (·.playerId)) 5 stepIdx
                 moved.stream moved.sync false true

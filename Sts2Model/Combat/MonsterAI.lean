@@ -104,6 +104,17 @@ def isMoveNode (n : MonsterNode) : Bool :=
   | .move _ _ _ => true
   | _ => false
 
+/-- `MonsterMoveStateMachine.cs:44–78`, `MoveState.cs:27–36`: a forced move
+    replaces the current state but does not count as performed. At the next
+    normal round it may already have a successor. Transient moves installed
+    outside the graph (stun, illusion) must execute before they can leave. -/
+def needsIntent (sm : MonsterStateMachine) (mi : MonsterInfo) (newRound : Bool) : Bool :=
+  !mi.spawnedThisTurn && (mi.nextMoveId == "" ||
+    (newRound && !mi.stateLog.isEmpty && (sm.nodes mi.nextMoveId).any fun node =>
+      match node.kind with
+      | .move _ allowed mandatory => allowed && !mandatory
+      | _ => false))
+
 /-- Fuel-bounded traversal matching `MonsterMoveStateMachine.FindNextMoveState` (`do ... while (!IsMove)`). -/
 def rollMoveFuel (fuel : Nat) (sm : MonsterStateMachine) (cs : CombatState)
     (owner : Creature) (rng : Rng) : Option (StateId × MonsterStateMachine × Rng) :=

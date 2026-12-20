@@ -93,6 +93,7 @@ flowchart TD
    - [Combat.Driver](../Sts2Model/Combat/Driver.lean) 持有战斗、队列、选择游标和挂起动作。单人、队伍和录像共享玩家输入、恢复与换边决策。回放只负责网络身份映射、输入解码和检查点投影；局外驱动在最后一名玩家就绪后继续到下一回合或终局。
    - 玩家回合结束分两段：`execPlayerTurnEndPhaseOne` 执行自动出牌、手牌结算和 `BeforeFlush`，`execAfterPlayerTurnPhaseOne` 从该状态继续弃牌、换边及下一回合。整回合执行与录像的 `advance_turn` 共用两段，不重复调用钩子。致命一击后仍在战斗中的 `AfterCardPlayed` 可消耗生成流并记入历史；禁止新牌入堆不等于取消抽样。
    - 玩家侧开场先处理 `BeforeSideTurnStart`（含非玩家首轮 Plating），再公布敌人意图。确定性分支同样依赖当时的战场；除显式改招外，执行已公布的招式。敌方阻塞选择随 `advance_turn` 输入，与下一玩家回合的可暂停选择共用各玩家的选择编号。
+   - 选招和行动看在场名单，不按 HP、能否命中或是否阻止胜利筛选。行动按敌方快照顺序，轮到时重查在场及本轮召唤标志。`MonsterStateMachine.needsIntent` 区分同轮补全和正常换轮：后者允许已行动的怪物从可转出的强制状态继续选招。幻象复活和眩晕是临时招式，共用行动清理和后继选招。
    - `CardCmd` 区分创建实例、战斗入堆和生成通知。`generateSampledCards` 统一批量抽样调用；整批生成要在分派监听者前预留实例编号，防止递归生成占用同批编号。变形复用通知，不等于再次执行整套生成。`generateSampledCards_stopped` 和 `finishGeneratedCard_ending_records_only` 分别刻画已停止与结束中的差异。
 
 ---

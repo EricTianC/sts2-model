@@ -36,6 +36,12 @@ private def stockAllocation : Bool := Id.run do
 
 private def subjectForms : Bool := Id.run do
   let cs := combat [enemy 200 "TEST_SUBJECT" 100]
+  -- A compulsory state installed after BITE cannot advance past RESPAWN
+  -- at the round boundary, even with no living primary enemy left.
+  let (doomed, _) := applyPower cs (vanillaBehaviorRegistry cs)
+    (mkGenPower "DOOM_POWER" .debuff .counter .none false) 200 (Dec.ofNat 100) (some 101)
+  let some waiting := turn doomed | return false
+  let some recovered := turn waiting | return false
   let some first := turn cs | return false
   let down := hit first 100
   let blocked := applyPower down (vanillaBehaviorRegistry down) (mkWeakPower 2) 200 (Dec.ofNat 2) (some 101)
@@ -49,6 +55,9 @@ private def subjectForms : Bool := Id.run do
   let some growl := turn pounce | return false
   let dead := hit growl 300
   return hp first 380 && intent first "SKULL_BASH_MOVE" && intent down "RESPAWN_MOVE" &&
+    hp waiting 380 && (waiting.findCreature 200).any Creature.isDead && intent waiting "RESPAWN_MOVE" &&
+    moveIs recovered 200 "RESPAWN_MOVE" && (recovered.findCreature 200).any (·.currentHp == 200) &&
+    intent recovered "MULTI_CLAW_MOVE" && hp recovered 380 &&
     blocked.2.isNone && (revived.findCreature 200).any (·.currentHp == 200) &&
     power revived 200 "ENRAGE_POWER" 0 && power revived 200 "PAINFUL_STABS_POWER" 1 &&
     hp claw 350 && hp extra 310 && (piles extra).any (fun p => p.discard.countP (·.modelId.entry == "WOUND") == 7) &&

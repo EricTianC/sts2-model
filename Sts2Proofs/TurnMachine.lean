@@ -2630,12 +2630,22 @@ private theorem foldUnchanged {α β : Type} (f : α → β → Except String α
     rw [List.foldlM_cons, h x (by simp)]
     exact ih (fun y hy => h y (by simp [hy]))
 
-/-- Re-entering preparation after publication cannot advance AI randomness,
-    append to move logs, or reconsider a branch after a player action. -/
-theorem prepareEnemyIntents_locked (env : EffectEnv) (cs : CombatState)
-    (locked : ∀ c ∈ cs.enemies, ∀ live mi, cs.findCreature c.id = some live →
-      live.monster = some mi → mi.nextMoveId ≠ "") :
-    prepareEnemyIntents env cs = .ok cs := by
+/-- A forced state can be left unperformed only at a new turn, after the
+    actor's first move, and only if the state itself permits it. -/
+theorem pending_move_roll_iff (sm : MonsterStateMachine) (mi : MonsterInfo) (newRound : Bool)
+    (node : MonsterNode) (follow : StateId) (allowed mandatory : Bool)
+    (pending : mi.nextMoveId ≠ "") (found : sm.nodes mi.nextMoveId = some node)
+    (move : node.kind = .move follow allowed mandatory) :
+    sm.needsIntent mi newRound = true ↔
+      mi.spawnedThisTurn = false ∧ newRound = true ∧ mi.stateLog ≠ [] ∧
+        allowed = true ∧ mandatory = false := by
+  simp [MonsterStateMachine.needsIntent, pending, found, move, and_assoc]
+
+private theorem prepareEnemyIntents_unchanged (env : EffectEnv) (cs : CombatState) (newRound : Bool)
+    (hold : ∀ c ∈ cs.enemies, ∀ live mi bp, cs.findCreature c.id = some live →
+      live.monster = some mi → env.monsterBlueprint mi.modelId = some bp →
+      bp.stateMachine.needsIntent mi newRound = false) :
+    prepareEnemyIntents env cs newRound = .ok cs := by
   unfold prepareEnemyIntents
   apply foldUnchanged
   intro c hc
@@ -2645,6 +2655,35 @@ theorem prepareEnemyIntents_locked (env : EffectEnv) (cs : CombatState)
     cases m : live.monster with
     | none => simp [m]; rfl
     | some mi =>
-      cases b : env.monsterBlueprint mi.modelId <;> simp [m, b, locked c hc live mi h m] <;> rfl
+      cases b : env.monsterBlueprint mi.modelId with
+      | none => simp [m, b]; rfl
+      | some bp => simp [m, b, hold c hc live mi bp h m b]; rfl
+
+/-- Re-entering preparation after publication cannot advance AI randomness,
+    append to move logs, or reconsider a branch after a player action. -/
+theorem prepareEnemyIntents_locked (env : EffectEnv) (cs : CombatState)
+    (locked : ∀ c ∈ cs.enemies, ∀ live mi, cs.findCreature c.id = some live →
+      live.monster = some mi → mi.nextMoveId ≠ "") :
+    prepareEnemyIntents env cs = .ok cs := by
+  apply prepareEnemyIntents_unchanged
+  intro c hc live mi bp h m _
+  simp [MonsterStateMachine.needsIntent, locked c hc live mi h m]
+
+/-- Even across a fresh round, a roster of mandatory pending moves keeps
+    its entire state, including AI stream, logs and transient successors. -/
+theorem prepareEnemyIntents_mandatory (env : EffectEnv) (cs : CombatState)
+    (locked : ∀ c ∈ cs.enemies, ∀ live mi bp, cs.findCreature c.id = some live →
+      live.monster = some mi → env.monsterBlueprint mi.modelId = some bp →
+      mi.nextMoveId ≠ "" ∧ ∀ node, bp.stateMachine.nodes mi.nextMoveId = some node →
+        ∃ follow allowed, node.kind = .move follow allowed true) :
+    prepareEnemyIntents env cs true = .ok cs := by
+  apply prepareEnemyIntents_unchanged
+  intro c hc live mi bp h m b
+  obtain ⟨pending, required⟩ := locked c hc live mi bp h m b
+  cases entry : bp.stateMachine.nodes mi.nextMoveId with
+  | none => simp [MonsterStateMachine.needsIntent, pending, entry]
+  | some node =>
+    obtain ⟨follow, allowed, move⟩ := required node entry
+    simp [MonsterStateMachine.needsIntent, pending, entry, move]
 
 end Sts2Proofs

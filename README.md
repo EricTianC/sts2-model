@@ -27,7 +27,7 @@
 | [Sts2Model/Command/](Sts2Model/Command) | `AttackCommand`、`CreatureCmd`（伤害、死亡与离场）、`CardCmd`（生成、变形与通知）、`CardPile`（战斗入堆）、`PowerCmd`、`OrbCmd`、`PlayerCmd`、`OstyCmd`、`ArrowCmd`、`HookEffects` |
 | [Sts2Model/Mechanics/](Sts2Model/Mechanics) | Orbs (Defect)、Necrobinder (Osty/Doom)、Regent (Stars/Forge)、Fool (Arrows)、Melody、Dread (`Dominion` / `Ascender's Bane`) |
 | [Sts2Model/Multiplayer/](Sts2Model/Multiplayer) | 多玩家并发 `ActionQueueSet`（分玩家队列、选牌暂停、早发唤醒缓冲、取消标志）与 `PlayerChoiceSynchronizer` |
-| [Sts2Model/Combat/](Sts2Model/Combat) | 单人、队伍与录像共用 [Driver](Sts2Model/Combat/Driver.lean) 驱动回合和选牌，底层为 `EffectM`、`CardExec`、怪物意图预选与[遭遇阵型](Sts2Model/Content/Encounters/Slots.lean) |
+| [Sts2Model/Combat/](Sts2Model/Combat) | 单人、队伍与录像共用 [Driver](Sts2Model/Combat/Driver.lean) 驱动回合和选牌。怪物按[阵型](Sts2Model/Content/Encounters/Slots.lean)和在场名单行动，含等待复活的敌人。 |
 | [NativeSort](Sts2Model/Core/NativeSort.lean) | 复现 .NET 卡牌预排序中同键实例的排列，供战斗复洗和局外随机升级使用 |
 | [Sts2Model/Replay/](Sts2Model/Replay) | 关键帧 Seek / `forkTimeline` 分叉原语、纯内核 64 位 FNV-1a 校验和 (`Timeline.lean`) 与模块化外部 JSON Trace 协议 (`TraceCodec/`) |
 | [Sts2Replay](tools/Sts2Replay/README.md) | 按网络实例号、牌名和升级等级对照五个战斗牌堆。批量采集另审计请求、原生健康与录像完整性；单看 MATCH 不能确认起点正确。 |

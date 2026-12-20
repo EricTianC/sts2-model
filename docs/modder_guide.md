@@ -348,6 +348,8 @@ v1 初始战斗中的 Osty 必须声明 `petOwnerId`（玩家 ID，不是生物 
 
 怪物的确定性条件与随机分支都在玩家行动前求值，不再设置 `preRollMoves`。玩家行动改变了存活数等条件时，已公布的意图不会自动重新计算。回合开始要求玩家选牌的钩子应使用可暂停的 `afterPlayerTurnStartChoice`，不要在同步效果里默认丢弃第一张手牌。
 
+死亡后仍要行动的怪物应由死亡钩子保留在场并指定招式，不需要给调度器登记怪物名。若招式必须执行一次才能转出，设置 `mustPerformOnce := true`，否则发生在敌方行动后的改招可能在下轮公布意图时直接转到后继。是否阻止战斗结束需另用 `shouldStopCombatFromEnding` 声明。
+
 星费 X 是独立于能量 X 的支付记录：`Stardust` 在支付实际星费后应用 `ModifyXValue`；Chemical X 增加段数，不重复派发支付事件。v1 JSON 可选的 `starCostX`、遗物 `counter` / `isMelted`、卡牌 `keywords` / `tags` 和玩家 `arrows` 传递实例状态；旧快照字段缺失时不猜测这些状态。
 
 v1 牌张快照用可选的 `canonicalCost`、`energyCostModifiers`（应用顺序）和 `temporaryStarCosts`（最新优先）保留费用。修饰记录使用 `endOfTurn` / `whenPlayed` 控制清理，省略时为 `false`；已过期的覆盖不会抹去仍生效的较早覆盖。旧 v1 缺字段仍可导入；原有校验和投影不变。

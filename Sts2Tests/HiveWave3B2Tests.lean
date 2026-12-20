@@ -212,7 +212,7 @@ private def decimillipedeDedupAndCycleTest : Bool :=
     creatureMove t2 202 == "BULK_MOVE"
 
 -- 4. Decimillipede death -> DEAD_MOVE + reviving hit-block + non-fatal -> REATTACH_MOVE -> last segment fatal
-private def decimillipedeDeathReviveAndLastKillTest : Bool :=
+private def decimillipedeDeathReviveAndLastKillTest : Bool := Id.run do
   let hand := [mkCard! "THE_HUNT" 1 10, mkCard! "THE_HUNT" 1 11]
   let entered := runMonsterRoomEntry vanillaEffectEnv
     (mkState [mkPlayer 1 101 "SILENT" 3 1 hand (mkDrawFiller 12)]
@@ -238,8 +238,30 @@ private def decimillipedeDeathReviveAndLastKillTest : Bool :=
       (·.internalData.getBoolD InternalKey.reattachReviving false)
   -- Branch before the revive: only the last living segment grants Fatal.
   let rFinal := execPlayCardHeadless vanillaEffectEnv rKill1.combat 1 11 (some 201)
-  nonFatal1 && blockedPow.isNone && revivedOk && rFinal.accepted && rFinal.outcome == .victory &&
-    rFinal.combat.extraCardRewards == [1]
+  -- Doom lands *after* WRITHE. The next ordinary player turn must already
+  -- announce REATTACH, not spend a second enemy turn playing DEAD.
+  let env := vanillaEffectEnv
+  let (doomed, _) := applyPower cs0 (env.behaviorReg cs0) (mkPow 0 200 "DOOM_POWER" 10 .debuff)
+    200 (Dec.ofNat 10) (some 101)
+  let .ok (down, _, _, _, .ongoing) := execEnemyTurnHeadless env doomed | return false
+  let .ok (back, hist, _, _, .ongoing) := execEnemyTurnHeadless env down | return false
+  let moves := hist.filterMap fun h => match h with
+    | .monsterPerformedMove _ _ id _ move _ => some (id, move)
+    | _ => none
+  let some player := cs0.findPlayer 1 | return false
+  let announced := fun (s : CombatState) => (s.findCreature 200).any fun c =>
+    c.isDead && c.monster.any (·.nextMoveId == "REATTACH_MOVE") && !Driver.legalTarget s player .anyEnemy (some 200)
+  let .ok ready := (Driver.init down {}).step env 1 (.endPlayerTurn true) | return false
+  let .ok driven := ready.advanceTurn env [] | return false
+  let .error "missing MonsterAi stream" := execEnemyTurnHeadless env { down with monsterAiRng := none }
+    | return false
+  return nonFatal1 && blockedPow.isNone && revivedOk && rFinal.accepted && rFinal.outcome == .victory &&
+    rFinal.combat.extraCardRewards == [1] && !rFinal.combat.isInProgress &&
+    rFinal.combat.monsterAiRng == cs0.monsterAiRng && announced tDead && announced down &&
+    down.monsterAiRng == cs0.monsterAiRng && moves == [(200, "REATTACH_MOVE"), (201, "BULK_MOVE")] &&
+    (back.findCreature 200).any (·.currentHp == 25) && Driver.legalTarget back player .anyEnemy (some 200) &&
+    back.monsterAiRng.any (·.counter == 1) && driven.combat.enemies == back.enemies &&
+    driven.combat.monsterAiRng == back.monsterAiRng
 
 -- 5. Entomancer cycle, PersonalHive cap at 3 + Str, powered & Osty attacks add Dazed, unpowered skips
 private def entomancerPersonalHiveTest : Bool :=
