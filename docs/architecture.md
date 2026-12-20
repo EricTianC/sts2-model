@@ -14,7 +14,7 @@
 |---|---|---|
 | `Sts2Model` | `lean_lib` | 核心规则引擎 + 局外状态机 + 原版静态/行为内容库（零 `Sts2Proofs` / `Sts2Tests` / `Sts2Sim` / `contrib/` 导入） |
 | `Sts2Proofs` | `lean_lib` | 10 个独立形式化证明模块（单向依赖 `Sts2Model`，不参与运行时体积） |
-| `Sts2Tests` / `sts2test` | `lean_lib` / `testDriver` | `lake test` 一键执行 851 项 Lean 单元/见证测试 + 881 条活跃语料（`Sts2Tests/Data/*.tsv` 另保留 1,580 条 `Legacy v0.113.1` 向量供 `--legacy` 诊断） |
+| `Sts2Tests` / `sts2test` | `lean_lib` / `testDriver` | `lake test` 一键执行 853 项 Lean 单元/见证测试 + 881 条活跃语料（`Sts2Tests/Data/*.tsv` 另保留 1,580 条 `Legacy v0.113.1` 向量供 `--legacy` 诊断） |
 | `Sts2Sim` / `sts2sim` | `lean_lib` / `lean_exe` | 极简 CLI：卡牌程序覆盖审计、样例 Trace 导出与 `--inspect --verify`、只读原生 `.run`/`.save` 审计 |
 
 严格无环依赖顺序如下：
@@ -32,7 +32,7 @@ flowchart TD
     Run["Run (Map · Odds · Rewards · Merchant · Acquisition · Rooms · CrystalSphere · Expedition)"]
     Content["Content (Cards/* · Powers/* · Relics/* · Potions/* · Monsters/* · Characters/* · Events/* · Encounters/* · CombatPools · Registry)"]
     Proofs["Sts2Proofs (10 个独立证明模块)"]
-    Tests["Sts2Tests (851 单元/见证 + 881 活跃语料 / 1,580 Legacy)"]
+    Tests["Sts2Tests (853 单元/见证 + 881 活跃语料 / 1,580 Legacy)"]
     CLI["Sts2Sim (sts2sim 极简 CLI)"]
 
     Core --> Model --> Hook --> Command --> Mechanics --> Combat
@@ -66,7 +66,13 @@ flowchart TD
 
 2. **一等续体单子 `EffectM`**（[Sts2Model/Combat/EffectM.lean](../Sts2Model/Combat/EffectM.lean)）
    - 用正交底层原语 `CombatStep`（伤害、格挡、能力、抽弃消耗、资源、充能球、Osty、Fool 箭矢、`autoPlayTop`、`awaitChoice`）与续体单子 `EffectM` 表达全部卡牌、药水与怪物招式。
+   - `CombatManager.cs:767–773,1191–1198`：有随机分支的怪物在开场和普通玩家回合开始前按敌方顺序发布意图。`nextMoveId` 是已选招式，`stateLog` 含已发布意图；执行时不重抽、不重复记入。固定和动态权重共用 `Float32` 扫描。
+   - [遭遇槽位](../Sts2Model/Content/Encounters/Slots.lean) 包含空位。创建顺序决定 ID 和 `Niche` 抽样，加入后按槽序发布 `enemies`。本次敌方行动读取回合开始时的 ID 快照，不因召唤而插队。战斗快照保留完整槽序。
    - 选牌暂停点统一为 `awaitChoice`，纯数据 `ChoiceMeta` 与运行态续体分层，`seek` / `forkTimeline` 通过重演保持严格确定性与关键帧等价。
+   - 普通命令、基础命令和续体共用 [CardPile.lean](../Sts2Model/Command/CardPile.lean) 的 `addToCombatPile`：牌堆和持有者箭槽一起更新。命令负责选择目的堆与位置、移除来源，并在入堆后通知监听者；批量入堆仅用于中途无回调的情形。
+   - 首次入堆通过 `enterCombatPile` 记录战斗共享的登记顺序。内部实例号可被能力、球或未选中的候选牌消耗，不等于网络卡牌编号。出牌、选牌和牌堆投影共用同一映射，移堆和复洗不重复登记。
+   - `stableShuffleCards` 用 [NativeSort](../Sts2Model/Core/NativeSort.lean) 复现 .NET `List.Sort` 的同键次序，再按原版消耗一次父流。局外随机升级和战斗复洗共享此入口。
+   - [CreatureCmd.lean](../Sts2Model/Command/CreatureCmd.lean) 的 `resolveConfirmedDeath` 统一处理伤害、直接处决、次要敌人和宠物死亡。`enemies` 是仍在场的实体，不是死亡记录；可复活者和正在结算自身动作的死者仍可能在场。同步攻击和怪物行动共享 `actingCreatures`，最外层退出时复查离场条件。
 
 3. **五合一 `CardDef` 与 718 全量造牌**（[Sts2Model/Content/Types.lean](../Sts2Model/Content/Types.lean)、[Sts2Model/Content/Cards/](../Sts2Model/Content/Cards/Verify.lean)）
    - 每张卡聚合为单一 `CardDef`（静态属性、默认实例化、`upgradeOps`、`onPlay : Option (Bool → CardPlaySpec)`、及关联钩子），按原版卡池拆分 9 个文件（`Ironclad` / `Silent` / `Defect` / `Necrobinder` / `Regent` / `Fool` / `Colorless` / `Tokens` / `Special`）。
@@ -83,7 +89,11 @@ flowchart TD
    - [SharedPools.lean](../Sts2Model/Content/Characters/SharedPools.lean) 与 [Verify.lean](../Sts2Model/Content/Characters/Verify.lean) 提供通用 `CharacterTemplate` / `CharacterPoolData` 范式，已全量覆盖 6 名角色（Ironclad / Silent / Defect / Necrobinder / Regent / Fool）；[Ancients.lean](../Sts2Model/Content/Encounters/Ancients.lean)、[Acts.lean](../Sts2Model/Content/Encounters/Acts.lean) 与 [Overgrowth.lean](../Sts2Model/Content/Encounters/Overgrowth.lean) 分别承载 `AncientSpec`、幕遭遇构造与 Act 1 Overgrowth 全量 22/22 遭遇及 `overgrowthActSpec` 抽签。
    - `generateActRooms` 用 `UpFront` 选定 `ActRoomSet.ancient`。`Expedition.enterNativeAncient` 用独立的 `ActRoomSet.eventRng` 抽出三个显示槽，随后与回放入口 `enterResolvedAncient` 共用当前幕校验、治疗和领取流程。Darv 跨二、三幕，Dusty Tome 展示时另消耗玩家 `Rewards`。`nextItem_mem` 与 `takeRandom_distinct_eligible` 核证候选归属与洗牌截取不重复，`ancient_reset_missing_hp` 和 `ancient_entry_hp_bounds` 核证治疗边界。
    - 遗物拾取可暂停在 `.relicCardChoice`（单张可跳过）、`.relicBundleChoice`（整包必选）或 `.relicCardGrid`（按选择顺序逐张加入），选完恢复原阶段。三者使用玩家 `Rewards` 流，但不是 `CardReward`。`EffectEnv` 提供解锁角色及局外卡池，不沿用战斗生成排除表。随机变换另用 `Transformations`，定牌变换不消耗随机数。
-   - `execEnemyTurnResumable` 将下一玩家回合的选牌请求交回 `Expedition` 和 `Timeline`。续体保留未执行的监听者和阶段，回答后不重复抽牌、耗能或生成候选。
+   - `Timeline` 用 `execEnemyTurnResumable` 执行整回合；`Driver` 分席执行到首次暂停或完成。自动出牌和普通出牌共用 `CardTask`；选择后延续原批次和监听者快照，不重放抽牌或样本选择，已结束的战斗保留当次胜负。
+   - [Combat.Driver](../Sts2Model/Combat/Driver.lean) 持有战斗、队列、选择游标和挂起动作。单人、队伍和录像共享玩家输入、恢复与换边决策。回放只负责网络身份映射、输入解码和检查点投影；局外驱动在最后一名玩家就绪后继续到下一回合或终局。
+   - 玩家回合结束分两段：`execPlayerTurnEndPhaseOne` 执行自动出牌、手牌结算和 `BeforeFlush`，`execAfterPlayerTurnPhaseOne` 从该状态继续弃牌、换边及下一回合。整回合执行与录像的 `advance_turn` 共用两段，不重复调用钩子。致命一击后仍在战斗中的 `AfterCardPlayed` 可消耗生成流并记入历史；禁止新牌入堆不等于取消抽样。
+   - 玩家侧开场先处理 `BeforeSideTurnStart`（含非玩家首轮 Plating），再公布敌人意图。确定性分支同样依赖当时的战场；除显式改招外，执行已公布的招式。敌方阻塞选择随 `advance_turn` 输入，与下一玩家回合的可暂停选择共用各玩家的选择编号。
+   - `CardCmd` 区分创建实例、战斗入堆和生成通知。`generateSampledCards` 统一批量抽样调用；整批生成要在分派监听者前预留实例编号，防止递归生成占用同批编号。变形复用通知，不等于再次执行整套生成。`generateSampledCards_stopped` 和 `finishGeneratedCard_ending_records_only` 分别刻画已停止与结束中的差异。
 
 ---
 

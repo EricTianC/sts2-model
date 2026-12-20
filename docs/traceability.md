@@ -124,6 +124,8 @@ Lean 的暂停态同时保存外层剩余程序和内层选择；例如 `Survivo
 
 ### Fool 箭槽、射击与拔箭
 
+`CardPile.cs:105–112`、`CardPileCmd.cs:487–518,854,1084–1103`：战斗进行中将带 `Shoot` 标签的牌加入任一战斗牌堆时，若接收角色基础箭槽数为零且当前没有任何槽，先补一个可用槽，再通知监听者。`Away` 仍占槽。`Player.cs:817–826` 的初始牌库克隆发生在战斗开始前，不补槽。对应 `Command/CardPile.lean` 的 `addToCombatPile` 与 `Sts2Proofs/CardPiles.lean` 的 `addToCombatPile_changes_arrows_iff`、`addToCombatPile_shuffled_shoot` 和 `moveCombatCard_piles`。
+
 `Fool.cs:46` 和 `PlayerCombatState.cs:138–153,181–185`：Fool 新战斗默认一槽。`Quiver` 只追加可用槽。`ArrowCmd.cs:68–75,102–207`：选择最后一个可用槽，置为 `Away` 并记 `ArrowShot`；`AfterArrowShot` 在无槽时也派发，随后只有实际射出的箭进入 `FromArrow` 攻击。`RepeatShot.cs:31–44` 在 X 为零时连射击尝试都不发起。`CoveringFirePower.cs:23–35` 响应有牌来源的无槽尝试；`WhistlingArrows.cs:32–37` 只在实际射击时把持有者弃牌堆里的该实例移回手。`AimPower.cs:34–99`、`QuietusPower.cs:33–118` 以整次 `AttackCommand` 为消耗边界；`HeavyShot.cs:52–54` 倍增 Aim。Honing 修饰射手，Dislike You 修饰目标。
 
 `ImpaledPower.cs:27–43,63–132`：每目标、每施加者一实例，数量保持 1；队列独立保存槽号及从 3 起算的命中计数。只有该施加者命中该接收者的动力伤害计数，全格挡也算；真实致死结果走 `AfterDeath`，不重复计数。旧箭在 `AttackCommand` 内可能先被拔除，新箭只在整次攻击结束后附着。`CreatureCmd.cs:456–499,619–647` 保证致死回收在伤害回调之后、移除生物前；仍活着的施加者收回旧箭。普通死亡使目标脱离战斗，新致死箭不留下实际能力实例，但仍走 `ArrowCmd` 的临时附着和收回流程。
@@ -134,7 +136,7 @@ Lean 的暂停态同时保存外层剩余程序和内层选择；例如 `Survivo
 
 `Recall.cs:26–45`、`Uproot.cs:42–57`、`Wrest.cs:38–53` 共走 `ArrowCmd.cs:82–88,253–281` 的主动拔箭：每次取队首，只清理选定目标上出牌者的队列；毁箭不派发拔箭监听，另一施加者及其他目标上的箭不动。至少拔出一支才运行后续：`Uproot` 走正常能力命令（Artifact 可抵消），`Wrest` 走正常抽牌，`Recall` 走弃牌堆选择并把原实例移到抽牌堆顶。`CardSelectCmd.cs:271–313,340–353` 在零或一个候选时自动选择，也会开始及结束选择动作。Lean CLI 验证手动选择暂停前已结算 Twine 和 Yah，拒绝队友答复，恢复时不重复拔箭；C# 回放对拍自动选择，不验证手动队列续接。
 
-`HobblingShot.cs:42–60` 与 `ArrowCmd.cs:127–161,169–207`：成功指占用到箭槽，不取决于伤害或箭最终状态；整次附着、爆炸、毁箭或取回结束后才依次向原目标施加 Weak、Vulnerable。Artifact 优先抵消 Weak；普通死亡后原目标已脱离战斗，不留下减益。`TrickShot.cs:41–48` 与 `CardModel.cs:2043–2048`：在射击前查出牌者的可用箭，只可把默认弃牌改为手牌；Rebound 在该结果之后才判定。`DivineShot.cs:23–45` 和 `SkyShot.cs:21–49` 复用单支箭攻击；零费、保留、消耗、固有仍走通用卡牌流程。
+`HobblingShot.cs:42–60` 与 `ArrowCmd.cs:127–161,169–207`：成功指占用到箭槽，不取决于伤害或箭最终状态；整次附着、爆炸、毁箭或取回结束后才依次向原目标施加 Weak、Vulnerable。Artifact 优先抵消 Weak；普通死亡后原目标已脱离战斗，不留下减益。`TrickShot.cs:19–45`：成功射击后抽 2 张（升级后 3 张），不改写默认归堆。`DivineShot.cs:23–45` 和 `SkyShot.cs:21–49` 复用单支箭攻击；零费、保留、消耗、固有仍走通用卡牌流程。
 
 `BlossomShot.cs:36–51`：成功射击后由 `AttackCommand` 先完成伤害与死亡回调，汇总全组 `TotalDamage + OverkillDamage`，再走普通 `PowerCmd.Apply` 给射手 Stretch，随后才附着新箭与派发爆炸。全格挡计入回执；击杀最后一名主敌时，能力命令拒绝终场施加。若射手被反伤杀死但队友仍维持战斗，原版能力命令不以施加目标的 HP 拒绝，已提交的射击继续结算。
 
@@ -180,7 +182,11 @@ Lean 的暂停态同时保存外层剩余程序和内层选择；例如 `Survivo
 
 `Kusarigama.cs:39–43,87–122,132–138` 在持有者第三张已完成的攻击牌后对当时可击中的一名随机敌人造成 6 点伤害。按 `Rng.cs:300–309`，没有敌人时不消耗随机数，只有一个也取样一次。`LetterOpener.cs:39–43,87–121,131–136` 每三张自己的技能牌对当时可击中的全体敌人造成 5 点伤害。两者都走 `CreatureCmd.Damage` 的无牌来源、无动力、可格挡路径。两者开战前清零；Kusarigama 在持有者参与侧回合末和战斗结束时清零，Letter Opener 则在持有者参加的非首回合 `AfterSideTurnStart` 清零，战斗结束回调不清其计数。
 
-`CreatureCmd.cs:635–656` 在最后一名主要敌人死亡后直接杀死其余存活的次要敌人，再返回出牌结算。该清理不是攻击或伤害回执，仍按死亡流程回收次要敌人携带的箭；仅逃跑不发起此死亡链。因此最后一击后的 Kusarigama 不会为这些敌人消耗随机数。
+`CreatureCmd.cs:737–783` 在 `AfterDeath` 前询问是否移除，回调后才从敌方名单摘除；最后一名主要敌人死亡时直接杀死其余存活的次要敌人，并回收其携带的箭。这不是攻击或伤害回执，最后一击后的 Kusarigama 不为这些敌人消耗随机数。逃跑不发起此死亡链。`AttackCommand.cs:538–564`、`MonsterModel.cs:448–469` 在行动者死亡时延迟到最外层动作结束再询问移除钩子、清理能力。`CombatState.cs:263–317` 的实体编号不会回收。见 [TurnMachine](../Sts2Proofs/TurnMachine.lean) 的 `detachEnemy_membership`、`detachEnemy_nextId_monotone`、`nested_creature_action_defers_cleanup`。
+
+`DoomPower.cs:30–55`、`BookRepairKnife.cs:22–31` 对整批原始目标在结算后计算 Fatal；离场不能漏计，仍在等待复活的 Reattach 必须读取批次结束时的同伴状态。
+
+`Poke.cs:30–38`、`AttackCommand.cs:238–244,535–564` 以 Osty 自己为攻击者。`ThornsPower.cs:16–23` 反伤后，`SicEmPower.cs:24–31` 的给伤回调可在攻击结束前复活原宠物，此时不满足攻击结束的死亡清理条件，原有力量仍在。
 
 `Permafrost.cs:33–52` 进入战斗房间时重置，本场首次完成自己的能力牌时先锁存再获 7 无动力格挡。`TuningFork.cs:59–75,97–109` 以存档计数累计持有者已完成的技能牌，达到十时先尝试获 7 无动力格挡，再扣十，余数跨战斗保留。`RippleBasin.cs:22–33` 在普通 `BeforeSideTurnEnd` 阶段按参与者与 `CombatHistoryEntry.cs:62–94` 的完整回合戳查持有者已完成的攻击牌，不看命中；没有则给 4 无动力格挡。`CardModel.cs:2128–2134` 先记完成再派发出牌后回调。部分 v1 回放可用已观测的本回合攻击排除触发，否则无法证明「无攻击」，严格模式拒绝。格挡统一走 `CreatureCmd.cs:751–772` 的终局检查与数值管线。
 
@@ -352,7 +358,7 @@ Lean 的暂停态同时保存外层剩余程序和内层选择；例如 `Survivo
 | [卡牌构造表](../Sts2Model/Content/Cards/Verify.lean)、[跨战夹具](../Sts2Tests/Fixtures/OvergrowthFixture.lean) | `Acrobatics.cs:14–34`、`CardSelectCmd.cs:653–679,721–734`、`Flechettes.cs:18–43`、`CalculatedVar.cs:62–70`、`Slice.cs:19–43`、`ExplosiveAmpoule.cs:18–36` | 原始掉落沿现有构造、升级、暂停恢复、动态多段及全体伤害路径领取并结算；领取或跳过不额外消耗 Rewards 流 |
 | [Sts2Model/Content/Encounters/Acts.lean](../Sts2Model/Content/Encounters/Acts.lean) | `CombatState.CreateCreature`、`Creature.SetUniqueMonsterHpValue`、`VantomBoss.cs:35–38`、`FuzzyWurmCrawlerWeak.cs:12–20`、`FuzzyWurmCrawler.cs:29–33,48–89`、`TunnelerWeak.cs:12–20` | 按遭遇生成顺序消耗 Niche 流；Overgrowth 弱遭遇的酸液、蓄力与独立进阶阈值使用共用行动解释器 |
 | [Sts2Model/Core/Rng.lean](../Sts2Model/Core/Rng.lean)、[Sts2Model/Run/Rooms.lean](../Sts2Model/Run/Rooms.lean)、[Sts2Model/Content/Encounters/Overgrowth.lean](../Sts2Model/Content/Encounters/Overgrowth.lean) | `StringHelper.cs:139–152`（`XxHash64`）、`EncounterTag.cs`、`GrabBag.cs`、`RoomSet.cs`、`ActModel.cs:339–456`、`Overgrowth.cs`、`EncounterModel.cs:255–282`、`RunManager.cs:819–839` 及 Overgrowth 全 22 遭遇 `.cs` | 纯内核 UTF-8 + XXH64 哈希与 `Rng.forEncounter`；通用 `GrabBag` / `ActRoomSet` / `generateActRooms`（含标签去重、多人/Blitz 房间数、首局教学 `SwapToOrCreateAtIndex`、Boss 发现序、Epoch 门控与 A10 Double Boss）；Overgrowth 22/22 全量遭遇（含 5 个随机变体、Inklets 中位旋风、Nibbits 前后槽、The Kin / Ceremonial Beast Dread 缩放）与 `Expedition.startOvergrowthEncounter` |
-| [Sts2Model/Content/Encounters/Acts.lean](../Sts2Model/Content/Encounters/Acts.lean)、[Sts2Model/Content/Registry.lean](../Sts2Model/Content/Registry.lean) | `NibbitsWeak.cs:18–22`、`NibbitsNormal.cs:13–29`、`Nibbit.cs:28–38,70–118`、`CombatState.cs:512–517` | 单只/前槽/后槽各自初始化同一行动循环；先后槽顺序建立同侧互异生命，不消耗 Monster AI；缺已解析招式时拒绝 |
+| [Acts.lean](../Sts2Model/Content/Encounters/Acts.lean)、[Act1.lean](../Sts2Model/Content/Monsters/Act1.lean)、[Underdocks.lean](../Sts2Model/Content/Monsters/Underdocks.lean) | `NibbitsWeak.cs:18–22`、`NibbitsNormal.cs:13–29`、`Nibbit.cs:70–93`、`ToadpolesWeak.cs:15–26`、`Toadpole.cs:69–85` | 原生 `INIT_MOVE` 在开场按槽名或无槽组合的位置解析，不消耗 MonsterAi，不按幸存者重选。 |
 | [Sts2Model/Content/Encounters/Acts.lean](../Sts2Model/Content/Encounters/Acts.lean)、[Sts2Model/Command/PowerCmd.lean](../Sts2Model/Command/PowerCmd.lean)、[Sts2Model/Hook/ModHelper.lean](../Sts2Model/Hook/ModHelper.lean)、[Sts2Model/Command/CreatureCmd.lean](../Sts2Model/Command/CreatureCmd.lean) | `ShrinkerBeetleWeak.cs:10–20`、`ShrinkerBeetle.cs:21–67`、`BeetleJuice.cs:19–35`、`ShrinkPower.cs:25–41,80–107`、`PowerCmd.cs:110–161,169–203`、`CreatureCmd.cs:619–647` | 甲虫永久 `-1`、甲虫汁有限 `+4`；原施加者保留；有限层按所属侧减少；仅持有者的动力攻击乘 0.70；非玩家源死亡才解除 |
 | [Sts2Model/Content/Encounters/Ancients.lean](../Sts2Model/Content/Encounters/Ancients.lean) | `AncientEventModel.cs:165–185,259–266,299–357`、`Pael.cs:25–78,172–191` | 二幕 Pael 入场缺血治疗、Weary Traveler 截断、已解析三池与资格校验；Claw 与 Blood 共用局外获得入口 |
 | [Sts2Model/Content/Encounters/Ancients.lean](../Sts2Model/Content/Encounters/Ancients.lean) | `Nonupeipe.cs:36–49,144–154`、`AncientEventModel.cs:165–185,259–276`、`BeautifulBracelet.cs:31–37` | 三幕古神入场治疗复用；单池三项去重、Swift 资格、按显示槽领取及玩家随机流隔离 |
@@ -440,7 +446,8 @@ Lean 的暂停态同时保存外层剩余程序和内层选择；例如 `Survivo
 | `moveCard_totalCount` | 战斗内五个牌堆之间移动卡牌（非移回 `deck`/`none`）总张数严格不变 |
 | `moveCard_preserves_invariant` | `moveCard` 维持跨牌堆两两互斥无重复不变量 |
 | `shuffleDiscardIntoDraw_totalCount` | 弃牌堆洗入抽牌堆不改变玩家战斗总牌数 |
-| `shuffleDiscardIntoDraw_preserves_invariant` | 洗牌操作维持牌堆互异与无重不变量 |
+| `nativeSort_perm` / `stableShuffleCards_perm` / `shuffleDiscardIntoDraw_preserves_invariant` | `CardPileCmd.cs:1084–1089` 与 `ListExtensions.cs:22–31` 先按 `CardModel.CompareTo` 排序再洗牌；[.NET 9 的排序网络与分区](https://github.com/dotnet/runtime/blob/v9.0.0/src/libraries/System.Private.CoreLib/src/System/Collections/Generic/ArraySortHelper.cs#L412-L559) 可交换同键实例。排序和洗牌均保留全部实例，复洗维持牌堆互异与无重不变量。 |
+| `enterCombatPile_index` / `transform_preserves_card_index` | `NetCombatCardDb.cs:33–59,105–127`、`CardPile.cs:90–116`：首次入堆按发生顺序编号，不按插入位置；替换后的新实例不能覆盖原编号。 |
 | `cloneDeckForCombat_preserves_deck` | 开战克隆生成临时实例后，原始局外主牌组 `deck` 与其中卡牌列表严格不变 |
 | `canPlay_implies_sufficient_resources` | 若 `canPlay` 返回 `true`，则资源检定保证能量/星辰足以支付且不发生无符号下溢 |
 | `capturePayments_lastStarsSpent` | 出牌捕获值等于实际支付的星星，包括覆盖上次非零支付的本次零支付 |
@@ -509,9 +516,10 @@ Lean 的暂停态同时保存外层剩余程序和内层选择；例如 `Survivo
 | `symbioticVirus_turn2_noop` / `exerciseMat_turn2_noop` | `SYMBIOTIC_VIRUS` 与 `EXERCISE_MAT` 在第 2 回合起的侧回合开始回调恒返回空效应列表 |
 | `beltBuckle_dexterity_toggles_cleanly` / `stoneCalendar_triggers_turn7_only` | `BELT_BUCKLE` 按药水栏空满状态精确切换 `±2` 敏捷；`STONE_CALENDAR` 仅在第 7 回合末触发 52 点非牌无动力群伤 |
 | `girya_afterCombatRoomEntered_applies_lifts_strength` | `GIRYA` 按持久化举铁次数在进入战斗房时为持有者施加对应力量 |
-| `randomBranch_cannotRepeat_excludes_last` / `randomBranch_useOnlyOnce_excludes_seen` / `randomBranch_cooldown_excludes_recent` | `MonsterAI` 动态随机分支精确屏蔽 `cannotRepeat` 上一步、`useOnlyOnce` 历史已选节点与 `cooldown` 冷却窗口内节点 |
+| `randomBranch_cannotRepeat_excludes_last` / `randomBranch_useOnlyOnce_excludes_seen` / `randomBranch_cooldown_excludes_recent` | 重复和冷却限制将对应权重置零，不删除候选；`RandomBranchState.cs:130–167` |
+| `staticMonsterTransition_stream` / `dynamicMonsterTransition_consumesOne` / `staticMonsterTransition_mem` | 固定、动态权重每过一个随机分支消耗一次 `MonsterAi`，总权重为零也不例外；静态分支若选中则必在声明列表中。见 `RandomBranchState.cs:115–128` |
 | `enterMonsterReviveState_avoids_revive_loop` | 刚复活尚未出招即再次被击杀时，`enterMonsterReviveState` 保留有效后续意图而不锁死于 `"REVIVE_MOVE"` 循环 |
-| `spawnEncounterMonsters_sets_spawnedThisTurn_iff_same_side` | 战斗中动态生怪按 `cs.currentSide == .enemy` 设定 `spawnedThisTurn` 并透传 `shouldDisappearFromDoom` 标志 |
+| `createEnemy_reserves` / `addEnemy_perm` / `orderEnemies_pairwise` | 创建先预留 ID、保留在场名单，标记同侧生成与 Doom 属性；加入只重排已有实体和新实体，预设阵型按遭遇槽序排列。见 `CombatState.cs:240–267,528–534`、`CombatManager.cs:1162–1175,1515–1519` |
 
 ### 2.6 PRNG 与多人确定性 — [Sts2Proofs/Determinism.lean](../Sts2Proofs/Determinism.lean)
 
@@ -912,3 +920,19 @@ Lean 的暂停态同时保存外层剩余程序和内层选择；例如 `Survivo
 - `OneOffSynchronizer.cs:79–121`、`TreasureRoomRelicSynchronizer.cs:95–116,204–329`、`RelicPickingResult.cs:39–98`、`NTreasureRoomRelicCollection.cs:410,476–497` → `PartyRun.openTreasure` 和 `resolveTreasure`。
 - `NRewardsScreen.cs:575–598`、`RunManager.cs:1394–1429,1518–1536` → 第一首领回地图、末首领等待全队、建筑师确认胜利。`Sts2Proofs/PartySettlement.lean` 核证转场屏障、流隔离与其他席位不变。
 - `PartyCombatTests` 使用 `FJCF0ZF4J1M1` 与 SILENT、FOOL、IRONCLAD、DEFECT 的前 1–4 席。双人标准与恐惧 A10 首战 TOADPOLES_WEAK 的生命均为 50、50，Niche、Shuffle、MonsterAi 计数为 2、2、0。恐惧下另有 Explosive 3。共享事件、非当前领域、末幕首领与胜利复活使用受控状态。以上均为 Lean 见证，未使用实机快照。
+- 自动阶段：`CardCmd.cs:130`、`Hook.cs:973–1017`、`CombatManager.cs:853–858,890–898,1640–1668` → `CardExec.lean` 的 `AutoPhaseStep` 与 `Driver.lean`。`driver_post_join_without_vote`、`driver_paused_blocks_both` 区分就绪投票和已启动任务的汇合。`PartyCombatTests` 覆盖多人逆序应答、自动致死与批次恢复。
+
+### 构造战斗、结算与生成通知
+
+- `RelicCmd.cs:35–55`、`CardSelectCmd.cs:419–464,505–559`：领取等待选牌结束，牌组多选按 `DeckCard` 同步，接下来才可领取下一件。`Bootstrapper.cs:154`、`RunManager.cs:1184–1254,1808–1823`：指定遭遇入房时建立地图历史，败北结算读取当前房间。`CombatManager.cs:1347–1371,1488–1499`：待败北不等于已结算。
+- `CardFactory.cs:120–152`、`CardPileCmd.cs:280–312`、`CardCmd.cs:462–475,547–553`、`SoulboundPower.cs:35–43`：区分工厂抽样、首次入堆和生成通知。变形和生成共用监听者快照；整批分配先于子生成。`Sts2Proofs.CardPiles` 中的 `generateSampledCards_stopped`、`finishGeneratedCard_ending_records_only` 核证停止与结束中的边界。
+
+### 回合边界和选牌
+
+- `PlatingPower.cs:41–55`、`CombatManager.cs:748,767–772`、`Creature.cs:563–568`、`Ovicopter.cs:46,66–72` → `plating_opening_guard`、`prepareEnemyIntents_locked`。同样的减员发生在意图公布前或后，只有前者影响条件分支。
+- `ToolsOfTheTradePower.cs:18–35`、`CardSelectCmd.cs:653–680,721–733`、`CardCmd.cs:172–205`：抽牌后按所选顺序弃牌，再恢复监听者。`KnowledgeDemon.cs:180–200`、`CardSelectCmd.cs:68–117`：敌方动作内阻塞选择；不能从测试选择器的 `0..1` 推断可跳过。
+- `DelicateFrond.cs:12–22`、`TeaOfDiscourtesy.cs:36–64`：开战前按空槽逐次抽取局外药水；剩余场次读取保存属性而非 HUD。`KiWhip.cs:22` 直接覆写 `Tags`，`BottledSong.cs:40–55` 与 `Ocarina.cs:33–45` 都使用该标签。
+- `MonsterModel.cs:244–251`、`Creature.cs:542–560`、`MonsterMoveStateMachine.cs:54–79`、`FlutterPower.cs:48–49`：晕眩后按后继状态重新公布意图并记日志。攻击性以 `Attack` / `DeathBlow` 意图为准，不依据招式名称或是否造成伤害。
+- `CombatManager.cs:799–845`、`RampartPower.cs:21–32`：玩家设置首次暂停或结束就执行整侧钩子，恢复选牌不能重复执行。`EntropyPower.cs:27–32`、`CardFactory.cs:171–212`：战斗中变形须先过滤不可生成的牌，再按原序抽样。
+- `CombatManager.cs:799–865,963–1015,1538,1697` → `Driver.setupTurn`、`driver_flush_iff`、`driver_flush_excludes_input`：活人均就绪、无挂起动作才进入弃牌前边界，禁止重复提交。
+- `EventSynchronizer.cs:453–462` 等待事件时吞掉异常，`TaskHelper.cs:26–41` 提供故障通知；`CardSelectCmd.cs:802–841` 在 TestMode 直接返回第一包。前者不能用差分成功掩盖，后者不能靠缺回复推测。

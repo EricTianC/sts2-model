@@ -69,6 +69,18 @@ dotnet run --no-build --project tools/Sts2VersionAudit/Sts2VersionAudit.csproj -
 
 [contrib/examples/ModTemplates.lean](../contrib/examples/ModTemplates.lean) 收录了四个归档的可仿写 Mod 建模示例模板，展示 Power、Relic、Card 以及多 Mod 协同注册与契约证明写法（如重新启用请对照 [architecture.md](./architecture.md) 调整至最新模块导入）。
 
+扩展 `MonsterDef` 时，固定和动态随机分支都会自动提前选招，无需再设置 `preRollMoves`。攻击招式要标明 `isAttackIntent := true`。只按槽位分支时省略 `fallbackId`；只有原版有无条件分支才指定它。
+
+有阵型的遭遇要在 `ExpeditionEncounter.slots` 声明完整槽序，包括未占用的位置。召唤用 `EffectM.spawnMonster` 指定位置，或用 `spawnMonstersInLastFreeSlots` 从后向前找空位（`fromEnd := false` 从前向后）。固定生命值也需要 `Niche` 流。
+
+原版用 `StableShuffle` 选择卡牌时，向 `Command.stableShuffleCards` 传入候选牌原序和对应的命名流。不要用实例 ID 打破平局；同名同数值的实例也可能在排序中换位。
+
+生成牌请走 `EffectM.addGeneratedCard`，首次入堆自动登记网络编号。直接移动已有实例不会登记新编号；不要把候选牌分配、网络编号和牌堆位置混用。
+
+需要逐动作模拟时，用 `Combat.Driver.init` 初始化席位，`opening` 进入首回合；用 `step` 提交动作，`answer` 按选择者与选择编号恢复。只有 `awaitingFlush` 为真时才调用一次 `advanceTurn`。使用 `Expedition.step` 或 `PartyBattle.act` 时由宿主自动推进，不能再手动执行回合钩子。保存单人战斗应保留 `battle`，仅读 `combat` 不包含挂起队列。
+
+自动出牌也可能需要 `answer`。前置阶段暂停时其他席位仍能操作；后置阶段恢复不必再次结束回合。所有席位完成后才可换边。
+
 ### 3.1 模板一：自定义 Power（遵守 `ValueProp` 动力隔离）
 
 假设你要实现一个 Mod 能力 `BloodthirstPower`：“当拥有者当前生命值不超过最大生命一半时，其打出的动力攻击伤害 × 1.5（`Dec.ofScaled 15 1`）。”
@@ -118,6 +130,8 @@ Regent 风格的费星双资源攻击牌 `modStarStrikeCardId`（由 `mkModStarS
 1. 构造 `CardInstance` 后可将其代入 `CombatState`；
 2. 利用通用的 `CardPiles` 定理与 `modStarStrike_pile_and_resource_safe`，证明打出此牌检查 `canPlay` 通过后，`spendResources` 的能量与星辰消耗量必然各自不超过玩家现有资源（零下溢），且从手牌移入弃牌堆的 `moveCard` 操作严格保留玩家战斗总牌数不变。
 
+移动战斗实例用 `moveCombatCard`；新增入堆路径用 `addToCombatPile`，不要直接拼接牌堆。`moveCard` 只计算牌堆变化，不处理箭槽。自定义射击牌声明 `.shoot` 标签即可：战斗进行中入堆时，基础槽数为零且当前没有任何箭槽的持有者会自动获得一槽。
+
 ### 3.4 模板四：多 Mod 共存与 `ModHelper` 注册校验
 
 真实环境中玩家往往同时开启数十个 Mod。使用 [ModHookRegistry](../Sts2Model/Hook/ModHelper.lean) 与 [ModPoolRegistry](../Sts2Model/Hook/ModHelper.lean)：
@@ -144,6 +158,8 @@ Regent 风格的费星双资源攻击牌 `modStarStrikeCardId`（由 `mkModStarS
 从第三幕战斗中途恢复时，战斗快照的 `isDread` 控制 Queen 开场与 Test Subject 连击，和 `ascensionLevel` 独立。Test Subject 在第二形态用 `monsterEscalation` 表示已复活次数、`monsterMovesPerformed` 表示已用过的 Multi Claw 次数；前两形态还需写入 `monsterShouldDisappearFromDoom: false`。普通模式和默认会因 Doom 消失的怪物可分别省略 `isDread` 和 `monsterShouldDisappearFromDoom`。
 
 逃跑怪物的动作使用 `.escapeActor`，由共享 `escapeCreature` 在清除能力与移出战斗前回收箭；没有出牌来源，也不派发死亡反应。v1 可选字段 `combat.escapedCreatures` 用普通实体记录保存已离场的活体；`findCreature`、战斗目标和钩子不包含它们。`--observe-combat` 可查看各步的逃跑名单，旧版 FNV 校验和不单独覆盖该字段。
+
+`combat.deathSnapshots` 保存敌人离场时、清理能力前的历史快照，最近的在前。它们必须是已死亡的敌人，编号不与在场或逃跑者重复，且小于 `nextCreatureId`。v1 校验和依次覆盖友方、在场敌人和死亡快照；战斗目标和监听者只取在场实体。
 
 显式耗尽一张带 Ethereal 的牌不等于因 Ethereal 耗尽：Dark Embrace 只将后者留到手牌清理后抽取。v1 可选字段 `darkEmbraceEtherealCount` 是该能力实例尚未消费的事件数，不是要抽的牌数；缺省为零。
 
@@ -227,7 +243,7 @@ Confused 只在拥有者实际抽到牌时随机修改该牌的本场费用。Sn
 
 一幕 Overgrowth 的 `Expedition.startFuzzyWurmCrawlerWeak` 同样接受已进入的普通房和已解析奖励。按 Niche 流抽取单只敌人的生命（A8 改区间）；先 Acid Goop、后 Inhale 加 7 力量、再两次 Acid Goop，之后重复。酸液基础伤害独立按 A9 缩放。
 
-`Expedition.startNibbits` 的 `.weak` 生成单只 Nibbit，首招 Butt；`.normal` 以前、后槽顺序生成两只，分别以 Slice、Hiss 起手。它们使用同一行动循环，不因同伴死亡而改首招。重放保留已解析的当前招式；缺失该状态时不按单只版本猜测。
+`Expedition.startNibbits` 的 `.weak` 生成单只 Nibbit，首招 Butt；`.normal` 的前、后槽分别以 Slice、Hiss 起手。回放区分初始分支 `INIT_MOVE` 与开场已选的招式，同伴死亡不重选。无具名槽的固定组合可用 `openingPosition`，须在玩家行动前预选，不要按幸存者顺序重新计算。
 
 `Expedition.startShrinkerBeetleWeak` 消耗 Niche 流抽取甲虫生命。甲虫首招施加无限 Shrink，再交替 Chomp 和 Stomp；Beetle Juice 对敌人施加 4 层。Shrink 只影响持有者的动力攻击，有限层数在持有者一侧回合结束时减少；真实死亡的非玩家施加者会移除其 Shrink。回放需要有效的层数和施加者 ID，不猜来源。
 
@@ -328,6 +344,10 @@ v1 初始战斗中的 Osty 必须声明 `petOwnerId`（玩家 ID，不是生物 
 
 `Anger`、`Adaptive Strike`、`Undeath` 和 `Dual Wield` 克隆现有战斗牌，不从目录重建。副本保留升级和已有临时费用、清除一次性消耗标记，并通过统一生成命令入堆。`Adaptive Strike` 只给副本设定战斗内的绝对 0 费。
 
+需要从池中批量抽样时，先确认原版是一批还是逐张调用。前者用 `generateSampledCards`，后者须保留每次生成之间的随机流和监听者变化。移动已有牌只走入堆语义，不能因此再发一次生成通知。
+
+怪物的确定性条件与随机分支都在玩家行动前求值，不再设置 `preRollMoves`。玩家行动改变了存活数等条件时，已公布的意图不会自动重新计算。回合开始要求玩家选牌的钩子应使用可暂停的 `afterPlayerTurnStartChoice`，不要在同步效果里默认丢弃第一张手牌。
+
 星费 X 是独立于能量 X 的支付记录：`Stardust` 在支付实际星费后应用 `ModifyXValue`；Chemical X 增加段数，不重复派发支付事件。v1 JSON 可选的 `starCostX`、遗物 `counter` / `isMelted`、卡牌 `keywords` / `tags` 和玩家 `arrows` 传递实例状态；旧快照字段缺失时不猜测这些状态。
 
 v1 牌张快照用可选的 `canonicalCost`、`energyCostModifiers`（应用顺序）和 `temporaryStarCosts`（最新优先）保留费用。修饰记录使用 `endOfTurn` / `whenPlayed` 控制清理，省略时为 `false`；已过期的覆盖不会抹去仍生效的较早覆盖。旧 v1 缺字段仍可导入；原有校验和投影不变。
@@ -349,6 +369,8 @@ v1 牌张快照用可选的 `canonicalCost`、`energyCostModifiers`（应用顺�
 `Flechettes` 只数出牌时手里的技能；`Fiend Fire` 与 `Flak Cannon` 先快照并逐张消耗，再用快照长度攻击。Flak Cannon 排除已在消耗堆的状态牌；若消耗钩子先使战斗结束，攻击和随机选敌都不启动。
 
 提取器保留 `DamageCmd.Attack` 与 `CreatureCmd.Damage` 的区别。`Thumbscrew` 在攻击命令开始时只给持有者的多段攻击牌增加一段。反伤致死只停止后续段数，不取消已经开始的这段群攻的其余目标。
+
+致死后 `findCreature` 可能返回 `none`。用 `DamageResult` 判断命中和致死，用命中前的目标取得阵营等不变量，再从结算后的战场选择溅射目标。复活机制通过 `shouldCreatureBeRemovedFromCombatAfterDeath` 保留实体，不要在每个召唤点按血量过滤。自定义攻击必须配对 `AttackCommand.begin` 与 `finish`（不记录攻击历史的特殊结算用 `dispatchAfterAttack`）。
 
 ---
 
