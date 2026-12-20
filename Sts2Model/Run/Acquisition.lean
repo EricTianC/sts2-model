@@ -505,7 +505,7 @@ def upgradeDeckInstances (lookup : CardUpgradeLookup) (deck : List CardInstance)
     once even when no cards qualify (`ListExtensions.cs:22–31,45–48`). -/
 def stableUpgradeTargets (eligible : List CardInstance) (count : Nat) (rng : Rng) :
     List CardInstanceId × Rng :=
-  let (shuffled, next) := Rng.unstableShuffle (eligible.mergeSort Command.stableCombatCardOrder) rng
+  let (shuffled, next) := Command.stableShuffleCards eligible rng
   ((shuffled.take count).map (·.instanceId), next)
 
 private def upgradeRandomDeck (lookup : CardUpgradeLookup) (cardType : Option CardType)

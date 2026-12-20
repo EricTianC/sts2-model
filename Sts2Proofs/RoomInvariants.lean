@@ -628,14 +628,13 @@ theorem stableUpgradeTargets_size_and_stream (cards : List CardInstance) (count 
     (stableUpgradeTargets cards count rng).1.length = min count cards.length ∧
     (stableUpgradeTargets cards count rng).2 = rng.nextULong.2 := by
   constructor
-  · simp [stableUpgradeTargets, Rng.unstableShuffle_length]
+  · simp [stableUpgradeTargets]
   · rfl
 
 /-- Sorting and shuffling cannot introduce an ineligible permanent card. -/
 theorem stableUpgradeTargets_subset (cards : List CardInstance) (count : Nat) (rng : Rng) :
     (stableUpgradeTargets cards count rng).1 ⊆ cards.map (·.instanceId) := by
-  have perm := (Rng.unstableShuffle_perm (cards.mergeSort Sts2Model.Command.stableCombatCardOrder) rng).trans
-    (List.mergeSort_perm cards _)
+  have perm := Sts2Model.Command.stableShuffleCards_perm cards rng
   intro id h
   obtain ⟨c, hc, rfl⟩ := List.mem_map.mp h
   exact List.mem_map.mpr ⟨c, perm.mem_iff.mp (List.mem_of_mem_take hc), rfl⟩

@@ -53,6 +53,53 @@ theorem upgradeCombatPileCards_ending (cs : CombatState) (reg : BehaviorRegistry
   simp [upgradeCombatPileCards, ending]
   rfl
 
+/-- Characterize *exactly* when an insertion changes the owner's arrows. In particular,
+    an occupied slot does not become eligible just because its arrow is away. -/
+theorem addToCombatPile_changes_arrows_iff (cs : CombatState) (owner : Player)
+    (pcs : PlayerCombatState) (dest : PileType) (addition : PileAddition) :
+    (addToCombatPile cs owner pcs dest addition).arrows ≠ pcs.arrows ↔
+      pcs.arrows = [] ∧ owner.baseArrowSlots = 0 ∧ cs.isInProgress = true ∧
+        dest.isCombatPile = true ∧ addition.hasShoot = true := by
+  cases h : pcs.arrows with
+  | nil =>
+      simp [addToCombatPile, PlayerCombatState.gainArrow, h, and_assoc]
+  | cons => simp [addToCombatPile, h]
+
+/-- Re-adding a shuffled batch preserves its order and grants exactly one ready slot
+    even when multiple cards carry Shoot. -/
+theorem addToCombatPile_shuffled_shoot (cs : CombatState) (owner : Player)
+    (pcs : PlayerCombatState) (cards : List CardInstance)
+    (live : cs.isInProgress = true) (base : owner.baseArrowSlots = 0)
+    (empty : pcs.arrows = []) (shoot : ∃ c ∈ cards, CardTag.shoot ∈ c.tags) :
+    let added := addToCombatPile cs owner { pcs with piles.draw := [], piles.discard := [] } .draw (.batch cards)
+    added.piles.draw = cards ∧ added.piles.discard = [] ∧ added.arrows = [{ status := .retrieved }] := by
+  simp [addToCombatPile, PileAddition.hasShoot, PlayerPiles.setPile, PlayerPiles.getPile,
+    PileType.isCombatPile, PlayerCombatState.gainArrow, empty, base, live, shoot]
+
+/-- The batch is already underway. Even a rejected insertion records its creator,
+    without registering the card, running listeners or consuming a random position. -/
+theorem finishGeneratedCard_ending_records_only (reg : CombatState → BehaviorRegistry)
+    (cs : CombatState) (card : CardInstance) (creator : Option PlayerId) (pile : PileType)
+    (pos : CardPilePosition) (subs : List (ModId × ModelId)) (clone : Bool)
+    (combat : pile.isCombatPile = true) (ending : cs.isEnding = true) :
+    finishGeneratedCard reg cs card creator pile pos subs clone =
+      cs.recordHistory (.cardGenerated cs.roundNumber cs.currentSide card.modelId creator) := by
+  cases cs
+  cases ending
+  cases pile <;> first | rfl | cases combat
+
+/-- A stopped combat still samples and allocates its chosen card, but cannot
+    record a generation, enter a pile, or run a listener. -/
+theorem generateSampledCards_stopped (cs : CombatState) (reg : BehaviorRegistry)
+    (pid : PlayerId) (entries : List String) (pile : PileType) (pos : CardPilePosition)
+    (subs : List (ModId × ModelId)) (rng next : Rng) (entry : String) (card : CardInstance)
+    (stopped : cs.isInProgress = false) (stream : cs.combatCardGenerationRng = some rng)
+    (pool : entries.isEmpty = false) (sample : Rng.takeRandom entries 1 rng = ([entry], next))
+    (known : makeCardFromReg reg entry pid cs.nextInstanceId = some card) :
+    generateSampledCards cs reg pid entries 1 pile pos subs =
+      { cs with combatCardGenerationRng := some next, nextInstanceId := cs.nextInstanceId + 1 } := by
+  simp [generateSampledCards, pool, stream, sample, known, CombatState.allocInstanceId, stopped]
+
 /-- `TransformTo` allocates before `CardCmd.Transform` rejects the ending battle. -/
 theorem transformCombatCard_ending_allocates_without_inserting
     (reg : CombatState → BehaviorRegistry) (cs : CombatState) (pid : PlayerId) (cid : CardInstanceId)
@@ -62,7 +109,8 @@ theorem transformCombatCard_ending_allocates_without_inserting
     transformCombatCard reg cs pid cid entry upgrade = .ok (cs.allocInstanceId.2, none) := by
   simp only [CombatState.allocInstanceId] at known
   simp only [transformCombatCard, CombatState.allocInstanceId, known]
-  simp [ending]
+  cases cs
+  cases ending
   rfl
 
 /-- A disabled Swift or Sown cannot run a draw or energy command. -/
@@ -239,6 +287,22 @@ theorem moveCard_totalCount (piles : PlayerPiles) (cid : CardInstanceId) (destPi
           simp only [List.length_append] at hpSrc hp1 hpDst hp2
           omega
 
+/-- The executable move refines the pure permutation used in the conservation proofs,
+    including full-hand redirection, removals and missing instances. -/
+theorem moveCombatCard_piles (cs : CombatState) (owner : Player) (pcs : PlayerCombatState)
+    (cid : CardInstanceId) (pile : PileType) (pos : CardPilePosition) (tr : CardInstance → CardInstance) :
+    (moveCombatCard cs owner pcs cid pile pos tr).piles =
+      (moveCard pcs.piles cid (combatPileDestination pcs pile) pos tr).1 := by
+  unfold moveCombatCard moveCard
+  cases pcs.piles.findPileOf cid with
+  | none => rfl
+  | some src =>
+      dsimp only
+      cases (removeCardById cid (pcs.piles.getPile src)).1 with
+      | none => rfl
+      | some card =>
+          cases combatPileDestination pcs pile <;> cases pos <;> rfl
+
 theorem moveExistingCardToHand_totalCount (piles : PlayerPiles) (cid : CardInstanceId)
     (found : (moveExistingCardToHand piles cid).2.isSome = true) :
     (moveExistingCardToHand piles cid).1.totalCount = piles.totalCount := by
@@ -318,21 +382,36 @@ theorem moveCard_preserves_invariant (piles : PlayerPiles) (cid : CardInstanceId
     Ref: `CardPileCmd.Shuffle`. -/
 theorem shuffleDiscardIntoDraw_totalCount (piles : PlayerPiles) (rng : Rng) (stable : Bool := false) :
     (shuffleDiscardIntoDraw piles rng stable).1.totalCount = piles.totalCount := by
-  cases stable <;> simp [shuffleDiscardIntoDraw, PlayerPiles.totalCount, Rng.unstableShuffle_length] <;> omega
+  cases stable
+  · simp [shuffleDiscardIntoDraw, PlayerPiles.totalCount, Rng.unstableShuffle_length]; omega
+  · simp [shuffleDiscardIntoDraw, PlayerPiles.totalCount]; omega
 
 theorem shuffleDiscardIntoDraw_preserves_invariant (piles : PlayerPiles) (rng : Rng)
-    (hInv : CombatPileInvariant piles) :
-    CombatPileInvariant (shuffleDiscardIntoDraw piles rng).1 := by
-  unfold CombatPileInvariant shuffleDiscardIntoDraw PlayerPiles.allCards at *
-  dsimp only
-  have hShuf := Rng.unstableShuffle_perm (piles.draw ++ piles.discard) rng
-  have hAllPerm :
-      (piles.hand ++ (Rng.unstableShuffle (piles.draw ++ piles.discard) rng).1 ++ [] ++ piles.exhaust ++ piles.play).Perm
-      (piles.hand ++ piles.draw ++ piles.discard ++ piles.exhaust ++ piles.play) := by
+    (hInv : CombatPileInvariant piles) (stable : Bool := false) :
+    CombatPileInvariant (shuffleDiscardIntoDraw piles rng stable).1 := by
+  have hShuf : (shuffleDiscardIntoDraw piles rng stable).1.draw.Perm (piles.draw ++ piles.discard) := by
+    cases stable
+    · exact Rng.unstableShuffle_perm _ _
+    · exact (stableShuffleCards_perm _ _).trans List.perm_append_comm
+  have hAllPerm : (shuffleDiscardIntoDraw piles rng stable).1.allCards.Perm piles.allCards := by
     have hMid := List.Perm.append_right (piles.exhaust ++ piles.play) hShuf
     have hLeft := List.Perm.append_left piles.hand hMid
-    simpa only [List.append_nil, List.append_assoc] using hLeft
-  exact (hAllPerm.map (·.instanceId)).nodup_iff.mpr hInv
+    simpa only [PlayerPiles.allCards, shuffleDiscardIntoDraw, List.append_nil, List.append_assoc] using hLeft
+  exact (hAllPerm.map CardInstance.instanceId).nodup_iff.mpr hInv
+
+/-- Entry assigns the next index, never the physical insertion position. -/
+theorem enterCombatPile_index (cs : CombatState) (pid : PlayerId) (dest : PileType)
+    (pos : CardPilePosition) (pcs : PlayerCombatState) (card : CardInstance) :
+    let (next, op) := resolvePileAddition cs pcs dest card pos
+    (enterCombatPile next pid dest op).enteredCardIds[cs.enteredCardIds.size]? = some card.instanceId := by
+  cases pos <;> simp [resolvePileAddition, enterCombatPile, CombatState.updatePlayer] <;>
+    split <;> simp
+
+/-- A transform issues a new index without recycling the old assignment. -/
+theorem transform_preserves_card_index (cs : CombatState) (pid : PlayerId) (dest : PileType)
+    (slot i : Nat) (card : CardInstance) (h : i < cs.enteredCardIds.size) :
+    (enterCombatPile cs pid dest (.replaceAt slot card)).enteredCardIds[i]? = cs.enteredCardIds[i]? := by
+  simp [enterCombatPile, CombatState.updatePlayer, Array.getElem?_push, h, Nat.ne_of_lt h]
 
 /-- Population creates one combat instance per deck card, linking in original deck order. -/
 theorem cloneDeckForCombat_preserves_deck (player : Player) (baseId : Nat) :
@@ -411,7 +490,11 @@ theorem movePlayedCard_missing_combat_noop (cs : CombatState) (reg : BehaviorReg
     (subs : List (ModId × ModelId))
     (h : (cs.findPlayer play.playerId).bind (·.combatState) = none) :
     movePlayedCard cs reg play subs = (cs, none) := by
-  simp [movePlayedCard, h]
+  cases found : cs.findPlayer play.playerId with
+  | none => simp [movePlayedCard, found]
+  | some p =>
+      simp [found] at h
+      simp [movePlayedCard, found, h]
 
 /-- A completed play cannot fire observers after the combat stopped. -/
 theorem dispatchAfterCardPlayed_stopped_noop (cs : CombatState) (reg : BehaviorRegistry)

@@ -110,7 +110,6 @@ inductive HookEffect where
   | advanceGoopy (player : PlayerId) (card : CardInstanceId) (deckVersion : Option CardInstanceId)
   | moveDiscardCardToHand (player : PlayerId) (card : CardInstanceId)
   | moveCombatCardToHand (player : PlayerId) (card : CardInstanceId)
-  | discardHandCards (player : PlayerId) (cards : List CardInstanceId)
   | heal (target : CreatureId) (amount : Dec)
   | loseGold (player : PlayerId) (amount : Nat)
   | patchCardData (player : PlayerId) (card : CardInstanceId) (patches : List (String × Option InternalVal))
@@ -229,6 +228,7 @@ inductive BeforeHandDrawEffect where
       (powerOwner : CreatureId) (powerId : PowerInstanceId)
 
 inductive TurnStartChoiceEffect where
+  | discardHand (player : PlayerId) (count : Nat)
   | discardAndDrawAny (player : PlayerId)
   | exhaustHandThen (player : PlayerId) (count : Nat) (effect : HookEffect)
   | chooseDistinctCharacterCard (player : PlayerId) (count : Nat) (keyword : CardKeyword)
@@ -271,11 +271,11 @@ structure SpawnMonsterSpec where
   deriving Repr, DecidableEq
 
 inductive AfterDeathEffect where
-  | spawnRolled (spec : SpawnMonsterSpec) (multiplayerFactor : Dec)
+  | spawnRolled (spec : SpawnMonsterSpec)
       (initialPower : Option (PowerInstance × Nat))
   | setMaxAndCurrentHp (target : CreatureId) (amount : Nat)
   | spawnPair (first second : SpawnMonsterSpec) (firstPowers : List (PowerInstance × Nat))
-      (applier : CreatureId) (multiplayerFactor : Dec)
+      (applier : CreatureId)
   | returnGold (player : PlayerId) (amount : Nat)
   | modifyCardEnergyCost (player : PlayerId) (card : CardInstanceId) (modifier : LocalCostModifier)
   | increaseCardDataNatAndRemovePower (player : PlayerId) (card : CardInstanceId)
@@ -285,7 +285,6 @@ inductive AfterDeathEffect where
   | drawCards (player : PlayerId) (count : Nat)
   | enterReviveState (ownerId : CreatureId) (powerId : PowerInstanceId)
       (revivingKey : String) (followUp : Option String := none)
-  | spawnMonsters (side : CombatSide) (specs : List SpawnMonsterSpec)
   | stunMonster (target : CreatureId) (followUp : Option String := none)
   | applyPower (target : CreatureId) (power : PowerInstance) (amount : Dec)
       (applier : Option CreatureId)

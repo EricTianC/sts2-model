@@ -53,6 +53,7 @@ abbrev AttackClaims := List (PowerInstanceId × List HookEffect)
     The returned claims belong to this command only; damage modifiers read live amounts. -/
 def begin (cs : CombatState) (attacker : CreatureId) (props : ValueProp)
     (source : Option CardInstance) (singleTarget : Option CreatureId := none) : CombatState × AttackClaims := Id.run do
+  let cs := cs.beginCreatureAction attacker
   if !props.isPoweredAttack then return (cs, [])
   let cardOwner := (source.filter (·.cardType == .attack)).bind fun card =>
     (cs.findPlayer card.ownerId).map (·.creatureId)
@@ -101,11 +102,9 @@ structure Completion where
   attack : AttackResolution
   history : List CombatHistoryEntryEx := []
 
-/-- Dispatch attack-completion hooks without claiming an `AttackCommand` history entry.
-    Receipt changes are visible only to later observers, not to the past damage/history. -/
-def dispatchAfterAttack (cs : CombatState) (reg : BehaviorRegistry) (attack : AttackResolution)
-    (modSubscribers : List (ModId × ModelId) := [])
-    (claims : AttackClaims := []) : Completion :=
+/-- Receipt changes are visible only to later observers, not to past damage/history. -/
+private def runAfterAttack (cs : CombatState) (reg : BehaviorRegistry) (attack : AttackResolution)
+    (modSubscribers : List (ModId × ModelId)) (claims : AttackClaims) : Completion :=
   if !cs.isInProgress || cs.isEnding || isCombatEnding cs reg modSubscribers ||
       (!cs.players.isEmpty && cs.players.all (fun p => !(cs.findCreature p.creatureId).any Creature.isAlive))
   then ⟨cs, attack, []⟩ else
@@ -139,6 +138,13 @@ def dispatchAfterAttack (cs : CombatState) (reg : BehaviorRegistry) (attack : At
             { next with combat := executeHookEffects next.combat reg captured modSubscribers }
       | _ => next) ⟨cs, attack, []⟩
     { next with history := next.history.reverse }
+
+/-- Close the action even when combat ending suppresses the completion hooks. -/
+def dispatchAfterAttack (cs : CombatState) (reg : BehaviorRegistry) (attack : AttackResolution)
+    (modSubscribers : List (ModId × ModelId) := [])
+    (claims : AttackClaims := []) : Completion :=
+  let done := runAfterAttack cs reg attack modSubscribers claims
+  { done with combat := endCreatureAction done.combat reg modSubscribers }
 
 /-- Complete an ordinary `AttackCommand` and record it before invoking AfterAttack. -/
 def finish (cs : CombatState) (reg : BehaviorRegistry) (attack : AttackResolution)

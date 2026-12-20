@@ -253,18 +253,9 @@ def applyOneBeforeHandDrawEffect (state : CombatState) (reg : BehaviorRegistry)
             else s := withRng
       return s
   | .generateDistinctFromList entries count pile pos => do
-      if state.isInProgress && !entries.isEmpty && count > 0 then
-        let some genRng := state.combatCardGenerationRng | throw "missing combat card generation RNG"
-        let (picked, nextRng) := Rng.takeRandom entries count genRng
-        let mut allocated := { state with combatCardGenerationRng := some nextRng }
-        let mut cards : Array CardInstance := #[]
-        for entry in picked do
-          if let some card := makeCardFromReg reg entry pid allocated.nextInstanceId then
-            cards := cards.push card
-            allocated := allocated.allocInstanceId.2
-        return cards.foldl (fun current card =>
-          finishGeneratedCard (fun _ => reg) current card (some pid) pile pos mods) allocated
-      else return state
+      let next := generateSampledCards state reg pid entries count pile pos mods
+      if let some msg := next.deathEffectError then throw msg
+      return next
   | .run eff => pure (executeHookEffects state reg [eff] mods)
   | .cloneStoredCard template count pile pos => pure <| count.fold (fun _ _ s =>
       if !s.isInProgress then s
@@ -278,9 +269,7 @@ def applyOneBeforeHandDrawEffect (state : CombatState) (reg : BehaviorRegistry)
           else { p with combatState := p.combatState.map fun pcs =>
             match pcs.piles.findPileOf cid with
             | none | some .hand => pcs
-            | some _ =>
-                let dest := if pcs.piles.hand.length ≥ PlayerPiles.maxCardsInHand then .discard else .hand
-                { pcs with piles := (moveCard pcs.piles cid dest .bottom).1 } }
+            | some _ => moveCombatCard state p pcs cid .hand }
       else state
   | .removePower ownerId instId => pure (removePowerCommand state reg ownerId (·.instanceId == instId) mods)
   | .drawFreePower targetPid => do
@@ -294,12 +283,10 @@ def applyOneBeforeHandDrawEffect (state : CombatState) (reg : BehaviorRegistry)
       let pool := if nonInnate.isEmpty then powers else nonInnate
       let some rng := state.combatCardSelectionRng | throw "missing combat card selection RNG"
       let (some picked, nextRng) := rng.nextItem pool | return state
-      let dest : PileType := if pcs.piles.hand.length ≥ PlayerPiles.maxCardsInHand then .discard else .hand
       let nextState : CombatState := { state with combatCardSelectionRng := some nextRng }
       return nextState.updatePlayer targetPid fun p =>
         { p with combatState := p.combatState.map fun st =>
-            { st with piles := (moveCard st.piles picked.instanceId dest .bottom
-              CardInstance.setToFreeThisCombat).1 } }
+            moveCombatCard nextState p st picked.instanceId .hand .bottom CardInstance.setToFreeThisCombat }
   | .generateRepeatedDistinctFromList entries count keyword pile pos => do
       if state.isInProgress && !entries.isEmpty && count > 0 then
         let some genRng := state.combatCardGenerationRng | throw "missing combat card generation RNG"
@@ -429,8 +416,18 @@ def setupPlayerTurn (cs : CombatState) (reg : BehaviorRegistry) (pid : PlayerId)
   for ref in snapshotCombatListeners cs4 modSubscribers do
     if !started.isInProgress || started.isEnding || isCombatEnding started reg modSubscribers then break
     let (next, choices) ← runPlayerTurnStartListener started reg pid ref modSubscribers
-    unless choices.isEmpty do throw "interactive turn start requires setupPlayerTurnResumable"
     started := next
+    for choice in choices do
+      let .discardHand target count := choice |
+        throw "interactive turn start requires setupPlayerTurnResumable"
+      let some pcs := (started.findPlayer target).bind (·.combatState) |
+        throw "missing turn choice player combat state"
+      -- Fixed-count FromHand takes the whole hand when short. Only the card
+      -- executor can run a subsequent Sly play or suspend for a selection.
+      if pcs.piles.hand.length > count then throw "interactive turn start requires setupPlayerTurnResumable"
+      let (discarded, _, sly) := discardCombatCards started (fun _ => reg) pcs.piles.hand modSubscribers
+      unless sly.isEmpty do throw "Sly discard requires setupPlayerTurnResumable"
+      started := discarded
   finishPlayerTurnSetup started reg pid modSubscribers
 
 /-- Mark player ready to end turn. Ref: `CombatManager.SetReadyToEndTurn`. -/
@@ -483,7 +480,7 @@ def endPlayerTurnPhaseOne (cs : CombatState) (reg : BehaviorRegistry)
             else
               let inPlay := s.updatePlayer p.playerId fun pl =>
                 { pl with combatState := pl.combatState.map fun st =>
-                    { st with piles := (moveCard st.piles c.instanceId .play).1 } }
+                    moveCombatCard s pl st c.instanceId .play }
               let resolved := checkAllPlayersDead (executeHookEffects inPlay reg
                 ((reg c.modelId).onTurnEndInHand inPlay c) modSubscribers (some c))
               if isCombatEnding resolved reg modSubscribers || !(resolved.findCreature p.creatureId).any Creature.isAlive
@@ -714,11 +711,10 @@ def beginCombat (cs : CombatState) (rs : RunState)
   let ready ← start.players.foldlM (fun s p => setupPlayerTurn s (registry s) p.playerId) start
   return runSideTurnStartLifecycle ready (registry ready) .player
 
-/-- Execute end-of-side-turn hooks (`Plating` block, `BeforeTurnEnd` orbs, `Doom` execute,
-    `Vulnerable`/`Weak`/`Frail` duration tick via `skipNextDurationTick`, `Intangible` decrement, `Ritual`).
-    Ref: `CombatManager.cs` (`BeforeSideTurnEnd` + `OrbQueue.BeforeTurnEnd` + `AfterSideTurnEnd`). -/
-def runSideTurnEndLifecycle (cs : CombatState) (reg : BehaviorRegistry) (side : CombatSide)
-    (modSubscribers : List (ModId × ModelId) := []) : Except String (CombatState × CombatOutcome) := do
+/-- Finish the side's hooks, stopping on the player side at the native
+    ReadyToBeginEnemyTurnAction barrier (CombatManager.cs:1684–1701). -/
+def runSideTurnEndHooks (cs : CombatState) (reg : BehaviorRegistry) (side : CombatSide)
+    (modSubscribers : List (ModId × ModelId) := []) : CombatState × CombatOutcome := Id.run do
   if !cs.isInProgress then return (cs, .ongoing)
   else
     let participants := (cs.getTeammatesOf side).filterMap fun c =>
@@ -742,13 +738,18 @@ def runSideTurnEndLifecycle (cs : CombatState) (reg : BehaviorRegistry) (side : 
       if !ended.isInProgress then return (ended, outcome)
       else
         let beforeFlush := runBeforeFlush ended reg modSubscribers
-        let (ready, outcome) := checkWinCondition (checkAllPlayersDead beforeFlush) reg modSubscribers
-        if !ready.isInProgress then return (ready, outcome)
-        else endPlayerTurnPhaseTwo ready reg modSubscribers
+        return checkWinCondition (checkAllPlayersDead beforeFlush) reg modSubscribers
     else
       let cleaned := { checked with players := checked.players.map fun p =>
         { p with combatState := p.combatState.map cleanupTurnCosts } }
       let afterParticipants := (cleaned.getTeammatesOf side).filterMap fun c => if c.isAlive then some c.id else none
       return runAfterSideTurnEnd cleaned reg side afterParticipants modSubscribers
+/-- Non-interactive callers also cross the barrier and flush the hand. -/
+def runSideTurnEndLifecycle (cs : CombatState) (reg : BehaviorRegistry) (side : CombatSide)
+    (modSubscribers : List (ModId × ModelId) := []) : Except String (CombatState × CombatOutcome) := do
+  let (ready, outcome) := runSideTurnEndHooks cs reg side modSubscribers
+  if !ready.isInProgress || side != .player then return (ready, outcome)
+  endPlayerTurnPhaseTwo ready reg modSubscribers
+
 
 end Sts2Model.Combat

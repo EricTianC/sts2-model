@@ -152,9 +152,9 @@ theorem takeRandom_distinct_eligible {α : Type} (pool : List α) (n : Nat) (r :
   exact ⟨by rw [List.length_take, perm.length_eq, Nat.min_eq_left enough],
     (perm.nodup_iff.mpr unique).take, fun _ hm => perm.mem_iff.mp (List.mem_of_mem_take hm)⟩
 
-theorem rollSpawnHp_consumes_one (cs : CombatState) (spec rolled : SpawnMonsterSpec)
-    (factor : Dec) (rng next : Rng)
-    (h : Sts2Model.Command.rollSpawnHp cs spec factor rng = .ok (rolled, next)) :
+theorem rollSpawnHp_consumes_one (cs : CombatState) (spec : SpawnMonsterSpec)
+    (hp : Nat) (rng next : Rng)
+    (h : Sts2Model.Command.rollSpawnHp cs spec rng = .ok (hp, next)) :
     next.counter = rng.counter + 1 := by
   unfold Sts2Model.Command.rollSpawnHp at h
   dsimp only at h

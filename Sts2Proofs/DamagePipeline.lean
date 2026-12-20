@@ -218,7 +218,7 @@ theorem stretch_ignores_unpowered_block (cs : CombatState) (ctx : ListenerCtx)
 
 theorem unpoweredAttack_does_not_claim_attack_powers (cs : CombatState) (attacker : CreatureId)
     (props : ValueProp) (source : Option CardInstance) (h : props.unpowered = true) :
-    Sts2Model.Command.AttackCommand.begin cs attacker props source = (cs, []) := by
+    Sts2Model.Command.AttackCommand.begin cs attacker props source = (cs.beginCreatureAction attacker, []) := by
   simp [Sts2Model.Command.AttackCommand.begin, ValueProp.isPoweredAttack, h]
 
 theorem firstUnblocked_ignores_later_hits (attack : AttackResolution)

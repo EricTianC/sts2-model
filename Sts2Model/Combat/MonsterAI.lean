@@ -45,7 +45,7 @@ def RandomBranchTarget.activeWeight (stateLog : List StateId) (t : RandomBranchT
 /-- Monster state node kinds. Ref: `Core.MonsterMoves.MonsterMoveStateMachine/*.cs`. -/
 inductive MonsterStateKind where
   | move (followUpId : StateId) (canTransitionAway : Bool := true) (mustPerformOnce : Bool := false)
-  | conditionalBranch (branches : List (CombatState → Creature → Bool × StateId)) (fallbackId : StateId)
+  | conditionalBranch (branches : List (CombatState → Creature → Bool × StateId)) (fallbackId : Option StateId)
   | randomBranch (targets : List RandomBranchTarget)
   | dynamicRandomBranch (targets : List (RandomBranchTarget × (CombatState → Creature → Float32)))
 
@@ -65,21 +65,20 @@ structure MonsterStateMachine where
 
 namespace MonsterStateMachine
 
-def selectWeightedTarget (targets : List (StateId × Nat)) (roll : Nat) : StateId :=
-  let rec go (rem : Nat) : List (StateId × Nat) → StateId
-    | [] => ""
-    | [(sid, _)] => sid
-    | (sid, w) :: rest =>
-        if rem < w then sid else go (rem - w) rest
-  go roll targets
-
-/-- Consume one sample and scan in native Float32 subtraction order, retaining zero weights. -/
+/-- Native subtraction order matters: zero is a hit, even on a zero-weight entry. -/
 def selectDynamicTarget (targets : List (StateId × Float32)) (roll : Float32) : Option StateId :=
   match targets with
   | [] => none
   | (sid, weight) :: rest =>
       let remaining := roll - weight
       if remaining ≤ 0 then some sid else selectDynamicTarget rest remaining
+
+/-- `RandomBranchState.cs:115–128`: LINQ sums Single values in Double, then
+    `NextFloat` takes one sample even when every effective weight is zero. -/
+def rollWeighted (targets : List (StateId × Float32)) (rng : Rng) : Option StateId × Rng :=
+  let total := targets.foldl (fun sum t => sum + t.2.toFloat) (0 : Float)
+  let (roll, rng') := rng.nextFloatRange 0 total.toFloat32.toFloat
+  (selectDynamicTarget targets roll, rng')
 
 /-- Evaluate one transition step out of a branch or move node. -/
 def stepTransition (sm : MonsterStateMachine) (cs : CombatState) (owner : Creature)
@@ -89,29 +88,16 @@ def stepTransition (sm : MonsterStateMachine) (cs : CombatState) (owner : Creatu
   | .move followUp _ _ =>
       (some (resolve followUp), rng)
   | .conditionalBranch branches fallbackId =>
-      let rec pick : List (CombatState → Creature → Bool × StateId) → StateId
-        | [] => fallbackId
-        | fn :: rest =>
-            let (cond, tid) := fn cs owner
-            if cond then tid else pick rest
-      (some (resolve (pick branches)), rng)
+      let chosen := branches.findSome? fun fn =>
+        let (cond, tid) := fn cs owner
+        if cond then some tid else none
+      (chosen <|> fallbackId, rng)
   | .randomBranch targets =>
-      let filtered := targets.filterMap fun t =>
-        let w := t.activeWeight sm.stateLog
-        if w > 0 then some (t.stateId, w) else none
-      let weighted := if !filtered.isEmpty then filtered else targets.map fun t => (t.stateId, t.weight)
-      let totalW := weighted.foldl (fun acc (_, w) => acc + w) 0
-      if totalW == 0 then
-        (some sm.initialStateId, rng)
-      else
-        let (roll, rng') := rng.nextInt totalW
-        (some (resolve (selectWeightedTarget weighted roll)), rng')
+      rollWeighted (targets.map fun t => (t.stateId, (t.activeWeight sm.stateLog).toFloat32)) rng
   | .dynamicRandomBranch targets =>
       let weighted := targets.map fun (target, weight) =>
         (target.stateId, if target.isEligible sm.stateLog then weight cs owner else 0)
-      let maxWeight := weighted.foldl (fun sum (_, weight) => sum + weight) (0 : Float32)
-      let (sample, rng') := rng.nextDouble
-      (selectDynamicTarget weighted (sample * maxWeight.toFloat).toFloat32, rng')
+      rollWeighted weighted rng
 
 def isMoveNode (n : MonsterNode) : Bool :=
   match n.kind with

@@ -649,10 +649,8 @@ def applyCardChoice (cs : CombatState) (behaviorReg : CombatState → BehaviorRe
           else
             let next := cs.updatePlayer pid fun p =>
               { p with combatState := p.combatState.map fun pcs =>
-                let piles := ids.foldl (fun piles cid =>
-                  let actual := if dest == .hand && piles.hand.length ≥ PlayerPiles.maxCardsInHand then .discard else dest
-                  (moveCard piles cid actual (if top then .top else .bottom)).1) pcs.piles
-                { pcs with piles } }
+                ids.foldl (fun pcs cid =>
+                  moveCombatCard cs p pcs cid dest (if top then .top else .bottom)) pcs }
             .ok (next, [])
   | .storeInPower powerId amount =>
       match ids.head? with
@@ -743,6 +741,7 @@ structure EffectState where
   history      : List CombatHistoryEntryEx := []
   attributions : List DamageAttribution := []
   stream       : ChoiceStream := []
+  sync         : PlayerChoiceSynchronizer := {}
 
 inductive EffectStep (α : Type) : Type where
   | done (value : α) (state : EffectState)
@@ -1073,7 +1072,9 @@ private def resolveReceiptSplash (behaviorReg : CombatState → BehaviorRegistry
   match primary.results.head? with
   | none => state
   | some receipt =>
-      let targets := (drained.findCreature receipt.receiverId).elim [] fun receiver =>
+      -- The receiver can leave combat during the primary hit. Its side is fixed;
+      -- splash targets, in contrast, come from the post-hit roster.
+      let targets := (cs.findCreature receipt.receiverId).elim [] fun receiver =>
         (drained.getTeammatesOf receiver.side).filterMap fun c =>
           if c.id != target && c.isAlive && c.isHittableFlag then some c.id else none
       if targets.isEmpty then state else
@@ -1622,13 +1623,14 @@ private def drawInteractiveLoop (pid : PlayerId) : Nat → List CardInstance →
       let cs2 ← getCombat
       let reg2 := ctx.behaviorReg cs2
       if !cs2.isInProgress || cs2.isEnding || isCombatEnding cs2 reg2 then return acc.reverse
-      let some pcs2 := (cs2.findPlayer pid).bind (·.combatState) | return acc.reverse
+      let some player2 := cs2.findPlayer pid | return acc.reverse
+      let some pcs2 := player2.combatState | return acc.reverse
       if pcs2.piles.hand.length ≥ PlayerPiles.maxCardsInHand then return acc.reverse
       match pcs2.piles.draw with
       | [] => return acc.reverse
       | topCard :: restDraw =>
-          let moved := cs2.updatePlayer pid fun p =>
-            { p with combatState := some { pcs2 with piles := { pcs2.piles with draw := restDraw, hand := pcs2.piles.hand ++ [topCard] } } }
+          let nextPcs := addToCombatPile cs2 player2 { pcs2 with piles.draw := restDraw } .hand (.bottom topCard)
+          let moved := cs2.updatePlayer pid fun p => { p with combatState := some nextPcs }
           let recorded := moved.recordHistory (.cardDrawn moved.turnStamp pid topCard.instanceId false topCard.cardType)
           setCombat recorded
           emitHistory [drawEffectEntry recorded pid topCard]
@@ -1807,8 +1809,7 @@ def moveRandomFromPileToHand (pile : PileType) (pred : CardInstance → Bool)
       let moved := picked.foldl (fun state card =>
         state.updatePlayer pid fun p =>
           { p with combatState := p.combatState.map fun st =>
-              let dest := if st.piles.hand.length ≥ PlayerPiles.maxCardsInHand then .discard else .hand
-              { st with piles := (moveCard st.piles card.instanceId dest .bottom).1 } }) next
+              moveCombatCard state p st card.instanceId .hand }) next
       setCombat moved
 
 def transformRandomInHand (pred : CardInstance → Bool) (entry : String) (count : Nat := 1) : EffectM Unit := do
@@ -1944,9 +1945,10 @@ def scryTopDrawPickOneDiscardRest (count : Nat) : EffectM Unit := do
       let shuffled := shufflePlayerDraw cs0 reg0 pid
       shuffled.updatePlayer pid fun p =>
         { p with combatState := p.combatState.map fun pcs =>
-            let piles := already.reverse.foldl (fun ps cid =>
-              if ps.draw.any (·.instanceId == cid) then (moveCard ps cid .draw .top).1 else ps) pcs.piles
-            { pcs with piles } }
+            already.reverse.foldl (fun pcs cid =>
+              if pcs.piles.draw.any (·.instanceId == cid) then
+                moveCombatCard shuffled p pcs cid .draw .top
+              else pcs) pcs }
     else cs0
   setCombat prepared
   let some pcs1 := (prepared.findPlayer pid).bind (·.combatState) | return ()
@@ -2055,8 +2057,7 @@ def rebootHand (drawCount : Nat) : EffectM Unit := do
   let moved := cs.updatePlayer pid fun p =>
     { p with combatState := p.combatState.map fun pcs =>
         let ids := (pcs.piles.hand.filter fun c => some c.instanceId != sourceId).map (·.instanceId)
-        let piles := ids.foldl (fun acc cid => (moveCard acc cid .draw .bottom).1) pcs.piles
-        { pcs with piles } }
+        ids.foldl (fun pcs cid => moveCombatCard cs p pcs cid .draw .bottom) pcs }
   setCombat (shufflePlayerDraw moved (ctx.behaviorReg moved) pid)
   let _ ← draw drawCount
 
@@ -2218,8 +2219,7 @@ def returnCardsToHand (selection : HandReturn) : EffectM Unit := do
               let isModel := fun (card : CardInstance) => card.modelId == model
               gather piles.draw isModel (gather piles.discard isModel
                 (gather piles.exhaust isModel (gather piles.play isModel)))
-        let final := ids.foldl (fun current id => (moveExistingCardToHand current id).1) piles
-        { pcs with piles := final } })
+        ids.foldl (fun pcs id => moveCombatCard cs p pcs id .hand) pcs })
 
 private def generateCardBatch (ctx : EffectCtx) (cs : CombatState) (creator : Option PlayerId)
     (owners : List PlayerId) (entry : String) (pile : PileType) (pos : CardPilePosition)
@@ -2659,12 +2659,8 @@ def triggerHittableEnemyDoomKill : EffectM Unit := do
   let cs ← getCombat
   let reg := ctx.behaviorReg cs
   if !cs.isInProgress || cs.isEnding || isCombatEnding cs reg then return ()
-  let doomed := (cs.hittableEnemies.filter fun c => c.isAlive && isCreatureDoomed c).map (·.id)
-  if !doomed.isEmpty then
-    let killed := doomed.foldl (fun acc cid =>
-      (Sts2Model.Command.kill acc (ctx.behaviorReg acc) cid false []
-        (onDraw := some (fun s pid n => (drawCards s (ctx.behaviorReg s) pid n false []).1))).1) cs
-    setCombat (Sts2Model.Command.dispatchAfterDiedToDoom killed (ctx.behaviorReg killed) doomed)
+  setCombat (Sts2Model.Command.doomKill cs ctx.behaviorReg (cs.hittableEnemies.filter isCreatureDoomed)
+    (onDraw := some (fun s pid n => (drawCards s (ctx.behaviorReg s) pid n false []).1)))
 
 def forge (amt : Dec) : EffectM Unit := do
   let ctx ← getCtx
@@ -2789,7 +2785,7 @@ def shootArrow (tgt : EffectTarget) (damage : Dec)
     runSnapshotHooks (snapshotCombatListeners attached) attached fun state ref =>
       let registry := ctx.behaviorReg state
       executeHookEffects state registry ((registry ref.modelId).afterArrowImpaled (resolveListenerCtx state ref) shooter)
-  let next := if (reacted.findCreature target).any Creature.isDead then
+  let next := if !(reacted.findCreature target).any Creature.isAlive then
       releaseArrow reacted (ctx.behaviorReg reacted) shooter (power.map fun _ => ctx.actorCid) idx ctx.cardSource
     else reacted
   finish next dealt.receiptGroups
@@ -2847,54 +2843,33 @@ def escapeActor : EffectM Unit := do
   let ctx ← getCtx
   modifyCombat fun cs => escapeCreature cs (ctx.behaviorReg cs) ctx.actorCid
 
-/-- CreatureCmd.cs:624–643 removes confirmed deaths from the native side list.
-    Retained death records must reserve neither a slot nor a unique HP value. -/
-private def spawnOccupants (cs : CombatState) (reg : BehaviorRegistry) (side : CombatSide) :=
-  (cs.getTeammatesOf side).filter fun c =>
-    c.isAlive || !shouldCreatureBeRemovedFromCombatAfterDeath cs reg c []
-
-def spawnMonster (spec : SpawnMonsterSpec) (afterAdded : EffectM Unit := pure ())
-    (nicheScale : Option Dec := none) : EffectM Unit := do
+def spawnMonster (spec : SpawnMonsterSpec) (afterAdded : EffectM Unit := pure ()) : EffectM Unit := do
   let ctx ← getCtx
   let cs ← getCombat
   if !cs.isInProgress || cs.isEnding then return ()
-  let side := (cs.findCreature ctx.actorCid).elim .enemy (·.side)
-  let (cs, spec) ← match nicheScale with
-    | none => pure (cs, spec)
-    | some factor => do
-        let some rng := cs.nicheRng | fail "missing Niche stream for monster spawn"
-        let occupants := spawnOccupants cs (ctx.behaviorReg cs) .enemy
-        match rollSpawnHp { cs with enemies := occupants } spec factor rng with
-        | .error msg => fail msg
-        | .ok (rolled, next) => pure ({ cs with nicheRng := some next }, rolled)
-  let (cs', ids) := spawnEncounterMonstersWithIds cs side [spec]
-  let cs'' := ids.foldl (fun st cid => Command.dispatchCreatureAddedToCombat st (ctx.behaviorReg st) cid) cs'
-  setCombat cs''
-  for newCid in ids do
-    withCtx (fun c =>
-      { c with
-        actorPid := none
-        creatorPid := none
-        actorCid := newCid
-        chosenTarget := none
-        cardSource := none
-        cardPlay := none
-        powerApplier := none }) afterAdded
+  let (reserved, enemy) ← match createEnemy cs spec with
+    | .error msg => fail msg
+    | .ok result => pure result
+  setCombat (addEnemy reserved enemy)
+  withCtx (fun c =>
+    { c with
+      actorPid := none
+      creatorPid := none
+      actorCid := enemy.id
+      chosenTarget := none
+      cardSource := none
+      cardPlay := none
+      powerApplier := none }) afterAdded
+  modifyCombat fun state =>
+    Command.dispatchCreatureAddedToCombat state (ctx.behaviorReg state) enemy.id
 
-def spawnMonstersInLastFreeSlots (slotOrder : List String) (count : Nat) (spec : SpawnMonsterSpec)
-    (afterAdded : EffectM Unit := pure ()) (fromEnd : Bool := true)
-    (nicheScale : Option Dec := none) : EffectM Unit := do
-  let slots := if fromEnd then slotOrder.reverse else slotOrder
+def spawnMonstersInLastFreeSlots (count : Nat) (spec : SpawnMonsterSpec)
+    (afterAdded : EffectM Unit := pure ()) (fromEnd : Bool := true) : EffectM Unit := do
   for _ in [:count] do
-    let ctx ← getCtx
     let cs ← getCombat
     if !cs.isInProgress || cs.isEnding then break
-    let reg := ctx.behaviorReg cs
-    let side := (cs.findCreature ctx.actorCid).elim .enemy (·.side)
-    let occupants := spawnOccupants cs reg side
-    let some slot := slots.find? (fun s => !occupants.any fun c => c.monster.any (·.slotName == s))
-      | break
-    spawnMonster { spec with slotName := slot } afterAdded nicheScale
+    let some slot := cs.freeEnemySlot fromEnd | break
+    spawnMonster { spec with slotName := slot } afterAdded
 
 def incrementActorEscalation : EffectM Unit := do
   let ctx ← getCtx
@@ -2904,14 +2879,11 @@ def incrementActorEscalation : EffectM Unit := do
 
 def consumeNextPlayerChoiceIndex (pid : PlayerId) (optionCount : Nat) : EffectM Nat :=
   fun _ st =>
-    let rec takeFirst : ChoiceStream → Option (ChoiceResult × ChoiceStream)
-      | [] => none
-      | (p, cid, res) :: rest =>
-          if p == pid then some (res, rest)
-          else (takeFirst rest).map fun (r, tail) => (r, (p, cid, res) :: tail)
-    match takeFirst st.stream with
-    | some (.index idx, rest) =>
-        if idx < optionCount then .done idx { st with stream := rest }
+    let (sync, id) := st.sync.reserveChoiceId pid
+    match PlayerChoiceSynchronizer.consumeFromStream pid id st.stream with
+    | (some (.index idx), rest) =>
+        if idx < optionCount then
+          .done idx { st with stream := rest, sync := sync.recordChoice pid id (.index idx) }
         else .fail s!"missing or invalid player choice for player {pid}" st
     | _ => .fail s!"missing or invalid player choice for player {pid}" st
 

@@ -22,7 +22,7 @@ def gainArrowSlot (cs : CombatState) (pid : PlayerId) : CombatState :=
     match p.combatState with
     | none => p
     | some pcs =>
-        { p with combatState := some { pcs with arrows := pcs.arrows ++ [{ status := .retrieved }] } }
+        { p with combatState := some pcs.gainArrow }
 
 /-- Number of available arrows ready to shoot (`ArrowStatus.retrieved`). -/
 def availableArrowCount (cs : CombatState) (pid : PlayerId) : Nat :=

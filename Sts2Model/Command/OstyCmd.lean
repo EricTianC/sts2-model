@@ -76,16 +76,27 @@ def isCreatureDoomed (c : Creature) : Bool :=
   | some p => (c.currentHp : Int) ≤ p.amount
 
 /-- Collect all living creatures on `side` that are doomed. Ref: `DoomPower.GetDoomedCreatures`. -/
-def getDoomedCreatures (cs : CombatState) (side : CombatSide) : List CreatureId :=
-  (cs.getTeammatesOf side).filter (fun c => c.isAlive && isCreatureDoomed c) |>.map (·.id)
+def getDoomedCreatures (cs : CombatState) (side : CombatSide) : List Creature :=
+  (cs.getTeammatesOf side).filter fun c => c.isAlive && isCreatureDoomed c
 
-/-- Dispatch `Hook.AfterDiedToDoom` after a batch Doom kill completes. -/
-def dispatchAfterDiedToDoom (cs : CombatState) (reg : BehaviorRegistry) (doomedIds : List CreatureId)
-    (modSubscribers : List (ModId × ModelId) := []) : CombatState :=
-  if doomedIds.isEmpty then cs
+/-- `DoomPower.cs:30–55` passes the original cohort, including detached enemies.
+    Evaluate Fatal against the completed batch (notably, surviving Reattach siblings). -/
+def doomKill (cs : CombatState) (behaviorReg : CombatState → BehaviorRegistry) (doomed : List Creature)
+    (modSubscribers : List (ModId × ModelId) := [])
+    (onDraw : Option (CombatState → PlayerId → Nat → CombatState) := none) : CombatState :=
+  if doomed.isEmpty then cs
   else
-    let creatures : List (Creature × Bool) := doomedIds.filterMap fun cid =>
-      (cs.findCreature cid).map fun c => (c, shouldOwnerDeathTriggerFatal cs reg c)
+    let cs := doomed.foldl (fun s c =>
+      if (s.findCreature c.id).any Creature.isAlive then
+        (kill s (behaviorReg s) c.id false modSubscribers onDraw).1
+      else s) cs
+    let reg := behaviorReg cs
+    let creatures := doomed.filterMap fun original => do
+      let c ← match cs.findCreature original.id with
+        | some current => some current
+        | none => (cs.deathSnapshots.find? (·.id == original.id)).map fun dead =>
+            { dead with powers := dead.powers.filter fun p => !shouldRemovePowerOnDeath reg dead p }
+      return (c, shouldOwnerDeathTriggerFatal cs reg c)
     runSnapshotHooks (snapshotCombatListeners cs modSubscribers) cs fun s ref =>
       let effects := (reg ref.modelId).afterDiedToDoom (resolveListenerCtx s ref) s creatures
       effects.foldl (fun st eff =>
@@ -96,11 +107,6 @@ def dispatchAfterDiedToDoom (cs : CombatState) (reg : BehaviorRegistry) (doomedI
 def triggerSideDoomKill (cs : CombatState) (reg : BehaviorRegistry) (side : CombatSide)
     (modSubscribers : List (ModId × ModelId) := []) : CombatState :=
   if cs.isEnding then cs
-  else
-    let doomed := getDoomedCreatures cs side
-    if doomed.isEmpty then cs
-    else
-      let killed := doomed.foldl (fun acc cid => (kill acc reg cid false modSubscribers).1) cs
-      dispatchAfterDiedToDoom killed reg doomed modSubscribers
+  else doomKill cs (fun _ => reg) (getDoomedCreatures cs side) modSubscribers
 
 end Sts2Model.Command

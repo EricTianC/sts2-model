@@ -409,7 +409,7 @@ structure EventCombatLaunch where
   encounterId       : ModelId
   members           : List EventCombatMember
   openingMove       : Nat → Option String := fun _ => none
-  slotName          : Nat → String := fun _ => ""
+  slots             : List String := []
   extraSpecialCards : List String := []
   extraRunRewards   : List RunRewardSpec := []
   shouldGiveRewards : Bool := true

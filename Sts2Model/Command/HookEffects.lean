@@ -44,14 +44,28 @@ def moveCard (piles : PlayerPiles) (cid : CardInstanceId) (destPile : PileType)
             let dstList := insertIntoPileList pos card' (piles1.getPile destPile)
             (piles1.setPile destPile dstList, some card')
 
+/-- Moving an instance removes it first. Only the actual destination receives an insertion. -/
+def moveCombatCard (cs : CombatState) (owner : Player) (pcs : PlayerCombatState)
+    (cid : CardInstanceId) (pile : PileType) (pos : CardPilePosition := .bottom)
+    (transformCard : CardInstance → CardInstance := id) : PlayerCombatState :=
+  let (piles, moved) := moveCard pcs.piles cid .none pos transformCard
+  match moved with
+  | none => pcs
+  | some card =>
+      let remaining := { pcs with piles }
+      let dest := combatPileDestination pcs pile
+      if !dest.isCombatPile then remaining
+      else
+        let addition := match pos with | .top => PileAddition.top card | _ => .bottom card
+        addToCombatPile cs owner remaining dest addition
+
 /-- Move into discard without invoking `CardCmd.Discard`, as during hand cleanup. -/
 def discardCard (cs : CombatState) (pid : PlayerId) (cid : CardInstanceId) : CombatState :=
   cs.updatePlayer pid fun p =>
     match p.combatState with
     | none => p
     | some pcs =>
-        let (piles', _) := moveCard pcs.piles cid .discard .bottom
-        { p with combatState := some { pcs with piles := piles' } }
+        { p with combatState := some (moveCombatCard cs p pcs cid .discard) }
 
 /-- `NextInt(4)` is the high two bits of the next Xoshiro word: the
     53-bit fraction in `MegaRandom.NextDouble` is scaled by four then truncated. -/
@@ -153,19 +167,6 @@ private def upgradeRandomDeckCardsCore (cs : CombatState) (reg : BehaviorRegistr
     { p with deck := p.deck.map fun c =>
         if chosen.contains c.instanceId then (tryUpgradeCard reg c).getD c else c }
   return { next with combatCardSelectionRng := some rng }
-def stableCombatCardOrder (a b : CardInstance) : Bool :=
-  let optionalId (a b : Option ModelId) : Ordering :=
-    match a, b with
-    | none, none => .eq
-    | none, some _ => .lt
-    | some _, none => .gt
-    | some x, some y => compare x y
-  let ord := (compare a.modelId b.modelId).then
-    ((compare a.upgradeLevel b.upgradeLevel).then
-      ((optionalId (a.enchantment.map (·.modelId)) (b.enchantment.map (·.modelId))).then
-        ((optionalId (a.affliction.map (·.modelId)) (b.affliction.map (·.modelId))).then
-          (compare (a.energyCost.getResolved a.isCanonical) (b.energyCost.getResolved b.isCanonical)))))
-  ord != .gt
 
 private def upgradeRandomDrawCardsCore (cs : CombatState) (reg : BehaviorRegistry)
     (pid : PlayerId) (count : Nat) : CombatState :=
@@ -174,7 +175,7 @@ private def upgradeRandomDrawCardsCore (cs : CombatState) (reg : BehaviorRegistr
     | none, _ | _, none => cs
     | some selRng, some pcs =>
         let upgradable := pcs.piles.draw.filter fun c => (tryUpgradeCard reg c).isSome
-        let (shuffled, nextRng) := Rng.unstableShuffle (upgradable.mergeSort stableCombatCardOrder) selRng
+        let (shuffled, nextRng) := stableShuffleCards upgradable selRng
         let chosenIds := (shuffled.take count).map (·.instanceId)
         let updated := cs.updatePlayer pid fun p =>
           { p with combatState := p.combatState.map fun st =>
@@ -359,10 +360,8 @@ private def executeHookEffectOne (acc : CombatState) (reg : BehaviorRegistry) (e
           let some index := pcs.piles.discard.findIdx? (·.instanceId == cid) | return pcs
           let some card := pcs.piles.discard[index]? | return pcs
           let discard := pcs.piles.discard.eraseIdx index
-          if pcs.piles.hand.length ≥ PlayerPiles.maxCardsInHand then
-            return { pcs with piles.discard := discard ++ [card] }
-          else
-            return { pcs with piles := { pcs.piles with discard, hand := pcs.piles.hand ++ [card] } } }
+          let dest := combatPileDestination pcs .hand
+          return addToCombatPile acc p { pcs with piles.discard := discard } dest (.bottom card) }
   | .moveCombatCardToHand pid cid =>
       if !acc.isInProgress || acc.isEnding || isCombatEnding acc reg modSubscribers then acc
       else acc.updatePlayer pid fun p =>
@@ -370,10 +369,7 @@ private def executeHookEffectOne (acc : CombatState) (reg : BehaviorRegistry) (e
         else { p with combatState := p.combatState.map fun pcs =>
           match pcs.piles.findPileOf cid with
           | none | some .hand => pcs
-          | some _ =>
-              let dest := if pcs.piles.hand.length ≥ PlayerPiles.maxCardsInHand then .discard else .hand
-              { pcs with piles := (moveCard pcs.piles cid dest .bottom).1 } }
-  | .discardHandCards .. => acc
+          | some _ => moveCombatCard acc p pcs cid .hand }
   | .loseEnergy pid amount =>
       losePlayerEnergy acc reg pid amount modSubscribers
   | .loseGold pid amount =>
@@ -436,22 +432,6 @@ def executeHookEffects (cs : CombatState) (reg : BehaviorRegistry) (effects : Li
     (modSubscribers : List (ModId × ModelId) := []) (source : Option CardInstance := none) : CombatState :=
   effects.foldl (fun acc eff =>
     match eff with
-    | .discardHandCards pid cids =>
-        if cids.isEmpty || !acc.isInProgress || acc.isEnding || isCombatEnding acc reg modSubscribers then acc
-        else cids.foldl (fun state cid =>
-          let ongoing := state.isInProgress && !state.isEnding && !isCombatEnding state reg modSubscribers
-          let player := state.findPlayer pid
-          let alive := (player.bind (state.findCreature ∘ Player.creatureId)).any Creature.isAlive
-          let handCard := (player.bind (·.combatState)).bind fun pcs => pcs.piles.hand.find? (·.instanceId == cid)
-          match handCard with
-          | none => state
-          | some card =>
-              let moved := if ongoing && alive then discardCard state pid cid else state
-              let logged := moved.recordHistory (.cardDiscarded moved.turnStamp pid cid)
-              if !ongoing then logged
-              else runSnapshotHooks (snapshotCombatListeners logged modSubscribers) logged fun s ref =>
-                let react := (reg ref.modelId).afterCardDiscarded (resolveListenerCtx s ref) s card
-                react.foldl (fun s' subEff => executeHookEffectOne s' reg subEff modSubscribers source) s) acc
     | .procurePotion pid mid =>
         let potion : PotionInstance := { modelId := mid }
         match acc.findPlayer pid with

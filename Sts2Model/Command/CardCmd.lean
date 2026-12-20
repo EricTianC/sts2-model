@@ -18,24 +18,27 @@ open Sts2Model.Core
 open Sts2Model.Model
 open Sts2Model.Hook
 
+/-- Final placement of an existing instance, including a change of owner. -/
+private def placeCombatCard (cs : CombatState) (player : Player) (pcs : PlayerCombatState)
+    (card : CardInstance) (pile : PileType) (pos : CardPilePosition) : CombatState :=
+  let (next, updated) :=
+    if !pile.isCombatPile then (cs, pcs)
+    else
+      let dest := combatPileDestination pcs pile
+      let (state, addition) := resolvePileAddition cs pcs dest card pos
+      (state, addToCombatPile state player pcs dest addition)
+  next.updatePlayer player.playerId fun p => { p with combatState := some updated }
+
 private def insertNewCombatCard (cs : CombatState) (reg : BehaviorRegistry)
     (card : CardInstance) (pile : PileType) (pos : CardPilePosition)
     (modSubscribers : List (ModId × ModelId)) : Option CombatState := Id.run do
-  if cs.isEnding || isCombatEnding cs reg modSubscribers then return none
+  if cs.isEnding || !cs.isInProgress || isCombatEnding cs reg modSubscribers then return none
   let some player := cs.findPlayer card.ownerId | return none
   let some pcs := player.combatState | return none
   if !(cs.findCreature player.creatureId).any Creature.isAlive then return none
-  let dest := if pile == .hand && pcs.piles.hand.length ≥ PlayerPiles.maxCardsInHand then .discard else pile
-  let cards := pcs.piles.getPile dest
-  let (s, inserted) :=
-    if pos == .random then
-      let (index, nextRng) := (cs.shuffleRng.getD cs.rng).nextInt (cards.length + 1)
-      let s := if cs.shuffleRng.isSome then { cs with shuffleRng := some nextRng }
-               else { cs with rng := nextRng }
-      (s, cards.insertIdx index card)
-    else (cs, insertIntoPileList pos card cards)
-  return some (s.updatePlayer card.ownerId fun p =>
-    { p with combatState := some { pcs with piles := pcs.piles.setPile dest inserted } })
+  let dest := combatPileDestination pcs pile
+  let (state, addition) := resolvePileAddition cs pcs dest card pos
+  return some (enterCombatPile state player.playerId dest addition)
 
 /-- Copy a mutable combat card before the source's post-play cleanup.
     `CardModel.CreateClone` clears `DeckVersion` and `ExhaustOnNextPlay`. -/
@@ -61,63 +64,98 @@ private def dispatchCardEnteredCombat (behaviorReg : CombatState → BehaviorReg
       ((reg ref.modelId).afterCardEnteredCombat (resolveListenerCtx current ref) current card isClone)
       subs
 
-/-- Record an allocated combat card before trying to insert it, then snapshot the generation listeners.
-    The caller checks `IsInProgress` once before starting the batch, as in `CardPileCmd.AddGeneratedCardsToCombat`. -/
-def finishGeneratedCardFuel : Nat → (CombatState → BehaviorRegistry) → CombatState →
-    CardInstance → Option PlayerId → PileType → CardPilePosition →
-    List (ModId × ModelId) → Bool → CombatState
-  | genFuel, behaviorReg, cs, card, creator, pile, pos, modSubscribers, isClone =>
-      let recorded := cs.recordHistory (.cardGenerated cs.roundNumber cs.currentSide card.modelId creator)
-      let inserted := (insertNewCombatCard recorded (behaviorReg recorded) card pile pos modSubscribers).elim recorded fun s =>
-        dispatchCardEnteredCombat behaviorReg s card modSubscribers isClone
-      if !inserted.isInProgress || inserted.isEnding || isCombatEnding inserted (behaviorReg inserted) modSubscribers then inserted
-      else runSnapshotHooks (snapshotCombatListeners inserted modSubscribers) inserted fun current ref =>
-        let reg := behaviorReg current
-        let ctx := resolveListenerCtx current ref
-        let creatorP := creator.bind current.findPlayer
-        let effects := (reg ref.modelId).afterCardGenerated ctx card creatorP
-        let afterEff := executeHookEffects current reg effects modSubscribers
-        match genFuel with
-        | 0 => afterEff
-        | k + 1 =>
-            let steps := (reg ref.modelId).afterCardGeneratedPile (resolveListenerCtx afterEff ref) afterEff card
-              (creator.bind afterEff.findPlayer)
-            steps.foldl (fun st step =>
-              match step with
-              | .generateGuarded oid pid flagKey recipient entry gPile gPos count stepCreator =>
-                  let flagged := st.patchPowerData oid pid [(flagKey, some (.bool true))]
-                  let added := count.fold (fun _ _ acc =>
-                    if !acc.isInProgress || acc.isEnding || isCombatEnding acc (behaviorReg acc) modSubscribers then acc
-                    else match makeCardFromReg (behaviorReg acc) entry recipient acc.nextInstanceId with
-                      | none => acc
-                      | some c => finishGeneratedCardFuel k behaviorReg acc.allocInstanceId.2 c stepCreator gPile gPos modSubscribers false) flagged
-                  added.patchPowerData oid pid [(flagKey, none)]) afterEff
+/-- `CardPileCmd.cs:305–310`: a failed Add still leaves its generation history.
+    A transform instead enters at the old index *before* recording the event. -/
+private def enterGeneratedCard (behaviorReg : CombatState → BehaviorRegistry) (cs : CombatState)
+    (card : CardInstance) (creator : Option PlayerId) (pile : PileType)
+    (pos : CardPilePosition) (subs : List (ModId × ModelId)) (isClone : Bool) : CombatState :=
+  if !pile.isCombatPile then { cs with deathEffectError := some "cannot generate into a non-combat pile" }
+  else
+    let recorded := cs.recordHistory (.cardGenerated cs.roundNumber cs.currentSide card.modelId creator)
+    match insertNewCombatCard recorded (behaviorReg recorded) card pile pos subs with
+    | none => recorded
+    | some inserted => dispatchCardEnteredCombat behaviorReg inserted card subs isClone
 
+/-- `Hook.cs:41–65,302–309`: check the combat gate once per notification, including
+    after a transform (`CardCmd.cs:547–553`). Recheck membership, not the gate, per listener. -/
+private def dispatchCardGenerated (behaviorReg : CombatState → BehaviorRegistry) (cs : CombatState)
+    (card : CardInstance) (creator : Option PlayerId) (subs : List (ModId × ModelId)) : CombatState :=
+  notify cs card creator fun state step =>
+    -- Each nested batch holds a distinct power's guard until its last card returns.
+    -- Count these possible guards only on re-entry, never on an ordinary notification.
+    guarded (state.allCreatures.foldl (fun n c => n + c.powers.length) 0) state step
+where
+  notify (state : CombatState) (generated : CardInstance) (source : Option PlayerId)
+      (runStep : CombatState → CardGeneratedPileStep → CombatState) : CombatState :=
+    if state.isEnding || !state.isInProgress || state.deathEffectError.isSome ||
+        isCombatEnding state (behaviorReg state) subs then state
+    else runSnapshotHooks (snapshotCombatListeners state subs) state fun current ref =>
+      let reg := behaviorReg current
+      let hook := reg ref.modelId
+      let effects := hook.afterCardGenerated (resolveListenerCtx current ref) generated (source.bind current.findPlayer)
+      let next := executeHookEffects current reg effects subs
+      let steps := hook.afterCardGeneratedPile (resolveListenerCtx next ref) next generated (source.bind next.findPlayer)
+      steps.foldl runStep next
+  guarded : Nat → CombatState → CardGeneratedPileStep → CombatState
+    | 0, state, _ => { state with deathEffectError := some "card generation exceeded available power guards" }
+    | remaining + 1, state, .generateGuarded oid iid key recipient entry pile pos count source => Id.run do
+        let flagged := state.patchPowerData oid iid [(key, some (.bool true))]
+        let some make := (behaviorReg flagged (ModelId.mkCard entry)).instantiateCard
+          | return { state with deathEffectError := some s!"unknown generated card: {entry}" }
+        -- SoulboundPower.cs:37–42 / Soul.cs:45–52: reserve the entire batch before
+        -- its first callback can allocate another instance, then enter in order.
+        let first := flagged.nextInstanceId
+        let mut added := { flagged with nextInstanceId := first + count }
+        if added.isInProgress then
+          for i in [:count] do
+            let child := make recipient (first + i)
+            let entered := enterGeneratedCard behaviorReg added child source pile pos subs false
+            added := notify entered child source (guarded remaining)
+            if added.deathEffectError.isSome then break
+        return added.patchPowerData oid iid [(key, none)]
+
+/-- Finish one already allocated instance. The caller tests `IsInProgress` once
+    for the batch, not `IsEnding` (`CardPileCmd.cs:280–312`). -/
 def finishGeneratedCard (behaviorReg : CombatState → BehaviorRegistry) (cs : CombatState)
     (card : CardInstance) (creator : Option PlayerId) (pile : PileType)
     (pos : CardPilePosition) (modSubscribers : List (ModId × ModelId) := [])
     (isClone : Bool := false) : CombatState :=
-  finishGeneratedCardFuel 4 behaviorReg cs card creator pile pos modSubscribers isClone
+  let entered := enterGeneratedCard behaviorReg cs card creator pile pos modSubscribers isClone
+  dispatchCardGenerated behaviorReg entered card creator modSubscribers
 
-private def dispatchCardGenerated (behaviorReg : CombatState → BehaviorRegistry) (cs : CombatState)
-    (card : CardInstance) (creator : Option PlayerId) (subs : List (ModId × ModelId)) : CombatState :=
-  runSnapshotHooks (snapshotCombatListeners cs subs) cs fun current ref =>
-    let reg := behaviorReg current
-    let ctx := resolveListenerCtx current ref
-    let effects := (reg ref.modelId).afterCardGenerated ctx card (creator.bind current.findPlayer)
-    let afterEff := executeHookEffects current reg effects subs
-    let steps := (reg ref.modelId).afterCardGeneratedPile (resolveListenerCtx afterEff ref) afterEff card
-      (creator.bind afterEff.findPlayer)
-    steps.foldl (fun st step =>
-      match step with
-      | .generateGuarded oid pid flagKey recipient entry gPile gPos count stepCreator =>
-          let flagged := st.patchPowerData oid pid [(flagKey, some (.bool true))]
-          let added := count.fold (fun _ _ acc =>
-            if !acc.isInProgress || acc.isEnding || isCombatEnding acc (behaviorReg acc) subs then acc
-            else match makeCardFromReg (behaviorReg acc) entry recipient acc.nextInstanceId with
-              | none => acc
-              | some c => finishGeneratedCardFuel 3 behaviorReg acc.allocInstanceId.2 c stepCreator gPile gPos subs false) flagged
-          added.patchPowerData oid pid [(flagKey, none)]) afterEff
+/-- `CardFactory.cs:120–152`: distinct draws use one shuffle; draws with replacement
+    use one NextItem each. Materialize the whole batch before the combat progress gate. -/
+def generateSampledCards (cs : CombatState) (reg : BehaviorRegistry) (pid : PlayerId)
+    (entries : List String) (count : Nat) (pile : PileType) (pos : CardPilePosition)
+    (subs : List (ModId × ModelId)) (freeThisTurn := false) (withReplacement := false) : CombatState := Id.run do
+  if count == 0 then return cs
+  if entries.isEmpty then return { cs with deathEffectError := some "empty combat card generation pool" }
+  let some rng := cs.combatCardGenerationRng
+    | return { cs with deathEffectError := some "missing combat card generation RNG" }
+  let mut picked := []
+  let mut nextRng := rng
+  if withReplacement then
+    let mut draws := Array.mkEmpty count
+    for _ in [:count] do
+      let (some entry, next) := nextRng.nextItem entries
+        | return { cs with deathEffectError := some "invalid combat card generation index" }
+      draws := draws.push entry
+      nextRng := next
+    picked := draws.toList
+  else
+    (picked, nextRng) := Rng.takeRandom entries count rng
+  let mut allocated := { cs with combatCardGenerationRng := some nextRng }
+  let mut cards := #[]
+  for entry in picked do
+    let some card := makeCardFromReg reg entry pid allocated.nextInstanceId
+      | return { allocated with deathEffectError := some s!"unknown generated card: {entry}" }
+    cards := cards.push (if freeThisTurn then card.setToFreeThisTurn else card)
+    allocated := allocated.allocInstanceId.2
+  if !allocated.isInProgress then return allocated
+  for card in cards do
+    allocated := finishGeneratedCard (fun _ => reg) allocated card (some pid) pile pos subs
+    if allocated.deathEffectError.isSome then break
+  return allocated
 
 /-- Add an existing combat instance to the bottom of the hand or, when full, discard. -/
 def moveExistingCardToHand (piles : PlayerPiles) (cid : CardInstanceId) : PlayerPiles × Option CardInstance :=
@@ -128,24 +166,6 @@ def moveExistingCardToHand (piles : PlayerPiles) (cid : CardInstanceId) : Player
 def removeCardFromCombat (piles : PlayerPiles) (cid : CardInstanceId) : PlayerPiles × Option CardInstance :=
   moveCard piles cid .none
 
-/-- Recycle the discard pile. With a run shuffle stream, apply the modeled fields of
-    `CardModel.CompareTo` before shuffling (`CardPileCmd.Shuffle` → `StableShuffle`).
-    The v1 replay path retains its original unsorted contract. -/
-def shuffleDiscardIntoDraw (piles : PlayerPiles) (rng : Rng) (stable : Bool := false) : PlayerPiles × Rng :=
-  let cards := if stable then (piles.discard ++ piles.draw).mergeSort stableCombatCardOrder
-               else piles.draw ++ piles.discard
-  let (shuffled, rng') := Rng.unstableShuffle cards rng
-  ({ piles with draw := shuffled, discard := [] }, rng')
-
-/-- `PerfectFit.ModifyShuffleOrder` (`PerfectFit.cs:10–17`): on non-initial shuffles,
-    each `PERFECT_FIT`-enchanted card present in the shuffled draw pile moves to index 0. -/
-def applyPerfectFitShuffleOrder (cards : List CardInstance) : List CardInstance :=
-  let isPerfectFit (c : CardInstance) : Bool :=
-    c.enchantment.any (·.modelId == ModelId.mkEnchantment "PERFECT_FIT")
-  let perfect := cards.filter isPerfectFit
-  let rest := cards.filter (fun c => !isPerfectFit c)
-  perfect.reverse ++ rest
-
 /-- Unconditionally shuffle discard + draw into draw and dispatch `AfterShuffle`,
     returning any interactive Draw→Hand selection requests (e.g. `StratagemPower`).
     Ref: `CardPileCmd.Shuffle`. -/
@@ -154,11 +174,7 @@ def shufflePlayerDrawWithChoices (cs : CombatState) (reg : BehaviorRegistry) (pi
   let some player := cs.findPlayer pid | return (cs, [])
   let some pcs := player.combatState | return (cs, [])
   if !cs.isInProgress || cs.isEnding || isCombatEnding cs reg modSubscribers then return (cs, [])
-  let stable := cs.shuffleRng.isSome
-  let (rawPiles, rng) := shuffleDiscardIntoDraw pcs.piles (cs.shuffleRng.getD cs.rng) stable
-  let piles := { rawPiles with draw := applyPerfectFitShuffleOrder rawPiles.draw }
-  let next := cs.updatePlayer pid fun p => { p with combatState := some { pcs with piles } }
-  let shuffled := if stable then { next with shuffleRng := some rng } else { next with rng }
+  let shuffled := recycleCombatPiles cs pid pcs.piles
   let mut state := shuffled
   let mut choices : List (PlayerId × Nat) := []
   for ref in snapshotCombatListeners shuffled modSubscribers do
@@ -200,25 +216,28 @@ def shuffleIfDrawEmpty (cs : CombatState) (reg : BehaviorRegistry) (pid : Player
       else shufflePlayerDraw cs reg pid modSubscribers
 
 private def takeDrawTopToHand (cs : CombatState) (reg : BehaviorRegistry) (pid : PlayerId)
-    (pcs : PlayerCombatState) (modSubscribers : List (ModId × ModelId)) :
+    (player : Player) (pcs : PlayerCombatState) (modSubscribers : List (ModId × ModelId)) :
     CombatState × Option CardInstance :=
-  let take := fun (state : CombatState) (playerState : PlayerCombatState) =>
+  let take := fun (state : CombatState) (owner : Player) (playerState : PlayerCombatState) =>
     match playerState.piles.draw with
     | [] => (state, none)
     | top :: draw =>
+        let added := addToCombatPile state owner { playerState with piles.draw := draw } .hand (.bottom top)
         let next := state.updatePlayer pid fun p =>
-          let piles := { playerState.piles with draw, hand := playerState.piles.hand ++ [top] }
-          { p with combatState := some { playerState with piles } }
+          { p with combatState := some added }
         (next, some top)
-  if !pcs.piles.draw.isEmpty then take cs pcs
+  if !pcs.piles.draw.isEmpty then take cs player pcs
   else if pcs.piles.discard.isEmpty then (cs, none)
   else
     let shuffled := shuffleIfDrawEmpty cs reg pid modSubscribers
     if shuffled.isEnding || isCombatEnding shuffled reg modSubscribers then (shuffled, none)
-    else match (shuffled.findPlayer pid).bind (·.combatState) with
-      | some live =>
-          if live.piles.hand.length ≥ PlayerPiles.maxCardsInHand then (shuffled, none)
-          else take shuffled live
+    else match shuffled.findPlayer pid with
+      | some livePlayer =>
+          match livePlayer.combatState with
+          | some live =>
+              if live.piles.hand.length ≥ PlayerPiles.maxCardsInHand then (shuffled, none)
+              else take shuffled livePlayer live
+          | none => (shuffled, none)
       | none => (shuffled, none)
 
 /-- Upgrade a card using an explicit upgrade lookup, or reject an unmodeled upgrade. -/
@@ -281,33 +300,30 @@ private def unsupportedReplacementHook (cs : CombatState) (owner : CreatureId)
       | _ => false
     if triggers then some entry else none
 
-/-- The single-card combat overload of `CardCmd.Transform`: allocate a fresh instance,
-    replace at the current index, record generation, then dispatch entry and generation callbacks. -/
-def transformCombatCard (behaviorReg : CombatState → BehaviorRegistry) (cs : CombatState) (pid : PlayerId)
-    (cid : CardInstanceId) (entry : String) (upgrade : ReplacementUpgrade) :
+/-- `CardCmd.Transform` (CardCmd.cs:399–478): both factories allocate before the ending
+    check. Replace at the original index, then notify listeners before any late upgrade. -/
+private def finishCombatCardTransform (behaviorReg : CombatState → BehaviorRegistry)
+    (reg : BehaviorRegistry) (allocated : CombatState) (pid : PlayerId)
+    (cid fresh : CardInstanceId) (card : CardInstance) (upgrade : ReplacementUpgrade) :
     Except String (CombatState × Option CardInstanceId) := do
-  let (fresh, allocated) := cs.allocInstanceId
-  let reg := behaviorReg allocated
-  let some card := makeCardFromReg reg entry pid fresh
-    | throw s!"unmodeled replacement card: {entry}"
   if allocated.isEnding || isCombatEnding allocated reg then return (allocated, none)
   let some player := allocated.findPlayer pid | throw s!"missing replacement owner: {pid}"
   let some pcs := player.combatState | throw s!"missing replacement owner's combat piles: {pid}"
   let location := ([PileType.hand, .draw, .discard, .exhaust, .play]).findSome? fun pile => do
     let cards := pcs.piles.getPile pile
     let idx ← cards.findFinIdx? (·.instanceId == cid)
-    some (pile, cards, idx.val, cards[idx.val]'idx.isLt)
-  let some (pile, cards, idx, old) := location | throw s!"card to transform has no combat pile: {cid}"
+    some (pile, idx.val, cards[idx.val]'idx.isLt)
+  let some (pile, idx, old) := location | throw s!"card to transform has no combat pile: {cid}"
   unless old.ownerId == pid do throw s!"card to transform has a different owner: {cid}"
   if let some hook := unsupportedReplacementHook allocated player.creatureId card then
     throw s!"unmodeled combat replacement hook: {hook}"
   let card ← if upgrade == .beforeTransform then upgradeCardWith (upgradeSpecFromReg reg) card else pure card
-  let piles := pcs.piles.setPile pile (cards.set idx card)
-  let inserted := allocated.updatePlayer pid fun p => { p with combatState := some { pcs with piles } }
+  let inserted := enterCombatPile allocated pid pile (.replaceAt idx card)
   let recorded := inserted.recordHistory (.cardGenerated inserted.roundNumber inserted.currentSide card.modelId (some pid))
   let entered := dispatchCardEnteredCombat behaviorReg recorded card []
   -- For these combat replacements the original pile-change and transform callbacks only affect UI.
   let notified := dispatchCardGenerated behaviorReg entered card (some pid) []
+  if let some msg := notified.deathEffectError then throw msg
   if upgrade != .afterTransform then return (notified, some fresh)
   let places := ((notified.findPlayer pid).bind (·.combatState)).bind (·.piles.findPileOf fresh)
   match places with
@@ -316,29 +332,23 @@ def transformCombatCard (behaviorReg : CombatState → BehaviorRegistry) (cs : C
       let next ← upgradeCombatPileCards notified (behaviorReg notified) pid [actual] (·.instanceId == fresh)
       return (next, some fresh)
 
+/-- Transform `cid` into a fresh registry instance with the requested upgrade timing. -/
+def transformCombatCard (behaviorReg : CombatState → BehaviorRegistry) (cs : CombatState) (pid : PlayerId)
+    (cid : CardInstanceId) (entry : String) (upgrade : ReplacementUpgrade) :
+    Except String (CombatState × Option CardInstanceId) := do
+  let (fresh, allocated) := cs.allocInstanceId
+  let reg := behaviorReg allocated
+  let some card := makeCardFromReg reg entry pid fresh
+    | throw s!"unmodeled replacement card: {entry}"
+  finishCombatCardTransform behaviorReg reg allocated pid cid fresh card upgrade
+
 /-- Transform `cid` into a fresh clone of `template` (e.g. `Growth.cs`: `CardCmd.Transform(list[0], CreateClone())`). -/
 def transformCombatCardToClone (behaviorReg : CombatState → BehaviorRegistry) (cs : CombatState) (pid : PlayerId)
     (cid : CardInstanceId) (template : CardInstance) :
-    Except String (CombatState × Option CardInstanceId) := do
+    Except String (CombatState × Option CardInstanceId) :=
   let (card, allocated) := allocCombatCardClone cs { template with ownerId := pid }
   let reg := behaviorReg allocated
-  if allocated.isEnding || isCombatEnding allocated reg then return (allocated, none)
-  let some player := allocated.findPlayer pid | throw s!"missing replacement owner: {pid}"
-  let some pcs := player.combatState | throw s!"missing replacement owner's combat piles: {pid}"
-  let location := ([PileType.hand, .draw, .discard, .exhaust, .play]).findSome? fun pile => do
-    let cards := pcs.piles.getPile pile
-    let idx ← cards.findFinIdx? (·.instanceId == cid)
-    some (pile, cards, idx.val, cards[idx.val]'idx.isLt)
-  let some (pile, cards, idx, old) := location | throw s!"card to transform has no combat pile: {cid}"
-  unless old.ownerId == pid do throw s!"card to transform has a different owner: {cid}"
-  if let some hook := unsupportedReplacementHook allocated player.creatureId card then
-    throw s!"unmodeled combat replacement hook: {hook}"
-  let piles := pcs.piles.setPile pile (cards.set idx card)
-  let inserted := allocated.updatePlayer pid fun p => { p with combatState := some { pcs with piles } }
-  let recorded := inserted.recordHistory (.cardGenerated inserted.roundNumber inserted.currentSide card.modelId (some pid))
-  let entered := dispatchCardEnteredCombat behaviorReg recorded card []
-  let notified := dispatchCardGenerated behaviorReg entered card (some pid) []
-  return (notified, some card.instanceId)
+  finishCombatCardTransform behaviorReg reg allocated pid cid card.instanceId card .none
 
 /-- `RunRngSet.CombatCardSelection.NextItem`: an empty set consumes nothing;
     every nonempty set, including a singleton, consumes one sample in pile order. -/
@@ -353,7 +363,7 @@ def sampleCombatCard (cs : CombatState) (candidates : List CardInstance) :
 def stableShuffleCombatCards (cs : CombatState) (candidates : List CardInstance) :
     Except String (CombatState × List CardInstance) := do
   let some rng := cs.combatCardSelectionRng | throw "missing combat card selection RNG"
-  let (shuffled, next) := Rng.unstableShuffle (candidates.mergeSort stableCombatCardOrder) rng
+  let (shuffled, next) := stableShuffleCards candidates rng
   return ({ cs with combatCardSelectionRng := some next }, shuffled)
 
 /-- `IEnumerableExtensions.TakeRandom(count, rng)`: Fisher-Yates shuffle, then take `count`. -/
@@ -374,20 +384,24 @@ def reserveDrawTopForAutoPlay (cs : CombatState) (reg : BehaviorRegistry) (pid :
     match modify with
     | none => .ok batch
     | some f => batch.mapM f
-  let some pcs := (cs.findPlayer pid).bind (·.combatState) | return (cs, [])
+  let some player := cs.findPlayer pid | return (cs, [])
+  let some pcs := player.combatState | return (cs, [])
   let (first, draw) := pcs.piles.draw.splitAt count
   let first ← modifyBatch first
   let remaining := count - first.length
+  let reservedPcs := addToCombatPile cs player { pcs with piles.draw := draw } .play (.batch first)
   let reserved := cs.updatePlayer pid fun p =>
-    { p with combatState := some { pcs with piles := { pcs.piles with draw, play := pcs.piles.play ++ first } } }
+    { p with combatState := some reservedPcs }
   if remaining == 0 || pcs.piles.discard.isEmpty then return (reserved, first)
   let recycled := shuffleIfDrawEmpty reserved reg pid modSubscribers
   if recycled.isEnding || isCombatEnding recycled reg modSubscribers then return (recycled, first)
-  let some pcs := (recycled.findPlayer pid).bind (·.combatState) | return (reserved, first)
+  let some livePlayer := recycled.findPlayer pid | return (reserved, first)
+  let some pcs := livePlayer.combatState | return (reserved, first)
   let (second, draw) := pcs.piles.draw.splitAt remaining
   let second ← modifyBatch second
+  let secondPcs := addToCombatPile recycled livePlayer { pcs with piles.draw := draw } .play (.batch second)
   return (recycled.updatePlayer pid fun p =>
-    { p with combatState := some { pcs with piles := { pcs.piles with draw, play := pcs.piles.play ++ second } } },
+    { p with combatState := some secondPcs },
     first ++ second)
 
 private def drawCardsLoop (reg : BehaviorRegistry) (pid : PlayerId)
@@ -406,7 +420,7 @@ private def drawCardsLoop (reg : BehaviorRegistry) (pid : PlayerId)
               if pcs.piles.hand.length ≥ PlayerPiles.maxCardsInHand then
                 (state, drawn)
               else
-                let (state', top) := takeDrawTopToHand state reg pid pcs modSubscribers
+                let (state', top) := takeDrawTopToHand state reg pid pl pcs modSubscribers
                 match top with
                 | none => (state', drawn)
                 | some topCard =>
@@ -538,39 +552,17 @@ def executeCardPileHookSteps (cs : CombatState) (reg : BehaviorRegistry) (steps 
                 let zeroCost := pcs.piles.draw.filter fun c =>
                   !c.energyCost.costsX && c.energyCost.getWithModifiers c.isCanonical CostModifiers.localOnly == 0
                 let (innate, nonInnate) := zeroCost.partition (·.hasKeyword .innate)
-                let (shufNonInnate, rng1) := Rng.unstableShuffle (nonInnate.mergeSort stableCombatCardOrder) rng0
-                let (shufInnate, rng2) := Rng.unstableShuffle (innate.mergeSort stableCombatCardOrder) rng1
+                let (shufNonInnate, rng1) := stableShuffleCards nonInnate rng0
+                let (shufInnate, rng2) := stableShuffleCards innate rng1
                 let chosen := (shufNonInnate ++ shufInnate).take count
                 let withRng := { s with combatCardSelectionRng := some rng2 }
                 chosen.foldl (fun acc card =>
                   acc.updatePlayer pid fun p =>
                     { p with combatState := p.combatState.map fun st =>
-                        { st with piles := (moveExistingCardToHand st.piles card.instanceId).1 } }) withRng
+                        moveCombatCard acc p st card.instanceId .hand }) withRng
         | _, _ => s
     | .generateDistinctFromList pid entries count pile pos freeThisTurn withReplacement =>
-        if !s.isInProgress || s.isEnding || isCombatEnding s reg modSubscribers || entries.isEmpty || count == 0 then s
-        else match s.combatCardGenerationRng with
-        | none => s
-        | some genRng => Id.run do
-            let (picked, nextRng) :=
-              if withReplacement then
-                Id.run do
-                  let mut rng := genRng
-                  let mut acc : Array String := #[]
-                  for _ in [:count] do
-                    let (item?, r1) := rng.nextItem entries
-                    rng := r1
-                    if let some e := item? then acc := acc.push e
-                  return (acc.toList, rng)
-              else Rng.takeRandom entries count genRng
-            let mut allocated := { s with combatCardGenerationRng := some nextRng }
-            let mut cards : Array CardInstance := #[]
-            for entry in picked do
-              if let some card := makeCardFromReg reg entry pid allocated.nextInstanceId then
-                cards := cards.push (if freeThisTurn then card.setToFreeThisTurn else card)
-                allocated := allocated.allocInstanceId.2
-            return cards.foldl (fun current card =>
-              finishGeneratedCard (fun _ => reg) current card (some pid) pile pos modSubscribers) allocated
+        generateSampledCards s reg pid entries count pile pos modSubscribers freeThisTurn withReplacement
     | .pullAndUpgradeRandomDiscardAttacks pid count =>
         if !s.isInProgress || s.isEnding || isCombatEnding s reg modSubscribers || count == 0 then s
         else match s.combatCardSelectionRng, s.findPlayer pid with
@@ -586,7 +578,7 @@ def executeCardPileHookSteps (cs : CombatState) (reg : BehaviorRegistry) (steps 
                 chosen.foldl (fun acc card =>
                   let moved := acc.updatePlayer pid fun p =>
                     { p with combatState := p.combatState.map fun st =>
-                        { st with piles := (moveExistingCardToHand st.piles card.instanceId).1 } }
+                        moveCombatCard acc p st card.instanceId .hand }
                   modifyCardInPiles moved pid card.instanceId fun c => (tryUpgradeCard reg c).getD c) withRng
         | _, _ => s
     | .transformRandomHandCards pid fromEntry toEntry count =>
@@ -600,7 +592,7 @@ def executeCardPileHookSteps (cs : CombatState) (reg : BehaviorRegistry) (steps 
                 let matching := pcs.piles.hand.filter (·.modelId == ModelId.mkCard fromEntry)
                 if matching.isEmpty then s
                 else
-                  let (shuffled, nextRng) := Rng.unstableShuffle (matching.mergeSort stableCombatCardOrder) rng0
+                  let (shuffled, nextRng) := stableShuffleCards matching rng0
                   let chosen := shuffled.take count
                   let withRng := { s with combatCardSelectionRng := some nextRng }
                   chosen.foldl (fun acc card =>
@@ -660,9 +652,10 @@ def exhaustCard (cs : CombatState) (reg : BehaviorRegistry) (pid : PlayerId) (ci
   let some player := cs.findPlayer pid | return (cs, none)
   if !(cs.findCreature player.creatureId).any Creature.isAlive then return (cs, none)
   let some pcs := player.combatState | return (cs, none)
-  let (piles, card) := moveCard pcs.piles cid .exhaust .bottom
+  let (piles, card) := removeCardFromCombat pcs.piles cid
   let some exhausted := card | return (cs, none)
-  let moved := cs.updatePlayer pid fun p => { p with combatState := some { pcs with piles } }
+  let added := addToCombatPile cs player { pcs with piles } .exhaust (.bottom exhausted)
+  let moved := cs.updatePlayer pid fun p => { p with combatState := some added }
   let recorded := moved.recordHistory (.cardExhausted moved.turnStamp player.creatureId cid)
   let next := runSnapshotHooks (snapshotCombatListeners recorded modSubscribers) recorded fun s ref =>
     let hook := reg ref.modelId
@@ -795,7 +788,8 @@ def resolveCardPlayResultLocation (cs : CombatState) (reg : BehaviorRegistry) (p
 /-- Final movement shared by ordinary and resumable play. -/
 def movePlayedCard (cs : CombatState) (reg : BehaviorRegistry) (play : CardPlay)
     (subs : List (ModId × ModelId) := []) : CombatState × Option CardInstance := Id.run do
-  let some pcs := (cs.findPlayer play.playerId).bind (·.combatState) | return (cs, none)
+  let some player := cs.findPlayer play.playerId | return (cs, none)
+  let some pcs := player.combatState | return (cs, none)
   -- CardCmd.Exhaust and CardPileCmd.Add decline a combat pile move as
   -- combat ends. CardModel still clears costs after attempting the move.
   if play.resultPile.isCombatPile && (cs.isEnding || isCombatEnding cs reg subs) then
@@ -813,19 +807,7 @@ def movePlayedCard (cs : CombatState) (reg : BehaviorRegistry) (play : CardPlay)
               let s1 := cs.updatePlayer play.playerId fun p =>
                 { p with combatState := some { pcs with piles := { pcs.piles with play := rest } } }
               let card' := { card.afterCardPlayedCleanup with ownerId := destPid }
-              let dest := if play.resultPile == .hand && destPcs.piles.hand.length ≥ PlayerPiles.maxCardsInHand
-                then .discard else play.resultPile
-              let (s2, destPiles) :=
-                if !dest.isCombatPile then (s1, destPcs.piles)
-                else
-                  let cards := destPcs.piles.getPile dest
-                  if play.resultPosition == .random then
-                    let (index, rng) := (s1.shuffleRng.getD s1.rng).nextInt (cards.length + 1)
-                    let s2 := if s1.shuffleRng.isSome then { s1 with shuffleRng := some rng } else { s1 with rng }
-                    (s2, destPcs.piles.setPile dest (cards.insertIdx index card'))
-                  else
-                    (s1, destPcs.piles.setPile dest (insertIntoPileList play.resultPosition card' cards))
-              return (s2.updatePlayer destPid fun p => { p with combatState := some { destPcs with piles := destPiles } }, none)
+              return (placeCombatCard s1 destPlayer destPcs card' play.resultPile play.resultPosition, none)
   if play.resultPile == .exhaust then
     unless pcs.piles.play.any (·.instanceId == play.cardId) do return (cs, none)
     let (next, exhausted) := exhaustCard cs reg play.playerId play.cardId false subs
@@ -836,20 +818,8 @@ def movePlayedCard (cs : CombatState) (reg : BehaviorRegistry) (play : CardPlay)
     return (next, exhausted)
   let (removed, rest) := removeCardById play.cardId pcs.piles.play
   let some card := removed | return (cs, none)
-  let piles := { pcs.piles with play := rest }
-  let dest := if play.resultPile == .hand && pcs.piles.hand.length ≥ PlayerPiles.maxCardsInHand
-    then .discard else play.resultPile
-  let (state, piles) :=
-    if !dest.isCombatPile then (cs, piles)
-    else
-      let cards := piles.getPile dest
-      let card := card.afterCardPlayedCleanup
-      if play.resultPosition == .random then
-        let (index, rng) := (cs.shuffleRng.getD cs.rng).nextInt (cards.length + 1)
-        let state := if cs.shuffleRng.isSome then { cs with shuffleRng := some rng } else { cs with rng }
-        (state, piles.setPile dest (cards.insertIdx index card))
-      else (cs, piles.setPile dest (insertIntoPileList play.resultPosition card cards))
-  return (state.updatePlayer play.playerId fun p => { p with combatState := some { pcs with piles } }, none)
+  let remaining := { pcs with piles.play := rest }
+  return (placeCombatCard cs player remaining card.afterCardPlayedCleanup play.resultPile play.resultPosition, none)
 
 /-- Echo Form needs the owner's earlier first-segment starts, not completions. -/
 def cardSeriesNeedsHistory (cs : CombatState) (card : CardInstance) : Bool :=
@@ -1011,10 +981,9 @@ def playCard (cs : CombatState) (reg : BehaviorRegistry) (pid : PlayerId)
                   match p.combatState with
                   | none => p
                   | some pSt =>
-                      let (piles', _) := moveCard pSt.piles cid .play .bottom (·.capturePayments eSpent sSpent)
+                      let movedPcs := moveCombatCard csSpent p pSt cid .play .bottom (·.capturePayments eSpent sSpent)
                       { p with
-                        combatState := some { pSt with
-                          piles := piles'
+                        combatState := some { movedPcs with
                           playedTagsThisTurn := pSt.playedTagsThisTurn ++ card.tags } }
                 let playInfo : CardPlay :=
                   { cardId := cid
