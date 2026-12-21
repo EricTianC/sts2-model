@@ -79,11 +79,17 @@ private def magiKnight : Bool := Id.run do
   let some both := turn (combat duo) | return false
   let one := hit both 500 200
   let neither := hit one 500 201
+  let some dagger := instantiateCard "DINGY_DAGGER" 1 50 | return false
+  let .ok three := vanillaUpgradeCard dagger >>= vanillaUpgradeCard >>= vanillaUpgradeCard | return false
+  let some stripped := turn (modifyCardInPiles shield 1 50 fun _ => three) | return false
+  let restored := hit stripped 500 200
   return hp shield 393 && (shield.findCreature 200).any (·.block == 9) &&
     power dampen 101 "DAMPEN_POWER" 1 && power dampen 102 "DAMPEN_POWER" 1 &&
     casters 101 && casters 102 &&
     ((piles dampen).bind (·.findCard 50)).any (fun c => c.upgradeLevel == 0 && c.baseDamage == Dec.ofNat 6) &&
     ((piles dead).bind (·.findCard 50)).any (fun c => c.upgradeLevel == 1 && c.baseDamage == Dec.ofNat 9) &&
+    ((piles stripped).bind (·.findCard 50)).any (fun c => c.upgradeLevel == 0 && c.baseDamage == Dec.ofNat 7) &&
+    ((piles restored).bind (·.findCard 50)).any (fun c => c.upgradeLevel == 3 && c.baseDamage == Dec.ofNat 22) &&
     hp ram 382 && (prep.findCreature 200).any (·.block == 9) &&
     hp bomb 342 && !hasPower dead 101 "DAMPEN_POWER" && !hasPower dead 102 "DAMPEN_POWER" &&
     power one 101 "DAMPEN_POWER" 1 && !hasPower neither 101 "DAMPEN_POWER"

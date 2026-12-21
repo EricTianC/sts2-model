@@ -14,10 +14,10 @@ private def highVoltageBehavior : HookBehavior :=
           else []
       | none => [] }
 
-/-- Extra player turns only run prepareSideTurn, skipping the normal side-start pass. -/
+/-- RampartPower.cs:23 excludes extra turns, not the whole side-start pass. -/
 private def rampartBehavior : HookBehavior :=
   { afterSideTurnStart := fun ctx cs side _ =>
-      if side != .player then [] else
+      if side != .player || !cs.extraTurnPlayers.isEmpty then [] else
       cs.enemies.filterMap fun c =>
         if c.modelId == ModelId.mkMonster "TURRET_OPERATOR" then
           some (.gainBlock c.id (Dec.ofInt ctx.amount) BlockProps.nonCardUnpowered)

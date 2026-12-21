@@ -207,7 +207,21 @@ private def testCountdownAndNeurosurge : Bool :=
   let (cs1, _) := runSideTurnStartLifecycle cs0 (vanillaBehaviorRegistry cs0) .player
   let doomId := ModelId.mkPower "DOOM_POWER"
   let enemyDoom := (findC cs1 200).getPowerAmount doomId + (findC cs1 201).getPowerAmount doomId
-  enemyDoom == 6 && (findC cs1 101).getPowerAmount doomId == 3
+  let lethal := cs1.updateCreature 101 fun c => { c with currentHp := 3 }
+  let (before, outcome) := runSideTurnEndHooks lethal (vanillaBehaviorRegistry lethal) .player
+  let finish := fun s => (endPlayerTurnPhaseTwo s (vanillaBehaviorRegistry s)).toOption
+  let marked := fun cid pid => mkAlly cid pid "NECROBINDER" 5 70 0 [mkPow cid "DOOM_POWER" cid 5 .debuff]
+  let pair := mkState [p1, mkPlayer 2 102] [marked 101 1, marked 102 2] [mkEnemy 200]
+  enemyDoom == 6 && (findC cs1 101).getPowerAmount doomId == 3 &&
+    outcome == .ongoing && (findC before 101).isAlive &&
+    (finish before).any (fun (s, o) => o == .defeat && (findC s 101).isDead && s.currentSide == .player) &&
+    (finish cs1).any (fun (s, o) => o == .ongoing && (findC s 101).isAlive) &&
+    -- A non-participating first owner blocks initiation; a participating first
+    -- owner triggers the whole side, not just those taking the extra turn.
+    (finish { pair with extraTurnPlayers := [2] }).any (fun (s, o) =>
+      o == .ongoing && s.allies.all Creature.isAlive) &&
+    (finish { pair with extraTurnPlayers := [1] }).any (fun (s, o) =>
+      o == .defeat && s.allies.all Creature.isDead)
 
 -- 9. Demise deals unblockable HP loss bypassing block; Explosive damages all living players on death
 private def testDemiseAndExplosive : Bool :=
@@ -348,11 +362,33 @@ private def testSerratedArrowsAndRegistry : Bool :=
     rClean.map (·.unblockedDamage) == [10] &&
     allResolved
 
+private def calcifySummonedOsty : Bool := Id.run do
+  let .ok shards := vanillaUpgradeCard (mkCard! "BONE_SHARDS" 1 20) | return false
+  let owner := mkPlayer 1 101 "NECROBINDER" (hand := [shards, mkCard! "POKE" 1 21])
+  let ally := mkAlly 101 1 "NECROBINDER" (powers := [mkPow 10 "CALCIFY_POWER" 101 6])
+  let cs := mkState [owner, mkPlayer 2 102] [ally, mkAlly 102 2, mkOsty 150 2,
+    { mkOsty 151 1 with modelId := ModelId.mkMonster "WUPPY", monster := none }]
+    [mkEnemy 200 100 100, mkEnemy 201 100 100]
+  let (live, summon) := summonOsty cs (vanillaBehaviorRegistry cs) 1 (Dec.ofNat 7)
+  let some id := summon.creatureId | return false
+  let unboosted := fun dealer props =>
+    let (_, hits) := damageSingleTarget live (vanillaBehaviorRegistry live) 200 (Dec.ofNat 5) props (some dealer) none
+    hits.map (·.unblockedDamage) == [5]
+  let r := execPlayCardHeadless vanillaEffectEnv live 1 20 none
+  let (revived, again) := summonOsty r.combat (vanillaBehaviorRegistry r.combat) 1 (Dec.ofNat 4)
+  let poke := execPlayCardHeadless vanillaEffectEnv revived 1 21 (some 200)
+  return unboosted 150 DamageProps.card && unboosted 151 DamageProps.card &&
+    unboosted id DamageProps.nonCardUnpowered && r.accepted && (findC r.combat 101).block == 12 &&
+    (findC r.combat 200).currentHp == 82 && (findC r.combat 201).currentHp == 82 &&
+    !(findC r.combat id).isAlive && again.creatureId == some id && poke.accepted &&
+    (findC poke.combat 200).currentHp == 70
+
 def allPowerWave6ATests : List (String × Bool) :=
   [ ("wave6a_cruelty_and_debilitate_vulnerable_weak_stacking", testCrueltyAndDebilitate)
   , ("wave6a_aeonglass_dominion_adds_wither_to_top_of_draw", testAeonglassDominion)
   , ("wave6a_borrowed_time_cost_increase_and_turn_end_removal", testBorrowedTime)
   , ("wave6a_calcify_and_leadership_powered_attack_bonuses", testCalcifyAndLeadership)
+  , ("calcify_summoned_osty_death_and_revival", calcifySummonedOsty)
   , ("wave6a_colossus_halves_vulnerable_attacker_and_decrements", testColossus)
   , ("wave6a_constrict_and_magic_bomb_applier_death_cleanup", testConstrictAndMagicBomb)
   , ("wave6a_consuming_shadow_last_orb_and_coolant_distinct_orbs", testConsumingShadowAndCoolant)

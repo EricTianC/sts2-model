@@ -283,13 +283,13 @@ def regentCardsChunk0 : List CardDef := [
   , targetType := .allEnemies
   , baseDamage := Dec.ofInt 8
   , upgradeOps := some [.damage (Dec.ofInt 1)]
-  , onPlay := some (effSpec fun up =>
-      if up then (do
-        EffectM.attack .allEnemies (Dec.ofInt 9) 1
-        EffectM.applyPower .allEnemies (mkGenPower "CRUSH_UNDER_POWER" .debuff .counter .none false) (Dec.ofInt 2))
-      else (do
-        EffectM.attack .allEnemies (Dec.ofInt 8) 1
-        EffectM.applyPower .allEnemies (mkGenPower "CRUSH_UNDER_POWER" .debuff .counter .none false) (Dec.ofInt 1))) },
+  , onPlay := some (effSpec fun up => do
+      -- CrushUnder.cs:37–52: Stock can replace an enemy during the attack.
+      let targets ← EffectM.resolveTargets .allEnemies
+      EffectM.attack .allEnemies (Dec.ofInt (if up then 9 else 8))
+      let power := mkGenPower "CRUSH_UNDER_POWER" .debuff .counter .none false
+      for id in targets do
+        EffectM.applyPower (.creature id) power (Dec.ofInt (if up then 2 else 1))) },
   { id := "DECISIONS_DECISIONS"
   , className := "DecisionsDecisions"
   , baseCost := 0

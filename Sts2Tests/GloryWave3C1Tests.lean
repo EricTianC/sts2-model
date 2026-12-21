@@ -95,6 +95,20 @@ private def frogCharge : Bool := Id.run do
 private def rampart : Bool := Id.run do
   let some team := turn (combat [enemy 200 "LIVING_SHIELD" 65, enemy 201 "TURRET_OPERATOR" 50] 9 0 true)
     | return false
+  let extra : PowerInstance :=
+    { instanceId := 9000, ownerId := 101, modelId := ModelId.mkPower "EXTRA_TURN_POWER", amount := 2 }
+  let some once := turn (team.updateCreature 101 fun c => { c with powers := extra :: c.powers }) | return false
+  let .ok wire := Lean.fromJson? (Lean.toJson (encodeCombatSnapshot once)) | return false
+  let .ok restored := decodeCombatSnapshot wire | return false
+  let .error _ := decodeCombatSnapshot { wire with extraTurnPlayers := [1, 1] } | return false
+  let .error _ := decodeCombatSnapshot { wire with extraTurnPlayers := [3] } | return false
+  let some twice := turn restored | return false
+  let some ordinary := turn twice | return false
+  let hand := fun (s : CombatState) pid => ((s.findPlayer pid).bind (·.combatState)).map (·.piles.hand)
+  unless [once, restored, twice].all (fun s => s.extraTurnPlayers == [1] &&
+      (s.findCreature 201).any (·.block == 60) && hand s 1 != hand team 1 && hand s 2 == hand once 2) &&
+      hand twice 1 != hand once 1 && ordinary.extraTurnPlayers.isEmpty &&
+      (ordinary.findCreature 201).any (·.block == 60) do return false
   let some alone := turn (hit team 150 201) | return false
   let some smash := turn alone | return false
   return power team 200 "RAMPART_POWER" 60 && (team.findCreature 201).any (·.block == 60) &&

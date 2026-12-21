@@ -28,7 +28,7 @@ def cardUpgradeWitnesses : List (String × Bool) :=
   , checkEval "witness_upgrade_survivor" CardUpgradeCatalogFixture.evalLine "CARD_UPGRADE_SPEC\tSURVIVOR" "1|block:3"
   , checkEval "witness_upgrade_amnesia" CardUpgradeCatalogFixture.evalLine "CARD_UPGRADE_SPEC\tAMNESIA" "0|"
   , checkEval "witness_upgrade_acrobatics" CardUpgradeCatalogFixture.evalLine "CARD_UPGRADE_SPEC\tACROBATICS" "1|"
-  , checkEval "witness_upgrade_dingy_dagger" CardUpgradeCatalogFixture.evalLine "CARD_UPGRADE_SPEC\tDINGY_DAGGER" "999999999|unsupported"
+  , checkEval "witness_upgrade_dingy_dagger" CardUpgradeCatalogFixture.evalLine "CARD_UPGRADE_SPEC\tDINGY_DAGGER" "999999999|damageByLevel:3"
   , checkEval "witness_upgrade_missing" CardUpgradeCatalogFixture.evalLine "CARD_UPGRADE_SPEC\tMISSING_UPGRADE_ENTRY" "missing" ]
 
 def combatRngSeedWitnesses : List (String × Bool) :=

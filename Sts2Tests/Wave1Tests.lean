@@ -119,12 +119,26 @@ private def checkSpecialWave1 : Bool :=
     | some d => d.inheritsEmptyOnPlay && d.onPlay.isSome && d.hooks.isSome
     | none => false
   let dagger := mkCard! "DINGY_DAGGER" 1 10
-  let daggerUp : CardInstance := { dagger with instanceId := 11, upgradeLevel := 1, baseDamage := Dec.ofInt 9 }
+  let daggerUp := mkCard! "DINGY_DAGGER" 1 11 true
   let cs := mkState [mkPlayer 1 101 3 0 [dagger, daggerUp]] [mkAlly 101 1] [mkEnemy 200 80]
   let r1 := execPlayCardHeadless vanillaEffectEnv cs 1 10 (some 200)
   let r2 := execPlayCardHeadless vanillaEffectEnv r1.combat 1 11 (some 200)
-  let upgradeNone := (lookupCardDef "DINGY_DAGGER").any (·.upgradeOps.isNone)
-  cursesOk && upgradeNone && r1.accepted && r2.accepted && (findCreature r2.combat 200).currentHp == 64
+  cursesOk && r1.accepted && r2.accepted && (findCreature r1.combat 200).currentHp == 73 &&
+    (findCreature r2.combat 200).currentHp == 62
+
+private def daggerLevels : Bool := Id.run do
+  let base := mkCard! "DINGY_DAGGER" 1 10
+  let .ok one := vanillaUpgradeCard base | return false
+  let .ok two := vanillaUpgradeCard one | return false
+  let .ok three := vanillaUpgradeCard two | return false
+  let .ok down := downgradeCardWith instantiateCard lookupCardUpgrade three | return false
+  let .ok back := vanillaUpgradeCard down | return false
+  let capped := { three with upgradeLevel := 999999999 }
+  let .ok unchanged := vanillaUpgradeCard capped | return false
+  let .error missing := upgradeCardWith (fun _ => some (1, none)) base | return false
+  return [one, two, three, down, back].map (fun c => (c.upgradeLevel, c.baseDamage.toNat)) ==
+    [(1, 11), (2, 16), (3, 22), (2, 16), (3, 22)] && unchanged == capped &&
+    missing == "unmodeled card upgrade: DINGY_DAGGER"
 
 private def checkNecrobinderWave1 : Bool :=
   -- 1. EIDOLON: plays Ethereal playable Strike from exhaust, skips unplayable Dazed & non-ethereal Defend
@@ -489,6 +503,7 @@ private def checkTokensWave1 : Bool :=
 def allWave1Tests : List (String × Bool) :=
   [ ("wave1_strict_unmodeled_boundary", checkQuestAndKnowledgeCards)
   , ("wave1_special_8_hooks_and_dingy_dagger", checkSpecialWave1)
+  , ("dagger_cumulative_levels_downgrade_and_cap", daggerLevels)
   , ("wave1_necrobinder_4_cards", checkNecrobinderWave1)
   , ("wave1_defect_3_cards", checkDefectWave1)
   , ("wave1_fool_10_cards", checkFoolWave1)

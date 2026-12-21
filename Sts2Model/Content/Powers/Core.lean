@@ -3,6 +3,7 @@
   Reference: `reference/sts2/MegaCrit.Sts2.Core.Models.Powers/*.cs`
 -/
 import Sts2Model.Hook.Behavior
+import Sts2Model.Command.OstyCmd
 
 namespace Sts2Model.Content
 
@@ -229,10 +230,21 @@ private def poisonPoweredHitBehavior (expiresOnOppositeSide : Bool) : HookBehavi
             if (cs.findCreature owner).any (·.side != side) then [.removePower owner instId] else []
         | _ => [] }
 
+/-- DoomPower.cs:79–102. Only the first doomed owner on the side can initiate
+    the batch. Participation restricts the initiator, not the victim list. -/
+def sideDoom (ctx : ListenerCtx) (cs : CombatState) (side : CombatSide)
+    (participants : List CreatureId) : List HookEffect :=
+  match ctx.ownerId with
+  | some id =>
+    if participants.contains id && ((cs.getTeammatesOf side).find? Command.isCreatureDoomed).any
+        (fun c => c.id == id && c.isAlive) then [.doomKillSide side] else []
+  | none => []
+
 def doomBehavior : HookBehavior :=
-  { HookBehavior.neutral with
-    beforeSideTurnEnd := fun _ _ side _ =>
-      if side == .enemy then [.doomKillSide .enemy] else [] }
+  { beforeSideTurnEnd := fun ctx cs side participants =>
+      if side == .enemy then sideDoom ctx cs side participants else []
+    afterSideTurnEnd := fun ctx cs side participants =>
+      if side == .player then sideDoom ctx cs side participants else [] }
 
 def thornsBehavior : HookBehavior :=
   { HookBehavior.neutral with

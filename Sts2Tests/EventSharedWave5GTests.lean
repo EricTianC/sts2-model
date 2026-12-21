@@ -256,12 +256,18 @@ private def welcomeToWongosTest : Except String Bool := do
   let pM ← player myst
   let leave ← step ev (.chooseEventOption 3)
   let pL ← player leave
+  let raw ← startRun ["DINGY_DAGGER"]
+  let owner ← player raw
+  let dagger ← vanillaUpgradeCard owner.deck[0]! >>= vanillaUpgradeCard >>= vanillaUpgradeCard
+  let shop ← enterEvent { raw with nav.runState.players := [{ owner with deck := [dagger] }] } "WELCOME_TO_WONGOS"
+  let after ← player (← step shop (.chooseEventOption 3))
   return poorBlocked && skippedDisallowed &&
     bargain.nav.runState.gold == 250 && bargain.nav.runState.wongoPoints == 2012 &&
     pB.relics.any (·.modelId == ModelId.mkRelic "WONGO_CUSTOMER_APPRECIATION_BADGE") &&
     feat.nav.runState.gold == 150 && pF.relics.any (·.modelId == ModelId.mkRelic "WHITE_BEAST_STATUE") &&
     myst.nav.runState.gold == 50 && pM.relics.any (·.modelId == ModelId.mkRelic "WONGOS_MYSTERY_TICKET") &&
-    pL.deck.all (·.upgradeLevel == 0)
+    pL.deck.all (·.upgradeLevel == 0) &&
+    after.deck.map (fun c => (c.instanceId, c.upgradeLevel, c.baseDamage.toNat)) == [(dagger.instanceId, 2, 16)]
 
 /-- 10. `FAKE_MERCHANT_MONSTER` AI blueprint well-formedness & Enrage 3-turn cooldown verification. -/
 private def fakeMerchantMonsterAiTest : Bool :=

@@ -223,18 +223,20 @@ theorem poisonBehavior_schedules_live_instance
 theorem sandpitDoesNotTickOnPlayerTurn (ctx : ListenerCtx) (cs : CombatState) (participants : List CreatureId) :
     sandpitBehavior.afterSideTurnStartLate ctx cs .player participants = [] := rfl
 
-/-- `DoomPower` executes doom kills exclusively at the end of `.enemy` turn (`DoomPower.BeforeSideTurnEnd`). -/
-theorem doomBehavior_triggers_only_on_enemy_side
-    (ctx : ListenerCtx) (cs : CombatState) (side : CombatSide) (participants : List CreatureId) :
+/-- DoomPower.cs:63–77: enemy Doom only in Before, player Doom only in After. -/
+theorem doomBehavior_side_timing (ctx : ListenerCtx) (cs : CombatState)
+    (side : CombatSide) (participants : List CreatureId) :
     (side ≠ .enemy → doomBehavior.beforeSideTurnEnd ctx cs side participants = []) ∧
-    (side = .enemy → doomBehavior.beforeSideTurnEnd ctx cs side participants = [HookEffect.doomKillSide .enemy]) := by
-  constructor
-  · intro hNe
-    unfold doomBehavior
-    cases side <;> simp_all
-  · intro hEq
-    subst hEq
-    rfl
+    (side ≠ .player → doomBehavior.afterSideTurnEnd ctx cs side participants = []) := by
+  cases side <;> simp [doomBehavior]
+
+/-- Even a doomed non-participant cannot initiate an extra turn's kill batch. -/
+theorem doomBehavior_requires_participant (ctx : ListenerCtx) (cs : CombatState)
+    (id : CreatureId) (participants : List CreatureId) (owner : ctx.ownerId = some id)
+    (absent : id ∉ participants) :
+    doomBehavior.beforeSideTurnEnd ctx cs .enemy participants = [] ∧
+    doomBehavior.afterSideTurnEnd ctx cs .player participants = [] := by
+  simp [doomBehavior, sideDoom, owner, absent]
 
 /-- Ruined Helmet doubles positive Strength received once per combat, ignoring non-positive Strength and already-used states. -/
 theorem ruinedHelmet_doubles_positive_strength_once (ctx : ListenerCtx) (pow : PowerInstance)

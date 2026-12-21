@@ -414,8 +414,23 @@ private def checkTransformIntentStunMiseryWave2A : Bool := Id.run do
     secAfter.getPowerAmount (ModelId.mkPower "STRENGTH_POWER") == (-4)
   return pfOk && cmpOk && eyeWhistleOk && misOk
 
+private def compactAndPrimalForceOrder : Bool := Id.run do
+  let status := mkCard! "SADNESS" 1 11
+  let strike := mkCard! "STRIKE_DEFECT" 1 12
+  let play := fun hand => execPlayCardHeadless vanillaEffectEnv
+    (mkState [mkPlayer 1 101 6 0 hand] [mkAlly 101 1] [mkEnemy 200]) 1 10 none
+  let compact := play [mkCard! "COMPACT" 1 10 true, status, { status with instanceId := 13 },
+    strike, { status with instanceId := 14 }]
+  let hand := (playerPiles compact.combat).hand
+  let primal := play [mkCard! "PRIMAL_FORCE" 1 10, strike, { strike with instanceId := 13 }, status]
+  return compact.accepted && hand.map (·.instanceId) == [501, 502, 500, 12] &&
+    (hand.take 3).all (fun c => c.modelId.entry == "FUEL" && c.upgradeLevel == 1) &&
+    compact.combat.enteredCardIds == #[500, 501, 502] && compact.combat.countGeneratedCards 1 == 3 &&
+    primal.accepted && (playerPiles primal.combat).hand.map (·.instanceId) == [500, 501, 11]
+
 def allWave2ATests : List (String × Bool) :=
   [ ("wave2a_strict_cards_24", checkWave2ACardsCoverage)
+  , ("compact_live_removal_indices_vs_sequential_primal_force", compactAndPrimalForceOrder)
   , ("wave2a_self_scaling_6_cards", checkSelfScalingWave2A)
   , ("wave2a_reactive_hooks_10_cards", checkReactiveHooksWave2A)
   , ("wave2a_fatal_and_run_bound_4_cards", checkFatalAndRunBoundWave2A)

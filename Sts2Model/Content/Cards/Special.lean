@@ -227,7 +227,7 @@ def specialCardsChunk0 : List CardDef := [
   , targetType := .anyEnemy
   , baseDamage := Dec.ofInt 7
   , maxUpgradeLevel := 999999999
-  , upgradeOps := none
+  , upgradeOps := some [.damageByLevel 3]
   , onPlay := some (constSpec EffectM.attackWithSourceDamage) },
   { id := "DISTRACTION"
   , className := "Distraction"
@@ -731,7 +731,7 @@ def specialCardsChunk2 : List CardDef := [
   , onPlay := some (effSpec fun up => do
       let blk ← EffectM.gainBlockVal .self (Dec.ofInt (if up then 7 else 5))
       EffectM.applyPowerAndPatch .self (mkGenPower "TORIC_TOUGHNESS_POWER" .buff .counter .instanced false)
-        (Dec.ofInt 2) fun _ => [(InternalKey.toricToughnessBlock, some (.int blk.truncate))]) },
+        (Dec.ofInt 2) fun _ => [(InternalKey.toricToughnessBlock, some (.dec blk))]) },
   { id := "TOXIC"
   , className := "Toxic"
   , baseCost := 1

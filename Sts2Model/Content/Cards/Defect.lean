@@ -222,7 +222,8 @@ def defectCardsChunk0 : List CardDef := [
   , upgradeOps := some [.block (Dec.ofInt 1)]
   , onPlay := some (effSpec fun up => do
       EffectM.gainBlock .self (Dec.ofInt (if up then 7 else 6))
-      EffectM.transformAllInHand (·.cardType == .status) "FUEL" (if up then .beforeTransform else .none)) },
+      EffectM.transformAllInHand (·.cardType == .status) "FUEL"
+        (if up then .beforeTransform else .none) (batch := true)) },
   { id := "COMPILE_DRIVER"
   , className := "CompileDriver"
   , baseCost := 1

@@ -508,8 +508,9 @@ private def toricToughnessBehavior : HookBehavior :=
       match ctx.ref with
       | .power owner iid _ =>
           if owner == creature.id then
-            let blk := ctx.internalData.getIntD InternalKey.toricToughnessBlock 0
-            [.gainBlock owner (Dec.ofInt blk) BlockProps.nonCardUnpowered, .modifyPowerAmount owner iid (-1)]
+            -- SetBlock captures the pre-truncation GainBlock result; the canonical BlockVar starts at zero.
+            let blk := (ctx.internalData.getDec? InternalKey.toricToughnessBlock).getD Dec.zero
+            [.gainBlock owner blk BlockProps.nonCardUnpowered, .modifyPowerAmount owner iid (-1)]
           else []
       | _ => [] }
 

@@ -82,9 +82,25 @@ private def subjectReplay : Bool := Id.run do
     (restored.findCreature 200).any (fun c => c.maxHp == 551 && c.monster.any (!·.shouldDisappearFromDoom)) &&
     (finalForm.findCreature 200).any (·.currentHp == 813) && finalForm.nicheRng == cs.nicheRng
 
+private def crushUnderStock : Bool := [false, true].all fun up => Id.run do
+  let some base := instantiateCard "CRUSH_UNDER" 1 10 | return false
+  let .ok card := (if up then vanillaUpgradeCard base else .ok base) | return false
+  let initial := combat [axebot, enemy 201 "BIG_DUMMY" 30] 9
+  let cs := (initial.updateCreature 200 fun c => { c with currentHp := 2 }).updatePlayer 1 fun p =>
+    { p with combatState := p.combatState.map fun s => { s with piles.hand := [card] } }
+  let played := execPlayCardHeadless vanillaEffectEnv cs 1 10 none
+  let some bot := played.combat.hittableEnemies.find? (·.modelId == axebot.modelId) | return false
+  let some survivor := played.combat.findCreature 201 | return false
+  return played.accepted && bot.id != 200 && bot.currentHp == bot.maxHp &&
+    !bot.hasPower (ModelId.mkPower "CRUSH_UNDER_POWER") && !bot.hasPower (ModelId.mkPower "STRENGTH_POWER") &&
+    survivor.currentHp == (if up then 21 else 22) &&
+    power played.combat 201 "CRUSH_UNDER_POWER" (if up then 2 else 1) &&
+    power played.combat 201 "STRENGTH_POWER" (if up then -2 else -1)
+
 def allGloryRevivalTests : List (String × Bool) :=
   [ ("glory_axebot_stock_boot_and_last_kill", stockCycle)
   , ("glory_stock_multiplayer_and_missing_niche", stockAllocation)
+  , ("crush_under_targets_original_survivors_not_stock", crushUnderStock)
   , ("glory_subject_revive_claw_and_nemesis", subjectForms)
   , ("glory_subject_dread_multiplayer_trace", subjectReplay) ]
 

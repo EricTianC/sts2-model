@@ -42,7 +42,7 @@ private def calcifyBehavior (cs : CombatState) : HookBehavior :=
       if !props.isPoweredAttack then Dec.zero
       else match dealer with
         | some d =>
-            if d.monster.any (·.modelId == ModelId.mkMonster "OSTY") &&
+            if d.modelId == Command.ostyMonsterModelId &&
                 (d.petOwnerId.bind cs.findPlayer).any (fun p => ctx.ownerId == some p.creatureId) then
               Dec.ofInt ctx.amount
             else Dec.zero
