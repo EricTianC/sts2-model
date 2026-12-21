@@ -79,7 +79,9 @@ dotnet run --no-build --project tools/Sts2VersionAudit/Sts2VersionAudit.csproj -
 
 需要逐动作模拟时，用 `Combat.Driver.init` 初始化席位，`opening` 进入首回合；用 `step` 提交动作，`answer` 按选择者与选择编号恢复。只有 `awaitingFlush` 为真时才调用一次 `advanceTurn`。使用 `Expedition.step` 或 `PartyBattle.act` 时由宿主自动推进，不能再手动执行回合钩子。保存单人战斗应保留 `battle`，仅读 `combat` 不包含挂起队列。
 
-自动出牌也可能需要 `answer`。前置阶段暂停时其他席位仍能操作；后置阶段恢复不必再次结束回合。所有席位完成后才可换边。
+自动阶段的挂起项先看 `pending.automatic`。为真时用 `resumeAutomatic` 传原选择者和编号，不传答案；否则用 `answer`。只需要玩家决策点时可用 `runToInput` 自动处理内部恢复和强制结束。前置阶段暂停时其他席位仍能操作；后置阶段恢复不必再次结束回合。
+
+战斗快照的 `extraTurnPlayers` 按席位顺序列玩家 ID，缺省或空列表表示普通回合。额外回合仍有开场钩子。玩家侧 Doom 在弃牌和 `AfterFlush` 后结算，敌方在回合结束前结算。
 
 ### 3.1 模板一：自定义 Power（遵守 `ValueProp` 动力隔离）
 
@@ -166,6 +168,8 @@ Regent 风格的费星双资源攻击牌 `modStarStrikeCardId`（由 `mkModStarS
 同一次耗尽中，遗物按持有顺序结算。Burning Sticks 每场首次耗尽自己的技能牌时生成副本，手满则入弃牌堆；Joss Paper 每累计五次从牌堆抽一张，Ethereal 触发留到清手后计算。v1 用遗物 `counter` 保留 Joss Paper 余数（跨战斗）及 Burning Sticks 的本场使用标记，`jossPaperEtherealCount` 保存 Joss Paper 尚未结算的次数，缺省为零。Forgotten Soul 对当时可击中的一个随机敌人造成 1 点可格挡、无动力伤害。
 
 抽牌堆空且弃牌堆非空时，普通抽牌和批次自动出牌经同一个重洗入口。The Abacus、Whittling Knife、Biiig Hug 在牌进入抽牌堆后依持有顺序触发，分别获格挡、施加 Aim、随机插入一张 Soot；开局洗牌不触发这三个回调。自动出牌从抽牌堆移牌不算抽牌。Speedster 仅响应自己一侧的非起手抽牌；Corrosive Wave 响应自己实际抽到的每张牌，包含起手抽牌，并在持有者所在参与侧回合结束时移除。
+
+重洗触发 Stratagem 时，已预留的牌留在 Play，选入手牌的实例不算抽牌。选完才从剩余抽牌堆继续预留。真正抽牌时，Hellraiser 的自动出牌先于该张牌的普通抽牌监听；受击触发的抽牌也一样。
 
 Poison 在持有者参与的一侧开始时结算：存活对手的每层 Accelerant 增加一次触发，总次数不超过当时的 Poison 层数。每次独立扣血，绕过格挡，受 Buffer 等实际损血修饰；持有者存活才执行减层。Snecko Skull 只增加其持有者亲自施加的 Poison；Envenom 和 Concoct 使用动力攻击的实际受伤者，完全格挡不触发，替挡的 Osty 会接收 Poison。
 
@@ -310,6 +314,9 @@ dotnet run --no-build --project tools/Sts2VersionAudit/Sts2VersionAudit.csproj -
 
 运行时升级查 `CardDef.upgradeOps` / `lookupCardUpgrade`：只升级现有战斗实例，保留身份、所有者和未被原版升级规则改写的费用修饰。自动出牌批次在任何牌开打前升级本批实例；需要的升级规则未建模时停止，和 `OnPlay` 是否已登记是两个不同的判断。
 
+多级升级按新等级逐次计算。Dingy Dagger 从 7 点起，每级增加 3 加上新等级，前三次升级后的基础伤害依次为 11、16、22。铁匠铺祝福继续升级现有手牌，而不是重建一张一级牌。
+事件降级只退一级：三级匕首在 Wongo 商店选择离开后变成二级、16 点伤害。Dampen 则暂时清除全部升级，移除能力时恢复原等级。
+
 `Apotheosis` 升级自己的五个战斗牌堆并排除当前实例；`Armaments` 先获得格挡，基础版选择一张可升级手牌，升级版升级所有合格手牌。它们不改变关联的永久牌，也不把升级当成移堆或生成事件。
 
 `Charge`、`Seance` 从抽牌堆选择，不取消原玩家的排队出牌；`Begone`、`Guards` 从手牌选择，取消原玩家排队出牌。替换留在原牌堆原位置，但使用新牌 ID 和新牌的构造数据。不要把替换当作抽取、弃置、耗尽，也不要把原牌的附魔、费用修饰或永久牌链接复制到新牌。
@@ -319,6 +326,8 @@ dotnet run --no-build --project tools/Sts2VersionAudit/Sts2VersionAudit.csproj -
 `initialState.combat.historyStartsAtCombatStart: true` 表示调用者确认快照位于战斗开始、未遗漏战斗历史；仅允许第 1 轮玩家侧，缺省为假。即使处于第 1 轮，已打过牌或遗漏起手抽牌记录的快照也不能标记为真。`THE_SHOT` 的牌快照以 `florescenceExhausted` 保存该实例的耗尽张数，严格执行区分缺值和 `0`。
 
 主动弃牌可能触发 Sly 自动出牌；手牌清理和出牌归堆不会。v1 牌快照以 `singleTurnSly: true` 表示本回合临时 Sly，以 `keywords: ["sly"]`（可与其他关键词并列）表示持久的 Sly。Lean 回放中，自动出牌若发起选择，答复归选择者，恢复事件使用外层队列当前的行动编号，不新建一次付费出牌。
+
+需要一并弃牌补抽时用 `EffectM.discardChosenHandAndDraw` 或 `EffectM.discardAllHand true`。即使补抽把同一张牌抽回手中，Sly 仍在补抽完成后按弃置顺序触发。
 
 `Lost Lute` 在持有者出牌完成后，按本回合已经**开始**的出牌判定 Wah、Cho、Ki 是否首次出现。它与 `Cascade`、`Havoc` 都先把整批牌移到 Play，再自动出牌：不会触发抽牌监听，且首张的抽牌不能拿走同批保留的牌。`Havoc` 强制耗尽。触发 Lost Lute 的牌缺少历史前缀时严格回放拒绝；其嵌套选择沿用外层行动，下一普通监听者须等嵌套出牌结束。
 

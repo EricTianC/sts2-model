@@ -8,6 +8,7 @@
 - **四库严格单向分层**：`Sts2Model`（纯无 UI 引擎 + 原版内容库）、`Sts2Proofs`（10 个独立形式化证明模块）、`Sts2Tests`（`lake test` 回归套）与 `Sts2Sim`（极简 CLI）彼此严格解耦；外围工具与下游复盘/求解示例归档于 [contrib/](contrib/README.md)，绝不侵入核心库。
 - **纯净可信证明内核**：`Sts2Model/`、`Sts2Proofs/`、`Sts2Tests/` 与 `Sts2Sim/` 代码主体无 `sorry`、自定义 `axiom` 或 `native_decide`。
 - **一等续体 `EffectM` + 统一 718 `CardDef`**：支持选牌暂停、嵌套自动出牌与确定性回放。`instantiateCard` 覆盖全部 **718 张卡牌**（`v0.115.0`），**`718/718`（100% 全覆盖）**均具备基础与升级双变体可执行 `onPlay` 并经 [Cards/Verify.lean](Sts2Model/Content/Cards/Verify.lean) 纯内核定理 `allCardDefs_allModeled` 核证；严格区分未知卡牌（`.error`）与继承空实现的 `inheritsEmptyOnPlay`。`lake exe sts2sim --audit-card-programs` 逐张核对。
+- **战斗牌实例**：支持 Dingy Dagger 按等级累加伤害、Compact 批量变换及新牌入战时的 Hex / Ringing 附着。见[升级规则](docs/modder_guide.md)与[牌堆语义](docs/architecture.md)。
 - **统一私有状态 `InternalData` & O(1) `Registry`**：能力、遗物与卡牌的动态私有状态统一由按键严格排序的 [InternalData](Sts2Model/Model/InternalData.lean) 管理；[Content/Registry.lean](Sts2Model/Content/Registry.lean) 以 `Std.HashMap` 汇编 `vanillaEffectEnv` 与 `vanillaBehaviorRegistry`，新增内容无需修改核心引擎。
 - **纯 Lean `lake test` 回归矩阵**：一键执行 **853 项**单元/见证测试与 **881 条**活跃语料（`196` `InternalContract` + `685` `Micro`）；[Sts2Tests/Data/](Sts2Tests/Data) 中的 1,580 条 `v0.113.1` 历史合成向量保留原样，可通过 `lake exe sts2test --legacy` 独立诊断（重构路线见 [docs/verification_roadmap.md](docs/verification_roadmap.md)）。
 - **现版本源码行为索引**：[model_behavior_inventory.json](docs/model_behavior_inventory.json) 记录 `v0.115.0` 卡牌（718）、遗物（316）、能力（303）、药水（68）与怪物（122）共 **1,527** 个具体模型的源码位置、基类与覆盖成员；配合轻量化 Roslyn 工具 [tools/Sts2VersionAudit/](tools/Sts2VersionAudit/Sts2VersionAudit.csproj) 的 `--diff` 用于版本追赶定位，不计为可执行覆盖。
@@ -25,9 +26,9 @@
 | [Sts2Model/Model/](Sts2Model/Model) | `CardEnergyCost` / `CardInstance` / `PlayerPiles` / `PowerInstance` / `Creature` / `OrbQueue` / `Player` / `CombatState` / `RunState` / 18+9 `History` / `InternalData` |
 | [Sts2Model/Hook/](Sts2Model/Hook) | 155 个原版钩子名录与快照迭代器、分组 `HookBehavior`、通用局外 `RunRelicBehavior` (`RunBehavior.lean`)、`ModHelper` 注册表与全部核心管线 |
 | [Sts2Model/Command/](Sts2Model/Command) | `AttackCommand`、`CreatureCmd`（伤害、死亡与离场）、`CardCmd`（生成、变形与通知）、`CardPile`（战斗入堆）、`PowerCmd`、`OrbCmd`、`PlayerCmd`、`OstyCmd`、`ArrowCmd`、`HookEffects` |
-| [Sts2Model/Mechanics/](Sts2Model/Mechanics) | Orbs (Defect)、Necrobinder (Osty/Doom)、Regent (Stars/Forge)、Fool (Arrows)、Melody、Dread (`Dominion` / `Ascender's Bane`) |
+| [Sts2Model/Mechanics/](Sts2Model/Mechanics) | Orbs (Defect)、Necrobinder (Osty / 双侧 Doom)、Regent (Stars/Forge)、Fool (Arrows)、Melody、Dread (`Dominion` / `Ascender's Bane`) |
 | [Sts2Model/Multiplayer/](Sts2Model/Multiplayer) | 多玩家并发 `ActionQueueSet`（分玩家队列、选牌暂停、早发唤醒缓冲、取消标志）与 `PlayerChoiceSynchronizer` |
-| [Sts2Model/Combat/](Sts2Model/Combat) | 单人、队伍与录像共用 [Driver](Sts2Model/Combat/Driver.lean) 驱动回合和选牌。怪物按[阵型](Sts2Model/Content/Encounters/Slots.lean)和在场名单行动，含等待复活的敌人。 |
+| [Sts2Model/Combat/](Sts2Model/Combat) | 单人、队伍与录像共用 [Driver](Sts2Model/Combat/Driver.lean) 驱动回合和选牌，支持重洗选牌和受击抽牌中途暂停恢复。怪物按[阵型](Sts2Model/Content/Encounters/Slots.lean)和在场名单行动，含等待复活的敌人。 |
 | [NativeSort](Sts2Model/Core/NativeSort.lean) | 复现 .NET 卡牌预排序中同键实例的排列，供战斗复洗和局外随机升级使用 |
 | [Sts2Model/Replay/](Sts2Model/Replay) | 关键帧 Seek / `forkTimeline` 分叉原语、纯内核 64 位 FNV-1a 校验和 (`Timeline.lean`) 与模块化外部 JSON Trace 协议 (`TraceCodec/`) |
 | [Sts2Replay](tools/Sts2Replay/README.md) | 按网络实例号、牌名和升级等级对照五个战斗牌堆。批量采集另审计请求、原生健康与录像完整性；单看 MATCH 不能确认起点正确。 |

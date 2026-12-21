@@ -4,6 +4,8 @@
 
 - 原版规则真相源：本地反编译 C# 参考源码 `reference/sts2/`，基线锁定 **STS2 `v0.115.0` (`5b7e59a8`)**（不可提交，详见 [README.md](../README.md#从本机安装重建-c-参考源码)）。
 - 架构与核心抽象说明：见 [architecture.md](./architecture.md)；无头差分验证与黄金语料重构路线见 [verification_roadmap.md](./verification_roadmap.md)；原版源码逐项溯源见 [traceability.md](./traceability.md)；Mod 建模指南见 [modder_guide.md](./modder_guide.md)；多 Agent Git 并行协作规约、任务卡清单与防过度防御/过度测试红线见 [collaboration.md](./collaboration.md)。
+- 抽牌续体回归见 [PowerWave6DTests](../Sts2Tests/PowerWave6DTests.lean)：覆盖补抽、跨重洗预留，以及敌方多段攻击中暂停和恢复。
+- 变换回归见 [Wave2ATests](../Sts2Tests/Wave2ATests.lean) 与 [PowerWave6DTests](../Sts2Tests/PowerWave6DTests.lean)：相邻状态牌、跨堆入战顺序、递归生成、Hex 与 Ringing 附着。
 
 ---
 
@@ -136,8 +138,9 @@ Wave 9（9A–9C-3）及 `v0.115.0` 核心规则迁移（`718/718` 卡牌、`303
 4. **回归失败不退让**：若 `lake test` 单元/见证或黄金向量失败，必须回到 `reference/sts2/` 核对原版 C# 行为并修复真实语义偏差，严禁篡改 `Sts2Tests/Data/*.tsv` 黄金预期或放宽断言。
 5. **保密与忽略边界**：`reference/`、`sts2.zip`、`.lake/`、`.agent_works/` 与 `.NET` `bin/`/`obj/` 均为本地目录，**严禁提交到 Git**。
 6. **差分修复按原版转换验收**：见[修复手册](omp_repair_runbook.md)。例如 `CardPile.AddInternal` 对应 `Command/CardPile.lean`，战斗入堆的副作用必须先于监听者；检查跨入口见证、非触发反例和定理，不以单条录像通过结案。
-7. 自动阶段的选择沿原任务恢复。后置选择会撤回准备票，按全部 Hook 完成和 `BeforeFlush` 决定换边，不要补造一次结束回合。
+7. 自动阶段沿原任务恢复，空选也占同步编号，私有选择不占。自动结束按全部 Hook 完成和 `BeforeFlush` 决定换边，不补造玩家应答或结束指令。
 7. **死亡与离场分开验收**：对照 `CreatureCmd.KillWithoutCheckingWinCondition`，同时检查回调中的成员可见性、嵌套攻击、复活豁免、离场后的召唤编号，以及依赖原目标的末日和溅射。不可在投影层隐藏零血敌人。
+   玩家侧 Doom 在 `AfterSideTurnEnd` 处决。检查待败与终局时要同时看治疗、抽牌和随机流，不能只看最后胜负。
 8. **构造战斗验收**：使用目标版本的 `STS2_DATA_DIR` 重建 Oracle，运行[无头差分冒烟](../tools/Sts2Replay/README.md#无头原生-oracle-差分tier-3)。确认连续领取的选择在 `combat_setup` 前闭合，胜败均有 `combat_ended`。历史缺帧和过期选择必须重录，不能修改旧录像或提升其状态。
 9. **区分回放与重录**：敌方强制选择若在旧录像中记为跳过，不得补造索引；用原请求在新宿主重新采集。拾取改变牌组后显式指定的抽牌顺序仍必须满足，改变构造约束的场景另计。
 

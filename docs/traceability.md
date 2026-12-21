@@ -186,7 +186,7 @@ Lean 的暂停态同时保存外层剩余程序和内层选择；例如 `Survivo
 
 `DoomPower.cs:30–55`、`BookRepairKnife.cs:22–31` 对整批原始目标在结算后计算 Fatal；离场不能漏计，仍在等待复活的 Reattach 必须读取批次结束时的同伴状态。
 
-`Poke.cs:30–38`、`AttackCommand.cs:238–244,535–564` 以 Osty 自己为攻击者。`ThornsPower.cs:16–23` 反伤后，`SicEmPower.cs:24–31` 的给伤回调可在攻击结束前复活原宠物，此时不满足攻击结束的死亡清理条件，原有力量仍在。
+`Poke.cs:30–38`、`AttackCommand.cs:238–244,535–564` 以 Osty 自己为攻击者。反伤后 `SicEmPower.cs:24–31` 可在攻击结束前复活原宠物并保留力量。若已进入终局，`OstyCmd.cs:77–81` 仍设生命上限，但 `CreatureCmd.cs:947` 拒绝治疗，攻击结束时仍按死亡清理。
 
 `Permafrost.cs:33–52` 进入战斗房间时重置，本场首次完成自己的能力牌时先锁存再获 7 无动力格挡。`TuningFork.cs:59–75,97–109` 以存档计数累计持有者已完成的技能牌，达到十时先尝试获 7 无动力格挡，再扣十，余数跨战斗保留。`RippleBasin.cs:22–33` 在普通 `BeforeSideTurnEnd` 阶段按参与者与 `CombatHistoryEntry.cs:62–94` 的完整回合戳查持有者已完成的攻击牌，不看命中；没有则给 4 无动力格挡。`CardModel.cs:2128–2134` 先记完成再派发出牌后回调。部分 v1 回放可用已观测的本回合攻击排除触发，否则无法证明「无攻击」，严格模式拒绝。格挡统一走 `CreatureCmd.cs:751–772` 的终局检查与数值管线。
 
@@ -318,7 +318,7 @@ Lean 的暂停态同时保存外层剩余程序和内层选择；例如 `Survivo
 | [Sts2Model/Command/HookEffects.lean](../Sts2Model/Command/HookEffects.lean) | `Hook.cs` 与原版命令模块 | 回合、抽牌与生成后的效果指令共用执行器；手牌回合末伤害保留牌源 |
 | [Sts2Model/Combat/GameAction.lean](../Sts2Model/Combat/GameAction.lean) | `Core.GameActions/{GameAction,ActionExecutor,PlayCardAction,EndPlayerTurnAction,UndoEndPlayerTurnAction}.cs` | 多人同步确定的 `GameAction` 队列模型与序列化执行器 |
 | [Sts2Model/Combat/MonsterAI.lean](../Sts2Model/Combat/MonsterAI.lean) | `Core.MonsterMoves.MonsterMoveStateMachine/*.cs` | `MonsterState`（`MoveState` / `ConditionalBranchState` / `RandomBranchState`）与良基无环 (`StrictlyDecreasingRank`) 状态机解析 |
-| [Sts2Model/Combat/TurnLoop.lean](../Sts2Model/Combat/TurnLoop.lean) | `Core.Combat/CombatManager.cs`、`Core.Models.Powers/{Poison,Doom,Plating,Ritual,Vulnerable,Weak,Frail}Power.cs`、`OrbQueue.cs` | 两阶段结束玩家回合，Hook 收集/执行回合始末效果；Poison 先伤后按存活减层、Doom 敌侧回合末处决、Plating 格挡与衰减、Ritual 叠加力量、球被动及停战早退 |
+| [Sts2Model/Combat/TurnLoop.lean](../Sts2Model/Combat/TurnLoop.lean) | `Core.Combat/CombatManager.cs:1635,1881–1904,1959–1965`、`Core.Models.Powers/{Poison,Doom,Plating,Ritual,Vulnerable,Weak,Frail}Power.cs`、`OrbQueue.cs` | 两阶段结束玩家回合，额外回合按参与席位结算；Poison 先伤后按存活减层、Plating 格挡与衰减、Ritual 叠加力量、球被动及停战早退 |
 
 ### 1.5 `Sts2Model/Multiplayer/`、`Combat/EffectM` 与 `Replay/` 无头多人时间线与仿真层
 
@@ -336,7 +336,7 @@ Lean 的暂停态同时保存外层剩余程序和内层选择；例如 `Survivo
 | Lean 4 模块 | C# 参考源码 (`reference/sts2/`) | 建模范围与关键对齐点 |
 |---|---|---|
 | [Sts2Model/Mechanics/Orbs.lean](../Sts2Model/Mechanics/Orbs.lean) | `Core.Models.Orbs/*.cs`、`OrbCmd.cs` | Plasma 在回合开始触发；其他内置球在回合结束前触发。实际效果统一调用 `OrbCmd` |
-| [Sts2Model/Mechanics/Necrobinder.lean](../Sts2Model/Mechanics/Necrobinder.lean) | `Core.Commands/OstyCmd.cs`, `Core.Models.Powers/DieForYouPower.cs`, `DoomPower.cs` | Osty 召唤/复活与动力攻击代伤；模型在敌方回合末对 `HP ≤ DoomAmount` 的活目标调用 `kill`，未覆盖玩家侧 Doom 结算 |
+| [Sts2Model/Mechanics/Necrobinder.lean](../Sts2Model/Mechanics/Necrobinder.lean) | `Core.Commands/OstyCmd.cs`、`Core.Models.Powers/DieForYouPower.cs`、`DoomPower.cs:40–102` | Osty 召唤、复活与代伤；敌方 Before、玩家 After，本侧首位达到阈值的持有者存活且参与回合时才发起整批 Doom |
 | [Sts2Model/Mechanics/Regent.lean](../Sts2Model/Mechanics/Regent.lean) | `Core.Commands/ForgeCmd.cs`, `Core.Models.Cards/SovereignBlade.cs`, `PlayerCombatState.cs` | 星辰 (`Stars`) 资源、1 点缺少的能量由 2 颗星替代 (`shouldPayExcessEnergyCostWithStars`)、`Forge` 自动生成/强化 `SovereignBlade` 并标记锻造状态 |
 | [Sts2Model/Mechanics/Fool.lean](../Sts2Model/Mechanics/Fool.lean) | `Core.Entities.FoolArrows/{ArrowSlot,ArrowStatus}.cs`, `Core.Commands/ArrowCmd.cs`, `ImpaledPower.cs` | `Retrieved` / `Away` / `Destroyed`、末可用槽预留、施加者独立绑定和箭拔除 |
 | [Sts2Model/Mechanics/Melody.lean](../Sts2Model/Mechanics/Melody.lean) | `Core.Commands/MelodyCmd.cs`, `Coda.cs`, `ChoLimbs.cs` | 旋律标签去重、首次开始与已完成出牌查询、费用修饰 |
@@ -470,7 +470,8 @@ Lean 的暂停态同时保存外层剩余程序和内层选择；例如 `Survivo
 | [`tickDownDuration_decrements_when_not_skipped`](../Sts2Proofs/PowerSystem.lean#L194) | 未置跳过标志时执行层数递减 |
 | [`thornsBehavior_ignores_unpowered_attacks`](../Sts2Proofs/PowerSystem.lean#L203) | 无动力攻击不触发 Thorns |
 | [`poisonBehavior_schedules_live_instance`](../Sts2Proofs/PowerSystem.lean#L212) | 参与者的 Poison 钩子按实例派发，不预计算单次扣血 |
-| [`doomBehavior_triggers_only_on_enemy_side`](../Sts2Proofs/PowerSystem.lean#L228) | 模型 Hook 只在敌侧回合末发出处决指令 |
+| `doomBehavior_side_timing`、`doomBehavior_requires_participant` | 末日处决的侧别、阶段及触发者参与条件；非参与者不能发起 |
+| `death_batch_pending_iff`、`pendingLoss_blocks_nonplayer_heal` | `CreatureCmd.cs:457,657–677,947`：死亡批次确认后发布待败；非玩家治疗及其监听不再执行 |
 | `ruinedHelmet_doubles_positive_strength_once` | `RUINED_HELMET` 每场战斗仅对持有者首次收到的正 `STRENGTH_POWER` 翻倍，非正增量与已触发后均不变 |
 | `slowPower_scales_powered_attack_only` | `SLOW_POWER` 仅对持有 `slowCardsPlayed` 的有动力攻击提供乘法增伤，无动力攻击与 0 次出牌均不缩放 |
 | `illusionPower_blocks_hitting_while_reviving` | `ILLUSION_POWER` 复活锁启用期间阻断对其施暴命中及常规死亡结算，直至复活态清除 |
@@ -923,6 +924,7 @@ Lean 的暂停态同时保存外层剩余程序和内层选择；例如 `Survivo
 - `NRewardsScreen.cs:575–598`、`RunManager.cs:1394–1429,1518–1536` → 第一首领回地图、末首领等待全队、建筑师确认胜利。`Sts2Proofs/PartySettlement.lean` 核证转场屏障、流隔离与其他席位不变。
 - `PartyCombatTests` 使用 `FJCF0ZF4J1M1` 与 SILENT、FOOL、IRONCLAD、DEFECT 的前 1–4 席。双人标准与恐惧 A10 首战 TOADPOLES_WEAK 的生命均为 50、50，Niche、Shuffle、MonsterAi 计数为 2、2、0。恐惧下另有 Explosive 3。共享事件、非当前领域、末幕首领与胜利复活使用受控状态。以上均为 Lean 见证，未使用实机快照。
 - 自动阶段：`CardCmd.cs:130`、`Hook.cs:973–1017`、`CombatManager.cs:853–858,890–898,1640–1668` → `CardExec.lean` 的 `AutoPhaseStep` 与 `Driver.lean`。`driver_post_join_without_vote`、`driver_paused_blocks_both` 区分就绪投票和已启动任务的汇合。`PartyCombatTests` 覆盖多人逆序应答、自动致死与批次恢复。
+- 选择同步：`CardSelectCmd.cs:285–315,663–683`、`WhisperingEarring.cs:55`、`HookPlayerChoiceContext.cs:178–227` → `CardExec.lean 的 selectCards`、`Driver.resumeAutomatic`。`automatic_resume_preserves_stream` 和 `automatic_hook_blocks_answer_and_flush` 核对自动恢复不消耗外部答案，挂起时不接受代答或提前换边。
 
 ### 构造战斗、结算与生成通知
 
@@ -938,3 +940,13 @@ Lean 的暂停态同时保存外层剩余程序和内层选择；例如 `Survivo
 - `CombatManager.cs:799–845`、`RampartPower.cs:21–32`：玩家设置首次暂停或结束就执行整侧钩子，恢复选牌不能重复执行。`EntropyPower.cs:27–32`、`CardFactory.cs:171–212`：战斗中变形须先过滤不可生成的牌，再按原序抽样。
 - `CombatManager.cs:799–865,963–1015,1538,1697` → `Driver.setupTurn`、`driver_flush_iff`、`driver_flush_excludes_input`：活人均就绪、无挂起动作才进入弃牌前边界，禁止重复提交。
 - `EventSynchronizer.cs:453–462` 等待事件时吞掉异常，`TaskHelper.cs:26–41` 提供故障通知；`CardSelectCmd.cs:802–841` 在 TestMode 直接返回第一包。前者不能用差分成功掩盖，后者不能靠缺回复推测。
+
+`CardCmd.cs:172–205`、`CardPileCmd.cs:1037–1067,1133–1193`：弃牌补抽先于 Sly，重洗监听先于下一张预留。`CreatureCmd.cs:421–457`、`CentennialPuzzle.cs:40–50`、`Hook.cs:253–269`、`HellraiserPower.cs:42–72`：受击抽牌逐张等待 Early 出牌和普通监听，再处理剩余伤害回执。见 [牌流回归](../Sts2Tests/PowerWave6DTests.lean)。
+
+满手时 Stratagem 选中的牌会回到弃牌堆，下一次预留仍要重新检查是否洗牌。`GremlinHorn.cs:24–30` 和 `ExplosivePower.cs:22–31` 触发的抽牌与受击抽牌一样，可以在死亡清理前暂停。
+
+`CardModel.cs:2340–2344`、`DingyDagger.cs:39–44,62–72`：先升级再按新等级加伤，见 `damageByLevel_accumulates`。`CalcifyPower.cs:15–29` 按 Osty 本体与召唤者判定动力攻击，`CrushUnder.cs:37–52` 在攻击前保存可命中目标。
+
+`CardCmd.cs:213–240`、`CardModel.cs:2368–2399`：Reflections 和 Wongo 只降一级，Dampen 则移除全部升级并保存旧等级。
+
+`Compact.cs:35–46`、`PunchOfJoy.cs:41–53`、`EcstasyPower.cs:33–47` 共用 `CardCmd.cs:378–385,394–476,547–554` 的批量变换，见 `transform_adjacent_order`、`transform_preserves_card_index`。入战附着见 `HexPower.cs:47–81`、`RingingPower.cs:34–59`；克隆例外见 `SwordSagePower.cs:47–54`。

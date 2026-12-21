@@ -90,11 +90,15 @@ flowchart TD
    - `generateActRooms` 用 `UpFront` 选定 `ActRoomSet.ancient`。`Expedition.enterNativeAncient` 用独立的 `ActRoomSet.eventRng` 抽出三个显示槽，随后与回放入口 `enterResolvedAncient` 共用当前幕校验、治疗和领取流程。Darv 跨二、三幕，Dusty Tome 展示时另消耗玩家 `Rewards`。`nextItem_mem` 与 `takeRandom_distinct_eligible` 核证候选归属与洗牌截取不重复，`ancient_reset_missing_hp` 和 `ancient_entry_hp_bounds` 核证治疗边界。
    - 遗物拾取可暂停在 `.relicCardChoice`（单张可跳过）、`.relicBundleChoice`（整包必选）或 `.relicCardGrid`（按选择顺序逐张加入），选完恢复原阶段。三者使用玩家 `Rewards` 流，但不是 `CardReward`。`EffectEnv` 提供解锁角色及局外卡池，不沿用战斗生成排除表。随机变换另用 `Transformations`，定牌变换不消耗随机数。
    - `Timeline` 用 `execEnemyTurnResumable` 执行整回合；`Driver` 分席执行到首次暂停或完成。自动出牌和普通出牌共用 `CardTask`；选择后延续原批次和监听者快照，不重放抽牌或样本选择，已结束的战斗保留当次胜负。
+   - 敌方行动中的受击抽牌也可暂停。保留当前伤害批次、未完成的攻击和原敌方名单的尾部；最后一个动作完成前不进入玩家回合。
    - [Combat.Driver](../Sts2Model/Combat/Driver.lean) 持有战斗、队列、选择游标和挂起动作。单人、队伍和录像共享玩家输入、恢复与换边决策。回放只负责网络身份映射、输入解码和检查点投影；局外驱动在最后一名玩家就绪后继续到下一回合或终局。
+   - 选牌按选择者预留同步编号，空候选和强制全选也占号；私有选择器不占号。自动阶段的队列恢复不提交玩家答案。开场自动结束仍先发布玩家回合开始，再汇合后置任务与换边。
    - 玩家回合结束分两段：`execPlayerTurnEndPhaseOne` 执行自动出牌、手牌结算和 `BeforeFlush`，`execAfterPlayerTurnPhaseOne` 从该状态继续弃牌、换边及下一回合。整回合执行与录像的 `advance_turn` 共用两段，不重复调用钩子。致命一击后仍在战斗中的 `AfterCardPlayed` 可消耗生成流并记入历史；禁止新牌入堆不等于取消抽样。
+   - 死亡命令完成免死和清理后发布待败，阶段检查再消费胜负。末击后的选样照常推进，实际自动出牌由命令拒绝。额外回合以 `extraTurnPlayers` 指定席位，不能从回合计数反推。
    - 玩家侧开场先处理 `BeforeSideTurnStart`（含非玩家首轮 Plating），再公布敌人意图。确定性分支同样依赖当时的战场；除显式改招外，执行已公布的招式。敌方阻塞选择随 `advance_turn` 输入，与下一玩家回合的可暂停选择共用各玩家的选择编号。
    - 选招和行动看在场名单，不按 HP、能否命中或是否阻止胜利筛选。行动按敌方快照顺序，轮到时重查在场及本轮召唤标志。`MonsterStateMachine.needsIntent` 区分同轮补全和正常换轮：后者允许已行动的怪物从可转出的强制状态继续选招。幻象复活和眩晕是临时招式，共用行动清理和后继选招。
    - `CardCmd` 区分创建实例、战斗入堆和生成通知。`generateSampledCards` 统一批量抽样调用；整批生成要在分派监听者前预留实例编号，防止递归生成占用同批编号。变形复用通知，不等于再次执行整套生成。`generateSampledCards_stopped` 和 `finishGeneratedCard_ending_records_only` 分别刻画已停止与结束中的差异。
+   - `transformCombatCards` 按选择顺序分配新实例，依次移除原牌并记录当时的位置，再按牌堆、位置排序插回。每张插入都触发入战监听，整批插完才逐张通知生成。手牌中的最终位置不是网络入战编号。
 
 ---
 
