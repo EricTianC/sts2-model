@@ -16,9 +16,10 @@ from pathlib import Path
 from typing import Any
 
 if __package__:
-    from . import differential, protocol, recording
+    from . import differential, oracle_audit, protocol, recording
 else:
     import differential
+    import oracle_audit
     import protocol
     import recording
 
@@ -306,6 +307,7 @@ def run_first_combat(
     exported = client.export_trace(path=trace_path) if trace_path is not None else None
     final_snap = obs["state_snapshot"]
     return {
+        "request": req,
         "character": character,
         "seed": seed,
         "mode": mode,
@@ -422,9 +424,36 @@ def _pickup_loss_smoke(client: HeadlessOracleClient, seed: str, path: Path) -> R
     if not obs["combat_ended"] or not obs["run_ended"] or last["event_kind"] != "combat_ended":
         raise HeadlessOracleError("missing native loss settlement")
     return _summarize_diff_case("constructed:PICKUP_LOSS", {
+        "request": req,
         "state_origin": obs["state_origin"], "combat_finished": obs["combat_ended"], "combat_steps": 2,
         "actions_taken": ["end_turn", "end_turn"], "recorded_events": obs["recorded_events"],
         "trace_path": str(path)}, differential.analyze(path, 1))
+
+
+def _sea_glass_smoke(client: HeadlessOracleClient, seed: str, path: Path, indexes: list[int]) -> Record:
+    req = dict(mode="constructed_combat", character="SILENT", seed=seed, hp=1,
+               encounter="SHRINKER_BEETLE_WEAK", deck=["STRIKE_SILENT"] * 5,
+               relics=["SEA_GLASS"], sea_glass_character="IRONCLAD")
+    prompt = client.reset(**req)["observation"]["pending_choice"]
+    if not prompt or prompt["source"] != "FromSimpleGridForRewards" or prompt["is_combat_pile_choice"]:
+        raise HeadlessOracleError("SEA_GLASS did not enter the native reward grid")
+    client.step("answer_choice", option_indices=indexes)
+    for _ in range(2):
+        obs = client.step("end_turn")["observation"]
+    client.export_trace(path=path)
+    lo, _ = recording.combat_bounds(path, 1)
+    opening = [json.loads(row) for row in recording.recording_range(path, 1, lo)]
+    replies = [e["payload"] for e in opening if e["event_kind"] == "player_choice_received"]
+    if len(replies) != 1 or replies[0]["choice_type"] != "Index" or replies[0]["indexes"] != indexes:
+        raise HeadlessOracleError(f"SEA_GLASS lost selected indices {indexes}")
+    deck = opening[-1]["state_snapshot"]["run_state"]["players"][0]["master_deck"]
+    added = [prompt["options"][i]["id"].removeprefix("CARD.") for i in indexes]
+    if [card["entry"] for card in deck] != req["deck"] + added:
+        raise HeadlessOracleError(f"SEA_GLASS master deck differs from selected cards: {added}")
+    return _summarize_diff_case(f"constructed:SEA_GLASS:{len(added)}", {
+        "request": req, "state_origin": obs["state_origin"], "combat_finished": obs["combat_ended"],
+        "combat_steps": 2, "actions_taken": [f"answer_choice:{indexes}", "end_turn", "end_turn"],
+        "recorded_events": obs["recorded_events"], "trace_path": str(path)}, differential.analyze(path, 1))
 
 
 def run_diff_smoke(
@@ -473,6 +502,9 @@ def run_diff_smoke(
         diff_choice = differential.analyze(trace_choice, 1)
         cases.append(_summarize_diff_case("constructed:SILENT_SURVIVOR_CHOICE", run_choice, diff_choice))
         cases.append(_pickup_loss_smoke(client, seed, work_dir / f"constructed_pickup_loss_{seed}.sts2rec"))
+        for indices in ([0, 1], []):
+            path = work_dir / f"constructed_sea_glass_{len(indices)}_{seed}.sts2rec"
+            cases.append(_sea_glass_smoke(client, seed, path, indices))
 
     status_counts: dict[str, int] = {}
     for c in cases:
@@ -502,6 +534,7 @@ def _summarize_diff_case(label: str, run: Record, diff: Record) -> Record:
             break
     return {
         "case": label,
+        "audit": oracle_audit.audit_trace(Path(run["trace_path"]), run["request"]),
         "state_origin": run["state_origin"],
         "combat_finished": run["combat_finished"],
         "combat_steps": run["combat_steps"],
@@ -516,60 +549,14 @@ def _summarize_diff_case(label: str, run: Record, diff: Record) -> Record:
     }
 
 
-def calibrate_against_recordings(rec_dir: Path, data_dir: str | None = None) -> Record:
-    """Check runtime, schema, and snapshot structural alignment against real RecorderMod recordings."""
-    files = sorted(
-        p for p in rec_dir.iterdir()
-        if p.is_file() and (p.name.endswith(".sts2rec") or p.name.endswith(".delta.ndjson.gz") or p.name.endswith(".ndjson"))
-    )
-    with HeadlessOracleClient(data_dir=data_dir) as client:
-        caps = client.describe_capabilities()
-        res = client.reset(mode="natural_run", character="IRONCLAD", seed="CALIB_001")
-        headless_snap = res["observation"]["state_snapshot"]
-        headless_keys = sorted(headless_snap.keys())
-        headless_run_keys = sorted((headless_snap.get("run_state") or {}).keys())
-
-    entries: list[Record] = []
-    solo_found = 0
-    for p in files:
-        rows = recording.recording_lines(p)
-        r0 = json.loads(next(iter(rows)))
-        snap = r0.get("state_snapshot") or {}
-        rs = snap.get("run_state") or {}
-        vm = r0.get("version_metadata") or {}
-        rt = vm.get("runtime") or vm
-        players = rs.get("players") or []
-        if len(players) == 1:
-            solo_found += 1
-        rec_keys = sorted(snap.keys())
-        rec_run_keys = sorted(rs.keys())
-        entries.append({
-            "file": p.name,
-            "recorder_schema": r0.get("schema"),
-            "game_version": rt.get("game_version"),
-            "game_commit": rt.get("game_commit"),
-            "version_match": rt.get("game_version") == caps["runtime"]["game_version"],
-            "player_count": len(players),
-            "characters": [pl.get("character_id") for pl in players],
-            "snapshot_keys_missing_in_headless": sorted(set(rec_keys) - set(headless_keys)),
-            "snapshot_keys_extra_in_headless": sorted(set(headless_keys) - set(rec_keys)),
-            "run_state_keys_missing_in_headless": sorted(set(rec_run_keys) - set(headless_run_keys)),
-            "run_state_keys_extra_in_headless": sorted(set(headless_run_keys) - set(rec_run_keys)),
-        })
-
-    return {
-        "schema": "sts2.headless-calibration.v1",
-        "oracle_runtime": caps["runtime"],
-        "recordings_checked": len(entries),
-        "solo_recordings_found": solo_found,
-        "note": (
-            "All recordings in directory are multiplayer (3P); structural/runtime calibration verified, "
-            "while full solo UI-vs-Headless action-replay calibration awaits solo v0.115.0 recordings or Phase B.5 multiplayer."
-            if solo_found == 0 and len(entries) > 0
-            else "Solo recordings available."
-        ),
-        "recordings": entries,
-    }
+def calibrate_against_recordings(rec_dir: Path, data_dir: str | None = None,
+                                 combats: int | None = None) -> Record:
+    """Replay RecorderMod UI inputs, not the deterministic smoke-test policy."""
+    if __package__:
+        from . import calibration
+    else:
+        import calibration
+    return calibration.calibrate(rec_dir, lambda: HeadlessOracleClient(data_dir=data_dir), combats)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -577,10 +564,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--data-dir", default=None, help="Explicit STS2 data directory containing sts2.dll")
     parser.add_argument("--verify-determinism", action="store_true", help="Verify 3x determinism across all 6 characters")
     parser.add_argument("--diff-smoke", action="store_true", help="Run 6-character + choice differential smoke against Lean")
-    parser.add_argument("--calibrate-recordings", type=Path, default=None, help="Calibrate schema/runtime against RecorderMod dir")
+    parser.add_argument("--calibrate-recordings", type=Path, default=None,
+                        help="Replay solo RecorderMod actions and compare native frames (nonzero unless matched)")
+    parser.add_argument("--calibration-combats", type=int,
+                        help="Require an exact UI prefix ending at this combat_ended (default: entire recording)")
     parser.add_argument("--out-dir", type=Path, default=None, help="Directory for exported .sts2rec traces")
     parser.add_argument("--seed", default="PHASEB001", help="Seed for determinism/diff-smoke runs")
     args = parser.parse_args(argv)
+    if args.calibration_combats is not None and (args.calibration_combats < 1 or not args.calibrate_recordings):
+        parser.error("--calibration-combats requires --calibrate-recordings and a positive combat count")
 
     if args.verify_determinism:
         rep = verify_determinism(seed=args.seed, data_dir=args.data_dir)
@@ -591,12 +583,12 @@ def main(argv: list[str] | None = None) -> int:
         rep = run_diff_smoke(seed=args.seed, out_dir=args.out_dir, data_dir=args.data_dir)
         print(json.dumps(rep, indent=2, ensure_ascii=False))
         return 0 if not rep["failed_harmony_patches"] and all(
-            case["combat_finished"] and case["diff_status"] == "match" for case in rep["cases"]) else 1
+            case["audit"]["trusted"] and case["combat_finished"] and case["diff_status"] == "match" for case in rep["cases"]) else 1
 
     if args.calibrate_recordings is not None:
-        rep = calibrate_against_recordings(args.calibrate_recordings, data_dir=args.data_dir)
+        rep = calibrate_against_recordings(args.calibrate_recordings, data_dir=args.data_dir, combats=args.calibration_combats)
         print(json.dumps(rep, indent=2, ensure_ascii=False))
-        return 0
+        return 0 if rep["status"] == "match" else 1
 
     parser.print_help()
     return 2

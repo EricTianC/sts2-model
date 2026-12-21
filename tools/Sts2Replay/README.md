@@ -42,6 +42,12 @@ Worker 协议为 `sts2.replay-input.v4`。步骤使用独立的 `stepId` 与可�
 
 能力按原生监听顺序逐实例比较名称和层数，多实例还比较实例模式、施加者和目标，不比较进程私有编号。炸弹保留各自的伤害，环形坚韧保留修正后的格挡（十进制尾数和小数位数），不从剩余回合数推算。`FUR_COAT` 按存档中成对的列、行和当前房间坐标恢复，不使用显示计数。更新后请 `lake build sts2sim`，从原录像重新生成请求、差分报告与见证（`sts2.differential.v2`、`sts2.witness.v2`）。
 
+整场检查点另比对有序卡牌的基础/局部费用、临时星费、关键词、标签、附魔、苦难与重放；球槽容量、顺序与实际被动/激发值（含暗球蓄力）、箭槽、金币、药水、遗物状态与显示值、主卡组、逃跑实体、怪物招式与有序意图类型、能力私有状态和跳过持续时间位。比较九条战斗流、玩家四条独立流和怪物私有 RNG 的计数及四个状态字。战斗中无法还原对象身份的进行中选牌/打牌字典不作相等推断。旧 compact 帧没有当帧主卡组会被拒绝，不能用开场牌组代替。
+
+胜利只剥离清场销毁的牌堆、格挡、能力、离场死者与阵营；保留能量、星、回合数和局外持久态。败北走 PendingLoss，不按胜利裁剪。模型队列消费后仍按最后执行的招式投影原版公布的 NextMove（MonsterModel.cs:439–471）。
+
+开场以快照覆盖关键词/标签。遗物扫描：42 个无参 `[SavedProperty]` 类，另有条件保存的 JossPaper。还原 WasUsed、茶具蓄能、Wuppy 生命、ToyBox 累计战数、宝箱与攻击等计数；显示取模不代替存档总数。Byrdine、Byrdpip 和 Pael’s Legion 外观不参与判定。仍须区分战斗和局外流程：LavaRock 奖励、SilkenTress 奖励修改、MawBank 购买标记和 Pael’s Tooth 战后返牌/Rewards 抽样不是从单场开局重建的完整局外流程；结算产生的牌组或 RNG 差异会保留。
+
 ## 单步差分
 
 ```bash
@@ -78,7 +84,21 @@ uv run python -m tools.Sts2Replay.headless --calibrate-recordings reference/stat
 
 `constructed_combat` 的 `reset` 不保证已经入房。先处理 `pending_choice`：此时仅允许 `answer_choice`，牌组选择使用 `option_indices`，也可以在允许时跳过。多件遗物会依次等待，`draw_order` 针对领取完成后的牌组。指定遭遇走原版调试入房路径，首个房间有地图历史，`total_floor` 为 1。`in_combat=false` 不等于战斗已结束；`combat_ended` 仅在收到原版结算事件后为真。
 
-`--diff-smoke` 还验证中断重置、连续领取 Claws / Gnarled Hammer、非法重复选择后的恢复、变牌后的抽牌顺序和原生败北结算。未结算、差分不匹配或补丁失败均返回非零。切换游戏版本后须用目标版本的 `STS2_DATA_DIR` 重新构建，不能用旧二进制验证新行为。
+构造 `SEA_GLASS` 时必须同时给出 `sea_glass_character`（例如 `IRONCLAD`），对应 Orobas 提供的角色选项，不能用原版控制台报错后的默认角色。`pending_choice.source` 标识实际选牌入口；两种网格按顺序传输完整索引列表（含 `[]`），可跳过的 `FromChooseACardScreen` 才用 `[-1]`。审计核对输入位置、候选数量、选择上下限和同步结果；仅有 `native: true` 不能证明选择合法。
+
+`--diff-smoke` 还验证中断重置、连续领取 Claws / Gnarled Hammer、非法重复选择后的恢复、变牌后的抽牌顺序、Sea Glass 选两张及空选后的主牌组和原生败北结算。未结算、审计不可信、差分不匹配或补丁失败均返回非零。切换游戏版本后须用目标版本的 `STS2_DATA_DIR` 重新构建，不能用旧二进制验证新行为。
+
+审计 v2 在 `combat_ended` 核对从本局 reset 起的网络、线程、延迟任务、错误日志、未观察异常与原生 Godot 调用增量。启动身份中的累积计数只供诊断。补丁账本包括选择观察器，必须能从条目重算哈希。缺少终局增量的旧录像可用于历史对照，但不能从旧 `MATCH` 推导 v2 的 `TRUSTED`。
+
+## 单人 UI 校准
+
+`uv run python -m tools.Sts2Replay.headless --calibrate-recordings reference/state_recordings --calibration-combats 1`
+
+按原始种子、角色和进阶启动独立自然局，依录制的事件选择、地图坐标、卡牌网络编号、目标、药水槽、回合与选牌结果驱动原生 worker。仅比较同一程序集下的共同事件帧；报告每步输入、UI 专用回调、首差两端序号和字段路径。检查实例 ID 一一对应、校验游标和补丁账本；不比较进程私有摘要、封装层 FNV、存档副本与压缩模式。UI 地图投票和移动消耗的动作号按实录扣除。TestMode 跳过 UI 校验器；ScrollBoxes 固定选第一包，GodotTimerTask 使用墙钟而非场景计时器，均不代表 UI 等价。
+
+只收原始 RecorderMod 录屏，不收无头导出。无单人样本为 `unknown`；不支持的奖励操作、证据不全或差异都不能判通过。默认比较整份录屏；`--calibration-combats N` 明确限定到第 N 次 combat_ended（含），不是整局通过。跨战领取、重掷、跳过奖励若无等价 worker 输入，报告 `unsupported` 并保留已完成前缀。
+
+录制要求：v0.115.0 / 5b7e59a8，仅启用当前 RecorderMod，`STS2_RECORDER_SNAPSHOT_MODE=full`、默认 v2 压缩；单人 Standard、无修改器、全解锁老档、新开局、推荐 A0。能设种子且仍为 Standard 时用 `AUDIT001`，否则保留游戏生成种子。首份 Silent 打 Survivor 手选弃牌；再录 Defect 充能/激发、Fool 射箭/回收、Necrobinder 召唤、Regent 星费、Ironclad 连续两战。可选补网格空选与多选、败北、药水。不要裁剪或从存档中途继续，正常结束录制后提交原始 `.sts2rec`；不必手删首战后事件。
 
 ## 批量实机记录生成、结构化 Fuzzing 与 OMP DeepSeek 协作（Tier 4–5）
 
