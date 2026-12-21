@@ -2,6 +2,7 @@
 using System.Reflection;
 using System.Reflection.Emit;
 using System.Runtime.InteropServices;
+using System.Text.Json.Nodes;
 using HarmonyLib;
 
 namespace Sts2HeadlessOracle;
@@ -311,16 +312,16 @@ internal static unsafe class NullGodot
     internal static long[] SnapshotCounters()
     {
         long[] r = new long[_names.Length];
-        for (int i = 0; i < r.Length; i++) r[i] = _counters[i];
+        for (int i = 0; i < r.Length; i++) r[i] = Volatile.Read(ref _counters[i]);
         return r;
     }
 
-    internal static SortedDictionary<string, long> Delta(long[]? since)
+    internal static JsonObject Delta(long[]? since)
     {
-        var d = new SortedDictionary<string, long>(StringComparer.Ordinal);
+        var d = new JsonObject();
         for (int i = 0; i < _names.Length; i++)
         {
-            long v = _counters[i] - (since == null ? 0 : since[i]);
+            long v = Volatile.Read(ref _counters[i]) - (since == null ? 0 : since[i]);
             if (v != 0) d[_names[i]] = v;
         }
         return d;
@@ -422,17 +423,17 @@ internal static class GodotApiStubs
     {
         if (__instance.Delegate is Action action)
         {
-            DeferredCalls++;
+            Interlocked.Increment(ref DeferredCalls);
             HeadlessBootstrap.SyncCtx.Post(static a => ((Action)a!)(), action);
         }
         else if (__instance.Delegate is Delegate func && func.Method.GetParameters().Length == 0)
         {
-            DeferredCalls++;
+            Interlocked.Increment(ref DeferredCalls);
             HeadlessBootstrap.SyncCtx.Post(static d => ((Delegate)d!).DynamicInvoke(), func);
         }
         else
         {
-            DeferredCallsDropped++;
+            Interlocked.Increment(ref DeferredCallsDropped);
         }
         return false;
     }

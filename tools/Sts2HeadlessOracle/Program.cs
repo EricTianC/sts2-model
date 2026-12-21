@@ -14,11 +14,7 @@ internal static class Program
 
         AppDomain.CurrentDomain.UnhandledException += (_, e) =>
             Console.Error.WriteLine($"[FATAL] Unhandled: {e.ExceptionObject}");
-        TaskScheduler.UnobservedTaskException += (_, e) =>
-        {
-            Console.Error.WriteLine($"[WARN] Unobserved task exception: {e.Exception}");
-            e.SetObserved();
-        };
+        TaskScheduler.UnobservedTaskException += RunHealth.OnUnobservedTaskException;
 
         string? dataDir = null;
         var rest = new List<string>();
@@ -71,13 +67,21 @@ internal static class Program
             return report["total_mismatched"]!.GetValue<int>() == 0 ? 0 : 1;
         }
 
+        if (args.Count == 1 && args[0] == "--self-check-health")
+        {
+            HeadlessBootstrap.EnsureInitialized(dataDir);
+            protocolOut.WriteLine(RunHealthSelfCheck.Run().ToJsonString());
+            protocolOut.Flush();
+            return 0;
+        }
+
         if (args.Count >= 1 && args[0] == "--worker")
         {
             HeadlessBootstrap.EnsureInitialized(dataDir);
             return RunWorkerLoop(protocolOut);
         }
 
-        Console.Error.WriteLine("Usage: Sts2HeadlessOracle [--data-dir <dir>] (--info | --probe-micro [tsv...] | --worker)");
+        Console.Error.WriteLine("Usage: Sts2HeadlessOracle [--data-dir <dir>] (--info | --probe-micro [tsv...] | --self-check-health | --worker)");
         return 2;
     }
 

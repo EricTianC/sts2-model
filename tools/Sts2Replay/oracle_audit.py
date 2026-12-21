@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import lzma
 import re
@@ -75,27 +76,96 @@ def _choice_key(payload: dict) -> tuple[str, int]:
     return player, choice
 
 
-def _selection(payload: dict, options: int | None) -> int:
-    kind = payload["choice_type"]
+_CARD_SOURCES = {"FromHand": "CombatCard", "FromHandForUpgrade": "CombatCard", "FromCombatPile": "CombatCard",
+                 "FromDeckGeneric": "DeckCard", "FromDeckForUpgrade": "DeckCard",
+                 "FromDeckForEnchantment": "DeckCard", "FromDeckForTransformation": "DeckCard"}
+_GRID_SOURCES = {"FromSimpleGrid", "FromSimpleGridForRewards"}
+
+
+def _selection(payload: dict, evidence: dict) -> int:
+    kind, source, options = payload["choice_type"], evidence["source"], evidence["options"]
+    selected = evidence["selected"]
+    if (not isinstance(selected, list) or any(not _nat(i) or i >= options for i in selected)
+            or len(set(selected)) != len(selected)):
+        raise ValueError("invalid offer positions")
     if kind == "Index":
         values = payload["indexes"]
-        if values == [-1] and type(values[0]) is int:
-            return 0
-    elif kind in ("DeckCard", "CombatCard"):
+        if source == "FromChooseACardScreen":
+            # CardSelectCmd.cs:109–111: only this UI uses IndexOf(null).
+            expected = selected or [-1]
+            if evidence["max"] != 1:
+                raise ValueError("choice screen bounds")
+        elif source == "CardReward" or source in _GRID_SOURCES:
+            if source == "CardReward" and (evidence["min"], evidence["max"]) != (0, 1):
+                raise ValueError("reward bounds")
+            expected = selected
+        else:
+            raise ValueError("unexpected index source")
+        if values != expected or any(type(i) is not int for i in values):
+            raise ValueError("sync result differs from selection")
+    elif _CARD_SOURCES.get(source) == kind:
         field, index = ("deck_cards", "DeckIndex") if kind == "DeckCard" else ("combat_cards", "combat_card_index")
         cards = payload[field]
-        if (not isinstance(cards, list) or any(not _nat(c["card_instance_id"]) for c in cards)
-                or len({c["card_instance_id"] for c in cards}) != len(cards)):
+        if (not isinstance(cards, list) or len(cards) != len(selected)
+                or any(not _nat(c["card_instance_id"]) or not _nat(c[index]) for c in cards)
+                or len({c["card_instance_id"] for c in cards}) != len(cards)
+                or len({c[index] for c in cards}) != len(cards)):
             raise ValueError("choice card identity")
-        values = [c[index] for c in cards]
     else:
-        raise ValueError("unsupported choice type")
-    if not isinstance(values, list) or not all(_nat(n) for n in values) or len(set(values)) != len(values):
-        raise ValueError("choice selection")
-    # A deck/combat index identifies a card, not an offset in the offered subset.
-    if kind == "Index" and (len(values) != 1 or (options is not None and values[0] >= options)):
-        raise ValueError("choice index")
-    return len(values)
+        raise ValueError("unexpected card source")
+    return len(selected)
+
+
+def _valid_ledger(meta: dict) -> bool:
+    ledger = meta["patch_ledger"]
+    entries = ledger.get("entries")
+    if not isinstance(entries, list) or not entries or ledger.get("total") != len(entries):
+        return False
+    digest = hashlib.sha256()
+    counts = dict.fromkeys(("Plumbing", "Scheduling", "Instrumentation", "Fidelity", "Behaviour"), 0)
+    ids = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            return False
+        fields = [entry.get(k) for k in ("id", "target", "kind", "category")]
+        if any(not _text(x) or "|" in x or "\n" in x for x in fields) or fields[-1] not in counts:
+            return False
+        ids.append(fields[0])
+        counts[fields[-1]] += 1
+        digest.update(("|".join(fields) + "\n").encode())
+    return (ids == sorted(set(ids)) == meta.get("applied_harmony_patches")
+            and ledger.get("hash") == digest.hexdigest() and ledger.get("by_category") == counts
+            and counts["Behaviour"] == 0 and counts["Instrumentation"] > 0
+            and any(i.startswith("observer-FromChooseACardScreen-") for i in ids))
+
+
+def _safe_native_calls(calls: object) -> bool:
+    if not isinstance(calls, dict) or not all(_nat(n) for n in calls.values()):
+        return False
+    string = "godotsharp_string_new_with_utf16_chars"
+    name = "godotsharp_string_name_new_from_string"
+    return not calls or (calls.keys() == {string, name} and calls[string] == calls[name] > 0)
+
+
+def terminal_health_issues(audit: dict) -> list[str]:
+    """Validate the run-local ledger independently of the worker's success flag."""
+    issues = []
+    if type(audit.get("version")) is not int or audit["version"] != 2:
+        issues.append("missing_combat_ended_evidence")
+    if audit.get("healthy") is not True:
+        issues.append("healthy")
+    health = audit.get("health")
+    if not isinstance(health, dict):
+        return issues + ["missing_health_counters"]
+    for name in ("network_attempts", "off_thread_continuations", "deferred_calls_dropped",
+                 "game_errors_logged", "unobserved_task_exceptions"):
+        if not _nat(health.get(name)) or health[name] != 0:
+            issues.append(name)
+    if not _safe_native_calls(health.get("native_godot_calls")):
+        issues.append("native_godot_calls")
+    if health.get("healthy") is not True:
+        issues.append("health_counters")
+    return issues
 
 
 class TraceAudit:
@@ -133,14 +203,18 @@ class TraceAudit:
 
     def _health(self, meta: dict) -> None:
         expected = {"oracle_kind": "headless_native_sts2_dll", "disk_il_patched": False,
-                    "real_godot_sharp_loaded": True, "test_mode_is_on": True, "network_attempts": 0,
-                    "off_thread_continuations": 0, "deferred_calls_dropped": 0,
+                    "real_godot_sharp_loaded": True, "test_mode_is_on": True,
                     "failed_harmony_patches": []}
         # CaptureIdentity reports process-wide thunk calls *before* this
         # scenario. String creation in an earlier run is not a game fault.
         calls = meta.get("post_boot_native_godot_calls")
         if not isinstance(calls, dict) or not all(_nat(n) for n in calls.values()):
             self._issue("oracle", "post_boot_native_godot_calls", unknown=calls is None)
+        for key in ("network_attempts", "off_thread_continuations", "deferred_calls_dropped"):
+            if not _nat(meta.get(key)):
+                self._issue("oracle", key, unknown=key not in meta)
+        if not _valid_ledger(meta):
+            self._issue("oracle", "patch_ledger", unknown="entries" not in meta.get("patch_ledger", {}))
         for source, fields in ((meta, expected), (meta.get("patch_ledger", {}), {"behaviour_count": 0}),
                                (meta.get("schema_health", {}), {"ok": True, "failed_hooks": [],
                                                                 "missing_members": [], "missing_types": []})):
@@ -188,23 +262,30 @@ class TraceAudit:
                 if not _nat(index) or index >= len(deck) or deck[index]["instance_id"] != card["card_instance_id"]:
                     self._issue("recording", "choice_card_identity")
         try:
-            if evidence.get("native") is True and len(evidence) == 1:
-                _selection(payload, None)
+            if evidence == {"native": True}:
+                self._issue("oracle", "missing_choice_bounds", unknown=True)
                 return
             lo, hi, count = evidence["min"], evidence["max"], evidence["options"]
-            if not all(_nat(n) for n in (lo, hi, count)) or not lo <= _selection(payload, count) <= min(hi, count):
+            if not all(_nat(n) for n in (lo, hi, count)) or not lo <= _selection(payload, evidence) <= min(hi, count):
                 self._issue("oracle", "choice_bounds")
         except (KeyError, TypeError, ValueError, AttributeError):
             self._issue("oracle", "choice_result")
 
     def _boundary(self, row: dict, sync: dict, setup: bool) -> dict | None:
         audit = row.get("oracle_audit")
-        if not isinstance(audit, dict) or type(audit.get("version")) is not int or audit["version"] != 1:
+        if not isinstance(audit, dict) or type(audit.get("version")) is not int or audit["version"] != 2:
             self._issue("oracle", "missing_" + row["event_kind"] + "_evidence", unknown=True)
             audit = None
         flag = "rewards_complete" if setup else "healthy"
         if audit is not None and audit.get(flag) is not True:
             self._issue("oracle", flag, unknown=flag not in audit)
+        if not setup and audit is not None:
+            health = audit.get("health")
+            for issue in terminal_health_issues(audit):
+                if issue == "healthy":  # checked above, separately from the counters
+                    continue
+                field = "healthy" if issue == "health_counters" else issue
+                self._issue("oracle", issue, unknown=not isinstance(health, dict) or field not in health)
         automatic = audit.get("automatic_choices") if audit is not None else None
         if isinstance(automatic, list):
             for entry in automatic:
@@ -264,6 +345,10 @@ class TraceAudit:
         for name in ("relics", "potions"):
             if name in audit and audit[name] != [entry.strip().upper() for entry in spec.get(name, [])]:
                 self._issue("scenario", name)
+        if "SEA_GLASS" in audit.get("relics", []):
+            offer = spec.get("sea_glass_character")
+            if not _text(offer) or audit.get("sea_glass_character") != offer.strip().upper():
+                self._issue("scenario", "sea_glass_character")
         # Relic pickup can transform, remove or add cards. Never reconstruct the
         # requested deck from combat_setup's post-pickup master deck.
         if "deck" in audit and not _matches_cards(spec.get("deck", self.initial["deck"]), audit["deck"], draw=False):
@@ -468,7 +553,7 @@ class TraceAudit:
                            ("combat_history_entry", self.step), ("combat_ended", self.ended)):
             if not seen:
                 self._issue("recording", "missing_" + name)
-        return {"version": 1, **self.status, "trusted": self.status == _POSITIVE, "issues": list(self.issues)}
+        return {"version": 2, **self.status, "trusted": self.status == _POSITIVE, "issues": list(self.issues)}
 
 
 def audit_trace(path: Path, spec: dict | None) -> dict:

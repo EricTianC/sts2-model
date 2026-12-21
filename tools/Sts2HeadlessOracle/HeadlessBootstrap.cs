@@ -145,8 +145,6 @@ internal static class HeadlessBootstrap
             if (extraModels != null) InjectModels(extraModels);
             return;
         }
-        _initialized = true;
-
         SyncCtx.BindToCurrentThread();
         SynchronizationContext.SetSynchronizationContext(SyncCtx);
 
@@ -194,12 +192,11 @@ internal static class HeadlessBootstrap
         // 6. Build and verify pinned veteran full-unlock profile.
         VeteranProfile.Install();
 
-        // 7. Enforce zero Behaviour patches invariant.
-        int behaviourCount = PatchLedger.Entries.Count(e => e.Category == PatchCategory.Behaviour);
-        if (behaviourCount != 0)
-            throw new InvalidOperationException($"HeadlessOracle invariant violated: {behaviourCount} Behaviour patches registered.");
-
+        // Install the same audited hooks for --info, probes and worker sessions.
+        HeadlessSession.EnsureGlobalHooksInstalled();
+        PatchLedger.Seal();
         _bootNativeCounters = NullGodot.SnapshotCounters();
+        _initialized = true;
     }
 
     private static void InjectModels(Type[] models)
@@ -301,22 +298,21 @@ internal static class HeadlessBootstrap
         var failedArr = new JsonArray();
         foreach (string f in PatchLedger.Failed) failedArr.Add(f);
 
-        var nativeDeltaObj = new JsonObject();
-        foreach (var kv in NullGodot.Delta(_bootNativeCounters))
-            nativeDeltaObj[kv.Key] = kv.Value;
-
         return new JsonObject
         {
             ["oracle_kind"] = "headless_native_sts2_dll",
-            ["oracle_version"] = "0.2.0-spirehost",
+            ["oracle_version"] = "0.3.0-spirehost",
             ["disk_il_patched"] = false,
             ["real_godot_sharp_loaded"] = true,
             ["null_godot_thunk_count"] = NullGodot.EntryCount,
             ["test_mode_is_on"] = TestMode.IsOn,
+            // Process diagnostics, not the per-run verdict emitted by RunHealth.
+            ["game_errors_logged"] = Interlocked.Read(ref FidelityAndSchedulingPatches.GameErrorsLogged),
+            ["unobserved_task_exceptions"] = RunHealth.UnobservedTaskExceptions,
             ["network_attempts"] = Interlocked.Read(ref FidelityAndSchedulingPatches.NetworkAttempts),
             ["off_thread_continuations"] = Interlocked.Read(ref FidelityAndSchedulingPatches.OffThreadContinuations),
-            ["deferred_calls_dropped"] = GodotApiStubs.DeferredCallsDropped,
-            ["post_boot_native_godot_calls"] = nativeDeltaObj,
+            ["deferred_calls_dropped"] = Interlocked.Read(ref GodotApiStubs.DeferredCallsDropped),
+            ["post_boot_native_godot_calls"] = NullGodot.Delta(_bootNativeCounters),
             ["runtime"] = new JsonObject
             {
                 ["game_version"] = version,

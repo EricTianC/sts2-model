@@ -234,6 +234,15 @@ class BatchOracleAndOmpShardsTests(unittest.TestCase):
             ok, errors, _ = batch_oracle.validate_scenario_spec({**spec, "draw_order": [], **patch}, self.catalog)
             self.assertFalse(ok, (patch, errors))
 
+    def test_sea_glass_requires_an_explicit_orobas_offer(self):
+        spec = dict(schema=batch_oracle.SPEC_SCHEMA, id="sea", character="SILENT", seed="SEA",
+                    mode="constructed_combat", encounter="SHRINKER_BEETLE_WEAK", relics=["SEA_GLASS"])
+        self.assertFalse(batch_oracle.validate_scenario_spec(spec, self.catalog)[0])
+        spec["sea_glass_character"] = "regent"
+        ok, errors, normalized = batch_oracle.validate_scenario_spec(spec, self.catalog)
+        self.assertTrue(ok, errors)
+        self.assertEqual(normalized["sea_glass_character"], "REGENT")
+
     def test_structured_fuzzer_determinism_and_validity(self) -> None:
         s1 = batch_oracle.generate_fuzz_specs(self.catalog, count=18, fuzz_seed=42)
         s2 = batch_oracle.generate_fuzz_specs(self.catalog, count=18, fuzz_seed=42)

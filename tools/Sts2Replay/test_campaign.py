@@ -402,7 +402,7 @@ class PluginLoaderAndCampaignTests(unittest.TestCase):
                 },
             ]
             for row in rows:
-                row["audit"] = {"version": 1, "trusted": True, "scenario": "SATISFIED",
+                row["audit"] = {"version": 2, "trusted": True, "scenario": "SATISFIED",
                                 "oracle": "VALID", "recording": "COMPLETE", "issues": []}
             # Exercise non-terminal quarantine independently of raw prefix coverage.
             rows[1]["stop_reason"], rows[2]["stop_reason"] = "max_steps", "terminal"

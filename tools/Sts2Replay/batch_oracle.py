@@ -314,6 +314,15 @@ def validate_scenario_spec(spec: Any, catalog: Record) -> tuple[bool, list[str],
                 else:
                     relics_norm.append(r.strip().upper())
 
+    sea_glass = spec.get("sea_glass_character")
+    if "SEA_GLASS" in (relics_norm or []):
+        if not isinstance(sea_glass, str) or sea_glass.strip().upper() not in ALL_CHARACTERS:
+            errors.append("SEA_GLASS requires a valid sea_glass_character")
+        else:
+            sea_glass = sea_glass.strip().upper()
+    elif "sea_glass_character" in spec:
+        errors.append("sea_glass_character requires SEA_GLASS")
+
     potions_norm: list[str] | None = None
     if spec.get("potions") is not None:
         if mode != "constructed_combat":
@@ -422,6 +431,7 @@ def validate_scenario_spec(spec: Any, catalog: Record) -> tuple[bool, list[str],
         ("deck", deck_norm),
         ("draw_order", draw_order_norm),
         ("relics", relics_norm),
+        ("sea_glass_character", sea_glass),
         ("potions", potions_norm),
         ("action_script", action_script),
         ("explore_steps", spec.get("explore_steps")),
@@ -913,7 +923,7 @@ def execute_scenario(
         "seed": spec["seed"],
         "ascension": spec.get("ascension", 0),
     }
-    for k in ("act1", "encounter", "max_hp", "hp", "gold", "deck", "draw_order", "relics", "potions", "keep_starting_relics"):
+    for k in ("act1", "encounter", "max_hp", "hp", "gold", "deck", "draw_order", "relics", "sea_glass_character", "potions", "keep_starting_relics"):
         if k in spec:
             reset_req[k] = spec[k]
 
@@ -1491,7 +1501,7 @@ def _classify_status(diff_report: Record) -> str:
 
 def trusted(row: Record) -> bool:
     audit = row.get("audit") or {}
-    return (audit.get("version") == 1 and audit.get("trusted") is True
+    return (audit.get("version") == 2 and audit.get("trusted") is True
             and audit.get("scenario") == "SATISFIED" and audit.get("oracle") == "VALID"
             and audit.get("recording") == "COMPLETE" and row.get("stop_reason") == "terminal")
 
@@ -1538,6 +1548,8 @@ def _worker_chunk(task: Record) -> Record:
         run_lean = driver_cm.__enter__()
 
         for spec in specs:
+            if oracle is None:
+                oracle = open_oracle()
             sid = spec["id"]
             t0 = time.monotonic()
             tmp_trace = traces_dir / f".tmp_w{worker_id}_{sid}.sts2rec"
@@ -1573,6 +1585,9 @@ def _worker_chunk(task: Record) -> Record:
                 status = _classify_status(diff_report)
                 error = diff_report.get("error")
                 sig = divergence_signature(status, diff_report, error)
+                if audit["oracle"] != "VALID":
+                    oracle.__exit__(None, None, None)
+                    oracle = None
             except TimeoutError as exc:
                 status = "LEAN_TIMEOUT"
                 error = str(exc) or f"Lean replay timed out after {scenario_timeout_sec}s"
@@ -1901,6 +1916,8 @@ def generate_fuzz_specs(
             spec["draw_order"] = deck[:len(target_cards) + 1]
         if relics:
             spec["relics"] = relics
+            if "SEA_GLASS" in relics:
+                spec["sea_glass_character"] = rng.choice(ALL_CHARACTERS)
         if potions:
             spec["potions"] = potions
         if rng.random() < 0.2:

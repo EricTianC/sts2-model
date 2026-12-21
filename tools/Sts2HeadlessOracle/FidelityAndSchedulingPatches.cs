@@ -274,17 +274,11 @@ internal static class FidelityAndSchedulingPatches
 
     private static void InstallLivelockGuard()
     {
-        MethodInfo? startTurn = typeof(CombatManager)
-            .GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
-            .FirstOrDefault(m => m.Name == "StartTurn");
-        if (startTurn != null)
-        {
-            PatchLedger.Prefix("livelock-guard-turn-loop",
-                startTurn,
-                PatchLedger.M(typeof(FidelityAndSchedulingPatches), nameof(StartTurnGuardPrefix)),
-                PatchCategory.Instrumentation,
-                $"Abort infinite turn loops exceeding {MaxTurnsWithoutDecision} side-turns without a player decision.");
-        }
+        PatchLedger.Prefix("livelock-guard-turn-loop",
+            AccessTools.DeclaredMethod(typeof(CombatManager), "StartTurn"),
+            PatchLedger.M(typeof(FidelityAndSchedulingPatches), nameof(StartTurnGuardPrefix)),
+            PatchCategory.Instrumentation,
+            $"Abort infinite turn loops exceeding {MaxTurnsWithoutDecision} side-turns without a player decision.");
     }
 
     public static void StartTurnGuardPrefix()

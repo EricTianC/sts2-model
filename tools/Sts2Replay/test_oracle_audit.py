@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import tempfile
 import unittest
@@ -20,11 +21,17 @@ _KEY = {"player_net_id": "1", "choice_id": 0}
 
 
 def _trace(*, natural=False, automatic=False) -> list[dict]:
+    patch = "observer-FromChooseACardScreen-4-Postfix_ObserveSelection"
+    target = "MegaCrit.Sts2.Core.Commands.CardSelectCmd::FromChooseACardScreen"
+    ledger = {"hash": hashlib.sha256(f"{patch}|{target}|postfix|Instrumentation\n".encode()).hexdigest(),
+              "total": 1, "behaviour_count": 0,
+              "entries": [{"id": patch, "target": target, "kind": "postfix", "category": "Instrumentation"}],
+              "by_category": dict(Plumbing=0, Scheduling=0, Instrumentation=1, Fidelity=0, Behaviour=0)}
     meta = {"oracle_kind": "headless_native_sts2_dll", "disk_il_patched": False, "real_godot_sharp_loaded": True,
             "test_mode_is_on": True, "network_attempts": 0, "off_thread_continuations": 0,
             "deferred_calls_dropped": 0, "post_boot_native_godot_calls": {}, "failed_harmony_patches": [],
             "runtime": {"game_version": "v0.115.0", "game_commit": "5b7e59a8", "assembly_mvid": "native-id",
-                        "assembly_sha256": "a" * 64}, "patch_ledger": {"hash": "b" * 64, "behaviour_count": 0},
+                        "assembly_sha256": "a" * 64}, "patch_ledger": ledger, "applied_harmony_patches": [patch],
             "schema_health": {"ok": True, "failed_hooks": [], "missing_members": [], "missing_types": []}}
     cards = [{"entry": "BASH", "is_upgraded": True, "instance_id": 2},
              {"entry": "CLEAVE", "is_upgraded": False, "instance_id": 3}]
@@ -60,8 +67,8 @@ def _trace(*, natural=False, automatic=False) -> list[dict]:
     emit("player_choice_reserved", payload=dict(_KEY))
     if not automatic:
         emit("player_choice_received", payload={**_KEY, "choice_type": "Index", "indexes": [0]},
-             oracle_audit={"min": 1, "max": 1, "options": 3})
-    setup = {"version": 1, "mode": "natural_run" if natural else "constructed_combat", "rewards_complete": True,
+             oracle_audit={"min": 1, "max": 1, "options": 3, "selected": [0], "source": "FromSimpleGrid"})
+    setup = {"version": 2, "mode": "natural_run" if natural else "constructed_combat", "rewards_complete": True,
              "automatic_choices": [dict(_KEY)] if automatic else []}
     if not natural:
         setup.update(deck=[{"entry": "STRIKE_IRONCLAD", "upgraded": False}, {"entry": "BASH", "upgraded": True}],
@@ -80,7 +87,9 @@ def _trace(*, natural=False, automatic=False) -> list[dict]:
     emit("turn_started")
     combat["is_in_progress"] = snapshot["is_combat_in_progress"] = False
     p["current_hp"] = 0
-    emit("combat_ended", oracle_audit={"version": 1, "healthy": True, "automatic_choices": []})
+    health = dict(healthy=True, network_attempts=0, off_thread_continuations=0, deferred_calls_dropped=0,
+                  game_errors_logged=0, unobserved_task_exceptions=0, native_godot_calls={})
+    emit("combat_ended", oracle_audit={"version": 2, "healthy": True, "health": health, "automatic_choices": []})
     return rows
 
 
@@ -168,12 +177,67 @@ class OracleAuditTests(unittest.TestCase):
         reply = rows[2]
         reply["payload"] = {**_KEY, "choice_type": "DeckCard", "deck_cards": [{"DeckIndex": 1, "card_instance_id": 3}]}
         reply["oracle_audit"]["options"] = 1
+        reply["oracle_audit"]["source"] = "FromDeckGeneric"
         self.assertTrue(_audit(rows)["trusted"])
         reply["payload"]["deck_cards"] = []
+        reply["oracle_audit"]["selected"] = []
         self.assertEqual(_audit(rows)["oracle"], "INVALID")
         reply["oracle_audit"]["min"] = 0
         self.assertTrue(_audit(rows)["trusted"])
         del reply["oracle_audit"]
+        self.assertEqual(_audit(rows)["oracle"], "UNKNOWN")
+
+    def test_grid_selection_is_not_a_scalar_or_a_candidate_pile(self):
+        for source in ("FromSimpleGrid", "FromSimpleGridForRewards"):
+            for indices in ([], [0], [2, 0]):
+                rows = _trace()
+                reply = rows[2]
+                reply["oracle_audit"].update(source=source, min=0, max=3, selected=indices)
+                reply["payload"]["indexes"] = indices
+                self.assertTrue(_audit(rows)["trusted"], (source, indices))
+                for bad in ([-1], [3], [1, 1], [True], indices[:1] if len(indices) > 1 else [2]):
+                    reply["payload"]["indexes"] = bad
+                    self.assertEqual(_audit(rows)["oracle"], "INVALID", (indices, bad))
+                reply["payload"].update(choice_type="CombatCard", combat_cards=[])
+                self.assertEqual(_audit(rows)["oracle"], "INVALID")
+
+    def test_native_reward_cannot_bypass_bounds_and_only_optional_offer_uses_negative_one(self):
+        rows = _trace()
+        reply = rows[2]
+        reply["oracle_audit"] = {"native": True}
+        self.assertEqual(_audit(rows)["oracle"], "UNKNOWN")
+        reply["oracle_audit"] = dict(source="CardReward", min=0, max=1, options=2, selected=[])
+        reply["payload"]["indexes"] = []
+        self.assertTrue(_audit(rows)["trusted"])
+        reply["payload"]["indexes"] = [-1]
+        self.assertEqual(_audit(rows)["oracle"], "INVALID")
+        reply["oracle_audit"]["source"] = "FromChooseACardScreen"
+        self.assertTrue(_audit(rows)["trusted"])
+        reply["oracle_audit"]["min"] = 1
+        self.assertEqual(_audit(rows)["oracle"], "INVALID")
+
+    def test_terminal_counters_and_patch_integrity_override_claimed_health(self):
+        for field in ("game_errors_logged", "unobserved_task_exceptions", "network_attempts",
+                      "off_thread_continuations", "deferred_calls_dropped"):
+            rows = _trace()
+            counters = rows[-1]["oracle_audit"]["health"]
+            counters[field] = 1
+            self.assertEqual(_audit(rows)["oracle"], "INVALID", field)
+            del counters[field]
+            self.assertEqual(_audit(rows)["oracle"], "UNKNOWN", field)
+        rows = _trace()
+        calls = rows[-1]["oracle_audit"]["health"]["native_godot_calls"]
+        calls["godotsharp_string_new_with_utf16_chars"] = 7
+        self.assertFalse(_audit(rows)["trusted"])
+        calls["godotsharp_string_name_new_from_string"] = 7
+        self.assertTrue(_audit(rows)["trusted"])
+        calls["godotsharp_randf"] = 1
+        self.assertFalse(_audit(rows)["trusted"])
+        rows = _trace()
+        rows[0]["version_metadata"]["patch_ledger"]["entries"][0]["target"] = "unlisted-method"
+        self.assertEqual(_audit(rows)["oracle"], "INVALID")
+        rows = _trace()
+        rows[-1]["oracle_audit"] = dict(version=1, healthy=True, automatic_choices=[])
         self.assertEqual(_audit(rows)["oracle"], "UNKNOWN")
 
     def test_automatic_requires_matching_native_evidence(self):

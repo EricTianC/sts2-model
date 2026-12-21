@@ -41,10 +41,12 @@ namespace Sts2HeadlessOracle;
 internal sealed class PendingCardChoice
 {
     internal required uint? ChoiceId { get; init; }
-    internal required IReadOnlyList<CardModel> Options { get; init; }
+    internal required List<CardModel> Options { get; init; }
     internal required int MinSelect { get; init; }
     internal required int MaxSelect { get; init; }
-    internal required bool IsCombatPileChoice { get; init; }
+    internal required string Source { get; init; }
+    internal bool IsCombatPileChoice => Source is nameof(CardSelectCmd.FromCombatPile)
+        or nameof(CardSelectCmd.FromHand) or nameof(CardSelectCmd.FromHandForUpgrade);
     internal required TaskCompletionSource<IEnumerable<CardModel>> Completion { get; init; }
 
     internal JsonObject ToJson()
@@ -66,6 +68,7 @@ internal sealed class PendingCardChoice
                 ["upgraded"] = c.CurrentUpgradeLevel > 0,
                 ["upgrade_level"] = c.CurrentUpgradeLevel,
                 ["combat_card_index"] = combatIdx,
+                ["deck_index"] = c.IsMutable && c.Pile?.Type == PileType.Deck ? NetDeckCard.FromModel(c).DeckIndex : null,
                 ["pile"] = c.Pile?.Type.ToString()
             });
         }
@@ -75,6 +78,7 @@ internal sealed class PendingCardChoice
             ["min_select"] = MinSelect,
             ["max_select"] = MaxSelect,
             ["is_combat_pile_choice"] = IsCombatPileChoice,
+            ["source"] = Source,
             ["options"] = opts
         };
     }
@@ -83,7 +87,10 @@ internal sealed class PendingCardChoice
 internal sealed class HeadlessCardSelector : ICardSelector
 {
     private readonly HeadlessSession _session;
-    internal IReadOnlyList<CardModel>? RequiredOffer { private get; set; }
+    // The command can suspend at SignalPlayerChoiceBegun. Flow the actual entry
+    // through its async continuation, never infer the protocol from c.Pile.
+    internal readonly record struct Entry(string Name, bool Mandatory, uint? PreviousId);
+    internal static readonly AsyncLocal<Entry?> CurrentEntry = new();
 
     internal HeadlessCardSelector(HeadlessSession session)
     {
@@ -92,20 +99,16 @@ internal sealed class HeadlessCardSelector : ICardSelector
 
     public Task<IEnumerable<CardModel>> GetSelectedCards(IEnumerable<CardModel> options, int minSelect, int maxSelect)
     {
-        // FromChooseACardScreen passes the original list but always reports 0..1
-        // to ICardSelector. The native screen disables Skip on mandatory offers.
-        if (ReferenceEquals(options, RequiredOffer))
-            minSelect = 1;
-        RequiredOffer = null;
+        var entry = CurrentEntry.Value ?? throw new InvalidOperationException("No CardSelectCmd entry for selector");
+        if (entry.Mandatory) minSelect = 1;
         List<CardModel> list = options.ToList();
-        bool isCombatPile = list.Count > 0 && list.All(c => c.IsMutable && c.Pile != null && c.Pile.IsCombatPile);
         var pending = new PendingCardChoice
         {
             ChoiceId = _session.ConsumeLastReservedChoiceId(),
             Options = list,
             MinSelect = minSelect,
             MaxSelect = maxSelect,
-            IsCombatPileChoice = isCombatPile,
+            Source = entry.Name,
             Completion = new TaskCompletionSource<IEnumerable<CardModel>>(TaskCreationOptions.RunContinuationsAsynchronously)
         };
         _session.SetPendingChoice(pending);
@@ -117,7 +120,7 @@ internal sealed class HeadlessCardSelector : ICardSelector
         IReadOnlyList<CardRewardAlternative> alternatives)
     {
         // CardReward.OnSelect synchronizes this index itself, unlike CardSelectCmd.
-        _session.ConsumeLastReservedChoiceId();
+        _session.RecordRewardOffer(options.Count, alternatives.Count);
         return new CardRewardSelection
         {
             card = options.Count > 0 ? options[0].Card : null,
@@ -148,6 +151,7 @@ internal sealed class HeadlessSession : IDisposable
     private PendingCardChoice? _pendingChoice;
     private Task? _suspendedOperation;
     private uint? _lastReservedChoiceId;
+    private (uint Id, JsonObject Audit)? _choiceEvidence;
     private List<(string Entry, bool? Upgraded, Rider Rider)>? _pendingDrawOrder;
 
     private ulong _seq;
@@ -169,6 +173,7 @@ internal sealed class HeadlessSession : IDisposable
         private Exception? _fault;
         private int _completedRewards;
         internal readonly string Mode;
+        private readonly RunHealth _health = new();
         internal JsonObject? Construction;
         internal JsonArray? AutomaticChoices;
         // Native grid, pile and hand methods reserve even when selecting
@@ -218,7 +223,7 @@ internal sealed class HeadlessSession : IDisposable
         internal JsonObject TakeBoundary(Player player, bool setup)
         {
             JsonObject audit = setup && Construction != null ? Construction : new JsonObject();
-            audit["version"] = 1;
+            audit["version"] = 2;
             foreach (var (id, task) in AutoCandidates)
                 if (task.IsCompletedSuccessfully) RecordAutomatic(player, id);
             AutoCandidates.Clear();
@@ -232,10 +237,10 @@ internal sealed class HeadlessSession : IDisposable
             }
             else
             {
-                audit["healthy"] = Volatile.Read(ref _fault) == null && !CombatManager.Instance.IsInProgress
-                    && RewardsComplete(player) && Interlocked.Read(ref FidelityAndSchedulingPatches.NetworkAttempts) == 0
-                    && Interlocked.Read(ref FidelityAndSchedulingPatches.OffThreadContinuations) == 0
-                    && Interlocked.Read(ref GodotApiStubs.DeferredCallsDropped) == 0;
+                var counters = _health.Capture();
+                audit["health"] = counters;
+                audit["healthy"] = counters["healthy"]!.GetValue<bool>() && Volatile.Read(ref _fault) == null
+                    && !CombatManager.Instance.IsInProgress && RewardsComplete(player);
             }
             return audit;
         }
@@ -246,7 +251,6 @@ internal sealed class HeadlessSession : IDisposable
 
     internal HeadlessSession()
     {
-        EnsureGlobalHooksInstalled();
         _active = this;
     }
 
@@ -263,7 +267,7 @@ internal sealed class HeadlessSession : IDisposable
             "play_card", "use_potion", "discard_potion", "end_turn",
             "answer_choice", "choose_event_option", "select_map_node", "proceed_rewards");
         caps["constructed_options"] = new JsonArray(
-            "max_hp", "hp", "gold", "deck", "keep_starting_relics", "relics", "potions", "encounter", "draw_order");
+            "max_hp", "hp", "gold", "deck", "keep_starting_relics", "relics", "sea_glass_character", "potions", "encounter", "draw_order");
         caps["multiplayer_supported"] = false;
         caps["dread_supported"] = false;
         return caps;
@@ -284,36 +288,36 @@ internal sealed class HeadlessSession : IDisposable
         _pendingChoice = pending;
     }
 
-    private static void EnsureGlobalHooksInstalled()
+    internal static void EnsureGlobalHooksInstalled()
     {
         if (_globalHooksInstalled) return;
         _globalHooksInstalled = true;
 
-        var harmony = new Harmony("sts2_ideal.headless_oracle.observer");
-        MethodInfo? reserve = typeof(PlayerChoiceSynchronizer).GetMethod("ReserveChoiceId", BindingFlags.Public | BindingFlags.Instance);
-        if (reserve != null)
-            harmony.Patch(reserve, postfix: new HarmonyMethod(typeof(ObserverPatches), nameof(ObserverPatches.Postfix_ReserveChoiceId)));
-
-        harmony.Patch(AccessTools.Method(typeof(CardSelectCmd), nameof(CardSelectCmd.FromChooseACardScreen)),
-            prefix: new HarmonyMethod(typeof(ObserverPatches), nameof(ObserverPatches.Prefix_ChooseCard)));
-        harmony.Patch(AccessTools.Method(typeof(CardSelectCmd), nameof(CardSelectCmd.FromChooseABundleScreen)),
-            prefix: new HarmonyMethod(typeof(ObserverPatches), nameof(ObserverPatches.Prefix_ObserveReservation)),
-            postfix: new HarmonyMethod(typeof(ObserverPatches), nameof(ObserverPatches.Postfix_ChooseBundle)));
-        // CardSelectCmd.cs:153,220,290,668,757. Patch the actual pile
-        // implementation, not the overload forwarding to it.
-        foreach (var method in typeof(CardSelectCmd).GetMethods(BindingFlags.Static | BindingFlags.Public))
+        static MethodInfo Observer(string name) => PatchLedger.M(typeof(ObserverPatches), name);
+        PatchLedger.Observe(typeof(PlayerChoiceSynchronizer).GetMethod("ReserveChoiceId", BindingFlags.Public | BindingFlags.Instance),
+            postfix: Observer(nameof(ObserverPatches.Postfix_ReserveChoiceId)));
+        PatchLedger.Observe(AccessTools.Method(typeof(CardSelectCmd), nameof(CardSelectCmd.FromChooseACardScreen)),
+            Observer(nameof(ObserverPatches.Prefix_ChooseCard)), Observer(nameof(ObserverPatches.Postfix_ObserveSelection)));
+        PatchLedger.Observe(AccessTools.Method(typeof(CardSelectCmd), nameof(CardSelectCmd.FromChooseABundleScreen)),
+            Observer(nameof(ObserverPatches.Prefix_ObserveReservation)), Observer(nameof(ObserverPatches.Postfix_ChooseBundle)));
+        // Only patch the overloads that actually call GetSelectedCards.
+        foreach (string name in new[] { nameof(CardSelectCmd.FromSimpleGridForRewards), nameof(CardSelectCmd.FromSimpleGrid),
+            nameof(CardSelectCmd.FromCombatPile), nameof(CardSelectCmd.FromHand), nameof(CardSelectCmd.FromHandForUpgrade),
+            nameof(CardSelectCmd.FromDeckGeneric), nameof(CardSelectCmd.FromDeckForUpgrade),
+            nameof(CardSelectCmd.FromDeckForTransformation), nameof(CardSelectCmd.FromDeckForEnchantment) })
         {
-            if (method.Name is nameof(CardSelectCmd.FromSimpleGridForRewards) or nameof(CardSelectCmd.FromSimpleGrid)
-                    or nameof(CardSelectCmd.FromHand) or nameof(CardSelectCmd.FromHandForUpgrade)
-                || (method.Name == nameof(CardSelectCmd.FromCombatPile) && method.GetParameters().Length == 5))
-                harmony.Patch(method,
-                    prefix: new HarmonyMethod(typeof(ObserverPatches), nameof(ObserverPatches.Prefix_ObserveReservation)),
-                    postfix: new HarmonyMethod(typeof(ObserverPatches), nameof(ObserverPatches.Postfix_ObserveSelection)));
+            var entry = typeof(CardSelectCmd).GetMethods(BindingFlags.Static | BindingFlags.Public)
+                .Single(method => method.Name == name && name switch
+                {
+                    nameof(CardSelectCmd.FromCombatPile) => method.GetParameters().Length == 5,
+                    nameof(CardSelectCmd.FromDeckForEnchantment) => method.GetParameters()[0].ParameterType == typeof(IReadOnlyList<CardModel>),
+                    _ => true
+                });
+            PatchLedger.Observe(entry, Observer(nameof(ObserverPatches.Prefix_Selection)),
+                Observer(nameof(ObserverPatches.Postfix_ObserveSelection)));
         }
-
-        MethodInfo? pause = typeof(ActionQueueSet).GetMethod("PauseActionForPlayerChoice", BindingFlags.Public | BindingFlags.Instance);
-        if (pause != null)
-            harmony.Patch(pause, prefix: new HarmonyMethod(typeof(ObserverPatches), nameof(ObserverPatches.Prefix_PauseAction)));
+        PatchLedger.Observe(typeof(ActionQueueSet).GetMethod("PauseActionForPlayerChoice", BindingFlags.Public | BindingFlags.Instance),
+            prefix: Observer(nameof(ObserverPatches.Prefix_PauseAction)));
 
         object runMgr = RunManager.Instance;
         object combatMgr = CombatManager.Instance;
@@ -515,20 +519,22 @@ internal sealed class HeadlessSession : IDisposable
         }
     }
 
+    internal void RecordRewardOffer(int cards, int alternatives)
+    {
+        uint id = ConsumeLastReservedChoiceId() ?? throw new InvalidOperationException("Unreserved CardReward");
+        _choiceEvidence = (id, new JsonObject
+        {
+            ["source"] = nameof(CardReward), ["min"] = 0, ["max"] = 1, ["options"] = cards + alternatives,
+            ["selected"] = cards == 0 ? new JsonArray() : new JsonArray(0)
+        });
+    }
+
     private JsonObject? ChoiceAudit(object? player, uint choiceId)
     {
-        if (!ReferenceEquals(player, _player)) return null;
-        // Native CardReward synchronizes its own result without a pending
-        // GetSelectedCards request. Never infer bounds from the answer.
-        if (_pendingChoice is not { } choice)
-            return new JsonObject { ["native"] = true };
-        if (choice.ChoiceId != choiceId) return null;
-        return new JsonObject
-        {
-            ["min"] = choice.MinSelect,
-            ["max"] = choice.MaxSelect,
-            ["options"] = choice.Options.Count
-        };
+        if (!ReferenceEquals(player, _player) || _choiceEvidence is not { } evidence || evidence.Id != choiceId)
+            return null;
+        _choiceEvidence = null;
+        return evidence.Audit;
     }
 
     private static void BindIndividualActionEvents(object? action)
@@ -569,24 +575,26 @@ internal sealed class HeadlessSession : IDisposable
     private static class ObserverPatches
     {
         [HarmonyPrefix]
-        internal static void Prefix_ChooseCard(IReadOnlyList<CardModel> cards, Player player, bool canSkip)
+        internal static void Prefix_ChooseCard(bool canSkip, out HeadlessCardSelector.Entry? __state) =>
+            Enter(nameof(CardSelectCmd.FromChooseACardScreen), !canSkip, out __state);
+
+        internal static void Prefix_Selection(MethodBase __originalMethod, out HeadlessCardSelector.Entry? __state) =>
+            Enter(__originalMethod.Name, false, out __state);
+
+        private static void Enter(string name, bool mandatory, out HeadlessCardSelector.Entry? previous)
         {
-            var selectors = RunManager.Instance.CardSelectorStack;
-            if (selectors.LocalSelector is HeadlessCardSelector local && selectors.GetSelector(player) == null)
-                local.RequiredOffer = canSkip ? null : cards;
+            previous = HeadlessCardSelector.CurrentEntry.Value;
+            HeadlessCardSelector.CurrentEntry.Value = new(name, mandatory, _active?._lastReservedChoiceId);
         }
 
-        // A manual choice consumes the reservation in GetSelectedCards,
-        // either before this method returns or after its first suspension.
-        [HarmonyPrefix]
         internal static void Prefix_ObserveReservation(out uint? __state) => __state = _active?._lastReservedChoiceId;
 
-        [HarmonyPostfix]
-        internal static void Postfix_ObserveSelection(Player player, Task __result, uint? __state)
+        internal static void Postfix_ObserveSelection(Task __result, HeadlessCardSelector.Entry? __state)
         {
+            var entry = HeadlessCardSelector.CurrentEntry.Value;
+            HeadlessCardSelector.CurrentEntry.Value = __state;
             HeadlessSession? s = _active;
-            if (s != null && s._recordingEnabled && ReferenceEquals(player, s._player)
-                && s._lastReservedChoiceId is uint id && id != __state)
+            if (s != null && s._recordingEnabled && s._lastReservedChoiceId is uint id && id != entry?.PreviousId)
                 s._audit!.AutoCandidates.Add(id, __result);
         }
 
@@ -793,6 +801,7 @@ internal sealed class HeadlessSession : IDisposable
         _inCombat = false;
         _pendingChoice = null;
         _lastReservedChoiceId = null;
+        _choiceEvidence = null;
         _pendingDrawOrder = null;
         _sessionId = $"headless_{charName.ToLowerInvariant()}_{seed}";
         _stateOrigin = mode == "constructed_combat" ? "constructed" : "natural";
@@ -893,6 +902,13 @@ internal sealed class HeadlessSession : IDisposable
                 string relicEntry = (item?.GetValue<string>() ?? throw new ArgumentException("Invalid relic entry")).Trim().ToUpperInvariant();
                 RelicModel canonical = ResolveRelic(relicEntry);
                 RelicModel mutable = (RelicModel)canonical.ToMutable();
+                if (mutable is MegaCrit.Sts2.Core.Models.Relics.SeaGlass glass)
+                {
+                    string offer = req["sea_glass_character"]?.GetValue<string>()?.Trim()
+                        ?? throw new ArgumentException("SEA_GLASS requires sea_glass_character (Orobas offer)");
+                    glass.CharacterId = ResolveCharacter(offer).Id;
+                    construction["sea_glass_character"] = glass.CharacterId.Entry;
+                }
                 RelicModel obtained = await RelicCmd.Obtain(mutable, player);
                 obtainedRelics.Add(obtained.Id.Entry);
             }
@@ -1405,11 +1421,14 @@ internal sealed class HeadlessSession : IDisposable
             ?? throw new InvalidOperationException("No pending player choice.");
 
         List<CardModel> selected = new();
+        List<int> positions = new();
         bool skip = req["skip"]?.GetValue<bool>() ?? false;
         if (!skip)
         {
             if (req["combat_card_indices"] is JsonArray cciArr)
             {
+                if (!pending.IsCombatPileChoice)
+                    throw new ArgumentException("This choice requires option_indices");
                 foreach (JsonNode? n in cciArr)
                 {
                     uint cci = n!.GetValue<uint>();
@@ -1417,6 +1436,7 @@ internal sealed class HeadlessSession : IDisposable
                         c.IsMutable && c.Pile != null && c.Pile.IsCombatPile && NetCombatCard.FromModel(c).CombatCardIndex == cci)
                         ?? throw new ArgumentException($"Choice option with combat_card_index {cci} not found.");
                     selected.Add(match);
+                    positions.Add(pending.Options.FindIndex(c => ReferenceEquals(c, match)));
                 }
             }
             else if (req["option_indices"] is JsonArray idxArr)
@@ -1427,6 +1447,7 @@ internal sealed class HeadlessSession : IDisposable
                     if (idx < 0 || idx >= pending.Options.Count)
                         throw new ArgumentOutOfRangeException(nameof(idx));
                     selected.Add(pending.Options[idx]);
+                    positions.Add(idx);
                 }
             }
             else
@@ -1443,33 +1464,25 @@ internal sealed class HeadlessSession : IDisposable
         // Mirror real UI SyncLocalChoice so PlayerChoiceSynchronizer.PlayerChoiceReceived fires natively.
         if (pending.ChoiceId.HasValue && _player != null)
         {
-            PlayerChoiceResult syncResult;
-            if (pending.IsCombatPileChoice)
+            var evidence = new JsonObject
             {
-                syncResult = PlayerChoiceResult.FromMutableCombatCards(selected);
-            }
-            else if (pending.Options.Count > 0 && pending.Options.All(c => c.IsMutable && c.Pile?.Type == PileType.Deck))
+                ["source"] = pending.Source, ["min"] = pending.MinSelect,
+                ["max"] = pending.MaxSelect, ["options"] = pending.Options.Count,
+                ["selected"] = new JsonArray(positions.Select(i => JsonValue.Create(i)).ToArray())
+            };
+            _choiceEvidence = (pending.ChoiceId.Value, evidence);
+            PlayerChoiceResult syncResult = pending.Source switch
             {
-                // CardSelectCmd.FromDeck*: sync the whole selection, including an empty one.
-                syncResult = PlayerChoiceResult.FromMutableDeckCards(selected);
-            }
-            else if (selected.Count == 0)
-            {
-                syncResult = PlayerChoiceResult.FromIndex(-1);
-            }
-            else
-            {
-                int firstIdx = -1;
-                for (int i = 0; i < pending.Options.Count; i++)
-                {
-                    if (ReferenceEquals(pending.Options[i], selected[0]))
-                    {
-                        firstIdx = i;
-                        break;
-                    }
-                }
-                syncResult = PlayerChoiceResult.FromIndex(firstIdx);
-            }
+                nameof(CardSelectCmd.FromSimpleGrid) or nameof(CardSelectCmd.FromSimpleGridForRewards)
+                    => PlayerChoiceResult.FromIndexes(positions),
+                nameof(CardSelectCmd.FromChooseACardScreen)
+                    => PlayerChoiceResult.FromIndex(positions.Count == 0 ? -1 : positions.Single()),
+                nameof(CardSelectCmd.FromDeckGeneric) or nameof(CardSelectCmd.FromDeckForUpgrade)
+                    or nameof(CardSelectCmd.FromDeckForEnchantment) or nameof(CardSelectCmd.FromDeckForTransformation)
+                    => PlayerChoiceResult.FromMutableDeckCards(selected),
+                _ when pending.IsCombatPileChoice => PlayerChoiceResult.FromMutableCombatCards(selected),
+                _ => throw new InvalidOperationException($"Unknown selection source: {pending.Source}")
+            };
             RunManager.Instance.PlayerChoiceSynchronizer.SyncLocalChoice(_player, pending.ChoiceId.Value, syncResult);
         }
 
