@@ -269,6 +269,7 @@ structure WirePower where
   stackType     : String := "counter"
   allowNegative : Bool := false
   amount        : Int := 0
+  skipNextDurationTick : Bool := false
   impaled       : Option ImpaledArrows := none
   yahTriggered  : Bool := false
   skittishTriggered : Bool := false
@@ -291,6 +292,7 @@ instance : ToJson WirePower where
     , ("stackType", toJson p.stackType)
     , ("allowNegative", toJson p.allowNegative)
     , ("amount", toJson p.amount) ] ++
+    (if p.skipNextDurationTick then [("skipNextDurationTick", toJson true)] else []) ++
     (p.applierId.elim [] fun applier => [("applierId", toJson applier)]) ++
     (p.targetId.elim [] fun target => [("targetId", toJson target)]) ++
     (p.impaled.elim [] fun arrows => [("impaled", toJson arrows)]) ++
@@ -316,6 +318,7 @@ instance : FromJson WirePower where
     let st ← getFieldD j "stackType" "counter"
     let an ← getFieldD j "allowNegative" false
     let amt ← getFieldD j "amount" 0
+    let skipNextDurationTick ← getFieldD j "skipNextDurationTick" false
     let impaled ← match getFieldOpt j "impaled" with
       | .ok state => pure state
       | .error err => if ent == "IMPALED_POWER" then throw s!"invalid Impaled state for power {iid}" else throw err
@@ -331,7 +334,7 @@ instance : FromJson WirePower where
     let bombDamage ← getFieldOpt j "bombDamage"
     let toricBlock ← getFieldOpt j "toricBlock"
     .ok { instanceId := iid, modelEntry := ent, applierId := applier, targetId := target, powerType := pt, stackType := st,
-          allowNegative := an, amount := amt, impaled, yahTriggered := yah, skittishTriggered, lullabyTriggered,
+          allowNegative := an, amount := amt, skipNextDurationTick, impaled, yahTriggered := yah, skittishTriggered, lullabyTriggered,
           darkEmbraceEtherealCount, drawsUntilTrigger, playsUntilTrigger, stolenGold, stolenStats, damageReceivedThisTurn,
           bombDamage, toricBlock }
 
@@ -527,6 +530,9 @@ structure WireRelic where
   rarity     : String := "common"
   isMelted   : Bool := false
   isWax      : Bool := false
+  isUsedUp   : Bool := false
+  teaSetArmed : Bool := false
+  wuppyMaxHp : Option Nat := none
   waxCombats : Nat := 0
   storedCards : List WireCard := []
   counter    : Int := -1
@@ -541,6 +547,9 @@ instance : ToJson WireRelic where
     [("modelEntry", toJson r.modelEntry), ("rarity", toJson r.rarity)] ++
     (if r.isMelted then [("isMelted", toJson true)] else []) ++
     (if r.isWax then [("isWax", toJson true)] else []) ++
+    (if r.isUsedUp then [("isUsedUp", toJson true)] else []) ++
+    (if r.teaSetArmed then [("teaSetArmed", toJson true)] else []) ++
+    (r.wuppyMaxHp.elim [] fun hp => [("wuppyMaxHp", toJson hp)]) ++
     (if r.waxCombats != 0 then [("waxCombats", toJson r.waxCombats)] else []) ++
     (if r.storedCards.isEmpty then [] else [("storedCards", toJson r.storedCards)]) ++
     (if r.counter != -1 then [("counter", toJson r.counter)] else []) ++
@@ -555,6 +564,9 @@ instance : FromJson WireRelic where
     let rar ← getFieldD j "rarity" "common"
     let melted ← getFieldD j "isMelted" false
     let isWax ← getFieldD j "isWax" false
+    let isUsedUp ← getFieldD j "isUsedUp" false
+    let teaSetArmed ← getFieldD j "teaSetArmed" false
+    let wuppyMaxHp ← getFieldOpt j "wuppyMaxHp"
     let waxCombats ← getFieldD j "waxCombats" 0
     let storedCards ← getFieldD j "storedCards" []
     let counter ← getFieldD j "counter" (-1 : Int)
@@ -563,7 +575,7 @@ instance : FromJson WireRelic where
     let treasureRoomsEntered ← getFieldD j "treasureRoomsEntered" 0
     let attackToDoubleCardId ← getFieldOpt j "attackToDoubleCardId"
     .ok { modelEntry := ent, rarity := rar, isMelted := melted, counter, jossPaperEtherealCount, pocketwatchPlayedLastTurn,
-          attackToDoubleCardId, treasureRoomsEntered, isWax, waxCombats, storedCards }
+          attackToDoubleCardId, treasureRoomsEntered, isWax, isUsedUp, teaSetArmed, wuppyMaxHp, waxCombats, storedCards }
 
 structure WirePotion where
   modelEntry : Option String := none

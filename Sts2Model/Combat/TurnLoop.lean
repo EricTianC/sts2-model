@@ -156,7 +156,8 @@ def prepareSideTurn (cs : CombatState) (reg : BehaviorRegistry) (side : CombatSi
 
 /-- After room entry, run each creature's setup before the two `BeforeCombatStart` phases. -/
 def runCombatOpeningHooks (cs : CombatState) (rs : RunState) (registry : CombatState → BehaviorRegistry)
-    (afterCreatureAdded : CombatState → CombatState := id) : CombatState :=
+    (afterCreatureAdded : CombatState → CombatState := id)
+    (onStart : CombatState → ListenerCtx → CombatState := fun s _ => s) : CombatState :=
   let runPhase (state : CombatState) (includeCombat : Bool)
       (f : HookBehavior → ListenerCtx → CombatState → List HookEffect)
       (pileF : Option (HookBehavior → ListenerCtx → CombatState → List CardPileHookStep) := none) :=
@@ -169,6 +170,7 @@ def runCombatOpeningHooks (cs : CombatState) (rs : RunState) (registry : CombatS
         match pileF with
         | none => next
         | some pf =>
+            let next := onStart next (resolveListenerCtx next ref)
             let reg' := registry next
             executeCardPileHookSteps next reg' (pf (reg' ref.modelId) (resolveListenerCtx next ref) next)
       else s) state

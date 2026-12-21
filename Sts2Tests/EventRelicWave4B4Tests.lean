@@ -105,6 +105,19 @@ private def frond : Except String Bool := do
     (first.nav.rngsFor 1).nonCombatGeneration == some (after nonCombat 8) &&
     (← player second).potions == inv && (second.nav.rngsFor 1).nonCombatGeneration == some (after nonCombat 8)
 
+private def frondOrder : Except String Bool := do
+  for order in [["BELT_BUCKLE", "DELICATE_FROND"], ["DELICATE_FROND", "BELT_BUCKLE"]] do
+    let s ← step (← event (← base 0 (slots := [none])) []) .leaveRoom
+    let p ← player s
+    let relics := order.map fun id => ({ modelId := ModelId.mkRelic id } : RelicInstance)
+    let entered ← fight { s with nav.runState.players := [{ p with relics }] }
+    let some cs := entered.combat | throw "missing opening"
+    let some hero := cs.findPlayer 1 | throw "missing seat"
+    let some creature := cs.findCreature hero.creatureId | throw "missing creature"
+    unless hero.potions.all Option.isSome && hero.nonCombatGenerationRng == some (after nonCombat 2) &&
+        creature.getPowerAmount (ModelId.mkPower "DEXTERITY_POWER") == 0 do return false
+  return true
+
 private def sozu : Except String Bool := do
   let s ← base 1
   let darv ← choose s "DARV" ["SOZU", "BLACK_STAR", "EMPTY_CAGE"] 0
@@ -203,6 +216,7 @@ def allEventRelicWave4B4Tests : List (String × Bool) :=
   , ("phial_holster_holes_and_overflow", holster.toOption == some true)
   , ("custom_grants_missing_stream_or_pool", missingStreams.toOption == some true)
   , ("delicate_frond_repeated_draws_and_full_inventory", frond.toOption == some true)
+  , ("delicate_frond_belt_buckle_both_listener_orders", frondOrder.toOption == some true)
   , ("sozu_refuses_single_and_batch_procurement", sozu.toOption == some true)
   , ("lost_coffer_base_odds_and_display_order", lostCoffer.toOption == some true)
   , ("small_capsule_skip_and_take_consume_same_pick", capsule.toOption == some true)

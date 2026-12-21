@@ -203,6 +203,7 @@ def decodePower (ownerId : CreatureId) (w : WirePower) : Except String PowerInst
       , stackType := st
       , allowNegative := w.allowNegative
       , amount := w.amount
+      , skipNextDurationTick := w.skipNextDurationTick
       , ownerIsSecondaryEnemy := w.modelEntry == "MINION_POWER"
       , internalData := d }
 
@@ -259,6 +260,9 @@ def decodeCard (w : WireCard) : Except String CardInstance := do
 def decodeRelic (w : WireRelic) : Except String RelicInstance := do
   let rar ← decodeRelicRarity w.rarity
   let d := InternalData.empty
+    |> (·.setBool (if w.modelEntry == "LIZARD_TAIL" then InternalKey.lizardTailUsed else InternalKey.relicUsedUp) w.isUsedUp)
+    |> (·.setBool InternalKey.venerableTeaSetArmed w.teaSetArmed)
+    |> (·.setOptNat InternalKey.wuppyMaxHp w.wuppyMaxHp)
     |> (·.setNatNonZero InternalKey.waxCombats w.waxCombats)
     |> (·.setNatNonZero InternalKey.jossPaperEtherealCount
           (if w.modelEntry == "JOSS_PAPER" then w.jossPaperEtherealCount else 0))
@@ -273,7 +277,7 @@ def decodeRelic (w : WireRelic) : Except String RelicInstance := do
       , isMelted := w.isMelted
       , isWax := w.isWax
       , storedCards := ← w.storedCards.mapM decodeCard
-      , counter := w.counter
+      , counter := if w.modelEntry == "BATH_ROBES" && w.isUsedUp then 1 else w.counter
       , internalData := d }
 
 def decodePotion (w : WirePotion) : Option PotionInstance :=

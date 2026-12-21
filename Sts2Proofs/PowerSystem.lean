@@ -6,7 +6,7 @@
   - `PowerInstanceType.instancedPerApplier` maintains uniqueness per `(modelId, applierId)`
   - `Artifact` negates a single visible Debuff application and decrements by 1
   - `CombatState.allocCreatureId` allocates strictly fresh sequential `CombatId`s
-  - `cleanupDeadPlayer` kills living Osty and clears the player's orb queue while preserving orb capacity
+  - `cleanupDeadPlayer` kills living Osty and clears the player's orb queue including its capacity
   All theorems proved in Lean 4 kernel with zero `sorry`.
   Reference:
   - `reference/sts2/MegaCrit.Sts2.Core.Commands/PowerCmd.cs`

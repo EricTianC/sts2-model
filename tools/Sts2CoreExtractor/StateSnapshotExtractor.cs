@@ -96,7 +96,7 @@ internal static class StateSnapshotExtractor
     }
 
     /// <summary>
-    /// Combat-only view of RunState. Static fields (master decks, grab bags, map,
+    /// Combat-only view of RunState. Static fields (grab bags, map,
     /// extra fields) are inherited from the latest full snapshot by replay readers.
     /// </summary>
     public static JsonObject ExtractCompactRunState(object runState)
@@ -136,6 +136,7 @@ internal static class StateSnapshotExtractor
                     ["character_id"] = FormatModelId(GetMember(player, "Character")),
                     ["current_hp"] = GetInt(creature, "CurrentHp") ?? GetInt(player, "CurrentHp"),
                     ["max_hp"] = GetInt(creature, "MaxHp") ?? GetInt(player, "MaxHp"),
+                    ["master_deck"] = ExtractCardPile(GetMember(player, "Deck"), inCombat: false),
                     ["gold"] = GetInt(player, "Gold"),
                     ["player_rng_set"] = ExtractPlayerRngSet(GetMember(player, "PlayerRng")),
                     ["relics"] = relicsArr,
@@ -277,21 +278,7 @@ internal static class StateSnapshotExtractor
             ["extra_fields"] = ConvertArbitraryValueToJson(GetMember(player, "ExtraFields"), 2)
         };
 
-        // Master Deck
-        JsonArray deckArr = new();
-        object? deckPile = GetMember(player, "Deck");
-        if (GetMember(deckPile, "Cards") is IEnumerable deckCards)
-        {
-            int idx = 0;
-            foreach (object? card in deckCards)
-            {
-                if (card != null)
-                {
-                    deckArr.Add(ExtractCardState(card, idx++, inCombat: false));
-                }
-            }
-        }
-        obj["master_deck"] = deckArr;
+        obj["master_deck"] = ExtractCardPile(GetMember(player, "Deck"), inCombat: false);
 
         // Relics
         JsonArray relicsArr = new();

@@ -74,13 +74,13 @@ def _extract(path: Path, combat_index: int, context: Record) -> Record:
     ready_players: set[int] = set()
     ready_round = 0
     turn_started_round = 0
+    turn_start_checkpoint = None
     pending_turn_step: Record | None = None
     # Hook choice IDs are local to a chooser. An automatic pick has a
     # reservation and queue resume but no player_choice_received event.
     auto_phase_slots: dict[int, int] = {}
     enemy_turn = False
     flush_queued = False
-    finishing = False
     won = False
     base_run_state: Record | None = None
 
@@ -100,9 +100,19 @@ def _extract(path: Path, combat_index: int, context: Record) -> Record:
             opening_emitted = True
 
     def mark_observe(step: Record, seq: int, snapshot: Record, outcome: str, label: str) -> None:
-        step["observe"] = True
-        step["checkpointSeq"] = seq
         checkpoints[seq] = {"label": label, "observed": protocol.observed(snapshot, outcome)}
+        if not step["observe"]:
+            step["observe"] = True
+            step["checkpointSeq"] = seq
+            return
+        # The worker projects TurnStarted before a forced end. Other actions
+        # expose a single boundary, not an independent post-cleanup state.
+        prior = step["checkpointSeq"]
+        if outcome != "ongoing" and prior == turn_start_checkpoint:
+            step["afterTurnSeq"] = seq
+        else:
+            context["checkpoint_issues"].append(
+                f"cannot observe seq {seq} after {step['kind']} checkpoint seq {prior} on the same step")
 
     for expected, raw in enumerate(recording.recording_range(path, first, last), first):
         row = json.loads(raw, parse_float=Decimal)
@@ -289,7 +299,6 @@ def _extract(path: Path, combat_index: int, context: Record) -> Record:
             if meta is None:
                 continue
             if cs and (cs.get("is_ending") or not cs.get("is_in_progress")):
-                finishing = True
                 continue
             if flush_queued and not in_flight and not paused:
                 if cs and steps and not steps[-1]["observe"]:
@@ -315,12 +324,14 @@ def _extract(path: Path, combat_index: int, context: Record) -> Record:
             if not opening_emitted:
                 step = emit("begin")
                 mark_observe(step, seq, snapshot, "ongoing", "begin")
+                turn_start_checkpoint = seq
                 opening_emitted = True
                 turn_started_round = round_number
                 ready_round = round_number
             elif round_number > turn_started_round:
                 if pending_turn_step is not None:
                     mark_observe(pending_turn_step, seq, snapshot, "ongoing", pending_turn_step["kind"])
+                    turn_start_checkpoint = seq
                 pending_turn_step = None
                 if ready_round < round_number:
                     ready_players.clear()
@@ -352,7 +363,7 @@ def _extract(path: Path, combat_index: int, context: Record) -> Record:
 def _context(path: Path) -> Record:
     header = json.loads(next(recording.recording_lines(path), b"{}"))
     return {"version_metadata": header.get("version_metadata"), "inputs": [], "rng_audit": [],
-            "checkpoints": {}, "complete": False}
+            "checkpoints": {}, "checkpoint_issues": [], "complete": False}
 
 
 def _request(path: Path, combat_index: int, context: Record) -> Record:
@@ -364,7 +375,10 @@ def _request(path: Path, combat_index: int, context: Record) -> Record:
 
 def prepare(path: Path, combat_index: int) -> tuple[Record, Record]:
     context = _context(path)
-    return _request(path, combat_index, context), context
+    request = _request(path, combat_index, context)
+    if context["checkpoint_issues"]:
+        raise ValueError("; ".join(context["checkpoint_issues"]))
+    return request, context
 
 
 def _worker_executable() -> Path:
@@ -552,11 +566,13 @@ def _driver(timeout_sec: float | None = 30.0):
 
 def _states(response: Record) -> dict[int, Record]:
     states = {}
-    for frame in response.get("frames", []):
-        state = frame["state"]
-        for stream in state["rng"].values():
-            stream.pop("seed", None)
-        states[int(frame["seq"])] = state
+    for index, frame in enumerate(response.get("frames", [])):
+        seq, state, issue = _frame_payload(frame, index)
+        if issue is not None:
+            raise ValueError(issue)
+        if seq in states:
+            raise ValueError(f"duplicate checkpoint seq {seq} at frame {index}")
+        states[seq] = state
     return states
 
 
@@ -581,7 +597,7 @@ def differences(observed: Any, predicted: Any, path: str = ""):
             yield {"path": path + ".length", "observed": len(observed), "predicted": len(predicted)}
         for i, (left, right) in enumerate(zip(observed, predicted)):
             yield from differences(left, right, f"{path}[{i}]")
-    elif observed != predicted:
+    elif type(observed) is not type(predicted) or observed != predicted:
         yield {"path": path, "observed": observed, "predicted": predicted}
 
 
@@ -607,7 +623,6 @@ def _frame_payload(raw_frame: Any, index: int) -> tuple[int | None, Record | Non
     for name, stream in state["rng"].items():
         if not isinstance(stream, dict):
             return seq, None, f"malformed checkpoint seq {seq}: rng stream {name} must be an object"
-        stream.pop("seed", None)
     return seq, state, None
 
 
@@ -618,6 +633,13 @@ def _compare_frame(checkpoint: Record, predicted: Record) -> list[dict]:
     if observed["outcome"] != "ongoing":
         observed, predicted = protocol.terminal(observed), protocol.terminal(predicted)
     return list(differences(observed, predicted))
+
+
+def _checkpoint_seqs(step: Record):
+    if step.get("observe"):
+        yield step.get("checkpointSeq", step.get("stepId"))
+        if "afterTurnSeq" in step:
+            yield step["afterTurnSeq"]
 
 
 def _analyze(path: Path, combat_index: int, run) -> tuple[Record, Record | None]:
@@ -634,16 +656,13 @@ def _analyze(path: Path, combat_index: int, run) -> tuple[Record, Record | None]
     report["inputs"] = context["inputs"]
     report["rng_audit"] = context["rng_audit"]
     response = run(request)
-    issues: list[str] = report["checkpoint_issues"]
-    expected: list[int] = []
-    for step in request["steps"]:
-        if not step.get("observe"):
-            continue
-        seq = step.get("checkpointSeq", step.get("stepId"))
-        if isinstance(seq, bool) or not isinstance(seq, int):
+    issues: list[str] = context["checkpoint_issues"]
+    report["checkpoint_issues"] = issues
+    expected = [seq for step in request["steps"] for seq in _checkpoint_seqs(step)]
+    for seq in expected:
+        if type(seq) is not int:
             issues.append(f"malformed expected checkpoint seq {seq!r}")
             break
-        expected.append(seq)
     worker_error = response.get("error") if isinstance(response, dict) else None
     has_worker_error = bool(worker_error)
     if not expected:
@@ -695,7 +714,8 @@ def _analyze(path: Path, combat_index: int, run) -> tuple[Record, Record | None]
         if frame_differences and report["first_divergence"] is None:
             report["first_divergence"] = frame
         expected_index += 1
-    if not has_worker_error and expected_index < len(expected):
+    if expected_index < len(expected) and (
+            not has_worker_error or expected[expected_index] == request["steps"][-1].get("afterTurnSeq")):
         missing = expected[expected_index:]
         more = f" (+{len(missing) - 1} more)" if len(missing) > 1 else ""
         issues.append(f"missing checkpoint seq {missing[0]}{more}")
@@ -721,11 +741,15 @@ def _verify(case: Record, run) -> Record:
     result = run(case["request"])
     if result.get("error"):
         raise ValueError(result["error"])
+    if type(case["seq"]) is not int:
+        raise ValueError("witness seq must be an integer")
     predicted = _states(result)[case["seq"]]
-    if case["observed"]["outcome"] != "ongoing":
-        predicted = protocol.terminal(predicted)
-    delta = list(differences(case["observed"], predicted))
-    return {"seq": case["seq"], "reproduced": case["difference"] in delta, "differences": delta}
+    delta = _compare_frame(case, predicted)
+    # Python's dict equality also conflates true/false with 1/0 in saved deltas.
+    target = case["difference"]
+    reproduced = any(field["path"] == target["path"] and next(differences(target, field), None) is None
+                     for field in delta)
+    return {"seq": case["seq"], "reproduced": reproduced, "differences": delta}
 
 
 def _witness(path: Path, combat_index: int, run) -> Record:
@@ -734,9 +758,10 @@ def _witness(path: Path, combat_index: int, run) -> Record:
     if first is None:
         raise ValueError(report["error"] or "no divergent checkpoint")
     steps = request["steps"]
-    cutoff = next((i for i, step in enumerate(steps)
-                   if step.get("observe") and step.get("checkpointSeq") == first["seq"]), len(steps) - 1)
+    cutoff = next(i for i, step in enumerate(steps) if first["seq"] in _checkpoint_seqs(step))
     steps = [dict(step) for step in steps[:cutoff + 1]]
+    if steps[-1].get("checkpointSeq") == first["seq"]:
+        steps[-1].pop("afterTurnSeq", None)
     case = {"schema": WITNESS_SCHEMA, "source_file": path.name, "combat_index": combat_index,
             "version_metadata": report["version_metadata"], "seq": first["seq"], "observed": first["observed"],
             "difference": first["differences"][0], "request": {**request, "steps": steps}}

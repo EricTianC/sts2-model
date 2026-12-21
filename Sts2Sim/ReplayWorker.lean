@@ -52,8 +52,8 @@ private def materializeCardJson (j : Json) : Except String CardInstance := do
   let baseReplayCount := if has "baseReplayCount" then w.baseReplayCount else base.baseReplayCount
   let extraReplayThisTurn := if has "extraReplayThisTurn" then w.extraReplayThisTurn else base.extraReplayThisTurn
   let singleTurnSly := if has "singleTurnSly" then w.singleTurnSly else base.singleTurnSly
-  let keywords := if has "keywords" then (base.keywords ++ wc.keywords).eraseDups else base.keywords
-  let tags := if has "tags" then (base.tags ++ wc.tags).eraseDups else base.tags
+  let keywords := if has "keywords" then wc.keywords else base.keywords
+  let tags := if has "tags" then wc.tags else base.tags
   let deckVersionId := if has "deckVersionId" then w.deckVersionId else base.deckVersionId
   let enchantment := if has "enchantment" || has "replayEnchantment" then wc.enchantment else base.enchantment
   let unknownPointQuest := if has "unknownPointQuest" then wc.unknownPointQuest else base.unknownPointQuest
@@ -101,19 +101,28 @@ private def checkNamedCombatRng (cs : CombatState) : Except String Unit := do
 /-- At a recorded boundary the existing instances use their network IDs.
     New internal IDs can skip values (powers, orbs, unchosen candidates) and
     can enter in a different order than they were allocated. -/
+private def networkId (firstLocal : Nat) (firstNet : Option Nat) (entered : Array Nat)
+    (id : CardInstanceId) : Except String Nat := do
+  if id < firstLocal then return id
+  let some base := firstNet | throw "missing next combat card index for generated card"
+  let some offset := entered.idxOf? id | throw s!"unregistered combat card: {id}"
+  return base + offset
+
 private def showPile (firstLocal : Nat) (firstNet : Option Nat) (entered : Array Nat)
     (cards : List CardInstance) : Except String Json := do
   let values ← cards.mapM fun c => do
-    let index ← if c.instanceId < firstLocal then pure c.instanceId else do
-      let some base := firstNet | throw "missing next combat card index for generated card"
-      let some offset := entered.idxOf? c.instanceId | throw s!"unregistered combat card: {c.instanceId}"
-      pure (base + offset)
+    let index ← networkId firstLocal firstNet entered c.instanceId
     pure (Json.arr #[toJson index, toJson c.modelId.entry, toJson c.upgradeLevel])
   return toJson values
 
 private structure CombatSession extends Driver where
   firstNewCard : Nat
   run : RunState
+  -- Combat never advances Rewards/Shops/Transformations. Unlike these three,
+  -- NonCombatGeneration must always be read back from the live player.
+  playerStreams : List (Nat × List (String × Rng))
+  monsterStreams : List (Nat × Rng)
+  monsterSeed : UInt64
 
 namespace CombatSession
 
@@ -168,6 +177,222 @@ private def projectPower (p : PowerInstance) : Except String Json := do
   | _ => pure ()
   return Json.mkObj fields
 
+private def cardState (c : CardInstance) : Json :=
+  let w := encodeCard c
+  let enchant := c.enchantment.map fun e => Json.arr #[toJson e.modelId.entry, toJson e.amount,
+    toJson e.disabled, if e.modelId.entry == "MOMENTUM" then toJson e.momentumDamage else .null]
+  Json.mkObj [("entry", toJson c.modelId.entry), ("upgrade", toJson c.upgradeLevel),
+    ("energy", Json.arr #[toJson w.baseCost, toJson w.costsX, toJson w.energyCostModifiers]),
+    ("star", Json.arr #[toJson w.starCost, toJson w.starCostX, toJson w.temporaryStarCosts]),
+    ("keywords", toJson w.keywords.mergeSort), ("tags", toJson w.tags.mergeSort),
+    ("enchantment", toJson enchant), ("affliction", toJson (c.affliction.map (·.modelId.entry))),
+    ("replay", toJson [w.baseReplayCount, w.extraReplayThisTurn]), ("single_turn_sly", toJson c.singleTurnSly),
+    ("exhaust_on_next_play", toJson c.exhaustOnNextPlay)]
+
+private def powerState (s : CombatSession) (p : PowerInstance) : Except String Json := do
+  let net := networkId s.firstNewCard (some s.firstNewCard) s.combat.enteredCardIds
+  let d := p.internalData
+  let bound := (d.getOptOptNat InternalKey.boundAttackSource).isSome
+  let extra : List (String × Json) ← match p.modelId.entry with
+    | "DAMPEN_POWER" => do
+      let levels ← d.entries.filterMapM fun (key, value) => do
+        unless key.startsWith "dampen.level." do return none
+        let some id := (key.drop 13).toString.toNat? | throw "invalid Dampen card"
+        let .nat level := value | throw "invalid Dampen level"
+        return some (toString (← net id), toJson level)
+      pure [("casters", toJson (d.getNatListD InternalKey.dampenCasters).mergeSort), ("levels", Json.mkObj levels)]
+    | "ENCORE_POWER" => do
+      let playing ← (d.getNatListD InternalKey.encoreBeingPlayed).mapM net
+      pure [("cardsBeingPlayed", toJson playing), ("numberOfCardsPlayedSinceApplied", toJson (d.getNatD InternalKey.encoreCardsPlayed))]
+    | _ => pure <| match p.modelId.entry with
+      | "IMPALED_POWER" => (ImpaledArrows.fromData d).elim [] fun arrows => [("impaled", toJson arrows)]
+      | "DARK_EMBRACE_POWER" => [("etherealCount", toJson (d.getNatD InternalKey.darkEmbraceEtherealCount))]
+      | "SKITTISH_POWER" => [("hasGainedBlockThisTurn", toJson (d.getBoolD InternalKey.skittishTriggered))]
+      | "LULLABY_POWER" => [("paidCompletions", toJson (d.getNatListD InternalKey.lullabyPaidCompletions).mergeSort)]
+      | "AUTOMATION_POWER" => [("cardsLeft", toJson (d.getNatD InternalKey.drawsUntilTrigger 10))]
+      | "CACOPHONY_POWER" => [("cardsLeft", toJson (d.getNatD InternalKey.drawsUntilTrigger 33))]
+      | "WITHERING_PRESENCE_POWER" => [("cardsLeft", toJson (d.getNatD InternalKey.playsUntilTrigger 6))]
+      | "PANACHE_POWER" => [("cardsLeft", toJson (d.getNatD InternalKey.playsUntilTrigger 5)),
+                            ("alreadyApplied", toJson (d.getNat? InternalKey.playsUntilTrigger).isSome)]
+      | "AIM_POWER" | "VIGOR_POWER" => [("amountWhenAttackStarted", toJson (if bound then p.amount else 0)),
+        ("pendingAttack", toJson bound)]
+      | "QUIETUS_POWER" | "DISLIKE_YOU_POWER" | "GIGANTIFICATION_POWER" => [("pendingAttack", toJson bound)]
+      | "SHOW_OFF_POWER" => [("pendingAttack", toJson bound), ("shotSource", toJson (d.getNat? InternalKey.showOffShotSource).isSome)]
+      | "ADAPTABLE_POWER" => [("isReviving", toJson (d.getBoolD InternalKey.adaptableReviving))]
+      | "ILLUSION_POWER" => [("isReviving", toJson (d.getBoolD InternalKey.illusionReviving))]
+      | "REATTACH_POWER" => [("isReviving", toJson (d.getBoolD InternalKey.reattachReviving))]
+      | "CHAINS_OF_BINDING_POWER" => [("boundCardPlayed", toJson (d.getBoolD "chains.boundCardPlayed"))]
+      | "CURL_UP_POWER" => [("playedCard", toJson (d.getNat? InternalKey.curlUpCardId).isSome)]
+      | "FERAL_POWER" => [("zeroCostAttacksPlayed", toJson (d.getNatD InternalKey.feralZeroAttacks))]
+      | "HARDENED_SHELL_POWER" => [("damageReceivedThisTurn", toJson (d.getNatD "damageReceivedThisTurn"))]
+      | "HELLRAISER_POWER" => [("infiniteAutoPlaysThisTurn", toJson (d.getNatD InternalKey.hellraiserInfinitePlays)),
+        ("showedCapReachedMessage", toJson (d.getNatD InternalKey.hellraiserInfinitePlays > 9 : Bool))]
+      | "INTERCEPT_POWER" => [("coveredCreatures", toJson (d.getNatListD InternalKey.interceptCovered))]
+      | "JUGGLING_POWER" => [("attacksPlayedThisTurn", toJson (d.getNatD InternalKey.jugglingAttacks)),
+        ("cardToClone", toJson (d.getNat? InternalKey.jugglingCardToClone).isSome)]
+      | "NIGHTMARE_POWER" => [("selectedCard", toJson (p.storedCard.map fun c => (c.modelId.entry, c.upgradeLevel)))]
+      | "ORBIT_POWER" => [("energySpent", toJson (d.getNatD InternalKey.orbitEnergySpent)),
+        ("triggerCount", toJson (d.getNatD InternalKey.orbitTriggerCount))]
+      | "PALE_BLUE_DOT_POWER" => [("alreadyActivatedThisTurn", toJson (d.getBoolD InternalKey.paleBlueDotActivated))]
+      | "POSSESS_SPEED_POWER" | "POSSESS_STRENGTH_POWER" =>
+        [("stolen", Json.mkObj (d.entries.filterMap fun (key, v) => match v with
+          | .dec amount => let a := amount.normalize; some (key, toJson (a.mantissa, a.scale))
+          | _ => none))]
+      | "STRETCH_POWER" => [("hasPlay", toJson (d.getNat? InternalKey.stretchCardId).isSome),
+        ("amountWhenCardStarted", toJson (d.getIntD InternalKey.stretchStartedAmount)),
+        ("gaveBonusBlock", toJson (d.getBoolD InternalKey.stretchUsed))]
+      | "VOID_FORM_POWER" => [("cardsPlayedThisTurn", toJson (d.getNatD InternalKey.voidFormCardsPlayed))]
+      | _ => []
+  return Json.mkObj (("skip", toJson p.skipNextDurationTick) :: extra)
+
+private def relicState (p : Player) (turn : Nat) (ended : Bool) (r : RelicInstance) : Json :=
+  let name := r.modelId.entry
+  let n := r.counter.toNat
+  let data := r.internalData
+  let display : Int := match name with
+    | "KUNAI" | "KUSARIGAMA" | "LETTER_OPENER" | "ORNAMENTAL_FAN" | "SHURIKEN" | "TOY_BOX" => ↑(n % 3)
+    | "NUNCHAKU" | "PEN_NIB" | "GALACTIC_DUST" => ↑(n % 10)
+    | "LASTING_CANDY" | "PAELS_WING" => ↑(n % 2)
+    | "BOOK_OF_FIVE_RINGS" => ↑(n % 5)
+    | "IRON_CLUB" => ↑(n % 4)
+    | "SILVER_CRUCIBLE" | "WINGED_BOOTS" => 3 - (n : Int)
+    | "WONGOS_MYSTERY_TICKET" => 5 - (n : Int)
+    | "BYRDPIP" => ↑(min 6 n)
+    | "PAELS_FLESH" => ↑turn
+    | "PAELS_LEGION" => if ended || n == 0 then -1 else ↑n
+    | "STONE_CALENDAR" => if ended || turn >= 7 then -1 else ↑turn
+    | "HAPPY_FLOWER" | "FAKE_HAPPY_FLOWER" | "GIRYA" | "JOSS_PAPER" | "PENDULUM" | "POLLINOUS_CORE"
+    | "BONE_TEA" | "EMBER_TEA" | "POCKETWATCH" | "TUNING_FORK" | "PUMPKIN_CANDLE" | "SWORD_OF_STONE"
+    | "VELVET_CHOKER" | "BRILLIANT_SCARF" | "METRONOME" | "PAELS_TOOTH" | "WUPPY" | "FISHING_ROD" => ↑n
+    | _ => 0
+  let used := match name with
+    | "LIZARD_TAIL" => data.getBoolD InternalKey.lizardTailUsed
+    | "BATH_ROBES" => n == 1
+    | "TOY_BOX" => n >= 15
+    | "WINGED_BOOTS" => n >= 3
+    | "SILVER_CRUCIBLE" => n >= 3 && data.getNatD InternalKey.treasureRoomsEntered > 0
+    | "BONE_TEA" | "EMBER_TEA" | "TEA_OF_DISCOURTESY" => n == 0
+    | _ => data.getBoolD InternalKey.relicUsedUp
+  let active := data.getBoolD InternalKey.venerableTeaSetArmed ||
+    (name == "POCKETWATCH" && !ended && n ≤ 3) ||
+    (name == "BELT_BUCKLE" && !ended && p.potions.all Option.isNone)
+  Json.mkObj [("entry", toJson name), ("display_amount", toJson display),
+    ("status", toJson (if used || r.isMelted then "Disabled" else if active then "Active" else "Normal")),
+    ("is_used_up", toJson used), ("is_melted", toJson r.isMelted), ("is_wax", toJson r.isWax)]
+
+
+-- MoveState.Intents, in declared order (v0.115.0 Models.Monsters/*, Creature.StunInternal,
+-- IllusionPower, MoveState()). Qualify IDs shared by monsters with different intents.
+private def intentTypes : Std.HashMap String (List String) := Id.run do
+  let groups : List (List String × List String) := [
+    (["Attack", "Defend"], ["BOWLBUG_EGG.BITE_MOVE", "EBB_MOVE", "GUARDED_STRIKE_MOVE",
+      "HARDENING_STRIKE_MOVE", "POWER_SHIELD_MOVE", "SLASH2_MOVE", "SLICE_MOVE", "SWING_1", "SWING_2",
+      "THWACK"]),
+    (["Attack"], ["ACID_GOOP", "BASH_MOVE", "BEAM_MOVE", "BEAT_MOVE", "BEES_MOVE", "BEETLE_CHARGE",
+      "BIG_POUNCE", "BIG_SWING", "BOOMERANG_MOVE", "BOWLBUG_NECTAR.THRASH_MOVE",
+      "BOWLBUG_SILK.THRASH_MOVE", "BUTT_MOVE", "CALCULATING_MOVE", "CEREMONIAL_BEAST.STOMP_MOVE",
+      "CHARGE_MOVE", "CHEW", "CHOMP", "CHOMP_MOVE", "CLAMP_MOVE", "CLAW_MOVE", "CLUMP_SHOT", "CRASH_MOVE",
+      "CRUSHER.THRASH_MOVE", "DARK_STRIKE_MOVE", "DE_GAS_MOVE", "DISEASE_BITE_MOVE", "DISEMBOWEL_MOVE",
+      "DISINTEGRATE_MOVE", "DREAD", "ENLARGING_STRIKE_MOVE", "EXECUTION_MOVE", "EXPEL_MOVE", "EYE_LASERS",
+      "EYE_LASERS_MOVE", "FAKE_MERCHANT_MONSTER.SWIPE_MOVE", "FIRE_MOVE", "FIRST_ACID_GOOP",
+      "FLAIL_KNIGHT.RAM_MOVE", "FLAIL_MOVE", "FLAME_BEAM_MOVE", "FLYCONID.SMASH_MOVE", "FROM_BELOW_MOVE",
+      "FURIOUS_PUMMELING_MOVE", "GIMME_MOVE", "GLOMP_MOVE", "HAT_TRICK_MOVE", "HAUNTED_SHIP.STOMP_MOVE",
+      "HAUNTED_SHIP.SWIPE_MOVE", "HEADBUTT_MOVE", "HEAVY_CLEAVE_MOVE", "HOUNDS_MOVE",
+      "HUNTER_KILLER.BITE_MOVE", "INKY_LANCE_MOVE", "INK_BLOT_MOVE", "JAB_MOVE", "JAB_MOVE_2", "JET_MOVE",
+      "KILLSHOT_MOVE", "KNOWLEDGE_OVERWHELMING_MOVE", "LASH", "LASH_MOVE", "LATCH_MOVE",
+      "LEAF_SLIME_S.TACKLE_MOVE", "LUNGING_BITE_MOVE", "MAELSTROM_MOVE", "MAGIC_BOMB",
+      "MAGISTRATE_SCRUTINY", "MAGI_KNIGHT.RAM_MOVE", "MANDIBLES_MOVE", "MULTI_CLAW_MOVE",
+      "MYTE.BITE_MOVE", "NAB_MOVE", "NASTY_BITE_MOVE", "NIBBLE_MOVE", "OFF_WITH_YOUR_HEAD_MOVE",
+      "ONE_TWO_MOVE", "OVICOPTER.SMASH_MOVE", "PECK_ASSAULT", "PECK_MOVE",
+      "PHANTASMAL_GARDENER.BITE_MOVE", "PHASE3_LACERATE_MOVE", "PIERCING_GAZE_MOVE",
+      "PIERCING_STABS_MOVE", "POKE", "POKEY_POUNCE_MOVE", "POUNCE_MOVE", "PRECISE_SMASH_MOVE",
+      "PRECISE_SMASH_MOVE_2", "PUNCTURE_MOVE", "QUICK_SLASH_MOVE", "RIP_AND_TEAR_MOVE",
+      "ROCKET_CLAW_MOVE", "SAVAGE_MOVE", "SCRATCH_MOVE", "SEA_KICK_MOVE", "SHIELD_SLAM_MOVE",
+      "SHRINKER_BEETLE.STOMP_MOVE", "SKITTER_MOVE", "SLAM_MOVE", "SLAP_MOVE", "SLASHES_MOVE",
+      "SLASH_MOVE", "SMOTHER_MOVE", "SNEAKY_GREMLIN.TACKLE_MOVE", "SOUL_BURN_MOVE", "SOUL_FLAME",
+      "SOUL_SLASH", "SPEAR_MOVE", "SPEW_COINS_MOVE", "SPIKE_EXPLOSION_MOVE", "SPIKE_SPIT_MOVE",
+      "SPINNING_KICK_MOVE", "STRIKE_DOWN_EVIL", "STRONG_PUNCH_MOVE", "STRONG_TACKLE_MOVE",
+      "SUPER_GAS_BLAST_MOVE", "SWOOP_MOVE", "TACKLE_2_MOVE", "TACKLE_3_MOVE", "TACKLE_4_MOVE",
+      "TEST_SUBJECT.BITE_MOVE", "THE_ADVERSARY_MK_ONE.SMASH_MOVE", "THE_INSATIABLE.THRASH_MOVE",
+      "THRASH2_MOVE", "THRASH_MOVE_2", "THUNDER_STRIKE", "TONGUE_LASH_MOVE", "TUNNELER.BITE_MOVE",
+      "TWIG_SLIME_S.TACKLE_MOVE", "UNLOAD_MOVE", "UNLOAD_MOVE_2", "VINE_SHAMBLER.SWIPE_MOVE",
+      "WHIP_SLAP_MOVE", "WHIRLWIND_MOVE", "WHIRL_MOVE", "WRITHE_MOVE", "ZAP", "ZOOM_MOVE", "ZOOM_MOVE_2"]),
+    (["StatusCard", "Buff"], ["BURNING_GROWL_MOVE", "INCREASING_INTENSITY_MOVE"]),
+    (["Hidden"], ["NOTHING", "STUB"]),
+    (["Defend", "Buff"], ["BOOT_UP_MOVE", "CURL_AND_GROW_MOVE", "WINDUP_MOVE"]),
+    (["Attack", "Debuff"], ["BUG_STING_MOVE", "CONSTRICT_MOVE", "DOUBLE_SMASH_MOVE", "FAST_PUNCH_MOVE",
+      "FOSSIL_STALKER.TACKLE_MOVE", "FRAIL_SPORES_MOVE", "HAMMER_UPPERCUT_MOVE", "OIL_SPRAY_MOVE",
+      "ORB_OF_FRAILTY_MOVE", "ORB_OF_WEAKNESS_MOVE", "SCREAM_MOVE", "SHOCKING_SLAP", "SKULL_BASH_MOVE",
+      "STAB_MOVE", "TENDERIZER_MOVE", "THROW_RELIC_MOVE", "TONGUE_LASH", "VERDICT", "WEB_CANNON_MOVE"]),
+    ([], ["DEAD_MOVE", "NOTHING_MOVE", "UNSET_MOVE"]),
+    (["Buff"], ["ADAPT_MOVE", "BRUTE_RUBY_RAIDER.ROAR_MOVE", "BUFF_MOVE", "CHARGE_UP_MOVE",
+      "ENLARGE_MOVE", "ENRAGE_MOVE", "FADE_MOVE", "FLUTTER_MOVE", "FORBIDDEN_INCANTATION_MOVE",
+      "FOR_THE_QUEEN", "HISS_MOVE", "INCANTATION_MOVE", "INHALE", "JUDICIAL_FLIGHT", "MORE_TEETH",
+      "NUTRITIONAL_PASTE_MOVE", "PHEROMONE_SPIT_MOVE", "POWER_DANCE_MOVE", "PREPARE_MOVE",
+      "PRESSURIZE_MOVE", "PROTRUDING_SPIKES_MOVE", "RITUAL_MOVE", "SAIL_MOVE", "SALIVATE_MOVE",
+      "SPIKEN_MOVE", "STAMP_MOVE", "TURRET_OPERATOR.RELOAD_MOVE", "WAKE_MOVE", "WAR_CHANT"]),
+    (["Stun"], ["ABOUT_TO_BLOW_MOVE", "DIZZY_MOVE", "SPAWNED_MOVE", "STUNNED", "STUN_MOVE"]),
+    (["Debuff"], ["BEAST_CRY_MOVE", "CONSTRICT", "CORPSE_SLUG.GOOP_MOVE", "CURSE_OF_KNOWLEDGE_MOVE",
+      "DAMPEN_MOVE", "HEX", "MAWLER.ROAR_MOVE", "TENDERIZING_GOOP_MOVE", "TERROR_MOVE", "TOXIC_SPIT_MOVE",
+      "TRACK_MOVE", "TWO_TAILED_RAT.SCREECH_MOVE", "VULNERABLE_SPORES_MOVE", "YOU_ARE_MINE_MOVE"]),
+    (["Sleep"], ["RECHARGE_MOVE", "SLEEP_MOVE", "SLEEP_MOVE_2", "SNORE_MOVE"]),
+    (["Attack", "Buff"], ["BARRAGE_MOVE", "BULK_MOVE", "CRUSH_MOVE", "ENERGY_ORB_MOVE",
+      "FOGMOG.SWIPE_MOVE", "GALVANIC_BURST", "HEHE_MOVE", "INERTIA_MOVE", "LIVING_SHIELD.SMASH_MOVE",
+      "PLOW_MOVE", "PRESSURE_GUN_MOVE", "PRESSURE_UP_MOVE", "RAGE_MOVE", "REPEATER_BLAST_MOVE",
+      "REPEATER_BLAST_MOVE_2", "ROLL_OUT_MOVE", "SUCK_MOVE", "SWIPE_RANDOM_MOVE",
+      "TERROR_EEL.THRASH_MOVE", "WATERFALL_GIANT.RAM_MOVE"]),
+    (["StatusCard"], ["BECKON_MOVE", "CHOMPER.SCREECH_MOVE", "DISTRACT_MOVE", "INFECT_MOVE",
+      "LEAF_SLIME_S.GOOP_MOVE", "NOISE_MOVE", "STICKY_SHOT", "STICKY_SHOT_MOVE", "TOXIC_MOVE",
+      "VOMIT_ICHOR_MOVE"]),
+    (["Defend"], ["CROSSBOW_RUBY_RAIDER.RELOAD_MOVE", "GUARD_MOVE", "PREP_MOVE", "READY_MOVE"]),
+    (["Heal"], ["REATTACH_MOVE", "REVIVE_MOVE"]),
+    (["Summon"], ["CALL_FOR_BACKUP_MOVE", "FABRICATE_MOVE", "HATCH_MOVE", "ILLUSION_MOVE",
+      "LAY_EGGS_MOVE"]),
+    (["Attack", "Summon"], ["BLOAT_MOVE", "FABRICATING_STRIKE_MOVE"]),
+    (["Escape"], ["ESCAPE_MOVE", "FLEE_MOVE"]),
+    (["DeathBlow"], ["EXPLODE_MOVE"]),
+    (["Debuff", "StatusCard"], ["HAUNT_MOVE"]),
+    (["Attack", "Debuff", "Buff"], ["PULSATE_MOVE", "WATERFALL_GIANT.STOMP_MOVE"]),
+    (["Attack", "Heal", "Buff"], ["PONDER_MOVE"]),
+    (["Debuff", "Buff"], ["DEBILITATING_SMOG", "LEECHING_HUG_MOVE", "SOUL_SIPHON_MOVE"]),
+    (["Attack", "CardDebuff"], ["ADVANCED_GAS_MOVE", "GRASPING_VINES_MOVE", "THIEVERY_MOVE"]),
+    (["Attack", "StatusCard"], ["DISMEMBER_MOVE", "FLAMETHROWER_MOVE", "GAZE_MOVE"]),
+    (["CardDebuff"], ["PUPPET_STRINGS_MOVE"]),
+    (["CardDebuff", "Debuff"], ["DREAD_INITIAL_MOVE"]),
+    (["Buff", "Defend"], ["BUBBLE_BURP_MOVE", "BURN_BRIGHT_FOR_ME_MOVE", "BURROW_MOVE"]),
+    (["DebuffStrong"], ["SHRINKER_MOVE"]),
+    (["Attack", "DebuffStrong"], ["DRAIN_LIFE_MOVE"]),
+    (["Heal", "Buff"], ["RESPAWN_MOVE", "SIPHON_MOVE"]),
+    (["Debuff", "Defend", "Buff"], ["MIASMA"]),
+    (["Buff", "StatusCard"], ["LIQUIFY_GROUND_MOVE", "WRIGGLE_MOVE"])]
+  let mut result := {}
+  for (types, ids) in groups do
+    for id in ids do result := result.insert id types
+  return result
+
+private def publishedMove (c : Creature) : Except String (String × Bool × List String) := do
+  -- MonsterModel.PerformMove (439–471) leaves NextMove published until the next roll.
+  -- The driver consumes its queue immediately, retaining that move in currentMoveId.
+  let (move, attack) ← match c.monster with
+    | none => pure ("UNSET_MOVE", false)
+    | some m => do
+      if !m.nextMoveId.isEmpty then pure (m.nextMoveId, m.intendsToAttack)
+      else if m.currentMoveId.isEmpty then pure ("UNSET_MOVE", false)
+      else if m.currentMoveId == "STUNNED" || m.currentMoveId == "REVIVE_MOVE" then pure (m.currentMoveId, false)
+      else
+        let some bp := env.monsterBlueprint m.modelId | throw s!"unknown monster {m.modelId.entry}"
+        let some action := bp.moveEffects m.currentMoveId | throw s!"unknown performed move {m.currentMoveId}"
+        pure (m.currentMoveId, action.isAttackIntent)
+  let some types := intentTypes[move]?.orElse (fun _ => intentTypes[c.modelId.entry ++ "." ++ move]?)
+    | throw s!"unmapped intents {c.modelId.entry}/{move}"
+  return (move, attack, types)
+
+-- Native snapshots expose live words and counter, not the initial seed.
+private def rngState (r : Rng) : Json :=
+  let w := encodeRng r
+  Json.mkObj [("counter", toJson w.counter), ("s0", toJson w.s0), ("s1", toJson w.s1),
+              ("s2", toJson w.s2), ("s3", toJson w.s3)]
+
 private def project (s : CombatSession) : Except String Json := do
   let cs := s.combat
   let streams :=
@@ -178,7 +403,7 @@ private def project (s : CombatSession) : Except String Json := do
     , ("Niche", cs.nicheRng) ]
   let rng ← streams.mapM fun (name, value) => do
     let some v := value | throw s!"missing RNG: {name}"
-    pure (name, toJson (encodeRng v))
+    pure (name, rngState v)
   let outcome := match s.outcome with
     | .victory => "victory"
     | .defeat => "defeat"
@@ -187,17 +412,43 @@ private def project (s : CombatSession) : Except String Json := do
   let playerJson := fun (p : Player) => do
     let some pcs := p.combatState | throw "missing player combat state"
     let ps := pcs.piles
+    let some streams := s.playerStreams.lookup p.playerId | throw "missing player RNG"
+    let some ncg := p.nonCombatGenerationRng | throw "missing NonCombatGeneration RNG"
+    let some hero := cs.findCreature p.creatureId | throw "missing player creature"
+    let focus := hero.getPowerAmount (ModelId.mkPower "FOCUS_POWER")
+    let orbs := pcs.orbQueue.orbs.map fun orb => Json.arr #[toJson orb.modelId.entry,
+      toJson (Sts2Model.Command.effectivePassiveVal focus orb).truncate,
+      toJson (Sts2Model.Command.effectiveEvokeVal focus orb).truncate]
+    let arrows := pcs.arrows.map fun a => Json.arr #[toJson (if a.isAvailable then "Retrieved" else "Away"),
+      toJson a.isAvailable]
     pure (toString p.playerId, Json.mkObj [
       ("energy", toJson pcs.energy), ("stars", toJson pcs.stars), ("turn_number", toJson pcs.turnNumber),
+      ("gold", toJson p.gold), ("master_deck", toJson (p.deck.map cardState)),
+      ("player_rng_set", Json.mkObj ((("NonCombatGeneration", ncg) :: streams).map fun (k, v) => (k, rngState v))),
+      ("orb_queue", Json.mkObj [("capacity", toJson pcs.orbQueue.capacity), ("orbs", toJson orbs)]),
+      ("arrows", toJson arrows), ("relics", toJson (p.relics.map (relicState p pcs.turnNumber (s.outcome != .ongoing)))),
+      ("card_state", Json.mkObj [("Hand", toJson (ps.hand.map cardState)), ("Draw", toJson (ps.draw.map cardState)),
+        ("Discard", toJson (ps.discard.map cardState)), ("Exhaust", toJson (ps.exhaust.map cardState)),
+        ("Play", toJson (ps.play.map cardState))]),
       ("potions", toJson (p.potions.map (·.map fun pot => pot.modelId.entry))),
       ("piles", Json.mkObj [("Hand", ← pile ps.hand), ("Draw", ← pile ps.draw), ("Discard", ← pile ps.discard),
         ("Exhaust", ← pile ps.exhaust), ("Play", ← pile ps.play)])])
   let creatureJson := fun (c : Creature) => do
-    pure (toString c.id, Json.mkObj [ ("model", toJson c.modelId.entry), ("current_hp", toJson c.currentHp),
-      ("max_hp", toJson c.maxHp), ("block", toJson c.block),
-      ("powers", toJson (← c.powers.mapM projectPower)) ])
+    let monster ← if c.isMonster || c.isPet then do
+        -- CombatState.cs:252 seeds each summoned creature independently.
+        let privateRng := match s.monsterStreams.lookup c.id with
+          | some r => r
+          | none => Rng.ofSeed (s.monsterSeed + c.id.toUInt64)
+        let (move, attack, intents) ← publishedMove c
+        pure [("monster", Json.mkObj [("rng", rngState privateRng), ("next_move_id", toJson move),
+          ("intends_to_attack", toJson attack), ("intents", toJson intents)])]
+      else pure []
+    pure (toString c.id, Json.mkObj (monster ++ [("model", toJson c.modelId.entry), ("current_hp", toJson c.currentHp),
+      ("max_hp", toJson c.maxHp), ("block", toJson c.block), ("power_state", toJson (← c.powers.mapM (powerState s))),
+      ("powers", toJson (← c.powers.mapM projectPower))]))
   pure (Json.mkObj [("outcome", toJson outcome), ("round_number", toJson cs.roundNumber),
     ("current_side", toJson (encodeCombatSide cs.currentSide).capitalize), ("rng", Json.mkObj rng),
+    ("escaped_creatures", toJson (cs.escapedCreatures.map fun c => Json.arr #[toJson c.id, toJson c.modelId.entry, toJson c.currentHp])),
     ("creatures", Json.mkObj (← cs.allCreatures.mapM creatureJson)),
     ("players", Json.mkObj (← cs.players.mapM playerJson))])
 
@@ -248,7 +499,15 @@ private def openSession (initial : Json) : Except String CombatSession := do
   let rawPlayerArr ← arrayField initial "players"
   unless rawPlayerArr.length == cs0.players.length do throw "player array length mismatch"
   let mut players : List Player := []
+  let mut playerStreams := []
+  let rawMonsters : List (Nat × WireRng) ← getFieldReq initial "monsterStreams"
+  let monsterStreams ← rawMonsters.mapM fun (id, rng) => do pure (id, ← decodeRng rng)
+  let offset : Nat ← getFieldReq initial "monsterSeedOffset"
+  let monsterSeed := seed + (offset + actN).toUInt64
   for (p, rj) in cs0.players.zip rawPlayerArr do
+    let streams : List (String × WireRng) ← getFieldReq rj "playerStreams"
+    unless streams.map Prod.fst == ["Rewards", "Shops", "Transformations"] do throw "missing player RNG streams"
+    playerStreams := (p.playerId, ← streams.mapM fun (name, rng) => do pure (name, ← decodeRng rng)) :: playerStreams
     for r in p.relics do
       if (Sts2Model.Catalog.lookupRelic r.modelId.entry).isNone then
         throw s!"unknown relic: {r.modelId.entry}"
@@ -260,15 +519,7 @@ private def openSession (initial : Json) : Except String CombatSession := do
     let p ← materializePlayer rj p (some orbCap)
     let some balance := gold.lookup p.playerId | throw s!"missing player gold: {p.playerId}"
     -- CombatSetUp has cloned the deck, but BeforeCombatStart has not run yet.
-    let entering ← Sts2Model.Run.Expedition.fillBeforeCombat env { p with gold := balance } fun _ =>
-      (env.outOfCombatPotionPool p).mapM fun (entry, rarity) => do
-        let tier ← match rarity with
-          | .common => pure Sts2Model.Run.PotionRewardRarity.common
-          | .uncommon => pure .uncommon
-          | .rare => pure .rare
-          | _ => throw s!"invalid generated potion rarity: {entry}"
-        return ⟨ModelId.mkPotion entry, tier⟩
-    players := players ++ [entering]
+    players := players ++ [{ p with gold := balance }]
   for enemy in cs0.enemies do
     let some bp := env.monsterBlueprint enemy.modelId | throw s!"unmodeled enemy: {enemy.modelId.entry}"
     let some m := enemy.monster | throw "missing monster state"
@@ -288,7 +539,8 @@ private def openSession (initial : Json) : Except String CombatSession := do
       players := players, runModels := runModels, dominion := dominion
       currentRoom := room, totalFloors := floor }
   let choiceIds : List (Nat × Nat) ← getFieldReq initial "nextChoiceIds"
-  return { toDriver := Driver.init ready { nextChoiceIds := choiceIds }, firstNewCard := cs0.nextInstanceId, run }
+  return { toDriver := Driver.init ready { nextChoiceIds := choiceIds }, firstNewCard := cs0.nextInstanceId, run,
+           playerStreams, monsterStreams, monsterSeed }
 
 private def stepIdOf (step : Json) : Except String Nat := do
   match ← getFieldOpt step "stepId" with
@@ -328,6 +580,11 @@ private def applyCombatStep (s : CombatSession) (step : Json) (first : Bool) :
       s.toDriver.step vanillaEffectEnv pid payload
   pure ({ s with toDriver := d }, first || kind == "advance_turn")
 
+private def checkpointFrame (s : CombatSession) (stepId seq : Nat) : Except String Json := do
+  let state ← project s
+  pure (Json.mkObj [("stepId", toJson stepId), ("seq", toJson seq),
+    ("state", state), ("pending_count", toJson s.pending.length)])
+
 private def replayCombat (j : Json) : Except String Json := do
   let schema : String ← getFieldReq j "schema"
   unless schema == "sts2.replay-input.v4" do throw "unsupported replay input schema"
@@ -341,6 +598,7 @@ private def replayCombat (j : Json) : Except String Json := do
     let stepId ← stepIdOf step
     let observe : Bool ← getFieldD step "observe" true
     let checkpoint : Option Nat ← getFieldOpt step "checkpointSeq"
+    let afterTurn : Option Nat ← getFieldOpt step "afterTurnSeq"
     lastLabel := checkpoint.getD stepId
     let label := match checkpoint with
       | some cp => s!"seq {cp}"
@@ -351,15 +609,20 @@ private def replayCombat (j : Json) : Except String Json := do
     | .ok (next, turnStarted) =>
         session := next
         first := false
-        if observe then
-          let state ← project session
-          frames := frames.push (Json.mkObj
-            [ ("stepId", toJson stepId), ("seq", toJson (checkpoint.getD stepId))
-            , ("state", state), ("pending_count", toJson session.pending.length) ])
+        if observe then frames := frames.push (← checkpointFrame session stepId lastLabel)
+        -- CombatManager.cs:858–865,1648–1701. Only a forced turn end has
+        -- another transition here. An observation must never cause a flush.
+        if let some seq := afterTurn then
+          unless observe && checkpoint.isSome && lastLabel < seq && turnStarted && session.toDriver.canFlush do
+            return Json.mkObj [("frames", .arr frames),
+              ("error", toJson s!"seq {seq}: no automatic turn end after {label}")]
         if turnStarted then
           match session.toDriver.maybeEndPlayerPhase vanillaEffectEnv with
           | .ok d => session := { session with toDriver := d }
           | .error msg => return Json.mkObj [("frames", .arr frames), ("error", toJson s!"{label}: {msg}")]
+          if let some seq := afterTurn then
+            lastLabel := seq
+            frames := frames.push (← checkpointFrame session stepId seq)
   if first then throw "no replay steps"
   if let some (_, pending) := session.pending.head? then
     return Json.mkObj [("frames", .arr frames),

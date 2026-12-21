@@ -545,7 +545,15 @@ internal static class ReflectionAccessor
             JsonObject dictObj = new();
             foreach (DictionaryEntry entry in dict)
             {
-                string key = entry.Key?.ToString() ?? "null";
+                // Power.Data dictionaries key by object identity, not ToString() (duplicate cards collide).
+                string key = entry.Key switch
+                {
+                    object creature when creature.GetType().Name == "Creature" =>
+                        "creature:" + GetUInt(creature, "CombatId").ToString(),
+                    object card when GetInt(card, "CurrentUpgradeLevel") != null =>
+                        "card:" + InstanceIdOf(card).ToString(),
+                    _ => entry.Key?.ToString() ?? "null"
+                };
                 dictObj[key] = ConvertArbitraryValueToJson(entry.Value, maxDepth - 1);
             }
             return dictObj;

@@ -532,6 +532,20 @@ private def transformAfflictions : Bool :=
     return [a, b, 30].all (fun id => check done 1 id (some aff) && check cleared 1 id none) &&
       check done 2 d none && check done 1 c (some "BOUND") && check cleared 1 c (some "BOUND")
 
+private def spentTailAndDeath : Except String Bool := do
+  let tail ← Sts2Model.Replay.decodeRelic { modelEntry := "LIZARD_TAIL", isUsedUp := true }
+  let hero := { mkPlayer 1 101 "DEFECT" with relics := [tail] }
+  let initial := mkState [hero, mkPlayer 2 102 "DEFECT"] [mkAlly 101 1 "DEFECT", mkAlly 102 2 "DEFECT"] [mkEnemy 200]
+  let cs := channelOrb initial (vanillaEffectEnv.behaviorReg initial) 1 .dark
+  let reg := vanillaEffectEnv.behaviorReg cs
+  let (dead, killed) := kill cs reg 101
+  let charged := cs.updatePlayer 1 fun p => { p with relics := [{ tail with internalData := {} }] }
+  let (saved, died) := kill charged (vanillaEffectEnv.behaviorReg charged) 101
+  let some q := (dead.findPlayer 1).bind (·.combatState) | throw "missing dead seat"
+  return killed && !died && (findC saved 101).currentHp == 35 && q.orbQueue == {} &&
+    dead.playerOrbCapacities == [(1,some 0),(2,some 3)] && saved.playerOrbCapacities == cs.playerOrbCapacities &&
+    (Sts2Model.Replay.encodeRelic tail).isUsedUp
+
 def allPowerWave6DTests : List (String × Bool) :=
   [ ("wave6d_aggression_pulls_and_upgrades_discard_attacks", testAggression)
   , ("wave6d_calamity_generates_attacks_on_attack_play", testCalamity)
@@ -560,6 +574,7 @@ def allPowerWave6DTests : List (String × Bool) :=
   , ("puzzle_nested_thorns_draw", puzzleThorns)
   , ("distilled_chaos_repeats_shuffle_after_hand_overflow", chaosFullHand.toOption == some true)
   , ("death_draw_resumes_before_cleanup_and_explosive_damage", deathDraw.toOption == some true)
+  , ("spent_lizard_tail_clears_only_dead_orb_queue", spentTailAndDeath.toOption == some true)
   ]
 
 end Sts2Tests.PowerWave6DTests

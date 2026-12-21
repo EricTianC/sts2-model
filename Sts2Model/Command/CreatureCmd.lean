@@ -894,7 +894,7 @@ def killRemainingSecondaries {m : Type → Type} [Monad m] (cs : CombatState) (r
       | none => pure s) cs
 
 /-- `CreatureCmd.KillWithoutCheckingWinCondition` (`CreatureCmd.cs:780-787`):
-    when a player dies, clear their orb queue (preserving capacity) and kill their living Osty. -/
+    when a player dies, clear their orb queue (including capacity; OrbQueue.Clear) and kill their living Osty. -/
 def cleanupDeadPlayer {m : Type → Type} [Monad m] (cs : CombatState) (reg : BehaviorRegistry) (deadId : CreatureId)
     (force : Bool) (source : Option CardInstance) (subs : List (ModId × ModelId))
     (afterHpLost : CombatState → CreatureId → Nat → CombatState)
@@ -909,7 +909,7 @@ def cleanupDeadPlayer {m : Type → Type} [Monad m] (cs : CombatState) (reg : Be
         | some pid =>
             let clearedOrbs := cs.updatePlayer pid fun p =>
               { p with combatState := p.combatState.map fun pcs =>
-                  { pcs with orbQueue := { pcs.orbQueue with orbs := [] } } }
+                  { pcs with orbQueue := pcs.orbQueue.clear } }
             match clearedOrbs.allies.find? fun c =>
                 c.modelId == ModelId.mkMonster "OSTY" && c.petOwnerId == some pid && c.isAlive with
             | none => pure clearedOrbs

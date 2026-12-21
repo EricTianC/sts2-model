@@ -153,21 +153,22 @@ def choice_input(payload: Record) -> Record:
     return {"player": int(payload["player_net_id"]), "choice": payload["choice_id"], "result": result}
 
 
+def _rng_state(s: Record, name: str) -> Record:
+    fields = {"counter": s["counter"]}
+    for key in ("s0", "s1", "s2", "s3"):
+        word = s[key]
+        if not isinstance(word, str) or not word.isdecimal() or not 0 <= int(word) < 2**64:
+            raise ValueError(f"invalid {name}.{key} RNG word")
+        fields[key] = word
+    return fields
+
+
 def streams(snapshot: Record) -> Record:
     raw = snapshot["run_state"]["run_rng_set"]["rngs"]
-    result = {}
     for name in STREAMS:
         if name not in raw:
             raise ValueError(f"missing RNG: {name}")
-        s = raw[name]
-        fields = {"counter": s["counter"]}
-        for key in ("s0", "s1", "s2", "s3"):
-            word = s[key]
-            if not isinstance(word, str) or not word.isdecimal() or not 0 <= int(word) < 2**64:
-                raise ValueError(f"invalid {name}.{key} RNG word")
-            fields[key] = word
-        result[name] = fields
-    return result
+    return {name: _rng_state(raw[name], name) for name in STREAMS}
 
 
 def wire_streams(snapshot: Record) -> Record:
@@ -332,23 +333,28 @@ def _power_payload(power: Record, item: Record) -> None:
         return
     key = "Damage" if name == "THE_BOMB_POWER" else "Block"
     base = ((power.get("dynamic_vars") or {}).get(key) or {}).get("base")
+    mantissa, scale = _nonnegative_decimal(base, f"{name} {key}.base")
+    if key == "Damage":
+        if scale:
+            raise ValueError("non-integral bombDamage")
+        item["bombDamage"] = mantissa
+    else:
+        item["toricBlock"] = [mantissa, scale]
+
+
+def _nonnegative_decimal(base: Any, label: str) -> tuple[int, int]:
     if type(base) not in (int, Decimal, float):
-        raise ValueError(f"missing or invalid {name} {key}.base")
+        raise ValueError(f"missing or invalid {label}")
     # C# decimal; do not round via float or Decimal.normalize's ambient precision.
     value = Decimal(str(base))
     if not value.is_finite() or value < 0 or value.adjusted() > 28 or value.as_tuple().exponent < -28:
-        raise ValueError(f"invalid {name} {key}.base")
+        raise ValueError(f"invalid {label}")
     whole, _, fraction = format(value, "f").partition(".")
     fraction = fraction.rstrip("0")
     mantissa = int(whole + fraction)
     if mantissa >= 2**96:
-        raise ValueError(f"invalid {name} {key}.base")
-    if key == "Damage":
-        if fraction:
-            raise ValueError("non-integral bombDamage")
-        item["bombDamage"] = mantissa
-    else:
-        item["toricBlock"] = [mantissa, len(fraction)]
+        raise ValueError(f"invalid {label}")
+    return mantissa, len(fraction)
 
 
 def _powers(c: Record, ids: Any = None) -> list[Record]:
@@ -376,6 +382,7 @@ def _powers(c: Record, ids: Any = None) -> list[Record]:
             seen.add(key)
         item = {"amount": power["amount"]}
         if ids is not None:
+            item["skipNextDurationTick"] = power["skip_next_duration_tick"]
             item.update(instanceId=next(ids), modelEntry=name, powerType=power["type"].lower(),
                         stackType=power["stack_type"].lower(), allowNegative=power["allow_negative"])
         else:
@@ -445,6 +452,8 @@ def normalize_snapshot(snapshot: Record, base_run_state: Record | None = None) -
         raise ValueError(f"unknown run_state_mode: {mode}")
     if base_run_state is None:
         raise ValueError("compact combat_dynamic snapshot requires a full run_state base")
+    if any("master_deck" not in p for p in run["players"]):
+        raise ValueError("compact snapshot lacks current master_deck; record again with full snapshots")
     return recording.merge_compact_snapshot(snapshot, base_run_state)
 
 
@@ -474,6 +483,38 @@ def _base_max_energy(combat_player: Record, run_player: Record) -> int:
     return value
 
 
+# Save properties are lifetime totals; the HUD may show a modulus or charges remaining.
+_RELIC_COUNTERS = {
+    "BONE_TEA": "CombatsLeft",
+    "BOOK_OF_FIVE_RINGS": "CardsAdded",
+    "BYRDPIP": "SwoopsPlayed",
+    "EMBER_TEA": "CombatsLeft",
+    "FAKE_HAPPY_FLOWER": "TurnsSeen",
+    "FISHING_ROD": "CombatsSeen",
+    "GALACTIC_DUST": "StarsSpent",
+    "GIRYA": "TimesLifted",
+    "GOLDEN_COMPASS": "GoldenPathAct",
+    "HAPPY_FLOWER": "TurnsSeen",
+    "IRON_CLUB": "CardsPlayed",
+    "JOSS_PAPER": "CardsExhausted",
+    "LASTING_CANDY": "CombatRewardsSeen",
+    "NUNCHAKU": "AttacksPlayed",
+    "PAELS_WING": "RewardsSacrificed",
+    "PEN_NIB": "AttacksPlayed",
+    "PENDULUM": "TurnsSeen",
+    "POLLINOUS_CORE": "TurnsSeen",
+    "PUMPKIN_CANDLE": "KindleCount",
+    "SILVER_CRUCIBLE": "TimesUsed",
+    "SWORD_OF_STONE": "ElitesDefeated",
+    "TOY_BOX": "CombatsSeen",
+    "TEA_OF_DISCOURTESY": "CombatsLeft",
+    "TUNING_FORK": "SkillsPlayed",
+    "WINGED_BOOTS": "TimesUsed",
+    "WONGOS_MYSTERY_TICKET": "CombatsFinished",
+    "WUPPY": "CurrentHp",
+}
+
+
 def _relic_counter(relic: Record, display: int, run: Record) -> int:
     if relic["entry"] == "FUR_COAT" and not relic["is_melted"]:
         saved = relic.get("saved_properties") or {}
@@ -492,8 +533,44 @@ def _relic_counter(relic: Record, display: int, run: Record) -> int:
         return int((coord["col"], coord["row"]) in zip(cols, rows))
     # Timed relics can suppress their HUD counter while still having charges.
     counters = (relic.get("saved_properties") or {}).get("ints") or {}
-    return counters.get("CombatsLeft", display)
+    key = _RELIC_COUNTERS.get(relic["entry"])
+    if key in counters:
+        return counters[key]
+    if relic["entry"] == "SILVER_CRUCIBLE" or relic["entry"] == "WINGED_BOOTS":
+        return 3 - display
+    if relic["entry"] == "WONGOS_MYSTERY_TICKET":
+        return 5 - display
+    return display
 
+
+def _wire_relic(r: Record, run: Record, card_ids: dict[int, int]) -> Record:
+    name = r["entry"]
+    saved = r.get("saved_properties") or {}
+    ints, flags = saved.get("ints") or {}, saved.get("bools") or {}
+    private = r.get("custom_fields") or {}
+    used = r["is_used_up"]
+    if type(used) is not bool or ("WasUsed" in flags and flags["WasUsed"] is not used):
+        raise ValueError(f"inconsistent {name} use state")
+    out = {"modelEntry": name, "rarity": r["rarity"].lower(), "isMelted": r["is_melted"],
+           "isUsedUp": used, "isWax": r["is_wax"], "counter": _relic_counter(r, r["display_amount"], run)}
+    if name == "TOY_BOX":
+        out["waxCombats"] = out["counter"]
+    if name == "SILVER_CRUCIBLE":
+        out["treasureRoomsEntered"] = ints.get("TreasureRoomsEntered", 0)
+    elif name == "JOSS_PAPER":
+        out["jossPaperEtherealCount"] = private.get("etherealCount", 0)
+    elif name == "POCKETWATCH":
+        out["pocketwatchPlayedLastTurn"] = private.get("cardsPlayedLastTurn", 0)
+    elif name == "PEN_NIB" and private.get("attackToDouble") is not None:
+        card = private["attackToDouble"]
+        if not isinstance(card, dict) or card.get("instance_id") not in card_ids:
+            raise ValueError("unresolved PEN_NIB attackToDouble")
+        out["attackToDoubleCardId"] = card_ids[card["instance_id"]]
+    elif name in ("VENERABLE_TEA_SET", "FAKE_VENERABLE_TEA_SET"):
+        out["teaSetArmed"] = flags.get("GainEnergyInNextCombat", r["status"] == "Active")
+    elif name == "WUPPY":
+        out["wuppyMaxHp"] = ints["MaxHp"]
+    return out
 
 def initial(snapshot: Record, setup_payload: Record | None = None,
             base_run_state: Record | None = None) -> Record:
@@ -523,6 +600,10 @@ def initial(snapshot: Record, setup_payload: Record | None = None,
                 enemies=[c for c in creatures if c["side"] == "enemy"], players=[], gold=[],
                 isDread=is_dread, dominionEntry=dominion_entry, encounterIsWeak=encounter_is_weak,
                 runModels=run_models)
+    coord = run.get("current_map_coord")
+    wire["monsterSeedOffset"] = 0 if coord is None else coord["col"] + coord["row"]
+    wire["monsterStreams"] = [[c["combat_id"], c["monster"]["rng"]] for c in combat["creatures"]
+                              if c.get("monster")]
     players = {p["net_id"]: p for p in run["players"]}
     choice_ids = snapshot["synchronizer_ids"]["choice_ids"]
     # PlayerChoiceSynchronizer.ReserveChoiceId grows _choiceIds lazily; slots
@@ -573,15 +654,15 @@ def initial(snapshot: Record, setup_payload: Record | None = None,
                   for slot in p["arrows"] if slot.get("is_available")]
         if len(arrows) != len(p["arrows"]):
             raise ValueError("unsupported pre-impaled arrows at setup")
+        card_ids = {c["instance_id"]: c["combat_card_index"] for c in p["piles"]["Draw"] if "instance_id" in c}
         wire["players"].append({
             "playerId": pid, "creatureId": p["creature_combat_id"], "characterEntry": p["character_id"].split(".")[1],
             "energy": p["energy"], "baseMaxEnergy": _base_max_energy(p, rp), "stars": p["stars"],
             "turnNumber": p["turn_number"],
             "deck": decks[pid], "draw": draw, "nonCombatGenerationRng": rp["player_rng_set"]["NonCombatGeneration"],
             "orbCapacity": p["orb_queue"]["capacity"],
-            "relics": [{"modelEntry": r["entry"], "rarity": r["rarity"].lower(), "isMelted": r["is_melted"],
-                        "isWax": bool(r.get("is_wax", False)),
-                        "counter": _relic_counter(r, r["display_amount"], run)} for r in rp["relics"]],
+            "relics": [_wire_relic(r, run, card_ids) for r in rp["relics"]],
+            "playerStreams": [[name, rp["player_rng_set"][name]] for name in _RUN_PLAYER_STREAMS],
             "potions": potions, "arrows": arrows,
         })
     if not wire["players"] or not wire["enemies"]:
@@ -598,6 +679,94 @@ def initial(snapshot: Record, setup_payload: Record | None = None,
     return wire
 
 
+_RUN_PLAYER_STREAMS = ("Rewards", "Shops", "Transformations")
+
+
+def _card_state(c: Record) -> Record:
+    energy, star = c["energy_cost"], c["star_cost"]
+    enchant, affliction = c.get("enchantment"), c.get("affliction")
+    return {"entry": c["entry"], "upgrade": c["current_upgrade_level"],
+            "energy": [energy["base"], energy["costs_x"], [_local_cost(m) for m in energy["local_modifiers"]]],
+            "star": [star["base"], star["costs_x"], [_star_cost(m) for m in star["temporary_star_costs"]]],
+            "keywords": sorted(KEYWORDS[k.lower()] for k in c["keywords"]),
+            "tags": sorted(TAGS[k.lower()] for k in c["tags"]),
+            "enchantment": None if enchant is None else [entry(enchant["id"], "ENCHANTMENT"),
+                enchant["amount"], enchant.get("status") == "Disabled", _momentum_damage(enchant) if enchant["id"] == "ENCHANTMENT.MOMENTUM" else None],
+            "affliction": None if affliction is None else entry(affliction["id"], "AFFLICTION"),
+            "replay": [c["base_replay_count"], c["extra_replay_this_turn"]],
+            "single_turn_sly": c["has_single_turn_sly"],
+            "exhaust_on_next_play": c["exhaust_on_next_play"]}
+
+
+def _power_state(p: Record, arrows: dict[int, int], cards: dict[int, int]) -> Record:
+    data = dict(p.get("internal_data") or {})
+    data.pop("_type", None)
+    state = {"skip": p["skip_next_duration_tick"]}
+    name = p["entry"]
+    if name == "IMPALED_POWER":
+        state["impaled"] = {"slots": [arrows[a["instance_id"]] for a in data.pop("arrowSources")],
+                            "hitCounter": p["display_amount"]}
+    elif name == "LULLABY_POWER":
+        state["paidCompletions"] = sorted(data.pop("paidCompletions"))
+    elif name in ("CACOPHONY_POWER", "PANACHE_POWER", "WITHERING_PRESENCE_POWER"):
+        state["cardsLeft"] = p["display_amount"]
+    elif name in ("AIM_POWER", "VIGOR_POWER", "QUIETUS_POWER", "DISLIKE_YOU_POWER", "GIGANTIFICATION_POWER"):
+        state["pendingAttack"] = data.pop("commandToModify") is not None
+    elif name in ("POSSESS_STRENGTH_POWER", "POSSESS_SPEED_POWER"):
+        field = "stolenStrength" if name == "POSSESS_STRENGTH_POWER" else "stolenDexterity"
+        stolen = {}
+        for key, value in data.pop(field).items():
+            if not key.startswith("creature:") or not key[9:].isdecimal():
+                raise ValueError(f"unresolved {name} target {key}")
+            stolen[key[9:]] = list(_nonnegative_decimal(value, field))
+        state["stolen"] = stolen
+    elif name == "DAMPEN_POWER":
+        state["casters"] = sorted(c["combat_id"] for c in data.pop("casters"))
+        levels = {}
+        for key, value in data.pop("downgradedCardsToOldUpgradeLevels").items():
+            if not key.startswith("card:") or not key[5:].isdecimal():
+                raise ValueError(f"unresolved Dampen card {key}")
+            levels[str(cards[int(key[5:])])] = value
+        state["levels"] = levels
+    elif name == "INTERCEPT_POWER":
+        state["coveredCreatures"] = [c["combat_id"] for c in data.pop("coveredCreatures")]
+    elif name == "NIGHTMARE_POWER":
+        selected = data.pop("selectedCard")
+        state["selectedCard"] = None if selected is None else [entry(selected["id"], "CARD"), selected["upgrade_level"]]
+    elif name == "HARDENED_SHELL_POWER":
+        amount, scale = _nonnegative_decimal(data.pop("damageReceivedThisTurn"), name)
+        if scale:
+            raise ValueError("non-integral unblocked damage")
+        state["damageReceivedThisTurn"] = amount
+    elif name == "STRETCH_POWER":
+        state["hasPlay"] = data.pop("cardPlay") is not None
+    elif name == "SHOW_OFF_POWER":
+        state["pendingAttack"] = data.pop("shotCommand") is not None
+        state["shotSource"] = data.pop("shotSource") is not None
+    elif name == "CURL_UP_POWER":
+        state["playedCard"] = data.pop("playedCard") is not None
+    elif name == "JUGGLING_POWER":
+        state["cardToClone"] = data.pop("cardToClone") is not None
+    elif name == "ENCORE_POWER":
+        state["cardsBeingPlayed"] = [cards[c["instance_id"]] for c in data.pop("cardsBeingPlayed")]
+    # Dictionary claims exist only inside an unfinished card play. Never trust a
+    # checkpoint containing a transient reference we cannot identify independently.
+    for key, value in data.items():
+        if key in ("amountsForPlayedCards", "playedCards", "autoPlayingCards", "cardsAndClones"):
+            if value not in ([], {}):
+                raise ValueError(f"unresolved {name}.{key} at checkpoint")
+        else:
+            state[key] = value
+    return state
+
+
+def _monster_state(c: Record) -> Record:
+    monster = c["monster"]
+    move = monster["next_move"]
+    return {"rng": _rng_state(monster["rng"], monster["entry"]), "next_move_id": move["id"],
+            "intends_to_attack": monster["intends_to_attack"], "intents": [v["intent_type"] for v in move["intents"]]}
+
+
 def observed(snapshot: Record, outcome: str, base_run_state: Record | None = None) -> Record:
     if base_run_state is not None:
         snapshot = normalize_snapshot(snapshot, base_run_state)
@@ -605,13 +774,33 @@ def observed(snapshot: Record, outcome: str, base_run_state: Record | None = Non
     players = {p["net_id"]: p for p in snapshot["run_state"]["players"]}
     result = {"outcome": outcome, "current_side": cs["current_side"], "round_number": cs["round_number"],
               "players": {}, "creatures": {}, "rng": streams(snapshot)}
+    result["escaped_creatures"] = [[c["combat_id"], c["model_id"].split(".")[1], c["current_hp"]]
+                                   for c in cs["escaped_creatures"]]
+    arrows = {a["instance_id"]: i for p in cs["players"] for i, a in enumerate(p["arrows"])}
+    cards = {c["instance_id"]: c["combat_card_index"] for p in cs["players"]
+             for pile in p["piles"].values() for c in pile}
     for c in cs["creatures"]:
         result["creatures"][str(c["combat_id"])] = {
             "model": c["model_id"].split(".")[1], "block": c["block"], "current_hp": c["current_hp"],
             "max_hp": c["max_hp"], "powers": _powers(c)}
+        creature = result["creatures"][str(c["combat_id"])]
+        creature["power_state"] = [_power_state(p, arrows, cards) for p in c["powers"]]
+        if c.get("monster"):
+            creature["monster"] = _monster_state(c)
     for p in cs["players"]:
         pid = p["player_net_id"]
+        player = players[pid]
+        queue = p["orb_queue"]
         result["players"][pid] = {
+            "gold": player["gold"], "master_deck": [_card_state(c) for c in player["master_deck"]],
+            "player_rng_set": {name: _rng_state(player["player_rng_set"][name], name)
+                               for name in (*_RUN_PLAYER_STREAMS, "NonCombatGeneration")},
+            "orb_queue": {"capacity": queue["capacity"], "orbs": [
+                [o["entry"], o["passive_val"], o["evoke_val"]] for o in queue["orbs"]]},
+            "arrows": [[a["status"], a["is_available"]] for a in p["arrows"]],
+            "relics": [{key: r[key] for key in ("entry", "display_amount", "status", "is_used_up", "is_melted", "is_wax")}
+                       for r in player["relics"]],
+            "card_state": {k: [_card_state(c) for c in p["piles"][k]] for k in PILES},
             "turn_number": p["turn_number"], "energy": p["energy"], "stars": p["stars"],
             "potions": [slot.get("entry") for slot in players[pid]["potion_slots"]],
             "piles": {k: [[c["combat_card_index"], c["entry"], c["current_upgrade_level"]]
@@ -620,11 +809,16 @@ def observed(snapshot: Record, outcome: str, base_run_state: Record | None = Non
 
 
 def terminal(state: Record) -> Record:
-    """Native cleanup destroys piles/powers, Lean retains them. Compare only shared end-of-room fields."""
-    return {"outcome": state["outcome"], "round_number": state["round_number"], "rng": state["rng"],
-            "creatures": {cid: {k: c[k] for k in ("model", "current_hp", "max_hp")}
-                          for cid, c in state["creatures"].items() if c["current_hp"] > 0},
-            "players": {pid: {"potions": p["potions"]} for pid, p in state["players"].items()}}
+    """PendingLoss does not run victory cleanup (CombatManager.cs:1351–1450)."""
+    if state["outcome"] != "victory":
+        return state
+    result = dict(state)
+    result.pop("current_side", None)
+    result["creatures"] = {cid: {k: v for k, v in c.items() if k not in ("block", "powers", "power_state")}
+                           for cid, c in state["creatures"].items() if c["current_hp"] > 0}
+    result["players"] = {pid: {k: v for k, v in p.items() if k not in ("piles", "card_state")}
+                         for pid, p in state["players"].items()}
+    return result
 
 
 def step_request(before: Record, base_run_state: Record | None = None) -> Record:

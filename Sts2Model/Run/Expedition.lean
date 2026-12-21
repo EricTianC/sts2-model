@@ -847,27 +847,6 @@ private def acceptDriver (env : EffectEnv) (s : Expedition) (d : Driver) : Excep
 private def potionSource (env : EffectEnv) (s : Expedition) : Option RunPotionSource :=
   s.standardRewardPools.map fun pool => ⟨pool.potions, fun mid => (env.potionEffect mid).any (!·.isOpaque)⟩
 
-/-- Delicate Frond calls the single-potion factory afresh until full or refused.
-    Unlike a bulk grant, this can repeat a model and stops at the first refusal. -/
-def fillBeforeCombat (env : EffectEnv) (p : Player)
-    (resolvePool : Unit → Except String (List RewardPotionCandidate)) : Except String Player := do
-  if !p.isActiveForHooks || !p.potions.contains none ||
-      !p.relics.any (fun r => !r.isMelted && (env.runRelic r.modelId).fillPotionsBeforeCombat) then return p
-  let pool ← resolvePool ()
-  unless validOrderedPotionPool pool do throw "invalid ordered potion reward pool"
-  let some stream := p.nonCombatGenerationRng | throw "missing player NonCombatGeneration RNG"
-  let mut rng := stream
-  let mut slots := p.potions
-  for slot in p.potions, i in [:p.potions.length] do
-    if slot.isSome then continue
-    let (candidate, next) ← rollPotionCandidate pool rng
-    rng := next
-    if preventsPotionProcurement env.runRelic p then break
-    unless (env.potionEffect candidate.modelId).any (!·.isOpaque) do
-      throw s!"unknown generated potion: {candidate.modelId.entry}"
-    slots := slots.set i (some ⟨candidate.modelId⟩)
-  return { p with potions := slots, nonCombatGenerationRng := some rng }
-
 /-- Clone one seat in run order. Deck IDs and Shuffle are shared across seats. -/
 def prepareCombatPlayer (env : EffectEnv) (s : Expedition) (nextId : Nat) :
     Except String (Creature × Player × Nat × Rng × List ModelId) := do
@@ -892,9 +871,7 @@ def prepareCombatPlayer (env : EffectEnv) (s : Expedition) (nextId : Nat) :
     | .markCombatRooms _ => { r with counter := if active.contains r.modelId then 1 else 0 }
     | _ => r
   let p := { p with relics }
-  let entering ← fillBeforeCombat env { p with gold := rs.gold, nonCombatGenerationRng := ncg, combatState := some pCombat } fun _ => do
-    let some pool := s.standardRewardPools | throw "missing out-of-combat potion pool"
-    pure pool.potions
+  let entering := { p with gold := rs.gold, nonCombatGenerationRng := ncg, combatState := some pCombat }
   return (pc, entering, afterDeckId, shuffle, active)
 
 def combatStateFor (rs : RunState) (allies enemies : List Creature) (players : List Player)
@@ -941,7 +918,20 @@ private def startEncounter (env : EffectEnv) (s : Expedition) (e : ExpeditionEnc
     else throw "invalid combat act"
   let base := combatStateFor rs [pc] e.enemies [entering] afterDeckId shuffle s.isBlitz
   let cs := { base with actIndex := act, encounterSlots := e.slots }
-  let d ← (Driver.init cs s.choiceSync).opening env rs
+  let openingEnv ← if entering.potions.contains none && entering.relics.any (fun r =>
+      !r.isMelted && (env.runRelic r.modelId).fillPotionsBeforeCombat) then do
+    let some pool := s.standardRewardPools | throw "missing out-of-combat potion pool"
+    unless validOrderedPotionPool pool.potions do throw "invalid ordered potion reward pool"
+    let candidates ← pool.potions.mapM fun c => do
+      unless (env.potionEffect c.modelId).any (!·.isOpaque) do throw s!"unknown generated potion: {c.modelId.entry}"
+      let rarity : PotionRarity := match c.rarity with
+        | .rare => .rare
+        | .uncommon => .uncommon
+        | .common => .common
+      pure (c.modelId.entry, rarity)
+    pure { env with outOfCombatPotionPool := fun _ => candidates }
+  else pure env
+  let d ← (Driver.init cs s.choiceSync).opening openingEnv rs
   let s' :=
     { s with
       nav.markedCombatHistory := s.nav.markedCombatHistory ++ active.map (fun mid => (rs.totalFloors, p.playerId, mid))

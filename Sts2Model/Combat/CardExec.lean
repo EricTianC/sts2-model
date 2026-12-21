@@ -1313,7 +1313,16 @@ def prepareCombatOpening (env : EffectEnv) (cs : CombatState) (rs : RunState)
     combatEnergyCostsRng := some (cs.combatEnergyCostsRng.getD rs.rngSet.combatEnergyCosts)
     combatCardSelectionRng := some (cs.combatCardSelectionRng.getD rs.rngSet.combatCardSelection)
     combatCardGenerationRng := some (cs.combatCardGenerationRng.getD rs.rngSet.combatCardGeneration) }
-  let opening := runCombatOpeningHooks cs rs env.behaviorReg afterCreatureAdded
+  -- DelicateFrond.cs:12–23 runs inside the ordinary listener snapshot, after
+  -- creature setup. Each procurement can change subsequent listeners' state.
+  let onStart := fun (s : CombatState) (ctx : ListenerCtx) => Id.run do
+    if !(env.runRelic ctx.ref.modelId).fillPotionsBeforeCombat then return s
+    let some pid := ctx.playerId | return { s with deathEffectError := some "missing procurement owner" }
+    let some cid := ctx.ownerId | return { s with deathEffectError := some "missing procurement creature" }
+    match EffectM.runSync (env.toEffectCtx (some pid) cid) { combat := s } EffectM.fillOpenPotionSlotsOutOfCombat with
+    | .error msg => return { s with deathEffectError := some msg }
+    | .ok state => return state.combat
+  let opening := runCombatOpeningHooks cs rs env.behaviorReg afterCreatureAdded onStart
   if let some msg := opening.deathEffectError then throw msg
   prepareEnemyIntents env (prepareSideTurn opening (env.behaviorReg opening) .player)
 

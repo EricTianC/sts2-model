@@ -100,6 +100,7 @@ def encodePower (p : PowerInstance) : WirePower :=
   , stackType := encodePowerStackType p.stackType
   , allowNegative := p.allowNegative
   , amount := p.amount
+  , skipNextDurationTick := p.skipNextDurationTick
   , impaled := ImpaledArrows.fromData p.internalData
   , yahTriggered := p.internalData.getBoolD InternalKey.yahTriggered false
   , skittishTriggered := p.internalData.getBoolD InternalKey.skittishTriggered false
@@ -158,6 +159,10 @@ def encodeRelic (r : RelicInstance) : WireRelic :=
   , rarity := encodeRelicRarity r.rarity
   , isMelted := r.isMelted
   , isWax := r.isWax
+  , isUsedUp := (r.modelId.entry == "BATH_ROBES" && r.counter == 1) || r.internalData.getBoolD
+      (if r.modelId.entry == "LIZARD_TAIL" then InternalKey.lizardTailUsed else InternalKey.relicUsedUp)
+  , teaSetArmed := r.internalData.getBoolD InternalKey.venerableTeaSetArmed
+  , wuppyMaxHp := r.internalData.getNat? InternalKey.wuppyMaxHp
   , waxCombats := r.internalData.getNatD InternalKey.waxCombats
   , storedCards := r.storedCards.map encodeCard
   , counter := r.counter
