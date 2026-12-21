@@ -495,8 +495,8 @@ Lean 的暂停态同时保存外层剩余程序和内层选择；例如 `Survivo
 | `victory_iff_conditions` | 胜利状态充要刻画：无等待失败、敌方主单位全灭、无监听器阻断 |
 | `win_loss_mutually_exclusive` | 胜利与失败严格互斥 |
 | `monster_stateMachine_terminates` | 具备良序等级函数 `rank` 的无环 `MonsterStateMachine` 必然在有限步内停机于 `MoveState` |
-| `orb_turn_end_passives_preserve_capacity` | 回合末球被动保持各玩家球槽容量 |
-| `dispatchCurrentHpChanged_preserves_orbCapacities` / `healWithHooks_preserves_orbCapacities` / `dispatchHpLost_preserves_orbCapacities` | `AfterCurrentHpChanged`、带钩子治疗、生命损失及 `tryPreventDeath` / `applyPreventDeathEffect` 均不改变各玩家球槽容量 |
+| `orb_turn_end_passives_preserve_or_clear_capacity` | 回合末球被动含致死反伤：逐座位保持原容量或清零，不交换座位 |
+| `dispatchCurrentHpChanged_preserves_orbCapacities` / `healWithHooks_preserves_orbCapacities` / `dispatchHpLost_preserves_or_clears_capacity` | 治疗与血量通知保持容量；失血触发的致死反应可清空球槽 |
 | `dislodgePlayerArrows_preserves_orbCapacities` | 主动拔箭及其回调不改变任何玩家的球槽容量 |
 | `escapeCreature_preserves_orbCapacities` | 逃跑前回收箭槽并执行回调，不改变任何玩家的球槽容量 |
 | `escapeCreature_not_targetable` | 已逃跑的活体不再能被活动战斗实体查询找到 |
@@ -634,16 +634,17 @@ Lean 的暂停态同时保存外层剩余程序和内层选择；例如 `Survivo
 
 ## 4. 黄金回归向量库与关键语义边界（`lake test`）
 
-早期研发阶段曾通过独立 `.NET 9` 预言机与 Lean 4 逐行差分验证全部语义边界；v0.2.0 重构已将原 **19 族 2,460 条**经原版 C# 源码预期与 12 组 SHA-256 摘要 lock 的高价值验证向量直接收编为纯 Lean 黄金语料（[Sts2Tests/Data/*.tsv](../Sts2Tests/Data/core.tsv)），配合 340 项 Lean 单元与见证测试由 `lake test` 一键本地回归：
+当前 `lake test` 包含 874 项单元/见证和 881 条活跃语料：625 条原生 `v0.115.0` Micro、196 条自洽 `InternalContract`、60 条非引擎 `QUEUE_SET` 矩阵。下表按物理文件列出；历史 2,205 条只用 `--legacy` 单独运行。
 
 | 回归域 | 黄金语料 | 族与向量数 | 覆盖要点 |
 |---|---|---|---|
+| `micro_v01150` | [micro_v01150.tsv](../Sts2Tests/Data/micro_v01150.tsv) | **625** | [原生来源](../Sts2Tests/Data/micro_v01150.provenance.json)；费用直接取 `CardModel.cs:1998–2010` 的支付请求 |
 | `core` | [core.tsv](../Sts2Tests/Data/core.tsv) | **310**（`RNG_SEQ` 60 · `RNG_SHUFFLE` 65 · `RARITY_ODDS` 80 · `MOD_SORT` 45 · `QUEUE_SET` 60） | `SplitMix64` / `Xoshiro256**` bit-exact、IEEE-754 `Float32` 赔率、Ordinal 排序与并发 `ActionQueueSet` |
 | `combat` | [combat.tsv](../Sts2Tests/Data/combat.tsv) | **1,049**（`DMG_PIPE` 100 · `BLK_PIPE` 60 · `CREATURE_DMG` 100 · `POWER_STACK` 80 · `CARD_COST` 80 · `TURN_LIFECYCLE` 144 · `HAND_DRAW` 71 · `ATTACK_TRACE` 39 · `ARROW_TRACE` 375） | 伤防/穿甲/Osty 溢伤、Artifact、`Hook.cs:1626` 早返回、Fool 箭槽与全回合遗物/能力反应 |
-| `cards` | [cards.tsv](../Sts2Tests/Data/cards.tsv) | **833**（`TIER2_EFFECTS` 85 · `TIER2_CARD` 748） | 卡牌、全量 68 药水与怪物 `EffectM` 执行、付费归堆、Sly 弃牌嵌套续体与缺程序严格拒绝 |
+| `cards` | [cards.tsv](../Sts2Tests/Data/cards.tsv) | **834**（`TIER2_EFFECTS` 86 · `TIER2_CARD` 748） | 卡牌、全量 68 药水与怪物 `EffectM` 执行、付费归堆、Sly 弃牌嵌套续体与缺程序严格拒绝 |
 | `replay` | [replay.tsv](../Sts2Tests/Data/replay.tsv) | **151**（`TIMELINE_SEEK` 60 · `TRACE_JSON` 91） | 多人协战回放、关键帧 `seek`、FNV-1a 校验和与 `schemaVersion = 1` TraceCodec 编解码 |
 | `run` | [run.tsv](../Sts2Tests/Data/run.tsv) | **117**（`EXPEDITION` 117） | 普通房间、跨战永久牌与命名流、全 6 角色奖励/商店报价/遗物袋、药水满槽与遗物获得 |
-| **合计** | `Sts2Tests/Data/*.tsv` | **2,460** | **外加 340 项 `Sts2Tests` 单元/见证/通关测试（含 `sample_trace_export_verify`、`PotionTests` 7 项、`CharacterTests` 6 项、`ClassRelicTests` 16 项、`SharedRelicWave1ATests` 24 项、`SharedRelicWave1BTests` 25 项、`SharedRelicWave1CTests` 18 项、`OvergrowthWave2ATests` 16 项、`OvergrowthWave2BTests` 14 项与 `OvergrowthWave2CTests` 16 项套组）** |
+| **合计** | `Sts2Tests/Data/*.tsv` | **3,086** | 881 条活跃 + 2,205 条只读历史向量。`core.tsv` 中活跃的是 `MOD_SORT` 和 `QUEUE_SET`，`replay.tsv` 全部为内部契约。 |
 
 全量 68 药水溯源要点：`FAIRY_IN_A_BOTTLE` 标为 `PotionUsage.automatic`，通过 `afterPreventingDeath` 按精确槽位移除自身并按 `max(30% MaxHp, 1)` 治疗及触发 `AfterPotionUsed`（`force = true` 必杀绕过）；`AMBERGRIS` 通过 `EXTRA_TURN_POWER` 的 `shouldTakeExtraTurn` 与 `afterTakingExtraTurn`（递减层数）兑现额外回合；`ENTROPIC_BREW` 遍历空余药水栏按 `vanillaOutOfCombatPotionPool` 与每玩家 `nonCombatGenerationRng` 生成并遵守 `Sozu`；选牌/选牌堆/生成选一药水（`ATTACK_POTION`、`SKILL_POTION`、`POWER_POTION`、`COLORLESS_POTION`、`ASHWATER`、`DROPLET_OF_PRECOGNITION`、`GAMBLERS_BREW`、`LIQUID_MEMORIES`、`TOUCH_OF_INSANITY`）及 `DISTILLED_CHAOS` 统一经 `execUsePotionResumable` 与 `awaitChoice` 暂停恢复。
 

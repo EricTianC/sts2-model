@@ -109,7 +109,7 @@
 - **静态目录核证取代运行时遍历测试**：
   - 列表长度、无重复（`Nodup`）、良构性（`wellFormed`）、“全部某幕遭遇怪物均已建模”等纯静态事实，一律在对应 `Verify.lean` / 模块末尾用纯内核 `theorem ... := by decide` 证明（零 `native_decide`），**不要再为此编写运行时单元测试**。
 - **禁止重复测试引擎基线**：
-  - 基础伤害管线、护甲吸收、`Unblockable`、`Artifact`、费用早返回、`SplitMix64`/`Xoshiro256**`、`UnsafeShuffle` 排列保持等核心不变量，已由 [Sts2Tests/Data/](../Sts2Tests/Data/core.tsv) 的 2,460 条黄金向量与 `Sts2Proofs/` 全覆盖。新内容 PR **严禁**再写测试去复测核心伤防/费用基础设施，只测本次新增内容特有的状态转移、触发时机、RNG 推进与关键失败分支。
+  - 基础伤害管线、护甲吸收、`Unblockable`、`Artifact`、费用早返回、`SplitMix64`/`Xoshiro256**`、`UnsafeShuffle` 排列保持等核心不变量，已由 [Sts2Tests/Data/](../Sts2Tests/Data/core.tsv) 的 881 条活跃语料与 `Sts2Proofs/` 全覆盖。新内容 PR **严禁**再写测试去复测核心伤防/费用基础设施，只测本次新增内容特有的状态转移、触发时机、RNG 推进与关键失败分支。
 - **黄金语料只读**：`Sts2Tests/Data/*.tsv` 一律只读不改。若现有回归失败，必须对照 `reference/sts2/` 修复真实语义偏差。
 
 ### 3.2 形式化证明预算（Proof Budget）
@@ -205,12 +205,12 @@
 
 ## 硬性纪律（反过度防御 & 反过度测试）
 1. **Fail-Fast & YAGNI**：严格照 `reference/sts2/` 建模；未知 ID / 未建模路径 / 缺失 RNG 流必须返回 `.error`。禁止添加 C# 不存在的防御分支、冗余包装、`getD default` 静默吞错或“以防万一”的抽象。禁止新增仅测试用公开 API。
-2. **测试硬预算**：本次新增行为/单元测试严格控制在 **8–16 项**以内；每只怪物/机制只写 1 个高信号端到端测试；计数/唯一性/良构性/完备性一律用纯内核 `theorem ... := by decide`，**禁止**按 getter/字段/枚举拆碎测试，**禁止**复测基础伤防/费用/洗牌等已由 2,460 条黄金向量覆盖的基线逻辑。
+2. **测试硬预算**：本次新增行为/单元测试严格控制在 **8–16 项**以内；每只怪物/机制只写 1 个高信号端到端测试；计数/唯一性/良构性/完备性一律用纯内核 `theorem ... := by decide`，**禁止**按 getter/字段/枚举拆碎测试，**禁止**复测基础伤防/费用/洗牌等已由 881 条活跃语料覆盖的基线逻辑。
 3. **证明预算**：仅在本卡修改了核心引擎原语时，在 `Sts2Proofs/` 补 2–5 条实质定理；纯内容波次仅保留 `Verify.lean` / 模块内纯内核核证定理，禁止刷无意义 `rfl` 定理。
 4. **TCB 底线**：零 `sorry`、零自定义 `axiom`、零 `native_decide`、零编译器/linter 警告（包含 `unusedSimpArgs`）。列表按 ID 严格字典序排列以满足 `isStrictlySorted`。
 
 ## 交付前必须亲自运行并通过的命令
-1. `lake build && lake build sts2test && lake test`（须 0 errors / 0 warnings，全部单元与 2,460 条黄金向量 0 failures）
+1. `lake build && lake build sts2test && lake test`（须 0 errors / 0 warnings，全部单元与 881 条活跃语料 0 failures）
 2. `rg -n '(\baxiom\b|\bnative_decide\b|by\s+sorry|:=\s*sorry)' Sts2Model Sts2Proofs Sts2Tests Sts2Sim`（仅允许注释说明匹配）
 3. `rg -n 'import Sts2Model\.Content' Sts2Model/Core Sts2Model/Model Sts2Model/Hook Sts2Model/Command Sts2Model/Mechanics Sts2Model/Multiplayer Sts2Model/Combat Sts2Model/Replay Sts2Model/Run`（须 0 命中）
 4. 若新增定理，贴出 `lake env lean --stdin` 的 `#print axioms` 输出，证明仅依赖 `[propext, Classical.choice, Quot.sound]`。

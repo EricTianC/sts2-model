@@ -453,14 +453,11 @@ internal static class MicroProbe
         pcs.Hand.AddInternal(card);
 
         int eff = costsX ? energy : card.EnergyCost.GetWithModifiers(CostModifiers.All);
-        int eReq = Math.Max(0, eff);
-        int sReq = Math.Max(0, card.GetStarCostWithModifiers());
-        if (eReq > pcs.Energy && Hook.ShouldPayExcessEnergyCostWithStars(cs, player))
-        {
-            sReq += (eReq - pcs.Energy) * 2;
-            eReq = pcs.Energy;
-        }
         bool ok = pcs.HasEnoughResourcesFor(card, out _);
+        // CardModel.cs:1998–2010 returns requested amounts before LoseEnergy/LoseStars
+        // clamp balances. For unaffordable vectors this is a counterfactual payment
+        // on a disposable combat, not evidence that PlayCardAction would be legal.
+        var (eReq, sReq) = card.SpendResources().GetAwaiter().GetResult();
         return $"{eff},{(ok ? 1 : 0)},{eReq},{sReq}";
     }
 
@@ -563,6 +560,8 @@ internal static class MicroProbe
         JsonObject report = new()
         {
             ["schema"] = "sts2.micro-probe-audit.v1",
+            ["card_cost_source"] = "HasEnoughResourcesFor + SpendResources (requested amounts, not balance deltas)",
+            ["synthetic_skips"] = "QUEUE_SET is a Lean API matrix, not an engine observation",
             ["identity"] = identity,
             ["total_matched"] = totalMatched,
             ["total_mismatched"] = totalMismatched,

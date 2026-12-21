@@ -25,7 +25,7 @@ sts2_ideal/
 │   ├── Catalog/      # 静态目录 Relics (316) / Powers (304) / TemporaryPowers (22) 与 Verify.lean
 │   └── Content/      # Cards/ (717 CardDef)、Powers/、Relics/、Potions/、Monsters/、Characters/、Encounters/、Registry
 ├── Sts2Proofs/       # 10 个独立形式化证明模块（全项目零 sorry / zero axiom / zero native_decide）
-├── Sts2Tests/        # 独立测试套 (`lake test`)：780 项单元/见证测试 + 2,461 条黄金回归向量 (`Data/*.tsv`)
+├── Sts2Tests/        # `lake test`：874 项单元/见证 + 881 条活跃语料，另有 2,205 条只读历史向量
 ├── Sts2Sim/          # 极简可执行 CLI (`lake exe sts2sim`)
 ├── scripts/          # `decompile_reference.py` 与原生存档只读审计测试 (`test_*_audit.py`)
 ├── tools/            # `Sts2VersionAudit/` (Roslyn 版本行为索引/diff) 与 `Sts2StateRecorderMod/`
@@ -393,8 +393,8 @@ v1 牌张快照用可选的 `canonicalCost`、`energyCostModifiers`（应用顺�
 
 ### 5.2 增加向量回归用例
 1. 在 [Sts2Tests/VectorEval.lean](../Sts2Tests/VectorEval.lean) 添加或扩展向量指令解析；
-2. 将经原版源码或固定期望确认的 `<expected>\t<vector>` 行追加至对应的 [Sts2Tests/Data/*.tsv](../Sts2Tests/Data/core.tsv)，并同步更新 [Corpus.lean](../Sts2Tests/Corpus.lean) 中的预期计数；
-3. 运行 `lake test`，要求 `Corpus summary` 全域通过且 `failed=0`。
+2. 按证据等级核对预期。当前活跃语料：625 条原生 `v0.115.0` Micro、196 条自洽 `InternalContract`、60 条非引擎 `QUEUE_SET` 矩阵。不得用模型输出改写黄金文件，历史 TSV 只读；新增原生真值必须有版本、程序集和导出来源记录；
+3. 运行 `lake test`，检查各层计数和 `failed_domains=0`。
 
 ---
 

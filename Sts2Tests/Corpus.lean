@@ -111,11 +111,17 @@ def runCorpusSpecMode (spec : CorpusSpec) (mode : CorpusMode) : IO CorpusRunStat
       countMismatch := true
       IO.println s!"[FAIL] corpus_{spec.domain}: unexpected family {fam}"
   let ok := failed == 0 && !countMismatch
-  let suffix :=
-    if deferredLegacy > 0 then s!", deferred_legacy_v01131={deferredLegacy}" else ""
+  let mut suffix := ""
+  for (tier, label) in [(CorpusTier.microVerifiedV01150, "native_v01150"),
+                        (.internalContract, "internal_contract"), (.microSyntheticApi, "synthetic_QUEUE_SET"),
+                        (.legacyV01131, "legacy_v01131")] do
+    let n := counts.fold (fun total family count =>
+      if familyTier spec.isVerifiedV01150 family == tier then total + count else total) 0
+    if n > 0 && mode.includes tier then suffix := suffix ++ s!", {label}={n}"
+  if deferredLegacy > 0 then suffix := suffix ++ s!", deferred_legacy_v01131={deferredLegacy}"
   if evaluated > 0 || !ok then
     if ok then
-      IO.println s!"[PASS] corpus_{spec.domain} ({passed}/{evaluated} active vectors{suffix})"
+      IO.println s!"[PASS] corpus_{spec.domain} ({passed}/{evaluated} vectors{suffix})"
     else
       IO.println s!"[FAIL] corpus_{spec.domain} ({passed}/{evaluated} vectors, failed={failed}{suffix})"
   else if deferredLegacy > 0 then

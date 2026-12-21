@@ -14,7 +14,7 @@
 |---|---|---|
 | `Sts2Model` | `lean_lib` | 核心规则引擎 + 局外状态机 + 原版静态/行为内容库（零 `Sts2Proofs` / `Sts2Tests` / `Sts2Sim` / `contrib/` 导入） |
 | `Sts2Proofs` | `lean_lib` | 10 个独立形式化证明模块（单向依赖 `Sts2Model`，不参与运行时体积） |
-| `Sts2Tests` / `sts2test` | `lean_lib` / `testDriver` | `lake test` 一键执行 853 项 Lean 单元/见证测试 + 881 条活跃语料（`Sts2Tests/Data/*.tsv` 另保留 1,580 条 `Legacy v0.113.1` 向量供 `--legacy` 诊断） |
+| `Sts2Tests` / `sts2test` | `lean_lib` / `testDriver` | `lake test` 一键执行 874 项 Lean 单元/见证测试 + 881 条活跃语料（`Sts2Tests/Data/*.tsv` 另保留 2,205 条 `Legacy v0.113.1` 向量供 `--legacy` 诊断） |
 | `Sts2Sim` / `sts2sim` | `lean_lib` / `lean_exe` | 极简 CLI：卡牌程序覆盖审计、样例 Trace 导出与 `--inspect --verify`、只读原生 `.run`/`.save` 审计 |
 
 严格无环依赖顺序如下：
@@ -32,7 +32,7 @@ flowchart TD
     Run["Run (Map · Odds · Rewards · Merchant · Acquisition · Rooms · CrystalSphere · Expedition)"]
     Content["Content (Cards/* · Powers/* · Relics/* · Potions/* · Monsters/* · Characters/* · Events/* · Encounters/* · CombatPools · Registry)"]
     Proofs["Sts2Proofs (10 个独立证明模块)"]
-    Tests["Sts2Tests (853 单元/见证 + 881 活跃语料 / 1,580 Legacy)"]
+    Tests["Sts2Tests (874 单元/见证 + 881 活跃语料 / 2,205 Legacy)"]
     CLI["Sts2Sim (sts2sim 极简 CLI)"]
 
     Core --> Model --> Hook --> Command --> Mechanics --> Combat

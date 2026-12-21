@@ -32,7 +32,7 @@
 4. **零警告与零错误**：
    - `lake clean && lake build`、`lake build sts2test` 与 `dotnet build tools/Sts2VersionAudit/Sts2VersionAudit.csproj --nologo` 均须达到 **0 errors / 0 warnings**。
 5. **轻量零外依测试与审计栈**：
-   - `lake test` 直接执行全量 851 项 Lean 单元/见证测试及 881 条活跃语料（196 条 `InternalContract` + 685 条 `Micro`）；1,580 条历史 `v0.113.1` 合成向量以只读 `LegacyCorpus` 保留并可通过 `lake exe sts2test --legacy` 独立诊断（详见 [docs/verification_roadmap.md](docs/verification_roadmap.md)）。
+   - `lake test` 直接执行全量 874 项 Lean 单元/见证测试及 881 条活跃语料（625 条原生 `v0.115.0` Micro、196 条自洽 `InternalContract`、60 条非引擎 `QUEUE_SET` 矩阵）；2,205 条历史 `v0.113.1` 合成向量以只读 `LegacyCorpus` 保留并可通过 `lake exe sts2test --legacy` 独立诊断（详见 [docs/verification_roadmap.md](docs/verification_roadmap.md)）。
    - `.NET 9` 版本审计工具 `tools/Sts2VersionAudit` 仅使用 SDK 内置 Roslyn，零第三方 NuGet 包；自动化脚本 `scripts/` 一律通过 `uv run python ...` 运行，仅使用 Python 标准库。
 6. **回归失败绝不放宽断言**：
    - 当 `lake test` 中的任何单元测试或黄金向量出现不一致时，**必须立即核对 `reference/sts2/` 原版 C# 实现**并修复真实语义偏差，严禁修改断言阈值、重新导出覆盖错误黄金值或跳过用例。
@@ -58,7 +58,7 @@
 | `Sts2Model/Content/` | 统一 `CardDef` (718/718 100% 可执行 `onPlay`)、Powers (303/303 = `281` `powerEntries` + `22` `Temporary`)、Relics (316/316 100%)、Potions (68/68 + 1 钩子)、Monsters (114，四幕 100%)、Events (62/62 100%)、Characters (`SharedPools`, `6/6` 全角色 + `Verify`)、Encounters (四幕 80/80 + 8 古神) 与 `HashMap` O(1) `Registry` (`vanillaEffectEnv` / `instantiateCard`) |
 | `Sts2Model.lean` | 核心库伞形导出模块；新增 `Sts2Model/**/*.lean` 后必须同步在此 `import` |
 | `Sts2Proofs/` | 10 个独立形式化证明模块：`DamagePipeline`、`HookSafety`、`CardPiles`、`PowerSystem`、`TurnMachine`、`Determinism`、`Mechanics`、`MapTopology`、`ReplayTimeline`、`RoomInvariants` |
-| `Sts2Tests/` | 独立测试套 (`lake test`)：5 域入口 (`Core`/`Combat`/`Cards`/`Replay`/`Run`)、`Corpus`、851 项单元/见证测试、881 条活跃语料与 `Data/*.tsv`（含 1,580 条只读 `Legacy v0.113.1` 向量） |
+| `Sts2Tests/` | 独立测试套 (`lake test`)：5 域入口 (`Core`/`Combat`/`Cards`/`Replay`/`Run`)、`Corpus`、874 项单元/见证测试、881 条活跃语料与 `Data/*.tsv`（含 2,205 条只读 `Legacy v0.113.1` 向量） |
 | `Sts2Sim/` | 极简可执行 CLI (`lake exe sts2sim`)：`--worker`、`--seeded-start`、`--seeded-map`、`--seeded-replay`、`--audit-card-programs`、`--export-sample-trace`、`--inspect`、`--audit-run-history`、`--audit-act-map` |
 | `tools/` | `Sts2VersionAudit/`（Roslyn 行为索引与 `--diff`）、`Sts2CoreExtractor/`（零 Godot 共享状态/快照/FRM2 提取库）、`Sts2StateRecorderMod/`（游戏内实机录制 Mod）、`Sts2HeadlessOracle/`（借鉴 MIT `YuuLuo/spirenet` `SpireHost` 的零 `Mono.Cecil` / 真实 `GodotSharp.dll` `NullGodot` 无头原生 Oracle 与 `MicroProbe`） |
 | `scripts/` | `decompile_reference.py`（本地 `sts2.dll` 反编译校验导出）、`test_run_history_audit.py`、`test_act_map_audit.py` |
@@ -95,7 +95,7 @@
 lake build
 lake build sts2test
 
-# 2. 一键运行 851 项 Lean 单元/见证测试 + 881 条活跃语料（历史 v0.113.1 语料用 `--legacy`）
+# 2. 一键运行 874 项 Lean 单元/见证测试 + 881 条活跃语料（历史 v0.113.1 语料用 `--legacy`）
 lake test
 
 # 3. 检查非注释 sorry / axiom / native_decide（仅应匹配文档说明，无真实代码命中）
@@ -148,6 +148,6 @@ dotnet run --no-build --project tools/Sts2VersionAudit/Sts2VersionAudit.csproj -
 
 1. **严禁静默兜底与臆想防御（Strict Fail-Fast & YAGNI）**：仅按 `reference/sts2/` 真实逻辑建模；未知 ID、未建模行为、缺失命名 RNG 流与非法状态必须返回 `.error`，严禁添加 C# 中不存在的防御分支、兼容垫片（wrapper/shim）或 `getD default` 静默吞错。
 2. **核心引擎默认只读**：`Sts2Model/{Core,Model,Hook,Command,Mechanics,Multiplayer,Combat,Replay,Run}/` 在内容任务卡中严禁修改；确需新增引擎原语时须提交 C# 行号依据并保持最小正交增量。
-3. **测试硬预算（8–18 项/波次）**：每只核心怪物或机制组只编写 **1 个高信号端到端行为测试**；静态计数、`Nodup` 与覆盖完备性一律使用纯内核 `theorem ... := by decide`，严禁拆写机械碎测、严禁复测既有 2,460 条黄金向量已覆盖的基础管线、严禁修改 `Sts2Tests/Data/*.tsv` 或暴露仅测试用公开 API。
+3. **测试硬预算（8–18 项/波次）**：每只核心怪物或机制组只编写 **1 个高信号端到端行为测试**；静态计数、`Nodup` 与覆盖完备性一律使用纯内核 `theorem ... := by decide`，严禁拆写机械碎测、严禁复测既有 881 条活跃语料已覆盖的基础管线、严禁修改 `Sts2Tests/Data/*.tsv` 或暴露仅测试用公开 API。
 4. **证明预算与零 `rfl` 填充**：仅在新增/改动核心引擎原语或非平凡不变量时，在 `Sts2Proofs/` 补 **2–5 条实质性定理**（零 `sorry`/`axiom`/`native_decide`）；纯内容波次仅保留目录核证定理。
 5. **防冲突文件边界**：严格在任务卡允许的独占文件内工作；`Sts2Model.lean`、`Content/Registry.lean`、`Monsters/Verify.lean`、`Sts2Tests.lean` 等汇聚文件**仅尾部追加**且禁止重排已有行（怪物清单须按 ID 严格字典序）。

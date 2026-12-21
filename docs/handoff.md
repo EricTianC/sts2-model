@@ -11,9 +11,9 @@
 
 ## 当前主线：黄金语料重构与无头差分验证体系（`v0.115.0`）
 
-Wave 9（9A–9C-3）及 `v0.115.0` 核心规则迁移（`718/718` 卡牌、`303/303` 能力、`316/316` 遗物、`853/853` 单元/见证、`881/881` 活跃语料全绿）已完成。当前按 [verification_roadmap.md](./verification_roadmap.md) 推进 **Phases A–F**：
+Wave 9（9A–9C-3）及 `v0.115.0` 核心规则迁移（`718/718` 卡牌、`303/303` 能力、`316/316` 遗物、`874/874` 单元/见证、`881/881` 活跃语料全绿）已完成。当前按 [verification_roadmap.md](./verification_roadmap.md) 推进 **Phases A–F**：
 - **Phase A（已收敛）**：`lake test` 区分活跃语料（`InternalContract` 196 + `QUEUE_SET` 60 + 原生 `v0.115.0` `MicroProbe` 核证语料 `micro_v01150.tsv` 625）与只读 `Legacy v0.113.1`（2,205 条，经 `lake exe sts2test --legacy` 独立诊断，不篡改旧 TSV）。
-- **Phase B + B.1 语义修复与批量底座（已收敛）**：已抽离 `tools/Sts2CoreExtractor/`，建成基于 MIT `YuuLuo/spirenet` `SpireHost` 底座的 `tools/Sts2HeadlessOracle/`（支持 `draw_order` / `keep_starting_relics` / `--probe-micro --export-verified`）与 `tools/Sts2Replay/{headless,batch_oracle,omp_shards}.py`；已修复原生 `v0.115.0` `sts2.dll` 捕获的全部 5 项真实 Lean 模型语义 Bug（Osty `combat_id`、玩家死亡杀 Osty、`PowerStackType.Single`、`PowerCmd.Apply` 负层首施、怪物 `.allAllies` 排除宠物），当前 `lake test` **853/853 + 881/881**、`MicroProbe` **625/625**、`--diff-smoke` 全 6 角色 **7/7 match（112/112 检查点）**、并已跑通 18 场景多进程结构化 Fuzzer 与 OMP DeepSeek 分片/校验/聚类工具链。详见 [verification_roadmap.md](./verification_roadmap.md) 与 [tools/Sts2Replay/README.md](../tools/Sts2Replay/README.md)。
+- **无头差分**：`AUDIT001` 覆盖六角色与四条选牌/败北场景。先按 [录制规格](../tools/Sts2Replay/README.md#单人-ui-校准) 校准真实单人 UI；3P 档案不能证明单人等价。批量工具仍可用于定点分诊，不把未审计的 `MATCH` 当真值。
 - **MonsterAi 差分定位**：开场输入需保留阵型；按[选招规则](./traceability.md#25-回合状态机与怪物-ai)检查普通玩家回合开始时的公布顺序。死亡后仍在场时，先区分该怪物行动前被击杀还是行动后被 Doom 处决，再核对下轮意图、实际移动和随机流。
 - **召唤差分定位**：先对照创建 ID、`Niche` 和 [完整阵型](../Sts2Model/Content/Encounters/Slots.lean)，再检查随机目标与实际出手次序。录像输入使用 `encounterEntry`；独立 Trace 快照使用 `encounterSlots`。
 - **复洗差分定位**：同名牌看起来相同也要对照 `combat_card_index`。原版 `StableShuffle` 不保证同键实例的相对顺序，特别要保留复洗前三张牌的原序。
