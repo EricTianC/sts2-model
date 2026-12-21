@@ -497,7 +497,7 @@ private def testGamblingChip : Bool :=
               let t2Ok := match setupPlayerTurnResumable vanillaEffectEnv csT2 1 with
                 | .ok r2 => r2.pending.isNone
                 | .error _ => false
-              pend.action == .discardHand && pend.minimum == 0 && pend.maximum == hand0.length &&
+              pend.candidates == hand0.map (·.instanceId) && pend.minimum == 0 && pend.maximum == hand0.length &&
                 rDone.error.isNone && rDone.pending.isNone && hand1.length == 5 &&
                 dropIds.all (fun id => !hand1.any (·.instanceId == id)) && emptyOk && t2Ok
 
@@ -545,7 +545,7 @@ private def testToolboxAndGamblingChip : Bool :=
                             [(pendChip.chooser, pendChip.choiceId, .cards [pickedId])] rChip.sync with
                         | .ok rDone =>
                             let handFinal := (playerPiles rDone.combat 1).hand
-                            pendChip.action == .discardHand && pendChip.maximum == 6 &&
+                            pendChip.candidates.contains pickedId && pendChip.maximum == 6 &&
                               (playerPiles rChip.combat 1).hand.any (·.instanceId == pickedId) &&
                               rDone.error.isNone && rDone.pending.isNone &&
                               handFinal.length == 6 && !handFinal.any (·.instanceId == pickedId)

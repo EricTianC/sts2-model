@@ -512,11 +512,23 @@ private def checkTimelineAndExpeditionResumablePotion : Bool :=
 
   timelineOk && expOk
 
+private def forgeDagger : Bool := Id.run do
+  let .ok dagger := vanillaUpgradeCard (mkCard! "DINGY_DAGGER" 1 10) | return false
+  let buffed := { dagger with energyCost := dagger.energyCost.setThisTurn 1, baseDamage := Dec.ofNat 13 }
+  let cs := mkState [mkPlayer 1 101 "IRONCLAD" 6 0 [buffed] [] [] [] [mkPot "BLESSING_OF_THE_FORGE"]]
+    [mkAlly 101] [mkEnemy 200]
+  let (after, ok, _, _, _, _) := execUsePotionHeadless vanillaEffectEnv cs 1 0 none
+  let [up] := (playerPiles after 1).hand | return false
+  let played := execPlayCardHeadless vanillaEffectEnv after 1 10 (some 200)
+  return ok && up.upgradeLevel == 2 && up.energyCost == buffed.energyCost && played.accepted &&
+    (played.combat.findCreature 200).any (·.currentHp == 62)
+
 def allPotionTests : List (String × Bool) :=
   [ ("potion_inventory_68_complete", checkInventoryComplete)
   , ("potion_generated_choice_potions", checkGeneratedChoicePotions)
   , ("potion_hand_pile_choice_potions", checkHandAndPileChoicePotions)
   , ("potion_direct_and_character_potions", checkDirectAndCharacterPotions)
+  , ("forge_dagger_next_level_preserves_live_modifiers", forgeDagger)
   , ("potion_ambergris_extra_turn_and_entropic_brew", checkAmbergrisExtraTurnAndEntropicBrew)
   , ("potion_fairy_in_a_bottle_hooks", checkFairyInABottle)
   , ("potion_timeline_and_expedition_resumable", checkTimelineAndExpeditionResumablePotion) ]

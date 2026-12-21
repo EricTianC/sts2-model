@@ -515,12 +515,16 @@ private def hiveWave3B2MultiplayerScalingTest : Bool :=
   let flutterMp := ((t1.findCreature 201).getD default).getPowerAmount (ModelId.mkPower "FLUTTER_POWER")
   let p1Disint := ((t1.findCreature 101).getD default).getPowerAmount (ModelId.mkPower "DISINTEGRATION_POWER")
   let p2MindRot := ((t1.findCreature 102).getD default).getPowerAmount (ModelId.mkPower "MIND_ROT_POWER")
-  -- Advance KnowledgeDemon to PONDER_MOVE (T4): heals 30 * 2 = 60 HP
+  -- Ponder still requests 30 * 2 after the attack. The original party at 8/20 HP
+  -- wipes here; repeat the same move with a survivor to observe the full heal.
   let t3 := stepTurns 2 t1
   let t3Damaged := t3.updateCreature 202 fun c => { c with currentHp := 200 }
-  let t4 := enemyTurn! t3Damaged
-  let demonHpAfter := ((t4.findCreature 202).getD default).currentHp
-  reattachMp == 60 && flutterMp == 12 && p1Disint == 6 && p2MindRot == 1 && demonHpAfter == 260
+  let lost := enemyTurn! t3Damaged
+  let saved := enemyTurn! (t3Damaged.updateCreature 102 fun c => { c with currentHp := c.maxHp })
+  let demonHpAfter := ((saved.findCreature 202).getD default).currentHp
+  reattachMp == 60 && flutterMp == 12 && p1Disint == 6 && p2MindRot == 1 && demonHpAfter == 260 &&
+    !lost.isInProgress && lost.allies.all Creature.isDead && (lost.findCreature 202).any (·.currentHp == 200) &&
+    saved.isInProgress && playerHp saved == 0 && playerHp saved 102 > 0
 
 def allHiveWave3B2Tests : List (String × Bool) :=
   [ ("hive3b2_kaiser_crab_cycle_dread_rage", kaiserCrabCycleAndDreadTest)

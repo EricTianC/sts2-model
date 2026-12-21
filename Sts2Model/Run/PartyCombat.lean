@@ -47,7 +47,7 @@ def beginBattle (run : PartyRun) (env : EffectEnv) (enemies : List Creature) (sl
   let cs := { base with actIndex := act, encounterSlots := slots, encounterSize := enemies.length, encounterIsWeak := weak }
   let sync := if run.choiceSync.nextChoiceIds.isEmpty then PlayerChoiceSynchronizer.init ids else run.choiceSync
   let opened ← (Driver.init cs sync run.nextActionId run.nextHookId).opening env rs
-  return { toDriver := opened, run := cur }
+  return { toDriver := ← opened.runToInput env, run := cur }
 
 /-- Only the final ready action advances the enemy side. -/
 def act (b : PartyBattle) (env : EffectEnv) (slot : Nat) (input : ExpeditionCombatInput)

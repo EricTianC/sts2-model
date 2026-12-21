@@ -26,7 +26,7 @@ def ready (cs : CombatState) (pid : PlayerId) : Bool :=
   cs.turnReady.any fun r => r.playerId == pid && r.readyToEnd
 
 def waitingFor (cs : CombatState) (p : Player) : Bool :=
-  (cs.findCreature p.creatureId).any Creature.isAlive && !ready cs p.playerId
+  cs.takesPlayerTurn p.playerId && (cs.findCreature p.creatureId).any Creature.isAlive && !ready cs p.playerId
 
 def legalTarget (cs : CombatState) (p : Player) (kind : TargetType) (target : Option CreatureId) : Bool :=
   let living := target.bind cs.findCreature |>.filter Creature.isAlive
@@ -81,7 +81,7 @@ private def enterPlay (s : Driver) (env : EffectEnv) (pid : PlayerId) :
     let some p := s.combat.findPlayer pid | throw "missing turn participant"
     if !waitingFor s.combat p then pure s
     else
-      s.finishAction none (← runAutoPhase env s.combat pid false s.queues.nextActionId s.sync)
+      s.finishAction none (← runAutoPhase env s.combat pid false s.queues.nextActionId s.sync true)
 
 /-- CombatManager.cs:799–865. Set up every participant to first pause or
     completion. The side starts once, before any paused setup is resumed. -/
@@ -99,10 +99,6 @@ private def setupTurn (s : Driver) (env : EffectEnv) : Except String Driver := d
     next ← next.enterPlay env p.playerId
   pure next
 
-def opening (s : Driver) (env : EffectEnv) (run : RunState) : Except String Driver := do
-  let combat ← prepareCombatOpening env s.combat run (runMonsterRoomEntry env)
-  { s with combat }.setupTurn env
-
 /-- Only the last ready seat may cross the flush barrier, and no choice
     may be abandoned, even when its chooser is not the action owner. -/
 def canFlush (s : Driver) : Bool :=
@@ -119,26 +115,36 @@ private def joinPostPlay (s : Driver) (env : EffectEnv) : Except String Driver :
   let ready ← s.finishAction none (← finishPlayerTurnEndPhaseOne env s.combat s.sync)
   pure { ready with awaitingFlush := ready.outcome == .ongoing }
 
-private def maybeEndPlayerPhase (s : Driver) (env : EffectEnv) : Except String Driver := do
+def maybeEndPlayerPhase (s : Driver) (env : EffectEnv) : Except String Driver := do
   unless s.canFlush do return s
   if rippleBasinTurnNeedsHistory s.combat then throw "missing combat history for turn-end Ripple Basin"
   let combat ← prepareEnemyIntents env s.combat
   let mut next := { s with combat }
-  for p in combat.players do
-    let r ← runAutoPhase env next.combat p.playerId true next.queues.nextActionId next.sync
+  for p in combat.turnPlayers do
+    let r ← runAutoPhase env next.combat p.playerId true next.queues.nextActionId next.sync true
     next ← next.finishAction none r
     if next.outcome != .ongoing then return next
   next.joinPostPlay env
 
+/-- CombatManager.cs:865 publishes TurnStarted before processing a forced end.
+    A recorder projects this boundary and then calls maybeEndPlayerPhase. -/
+private def startPlayerSide (s : Driver) (env : EffectEnv) (deferEnd : Bool) : Except String Driver := do
+  let started ← s.setupTurn env
+  if deferEnd then pure started else started.maybeEndPlayerPhase env
+
+def opening (s : Driver) (env : EffectEnv) (run : RunState) (deferEnd : Bool := false) : Except String Driver := do
+  let combat ← prepareCombatOpening env s.combat run (runMonsterRoomEntry env)
+  { s with combat }.startPlayerSide env deferEnd
+
 /-- Resume after BeforeFlush. The enemy's input stream belongs to this
     phase; leftover answers must not leak into the next player setup. -/
-def advanceTurn (s : Driver) (env : EffectEnv) (stream : ChoiceStream) :
-    Except String Driver := do
+def advanceTurn (s : Driver) (env : EffectEnv) (stream : ChoiceStream)
+    (deferEnd : Bool := false) : Except String Driver := do
   unless s.awaitingFlush do throw "players are not ready to switch sides"
   let r ← execAfterPlayerTurnPhaseOne env { combat := s.combat, sync := s.sync, stream }
     s.queues.nextActionId true
   let post ← finishAction { s with awaitingFlush := false } none r
-  if post.outcome == .ongoing then post.setupTurn env else pure post
+  if post.outcome == .ongoing && post.pending.isEmpty then post.startPlayerSide env deferEnd else pure post
 
 def checkInput (s : Driver) : Except String Unit := do
   if s.awaitingFlush then throw "expected advance_turn before next input"
@@ -152,7 +158,7 @@ def step (s : Driver) (env : EffectEnv) (pid : PlayerId) (payload : ReplayAction
   let some p := cs.findPlayer pid | throw s!"unknown player {pid}"
   unless (cs.findCreature p.creatureId).any Creature.isAlive do throw "player is down"
   let some pcs := p.combatState | throw "missing player combat state"
-  unless cs.currentSide == .player && pcs.phase == .play do throw "not in play phase"
+  unless cs.currentSide == .player && cs.takesPlayerTurn pid && pcs.phase == .play do throw "not in play phase"
   if let some (_, pending) := s.pending.find? (fun x => x.2.actionOwner == pid) then
     throw s!"missing choice {pending.choiceId} for {pending.chooser}"
   if ready cs pid && payload != .undoEndPlayerTurn then throw "player already ended turn"
@@ -195,26 +201,54 @@ def step (s : Driver) (env : EffectEnv) (pid : PlayerId) (payload : ReplayAction
   let next ← base.finishAction (some id) r
   next.maybeEndPlayerPhase env
 
-/-- The answering player can differ from the owner of the continuation. -/
-def answer (s : Driver) (env : EffectEnv) (pid : PlayerId)
-    (choiceId : Nat) (result : ChoiceResult) : Except String Driver := do
+/-- HookPlayerChoiceContext.cs:178–227. A queued automatic pick resumes without
+    a network answer. Only a real answer may be added to the choice log. -/
+private def resumeChoice (s : Driver) (env : EffectEnv) (pid : PlayerId)
+    (choiceId : Nat) (result : Option ChoiceResult) : Except String Driver := do
   s.checkInput
-  let some (old, choice) := s.pending.find? (fun x => x.2.accepts s.combat pid choiceId result)
+  let some (old, choice) := s.pending.find? (fun x => match result with
+    | some answer => x.2.accepts s.combat pid choiceId answer
+    | none => x.2.automatic && x.2.chooser == pid && x.2.choiceId == choiceId)
     | throw s!"invalid choice {choiceId} for player {pid}"
   let (qs, id) := s.queues.resumeAction old
   let (qs, some action) := qs.getReadyAction | throw "no action to resume"
   unless action.actionId == id do throw "resumption out of order"
-  let sync := s.sync.recordChoice pid choiceId result
-  let r ← resumeCardPlay (executable env) s.combat choice id [(pid, choiceId, result)] sync
+  let phase := ((s.combat.findPlayer action.ownerId).bind (·.combatState)).map (·.phase)
+  let autoPhase := phase == some .autoPrePlay || phase == some .autoPostPlay
+  let sync := result.elim s.sync (s.sync.recordChoice pid choiceId)
+  let stream := result.toList.map (fun answer => (pid, choiceId, answer))
+  let r ← resumeCardPlay (executable env) s.combat choice id stream sync autoPhase
   let resumed ← finishAction
     { s with queues := qs.beginExecuting id, pending := s.pending.filter (·.1 != old) } (some id) r
+  if s.combat.currentSide == .enemy then
+    if resumed.outcome != .ongoing || !resumed.pending.isEmpty then return resumed
+    return ← resumed.startPlayerSide env false
   if let .hookAction _ := action.payload then
-    let some pcs := (s.combat.findPlayer action.ownerId).bind (·.combatState)
-      | throw "missing suspended player"
-    if pcs.phase == .autoPostPlay then return ← resumed.joinPostPlay env
-    if pcs.phase != .autoPrePlay then
+    let some current := phase | throw "missing suspended player"
+    if current == .autoPostPlay then return ← resumed.joinPostPlay env
+    if current != .autoPrePlay then
       return ← (← resumed.enterPlay env action.ownerId).maybeEndPlayerPhase env
   resumed.maybeEndPlayerPhase env
+
+def answer (s : Driver) (env : EffectEnv) (pid : PlayerId)
+    (choiceId : Nat) (result : ChoiceResult) : Except String Driver :=
+  s.resumeChoice env pid choiceId (some result)
+
+def resumeAutomatic (s : Driver) (env : EffectEnv) (pid : PlayerId) (choiceId : Nat) : Except String Driver :=
+  s.resumeChoice env pid choiceId none
+
+/-- Non-recording hosts drain internal hook resumes and forced turns until the
+    next player input. Enemy answers belong to the first flush only. -/
+def runToInput (s : Driver) (env : EffectEnv) (stream : ChoiceStream := []) (fuel : Nat := 2048) :
+    Except String Driver := do
+  match fuel with
+  | 0 => throw "automatic combat steps exceeded the execution limit"
+  | n + 1 =>
+    if let some (_, p) := s.pending.find? (·.2.automatic) then
+      return ← (← s.resumeAutomatic env p.chooser p.choiceId).runToInput env stream n
+    if s.awaitingFlush then return ← (← s.advanceTurn env stream).runToInput env [] n
+    unless stream.isEmpty do throw "enemy choices before all players ready"
+    return s
 
 end Driver
 end Sts2Model.Combat

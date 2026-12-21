@@ -279,6 +279,8 @@ structure WirePower where
   stolenStats : List (Nat × Int × Nat) := []
   damageReceivedThisTurn : Option Nat := none
   playsUntilTrigger : Option Nat := none
+  bombDamage : Option Int := none
+  toricBlock : Option (Int × Nat) := none
   deriving Repr, DecidableEq, Inhabited
 
 instance : ToJson WirePower where
@@ -300,7 +302,9 @@ instance : ToJson WirePower where
     (p.stolenGold.elim [] fun n => [("stolenGold", toJson n)]) ++
     (if p.stolenStats.isEmpty then [] else [("stolenStats", toJson p.stolenStats)]) ++
     (p.damageReceivedThisTurn.elim [] fun n => [("damageReceivedThisTurn", toJson n)]) ++
-    (p.playsUntilTrigger.elim [] fun left => [("playsUntilTrigger", toJson left)]))
+    (p.playsUntilTrigger.elim [] fun left => [("playsUntilTrigger", toJson left)]) ++
+    (p.bombDamage.elim [] fun damage => [("bombDamage", toJson damage)]) ++
+    (p.toricBlock.elim [] fun block => [("toricBlock", toJson block)]))
 
 instance : FromJson WirePower where
   fromJson? j := do
@@ -324,9 +328,12 @@ instance : FromJson WirePower where
     let stolenStats ← getFieldD j "stolenStats" []
     let damageReceivedThisTurn ← getFieldOpt j "damageReceivedThisTurn"
     let playsUntilTrigger ← getFieldOpt j "playsUntilTrigger"
+    let bombDamage ← getFieldOpt j "bombDamage"
+    let toricBlock ← getFieldOpt j "toricBlock"
     .ok { instanceId := iid, modelEntry := ent, applierId := applier, targetId := target, powerType := pt, stackType := st,
           allowNegative := an, amount := amt, impaled, yahTriggered := yah, skittishTriggered, lullabyTriggered,
-          darkEmbraceEtherealCount, drawsUntilTrigger, playsUntilTrigger, stolenGold, stolenStats, damageReceivedThisTurn }
+          darkEmbraceEtherealCount, drawsUntilTrigger, playsUntilTrigger, stolenGold, stolenStats, damageReceivedThisTurn,
+          bombDamage, toricBlock }
 
 def cardKeywordNames : List (String × CardKeyword) :=
   [ ("none", .none), ("exhaust", .exhaust), ("ethereal", .ethereal), ("innate", .innate)
@@ -756,6 +763,7 @@ structure WireCombatSnapshot where
   currentSide    : String := "player"
   isInProgress   : Bool := true
   isEnding       : Bool := false
+  extraTurnPlayers : List Nat := []
   nextInstanceId : Nat := 1000
   enteredCardIds : Array Nat := #[]
   nextCreatureId : Option Nat := none
@@ -796,6 +804,7 @@ instance : ToJson WireCombatSnapshot where
     , ("enemies", toJson c.enemies)
     , ("players", toJson c.players) ] ++
     (if c.encounterSlots.isEmpty then [] else [("encounterSlots", toJson c.encounterSlots)]) ++
+    (if c.extraTurnPlayers.isEmpty then [] else [("extraTurnPlayers", toJson c.extraTurnPlayers)]) ++
     (if c.enteredCardIds.isEmpty then [] else [("enteredCardIds", toJson c.enteredCardIds)]) ++
     (c.nextCreatureId.elim [] fun n => [("nextCreatureId", toJson n)]) ++
     (c.monsterAiRng.elim [] fun rng => [("monsterAiRng", toJson rng)]) ++
@@ -821,6 +830,7 @@ instance : FromJson WireCombatSnapshot where
     let ip ← getFieldD j "isInProgress" true
     let ie ← getFieldD j "isEnding" false
     let nid ← getFieldD j "nextInstanceId" 1000
+    let extraTurnPlayers ← getFieldD j "extraTurnPlayers" []
     let enteredCardIds ← getFieldD j "enteredCardIds" #[]
     let ncid ← getFieldOpt j "nextCreatureId"
     let asc ← getFieldOpt j "ascensionLevel"
@@ -845,7 +855,7 @@ instance : FromJson WireCombatSnapshot where
     let historyStartsAtCombatStart ← getFieldD j "historyStartsAtCombatStart" false
     .ok { combatId := cid, roundNumber := rn, currentSide := cs, isInProgress := ip
         , isEnding := ie, nextInstanceId := nid, nextCreatureId := ncid, ascensionLevel := asc
-        , enteredCardIds
+        , extraTurnPlayers, enteredCardIds
         , rng := rng, monsterAiRng, shuffleRng, combatEnergyCostsRng, allies := al, enemies := en, escapedCreatures := escaped, returnedGold, isBlitz, players := pl
         , combatCardSelectionRng, combatOrbsRng, combatCardGenerationRng, combatPotionGenerationRng, nicheRng
         , historyStartsAtCombatStart, isDread, deathSnapshots, encounterSlots }

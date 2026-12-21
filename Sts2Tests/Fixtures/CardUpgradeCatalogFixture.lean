@@ -8,6 +8,7 @@ private def showInstruction : UpgradeInstruction → String
   | .energy n => s!"energy:{n}"
   | .stars n => s!"stars:{n}"
   | .damage n => s!"damage:{n}"
+  | .damageByLevel n => s!"damageByLevel:{n}"
   | .block n => s!"block:{n}"
   | .addKeyword kw => s!"add:{reprStr kw |>.splitOn "." |>.getLast!}"
   | .removeKeyword kw => s!"remove:{reprStr kw |>.splitOn "." |>.getLast!}"

@@ -390,7 +390,7 @@ private def executeHookEffectOne (acc : CombatState) (reg : BehaviorRegistry) (e
   | .upgradeRandomDrawCards pid count =>
       upgradeRandomDrawCardsCore acc reg pid count
   | .gainMaxHp target amount =>
-      gainMaxHp acc target amount
+      gainMaxHp acc reg target amount modSubscribers
   | .afflictCard pid cid aff =>
       modifyCardInPiles acc pid cid fun c =>
         if c.affliction.isNone then { c with affliction := some aff } else c

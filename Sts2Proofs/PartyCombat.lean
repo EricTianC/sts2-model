@@ -24,18 +24,20 @@ theorem party_ally_power (cs : CombatState) (c : Creature) (mid : ModelId) (amt 
     (h : c.side ≠ .enemy) : initialPowerAmount cs c mid amt = amt := by
   simp [initialPowerAmount, h]
 
-/-- If every living player is ready, no number of downed players can delay
-    the enemy side. The converse applies to every survivor. -/
+/-- Only living participants can delay the next side. Extra turns need no
+    vote from seats outside the current cohort. -/
 theorem party_waiting_iff (cs : CombatState) :
     cs.players.any (Driver.waitingFor cs) = false ↔
-    ∀ p ∈ cs.players, (cs.findCreature p.creatureId).any Creature.isAlive = true →
+    ∀ p ∈ cs.players, cs.takesPlayerTurn p.playerId = true →
+      (cs.findCreature p.creatureId).any Creature.isAlive = true →
       Driver.ready cs p.playerId = true := by
   simp [Driver.waitingFor, List.any_eq_false]
 
 /-- Downed seats do not block flush, but an unanswered choice always does. -/
 theorem driver_flush_iff (d : Driver) :
     d.canFlush = true ↔ d.outcome = .ongoing ∧ d.awaitingFlush = false ∧ d.pending = [] ∧
-      ∀ p ∈ d.combat.players, (d.combat.findCreature p.creatureId).any Creature.isAlive = true →
+      ∀ p ∈ d.combat.players, d.combat.takesPlayerTurn p.playerId = true →
+        (d.combat.findCreature p.creatureId).any Creature.isAlive = true →
         Driver.ready d.combat p.playerId = true := by
   rw [← party_waiting_iff]
   simp [Driver.canFlush, and_assoc]
@@ -77,5 +79,22 @@ theorem party_resume_fresh (qs : ActionQueueSet) (old : Nat) (h : old < qs.nextA
   unfold ActionQueueSet.resumeAction
   dsimp only
   split <;> simp [h]
+
+/-- An automatic resume reuses the original candidate identities and cannot consume
+    any queued answer (including one for another seat or a later reservation). -/
+theorem automatic_resume_preserves_stream (p : PendingCardChoice) (cs : CombatState)
+    (stream : ChoiceStream) (ha : p.automatic = true) (ids : List CardInstanceId) (tail : ChoiceStream)
+    (h : p.selection cs stream = .ok (ids, tail)) : ids = p.candidates ∧ tail = stream := by
+  unfold PendingCardChoice.selection at h
+  simp only [ha, ↓reduceIte] at h
+  split at h <;> cases h <;> simp
+
+/-- A queued automatic pick excludes both a player answer and either flush path. -/
+theorem automatic_hook_blocks_answer_and_flush (d : Driver) (id : Nat) (p : PendingCardChoice)
+    (h : (id, p) ∈ d.pending) (ha : p.automatic = true) :
+    d.canFlush = false ∧ d.postPlayComplete = false ∧
+      ∀ pid slot result, p.accepts d.combat pid slot result = false := by
+  obtain ⟨left, right⟩ := driver_paused_blocks_both d id p h
+  exact ⟨left, right, by intros; simp [PendingCardChoice.accepts, ha]⟩
 
 end Sts2Proofs

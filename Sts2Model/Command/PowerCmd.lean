@@ -38,8 +38,7 @@ def tryUpgradeCard (reg : BehaviorRegistry) (card : CardInstance) : Option CardI
   if card.hasStarCostX && ops.any (fun | .stars _ => true | _ => false) then none
   return card.applyUpgradeProgram ops
 
-/-- `CardModel.DowngradeInternal` (2336–2358) resets canonical values, not arithmetic
-    deltas. Keep combat cost modifiers and keyword changes unrelated to the upgrade. -/
+/-- DampenPower.cs:34–35 saves the old level and calls RemoveAllUpgrades. -/
 private def editCardLevel (reg : BehaviorRegistry) : CardUpgradeEffect → Except String CardInstance
   | .downgrade card => do
       let behavior := reg card.modelId
@@ -48,13 +47,7 @@ private def editCardLevel (reg : BehaviorRegistry) : CardUpgradeEffect → Excep
       let some (_, some ops) := behavior.cardUpgradeSpec
         | throw s!"unmodeled card upgrade: {card.modelId.entry}"
       let base := instantiate card.ownerId card.instanceId
-      let upgraded := base.applyUpgradeProgram ops
-      let localKeys := base.keywords.filter fun k => !upgraded.hasKeyword k || card.hasKeyword k
-      let added := card.keywords.filter fun k => !upgraded.hasKeyword k && !base.hasKeyword k
-      return { card with
-        upgradeLevel := 0, baseDamage := base.baseDamage, baseBlock := base.baseBlock
-        baseStarCost := base.baseStarCost, keywords := localKeys ++ added
-        energyCost := { card.energyCost with baseCost := card.energyCost.canonical } }
+      return card.rebuildUpgradeLevel base ops 0
   | .upgrade card levels => do
       let some (cap, _) := (reg card.modelId).cardUpgradeSpec
         | throw s!"unknown card for upgrade: {card.modelId.entry}"

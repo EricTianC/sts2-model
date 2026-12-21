@@ -180,7 +180,11 @@ private def testForegoneConclusion : Bool :=
   let p1 := mkPlayer 1 101 "REGENT" 3 (draw := [d1, d2, d3])
   let ally := mkAlly 101 1 "REGENT" 70 70 0 (powers := [mkPow 10 "FOREGONE_CONCLUSION_POWER" 101 1])
   let cs0 := mkState [p1] [ally] [mkEnemy 200]
-  match setupPlayerTurnResumable vanillaEffectEnv cs0 1 1 with
+  let empty := mkState [mkPlayer 1 101 "REGENT" 3] [ally] [mkEnemy 200]
+  let emptyOk := (setupPlayerTurnResumable vanillaEffectEnv empty 1 1).toOption.any fun r =>
+    r.pending.isNone && r.sync.getChoiceId 1 == 1 && r.sync.recordedChoices.isEmpty &&
+    !(findC r.combat 101).hasPower (ModelId.mkPower "FOREGONE_CONCLUSION_POWER")
+  emptyOk && match setupPlayerTurnResumable vanillaEffectEnv cs0 1 1 with
   | .error _ => false
   | .ok rWait =>
       match rWait.pending with
@@ -327,12 +331,216 @@ private def testTyrannyAndAll304Powers : Bool :=
       (lookupPowerBehavior e.id).isSome || (lookupTemporaryPower e.id).isSome
   okTyranny && all303
 
+private def stratagem := mkPow 10 "STRATAGEM_POWER" 101 1
+private def hellraiser := mkPow 11 "HELLRAISER_POWER" 101 1 .buff .single
+private def strike (id : Nat) := mkCard! "STRIKE_IRONCLAD" 1 id
+private def defend (id : Nat) := mkCard! "DEFEND_IRONCLAD" 1 id
+
+private def autoIds (r : HeadlessCardResult) : List CardInstanceId :=
+  r.history.filterMap fun e => match e with
+    | .cardPlayStarted _ _ play => if play.isAutoPlay then some play.cardId else none
+    | _ => none
+
+private def pick (r : HeadlessCardResult) (ids : List CardInstanceId) : Except String HeadlessCardResult := do
+  let some p := r.pending | throw "missing draw choice"
+  resumeCardPlay vanillaEffectEnv r.combat p 0 [(1, p.choiceId, .cards ids)] r.sync
+
+private def chipRedraw : Except String Bool := do
+  let sly := mkCard! "TACTICIAN" 1 21
+  let p := { (mkPlayer (hand := [sly, defend 22])) with relics := [{ modelId := ModelId.mkRelic "GAMBLING_CHIP" }] }
+  let cs := mkState [p] [mkAlly (powers := [stratagem])] [mkEnemy 200]
+  let wait ← setupPlayerTurnResumable vanillaEffectEnv cs 1 0
+  let empty ← pick wait []
+  let other ← pick wait [22]
+  let paused ← pick wait [21,22]
+  let done ← pick paused [22]
+  let piles := pilesOf done.combat 1
+  return empty.combat.shuffleRng == wait.combat.shuffleRng && autoIds empty == [] &&
+    autoIds other == [] && (pilesOf other.combat 1).hand.map (·.instanceId) == [21,22] &&
+    paused.sync.getChoiceId 1 == 2 && autoIds paused == [] && (pilesOf paused.combat 1).hand.isEmpty &&
+    autoIds done == [21] && piles.hand.map (·.instanceId) == [22] && piles.discard.map (·.instanceId) == [21]
+
+private def gambleRedraw : Bool := Id.run do
+  let hand := [mkCard! "CALCULATED_GAMBLE" 1 20, mkCard! "TACTICIAN" 1 21]
+  let cs := mkState [mkPlayer (hand := hand)] [mkAlly 101] [mkEnemy 200]
+  let r := execPlayCardHeadless vanillaEffectEnv cs 1 20 (some 101)
+  let piles := pilesOf r.combat 1
+  return r.accepted && r.error.isNone && autoIds r == [21] && piles.hand.isEmpty &&
+    piles.discard.map (·.instanceId) == [21] && piles.exhaust.map (·.instanceId) == [20]
+
+private def chaosState (draw discard : List CardInstance) : CombatState :=
+  let p := { (mkPlayer (draw := draw) (discard := discard)) with
+    potions := [some { modelId := ModelId.mkPotion "DISTILLED_CHAOS" }] }
+  mkState [p] [mkAlly (powers := [stratagem])] [mkEnemy 200]
+
+private def chaosForced : Bool := Id.run do
+  let cs := chaosState [strike 20] [strike 21]
+  let r := execUsePotionResumable vanillaEffectEnv cs 1 0 (some 101)
+  let other := execUsePotionResumable vanillaEffectEnv (chaosState [strike 20, strike 21, strike 22] []) 1 0 (some 101)
+  return r.error.isNone && r.pending.isNone && r.sync.getChoiceId 1 == 1 && r.sync.recordedChoices.isEmpty &&
+    autoIds r == [20] && (findC r.combat 200).currentHp == 74 && r.combat.rng.counter == cs.rng.counter + 1 &&
+    (pilesOf r.combat 1).hand.map (·.instanceId) == [21] && other.sync.getChoiceId 1 == 0 &&
+    autoIds other == [20,21,22]
+
+private def chaosFullHand : Except String Bool := do
+  let full := (List.range PlayerPiles.maxCardsInHand).map fun i => defend (100 + i)
+  let cs := (chaosState [] [defend 21, strike 22]).updatePlayer 1 fun p =>
+    { p with combatState := p.combatState.map fun pcs => { pcs with piles.hand := full } }
+  let paused := execUsePotionResumable vanillaEffectEnv cs 1 0 (some 101)
+  let done ← pick paused [21]
+  let piles := pilesOf done.combat 1
+  return done.error.isNone && done.pending.isNone && done.sync.getChoiceId 1 == 2 &&
+    autoIds done == [22] && (findC done.combat 200).currentHp == 74 &&
+    piles.hand == full && piles.discard.map (·.instanceId) == [21,22]
+
+private def mayhemReserve : Except String Bool := do
+  let start := chaosState [strike 20] [defend 21, strike 22]
+  let cs := start.updateCreature 101 fun c => { c with powers := c.powers ++ [mkPow 12 "MAYHEM_POWER" 101 3] }
+  let paused ← runAutoPhase vanillaEffectEnv cs 1 false 0 {}
+  let done ← pick paused [21]
+  return (pilesOf paused.combat 1).play.map (·.instanceId) == [20] && paused.combat.rng == cs.rng &&
+    (pick paused [20]).toOption.isNone && done.combat.shuffleRng == paused.combat.shuffleRng &&
+    autoIds done == [20,22] && (pilesOf done.combat 1).hand.map (·.instanceId) == [21] &&
+    (findC done.combat 200).currentHp == 68 && done.sync.getChoiceId 1 == 1
+
+private def havocReserve : Except String Bool := do
+  let cs := (chaosState [] [defend 21, strike 22]).updatePlayer 1 fun p =>
+    { p with combatState := p.combatState.map fun pcs => { pcs with piles.hand := [mkCard! "HAVOC" 1 20] } }
+  let wait := execPlayCardHeadless vanillaEffectEnv cs 1 20 (some 101)
+  let done ← pick wait [21]
+  let piles := pilesOf done.combat 1
+  return autoIds done == [22] && piles.exhaust.map (·.instanceId) == [22] &&
+    piles.hand.map (·.instanceId) == [21] && piles.discard.map (·.instanceId) == [20]
+
+private def puzzle (draw discard : List CardInstance) (powers : List PowerInstance) : CombatState :=
+  let p := { (mkPlayer (draw := draw) (discard := discard)) with
+    relics := [{ modelId := ModelId.mkRelic "CENTENNIAL_PUZZLE" }] }
+  let demon := ModelId.mkMonster "KNOWLEDGE_DEMON"
+  let move : MonsterInfo :=
+    { modelId := demon, currentMoveId := "SLAP_MOVE", nextMoveId := "KNOWLEDGE_OVERWHELMING_MOVE" }
+  let enemy := { (mkEnemy 200) with modelId := demon, monster := some move }
+  { (mkState [p] [mkAlly (powers := hellraiser :: powers)] [enemy]) with monsterAiRng := some (Rng.ofSeed 72) }
+
+private def puzzleResume : Except String Bool := do
+  let cs := puzzle [strike 20] [defend 21, defend 22, defend 23] [stratagem]
+  let wait ← execEnemyTurnResumable vanillaEffectEnv cs (deferPlayerSetup := true)
+  let done ← pick wait [20]
+  let direct ← execEnemyTurnResumable vanillaEffectEnv cs (choiceStream := [(1,0,.cards [20])]) (deferPlayerSetup := true)
+  let before := wait.combat
+  return before.currentSide == .enemy && autoIds wait == [20] && (findC before 101).currentHp == 62 &&
+    (findC before 200).currentHp == 74 && (findC done.combat 101).currentHp == 46 &&
+    (pilesOf done.combat 1).hand.length == 3 && done.combat.roundNumber == 2 &&
+    done.combat == direct.combat && done.sync == direct.sync && wait.history ++ done.history == direct.history &&
+    wait.attributions ++ done.attributions == direct.attributions && done.combat.actingCreatures.isEmpty
+
+private def puzzleDriver : Except String Bool := do
+  let cs := puzzle [strike 20] ((List.range 9).map fun i => defend (21+i)) [stratagem]
+  let d := Driver.init cs {}
+  let ready ← d.step vanillaEffectEnv 1 (.endPlayerTurn true)
+  let wait ← ready.advanceTurn vanillaEffectEnv []
+  let done ← wait.answer vanillaEffectEnv 1 0 (.cards [20])
+  return wait.combat.currentSide == .enemy && wait.pending.length == 1 && wait.combat.roundNumber == 1 &&
+    done.combat.currentSide == .player && done.combat.roundNumber == 2 && done.pending.isEmpty &&
+    (pilesOf done.combat 1).hand.length == 8 && done.sync.recordedChoices == [(1,0,.cards [20])] &&
+    done.queues.queues.all (·.actions.isEmpty)
+
+private def puzzleLethal : Except String Bool := do
+  let cs := (puzzle [strike 20, strike 21, defend 22] [] []).updateCreature 200 fun c => { c with currentHp := 6 }
+  let won ← execEnemyTurnResumable vanillaEffectEnv cs (deferPlayerSetup := true)
+  let survived ← execEnemyTurnResumable vanillaEffectEnv (puzzle [strike 20, defend 21, strike 22] [] [])
+    (deferPlayerSetup := true)
+  return won.outcome == .victory && autoIds won == [20] && (findC won.combat 101).currentHp == 62 &&
+    autoIds survived == [20,22] && (findC survived.combat 200).currentHp == 68 &&
+    (pilesOf survived.combat 1).hand.map (·.instanceId) == [21]
+
+private def deathDraw : Except String Bool := do
+  let play := fun relic draw discard powers enemyPowers =>
+    let p := { (mkPlayer (hand := [strike 20]) (draw := draw) (discard := discard)) with
+      relics := [{ modelId := ModelId.mkRelic relic }] }
+    let cs := mkState [p] [mkAlly (powers := hellraiser :: powers)]
+      [mkEnemy 200 6 (powers := enemyPowers), mkEnemy 201]
+    execPlayCardHeadless vanillaEffectEnv cs 1 20 (some 200)
+  let horn := play "GREMLIN_HORN" [strike 21] [] [] []
+  let paused := play "GREMLIN_HORN" [] [defend 22, strike 21] [stratagem] []
+  let resumed ← pick paused [22]
+  let blast := play "CENTENNIAL_PUZZLE" [strike 21, defend 22, defend 23] [] []
+    [mkPow 12 "EXPLOSIVE_POWER" 200 4]
+  let hitOnce := fun (r : HeadlessCardResult) => r.error.isNone && r.pending.isNone &&
+    autoIds r == [21] && (findC r.combat 201).currentHp == 74 && (r.combat.findCreature 200).isNone &&
+    (pilesOf r.combat 1).discard.map (·.instanceId) == [21,20]
+  return hitOnce horn && hitOnce resumed && hitOnce blast && (findC blast.combat 101).currentHp == 66 &&
+    (pilesOf blast.combat 1).hand.map (·.instanceId) == [22,23] &&
+    (pilesOf resumed.combat 1).hand.map (·.instanceId) == [22] && resumed.sync.getChoiceId 1 == 1 &&
+    (resumed.combat.findPlayer 1).any (fun p => p.combatState.any (·.energy == 10))
+
+private def puzzleThorns : Bool := Id.run do
+  let cs := (puzzle [strike 21, defend 22, defend 23] [] []).updatePlayer 1 fun p =>
+    { p with combatState := p.combatState.map fun pcs => { pcs with piles.hand := [strike 20] } }
+  let target := cs.updateCreature 200 fun c => { c with powers := [mkPow 12 "THORNS_POWER" 200 2] }
+  let played := execPlayCardHeadless vanillaEffectEnv target 1 20 (some 200)
+  return played.error.isNone && autoIds played == [21] && (findC played.combat 101).currentHp == 66 &&
+    (findC played.combat 200).currentHp == 68 && (pilesOf played.combat 1).discard.map (·.instanceId) == [21,20]
+
+private def batchGenerationOrder : Bool := Id.run do
+  let owner := mkPlayer 1 101 "NECROBINDER" (hand := [mkCard! "BASH" 1 20])
+    (draw := [mkCard! "DEFEND_IRONCLAD" 1 21])
+  let other := mkAlly 102 2 "IRONCLAD" (powers := [mkPow 10 "SOULBOUND_POWER" 102 1 .buff .counter (some 101)])
+  let cs := mkState [owner, mkPlayer 2 102] [mkAlly 101 1, other] [mkEnemy 200]
+  let run := fun s ids => transformCombatCards vanillaBehaviorRegistry s 1 ids "SOUL" .none
+  let .ok (done, ids) := run cs [20, 21] | return false
+  let .ok (stopped, []) := run { cs with isEnding := true } [20, 21] | return false
+  let .error duplicate := run cs [20, 20] | return false
+  return ids == [501, 500] && done.enteredCardIds == #[501, 500, 502, 503] &&
+    (pilesOf done 1).draw.map (·.instanceId) == [501] && (pilesOf done 1).hand.map (·.instanceId) == [500] &&
+    done.countGeneratedCards 2 == 2 && stopped.nextInstanceId == 502 && stopped.enteredCardIds.isEmpty &&
+    (pilesOf stopped 1) == (pilesOf cs 1) && duplicate == "card to transform has no combat pile: 20"
+
+private def ecstasyBatch : Bool := Id.run do
+  let sad := mkCard! "SADNESS" 1 20
+  let owner := mkPlayer 1 101 "FOOL" (hand := [sad, { sad with instanceId := 21 }])
+  let ally := mkAlly 101 1 "FOOL" (powers := [mkPow 10 "ECSTASY_POWER" 101 2])
+  let cs := mkState [owner] [ally] [mkEnemy 200]
+  let .ok done := setupPlayerTurn cs (vanillaBehaviorRegistry cs) 1 0 | return false
+  let hand := (pilesOf done 1).hand
+  let failed := executeCardPileHookSteps { cs with combatCardSelectionRng := none } (vanillaBehaviorRegistry cs)
+    [.transformRandomHandCards 1 "SADNESS" "JOY" 2]
+  return hand.map (·.instanceId) == [501, 500] && hand.all (·.modelId.entry == "JOY") &&
+    done.combatCardSelectionRng.any (·.counter == 1) && done.countGeneratedCards 1 == 2 &&
+    failed.deathEffectError == some "missing combat card selection RNG"
+
+private def transformAfflictions : Bool :=
+  [("HEX_POWER", "HEXED"), ("RINGING_POWER", "RINGING")].all fun (entry, aff) => Id.run do
+    let original := mkCard! "BASH" 1 20
+    let p1 := mkPlayer 1 101 (hand := [original, { original with instanceId := 21 }, { original with instanceId := 22 }])
+    let p2 := mkPlayer 2 102 (hand := [mkCard! "BASH" 2 23])
+    let cs := mkState [p1, p2] [mkAlly 101 1, mkAlly 102 2] [mkEnemy 200]
+    let power := mkGenPower entry .debuff (if aff == "RINGING" then .single else .counter) .none false
+    let (active, some debuff) := applyPower cs (vanillaBehaviorRegistry cs) power 101 (Dec.ofNat 2) (some 200)
+      | return false
+    let .ok (fresh, some a) := transformCombatCard vanillaBehaviorRegistry active 1 20 "DEFEND_IRONCLAD" .none
+      | return false
+    let .ok (cloned, some b) := transformCombatCardToClone vanillaBehaviorRegistry fresh 1 21 original
+      | return false
+    let marked := { original with affliction := some { modelId := ModelId.mkAffliction "BOUND" } }
+    let .ok (kept, some c) := transformCombatCardToClone vanillaBehaviorRegistry cloned 1 22 marked
+      | return false
+    let .ok (other, some d) := transformCombatCard vanillaBehaviorRegistry kept 2 23 "BASH" .none | return false
+    let done := finishGeneratedCard vanillaBehaviorRegistry other (mkCard! "BASH" 1 30) (some 1) .hand .bottom
+    let cleared := removePowerCommand done (vanillaBehaviorRegistry done) 101 (·.instanceId == debuff.instanceId)
+    let check := fun state pid id expected => ((pilesOf state pid).findCard id).any fun card =>
+      card.affliction.map (·.modelId.entry) == expected
+    return [a, b, 30].all (fun id => check done 1 id (some aff) && check cleared 1 id none) &&
+      check done 2 d none && check done 1 c (some "BOUND") && check cleared 1 c (some "BOUND")
+
 def allPowerWave6DTests : List (String × Bool) :=
   [ ("wave6d_aggression_pulls_and_upgrades_discard_attacks", testAggression)
   , ("wave6d_calamity_generates_attacks_on_attack_play", testCalamity)
   , ("wave6d_call_of_the_void_generates_ethereal_cards", testCallOfTheVoid)
   , ("wave6d_creative_ai_generates_power_cards", testCreativeAi)
   , ("wave6d_ecstasy_transforms_sadness_to_joy", testEcstasy)
+  , ("ecstasy_adjacent_joy_and_selection_stream", ecstasyBatch)
+  , ("transform_batch_pile_order_before_soulbound", batchGenerationOrder)
+  , ("transform_hex_and_ringing_owner_clone_and_removal", transformAfflictions)
   , ("wave6d_entropy_interactive_hand_transform", testEntropy)
   , ("wave6d_foregone_conclusion_interactive_draw_choice_and_remove", testForegoneConclusion)
   , ("wave6d_hello_world_amount_on_turn_start_distinct_commons", testHelloWorld)
@@ -341,6 +549,17 @@ def allPowerWave6DTests : List (String × Bool) :=
   , ("wave6d_stratagem_interactive_shuffle_choose_draw", testStratagem)
   , ("wave6d_trash_to_treasure_owner_status_and_aeonglass_null_creator", testTrashToTreasure)
   , ("wave6d_tyranny_extra_draw_exhaust_and_all_303_powers_complete", testTyrannyAndAll304Powers)
+  , ("chip_sly_after_shuffle_choice", chipRedraw.toOption == some true)
+  , ("calculated_gamble_redraw_same_instance", gambleRedraw)
+  , ("distilled_chaos_forced_and_no_shuffle", chaosForced)
+  , ("mayhem_resumes_reserved_prefix", mayhemReserve.toOption == some true)
+  , ("havoc_exhausts_only_live_remainder", havocReserve.toOption == some true)
+  , ("puzzle_resume_between_hits", puzzleResume.toOption == some true)
+  , ("puzzle_driver_defers_player_setup", puzzleDriver.toOption == some true)
+  , ("puzzle_early_play_stops_lethal_batch", puzzleLethal.toOption == some true)
+  , ("puzzle_nested_thorns_draw", puzzleThorns)
+  , ("distilled_chaos_repeats_shuffle_after_hand_overflow", chaosFullHand.toOption == some true)
+  , ("death_draw_resumes_before_cleanup_and_explosive_damage", deathDraw.toOption == some true)
   ]
 
 end Sts2Tests.PowerWave6DTests

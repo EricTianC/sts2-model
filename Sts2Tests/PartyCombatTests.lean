@@ -193,7 +193,24 @@ private def autoPostReverseFlush : Except String Bool := do
   let second ← resumeCardPlay env start.combat firstPause 0 [(1,0,.cards [1002])] start.sync
   let some secondPause := second.pending | throw "missing second round pause"
   let resumed ← resumeCardPlay env second.combat secondPause 0 [(2,0,.cards [2001])] second.sync
-  return a.chooser == 1 && c.chooser == 2 && one.pending.isEmpty &&
+  -- One forced discard, one manual. The forced pick is a hook continuation,
+  -- never an answer, and cannot flush while the other seat is suspended.
+  let short := cs.updatePlayer 1 fun p => { p with combatState := p.combatState.map fun pcs =>
+    { pcs with piles.hand := pcs.piles.hand.filter (·.instanceId != 1001) } }
+  let firstVote ← (Driver.init short b.sync).step env 1 (.endPlayerTurn true)
+  let both ← firstVote.step env 2 (.endPlayerTurn true)
+  let [(_,forced),(_,manual)] := both.pending | throw "missing post-play reservations"
+  let some before := (both.combat.findPlayer 1).bind (·.combatState) | throw "missing auto owner"
+  let waiting ← both.resumeAutomatic env 1 forced.choiceId
+  let completed ← waiting.answer env 2 manual.choiceId (.cards [2001])
+  let autoOk := before.phase == .autoPostPlay && before.piles.play.map (·.instanceId) == [1000] &&
+    before.piles.hand.map (·.instanceId) == [1002] && !Driver.ready both.combat 1 &&
+    !(both.answer env 1 forced.choiceId (.cards [1002])).isOk &&
+    !(both.resumeAutomatic env 2 manual.choiceId).isOk &&
+    !(waiting.resumeAutomatic env 1 forced.choiceId).isOk && !(waiting.advanceTurn env []).isOk &&
+    waiting.sync == both.sync && completed.awaitingFlush && completed.pending.isEmpty &&
+    completed.sync.recordedChoices == [(2, manual.choiceId, .cards [2001])]
+  return autoOk && a.chooser == 1 && c.chooser == 2 && one.pending.isEmpty &&
     unused.isEmpty && outcome == .ongoing && resumed.pending.isNone && resumed.combat == whole &&
     whole.roundNumber == cs.roundNumber + 1 && second.combat.roundNumber == cs.roundNumber &&
     !(execEnemyTurnHeadless env cs 0 ((1,0,.cards [1002]) :: answers)).isOk &&

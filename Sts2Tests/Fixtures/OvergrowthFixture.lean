@@ -512,7 +512,7 @@ private def shrinkDeaths (initial : CombatState) : Except String String := do
   let dead := (damageSingleTarget other (env.behaviorReg other) 2 (Dec.ofNat 99)
     DamageProps.nonCardUnpowered (some 1) none).1
   let playerDied := (kill dead (env.behaviorReg dead) 1).1
-  let still := dispatchConfirmedDeath linked (env.behaviorReg linked) 2 none
+  let still := Id.run (dispatchConfirmedDeath (m := Id) linked (env.behaviorReg linked) 2 none)
   unless shrinkState still 1 == shrinkState linked 1 do throw "Shrink detached before the applier's confirmed death"
   let escaped := escapeCreature linked (env.behaviorReg linked) 2
   let shielded := cs.updateCreature 3 fun c =>

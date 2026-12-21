@@ -152,13 +152,17 @@ private def whisperingEarringTest : Except String Bool := do
   let some csB := cB.combat | throw "missing combat B"
   let maxEnergyA := (csA.findPlayer 1).map fun p =>
     modifyMaxEnergy csA (vanillaEffectEnv.behaviorReg csA) p (Dec.ofNat pcsA.baseMaxEnergy)
+  -- Void Form ends the first turn inside AutoPrePlay, before any external command.
+  let forced ← startBase 2 ("VOID_FORM" :: List.replicate 4 "WOUND") ["WHISPERING_EARRING"]
+  let next ← fight { forced with nav.visited := [⟨3, 0⟩] } ⟨3, 1⟩ 100 true
   return cA.phase == .combat &&
     maxEnergyA == some (Dec.ofNat 4) &&
     pcsA.energy == 3 &&
     (csA.findCreature 101).any (·.block == 8) &&
     pcsA.piles.discard.length == 2 &&
     pcsA.piles.hand.length == 3 &&
-    survivorAuto &&
+    survivorAuto && cA.choiceSync == gotA.choiceSync && cA.battle.any (·.pending.isEmpty) &&
+    (← pcs next).turnNumber == 2 && next.battle.any (fun d => !d.awaitingFlush && d.pending.isEmpty) &&
     cB.phase == .combat &&
     pcsB.energy == 0 &&
     (csB.findCreature 2).any (·.currentHp == 68) &&

@@ -180,6 +180,15 @@ def decodePower (ownerId : CreatureId) (w : WirePower) : Except String PowerInst
     |> (·.setOptNat InternalKey.playsUntilTrigger
           (if w.modelEntry == "PANACHE_POWER" || w.modelEntry == "WITHERING_PRESENCE_POWER" then
              w.playsUntilTrigger else none))
+  let d ← match w.modelEntry, w.bombDamage, w.toricBlock with
+    | "THE_BOMB_POWER", some dmg, none => pure (d.setInt InternalKey.theBombDamage dmg)
+    | "TORIC_TOUGHNESS_POWER", none, some (m, s) => do
+        if s > 28 || m < 0 || m > Dec.maxDecimal.mantissa then throw "invalid toricBlock"
+        pure (d.set InternalKey.toricToughnessBlock (.dec (Dec.ofScaled m s)))
+    | "THE_BOMB_POWER", _, _ | "TORIC_TOUGHNESS_POWER", _, _ =>
+        throw s!"missing or conflicting instance payload for {w.modelEntry}"
+    | _, none, none => pure d
+    | _, _, _ => throw s!"unexpected instance payload for {w.modelEntry}"
   let d ← w.stolenStats.foldlM (fun data (cid, value, scale) => do
     if (data.get? (toString cid)).isSome || value ≤ 0 || scale > 28 then
       throw s!"invalid stolen stat for creature {cid}"
@@ -451,6 +460,9 @@ def decodeCombatSnapshot (w : WireCombatSnapshot) (fallbackAsc : Nat := 0) : Exc
   let pl := pl.map fun p =>
     let petIds := al.filterMap fun c => if c.petOwnerId == some p.playerId then some c.id else none
     { p with combatState := p.combatState.map fun pcs => { pcs with petIds } }
+  if !w.extraTurnPlayers.isEmpty then
+    unless sd == .player && (pl.map (·.playerId)).filter w.extraTurnPlayers.contains == w.extraTurnPlayers do
+      throw "invalid extra turn players"
   unless w.enteredCardIds.all (· < w.nextInstanceId) && w.enteredCardIds.toList.Nodup do
     throw "invalid first-entry card IDs"
   .ok { combatId := w.combatId
@@ -458,6 +470,7 @@ def decodeCombatSnapshot (w : WireCombatSnapshot) (fallbackAsc : Nat := 0) : Exc
       , currentSide := sd
       , isInProgress := w.isInProgress
       , isEnding := w.isEnding
+      , extraTurnPlayers := w.extraTurnPlayers
       , nextInstanceId := w.nextInstanceId
       , enteredCardIds := w.enteredCardIds
       , nextCreatureId := w.nextCreatureId

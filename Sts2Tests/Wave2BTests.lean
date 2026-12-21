@@ -173,7 +173,16 @@ private def checkRngSelectionAndOrbsWave2B : Bool :=
   let catDraw := [mkCard! "DEFEND_DEFECT" 1 20, mkCard! "DEFEND_DEFECT" 1 21, mkCard! "DEFEND_DEFECT" 1 22]
   let rCat := execPlayCardHeadless vanillaEffectEnv
     (mkState [mkPlayer 1 101 6 0 0 [cat] catDraw] [mkAlly 101 1] [mkEnemy 200 80]) 1 10 none
-  let catOk := rCat.accepted && (findCreature rCat.combat 101).block == 15
+  let lethal := fun card draw target => execPlayCardHeadless vanillaEffectEnv
+    (mkState [mkPlayer 1 101 6 0 0 [card] draw] [mkAlly 101 1] [mkEnemy 200 5]) 1 10 target
+  let picked := lethal uproar [playAtt] (some 200)
+  let empty := lethal uproar [] (some 200)
+  let repeated := lethal cat [playAtt] none
+  let samples := fun (r : HeadlessCardResult) => r.combat.combatCardSelectionRng.map (·.counter)
+  let catOk := rCat.accepted && (findCreature rCat.combat 101).block == 15 &&
+    [picked, empty, repeated].all (fun r => r.outcome == .victory && r.error.isNone) &&
+    (playerPiles picked.combat).draw.map (·.instanceId) == [21] &&
+    samples picked == some 1 && samples empty == some 2 && samples repeated == some 5
   let fool := mkCard! "THE_FOOL" 1 10 -- auto-plays 2 from hand
   let foolHand := [mkCard! "DEFEND_DEFECT" 1 20, mkCard! "DEFEND_DEFECT" 1 21]
   let rFool := execPlayCardHeadless vanillaEffectEnv
@@ -219,8 +228,15 @@ private def checkChoiceTransformExhaustWave2B : Bool :=
   let ssDraw := (List.range 5).map fun i => mkCard! "STRIKE_IRONCLAD" 1 (20 + i)
   let rSs := execPlayCardHeadless vanillaEffectEnv
     (mkState [mkPlayer 1 101 6 0 0 [ss] ssDraw] [mkAlly 101 1] [mkEnemy 200 80]) 1 10 (some 200)
+  -- Even no eligible cards reserve one slot, unless the preceding hit ended combat.
+  let empty := fun hp => execPlayCardHeadless vanillaEffectEnv
+    (mkState [mkPlayer 1 101 6 0 0 [ss]] [mkAlly 101 1] [mkEnemy 200 hp]) 1 10 (some 200)
+  let nothing := empty 80
+  let lethal := empty 1
   let ssOk := match rSs.pending with
     | some pend =>
+        nothing.pending.isNone && nothing.error.isNone && nothing.sync.getChoiceId 1 == 1 &&
+        nothing.sync.recordedChoices.isEmpty && lethal.outcome == .victory && lethal.sync.getChoiceId 1 == 0 &&
         pend.candidates.length == 3 &&
         let pick := pend.candidates.head!
         match resumeCardPlay vanillaEffectEnv rSs.combat pend 0 [(1, pend.choiceId, .cards [pick])] rSs.sync with

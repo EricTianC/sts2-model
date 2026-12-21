@@ -995,7 +995,7 @@ def tl_37_only_own_osty_discounts_new_flatten : Bool := Id.run do
       (fun c => c.energyCost.getWithModifiers c.isCanonical)
   return played.accepted && cost next 1 3000 == some 0 && cost next 2 3001 == some 2
 
-def tl_38_sic_em_revives_the_appliers_osty_on_a_lethal_hit : Bool := Id.run do
+def tl_38_sic_em_revives_only_before_combat_ending : Bool := Id.run do
   let some cs := sampleCoopInit.combat | return false
   let poke :=
     { sampleBashCard with modelId := ModelId.mkCard "POKE", energyCost := CardEnergyCost.mkCanonical 0 }
@@ -1011,8 +1011,16 @@ def tl_38_sic_em_revives_the_appliers_osty_on_a_lethal_hit : Bool := Id.run do
     { c with currentHp := 5, powers := [mkThornsPower 3 200, own, foreignMark] }
   let ready := cs.updateCreature pet.id fun c =>
     { c with currentHp := 3, powers := c.powers ++ [mkStrengthPower 3 pet.id] }
-  let played := execPlayCardHeadless vanillaEffectEnv ready 1 poke.instanceId (some 200)
-  return played.accepted && played.outcome == .victory &&
+  -- The same lethal hit revives the attacker only if a primary enemy remains.
+  let some target := ready.findCreature 200 | return false
+  let (allyId, allocated) := ready.allocCreatureId
+  let ongoing := { allocated with enemies := ready.enemies ++ [{ target with id := allyId, powers := [] }] }
+  let played := execPlayCardHeadless vanillaEffectEnv ongoing 1 poke.instanceId (some 200)
+  let won := execPlayCardHeadless vanillaEffectEnv ready 1 poke.instanceId (some 200)
+  return won.accepted && won.outcome == .victory &&
+    (findOsty won.combat 1).any (fun c => c.id == pet.id && c.isDead && c.maxHp == 3 &&
+      !c.hasPower (ModelId.mkPower "STRENGTH_POWER")) &&
+    played.accepted && played.outcome == .ongoing && (played.combat.findCreature 200).isNone &&
     (findOsty played.combat 1).any (fun c =>
       c.id == pet.id && c.currentHp == 3 && c.maxHp == 3 &&
       -- AttackCommand.cs:552: Sic 'Em revived the attacker before its deferred cleanup.
@@ -1028,7 +1036,7 @@ def tl_39_victory_revives_before_healing_relics : Bool := Id.run do
   let ready := deadAlly.updateCreature 200 fun c => { c with currentHp := 8 }
   let won := execPlayCardHeadless vanillaEffectEnv ready 1 sampleBashCard.instanceId (some 200)
   let bothDead := ready.updateCreature 101 fun c => { c with currentHp := 0 }
-  let (defeated, outcome) := Sts2Model.Combat.checkWinCondition (Sts2Model.Combat.checkAllPlayersDead bothDead)
+  let (defeated, outcome) := Sts2Model.Combat.checkWinCondition (Sts2Model.Command.checkAllPlayersDead bothDead)
     (vanillaEffectEnv.behaviorReg bothDead)
   return won.outcome == .victory && (won.combat.findCreature 102).any (·.currentHp == 19) &&
     (won.combat.findPlayer 2).any (·.isActiveForHooks) &&
@@ -1355,7 +1363,7 @@ def allTimelineTests : List (String × Bool) :=
   , ("tl_35_osty_attacker_and_sacrifice_survive_revive", tl_35_osty_attacker_and_sacrifice_survive_revive)
   , ("tl_36_rattle_requires_history_only_with_a_living_pet", tl_36_rattle_requires_history_only_with_a_living_pet)
   , ("tl_37_only_own_osty_discounts_new_flatten", tl_37_only_own_osty_discounts_new_flatten)
-  , ("tl_38_sic_em_revives_the_appliers_osty_on_a_lethal_hit", tl_38_sic_em_revives_the_appliers_osty_on_a_lethal_hit)
+  , ("tl_38_sic_em_revives_only_before_combat_ending", tl_38_sic_em_revives_only_before_combat_ending)
   , ("tl_39_victory_revives_before_healing_relics", tl_39_victory_revives_before_healing_relics)
   , ("tl_40_sly_tutor_resumes_outer_play", tl_40_sly_tutor_resumes_outer_play)
   , ("tl_41_rain_shot_finishes_context_after_attachment", tl_41_rain_shot_finishes_context_after_attachment)

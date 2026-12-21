@@ -363,6 +363,8 @@ private def testTheGambitUnmovableAndRegistry : Bool :=
     (findC csBlk 101).isAlive &&
     (findC csUnpow 101).isAlive &&
     (findC csKill 101).isDead &&
+    csUnpow.pendingLoss.isNone && csKill.isInProgress && csKill.pendingLoss.isSome &&
+    (checkWinCondition csKill (vanillaBehaviorRegistry csKill)).2 == .defeat &&
     !(findC csKill 101).hasPower (ModelId.mkPower "THE_GAMBIT_POWER") &&
     allResolved
 

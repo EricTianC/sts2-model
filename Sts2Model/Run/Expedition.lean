@@ -148,10 +148,7 @@ def ExpeditionCombatInput.apply (input : ExpeditionCombatInput) (d : Driver) (en
       d.step env pid (.endPlayerTurn true)
     | .undoEndTurn => d.step env pid .undoEndPlayerTurn
   let xs := match input with | .endTurnWithChoices choices => choices | _ => []
-  unless next.awaitingFlush do
-    unless xs.isEmpty do throw "enemy choices before all players ready"
-    return next
-  next.advanceTurn env xs
+  next.runToInput env xs
 
 inductive ExpeditionAction where
   | enterPoint (coord : MapCoord) (resolvedRoom : RoomType)
@@ -956,7 +953,7 @@ private def startEncounter (env : EffectEnv) (s : Expedition) (e : ExpeditionEnc
       shouldGiveRewards := e.shouldGiveRewards
       fixedGoldReward := e.fixedGoldReward
       resumeParent := e.resumeParent }
-  acceptDriver env s' d
+  acceptDriver env s' (← d.runToInput env)
 
 /-- A resolved multiplayer pickup owns only its recipient's deck, personal bag
     and HP. Solo Expedition state must never be substituted for the other players. -/

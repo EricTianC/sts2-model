@@ -5,17 +5,16 @@ namespace Sts2Model.Command
 
 open Sts2Model.Core Sts2Model.Model
 
-/-- A resolved `CardPile.AddInternal` operation. Transform replaces a known slot;
-    batches append in order, with no intervening callbacks (shuffle, autoplay). -/
+/-- A resolved `CardPile.AddInternal` operation. Batches append in order,
+    with no intervening callbacks (shuffle, autoplay). -/
 inductive PileAddition where
   | bottom (card : CardInstance)
   | top (card : CardInstance)
   | insertAt (index : Nat) (card : CardInstance)
-  | replaceAt (index : Nat) (card : CardInstance)
   | batch (cards : List CardInstance)
 
 def PileAddition.hasShoot : PileAddition → Bool
-  | .bottom c | .top c | .insertAt _ c | .replaceAt _ c => c.tags.contains .shoot
+  | .bottom c | .top c | .insertAt _ c => c.tags.contains .shoot
   | .batch cards => cards.any (·.tags.contains .shoot)
 
 /-- Commit an insertion and its owner-local effects together, before publishing history
@@ -28,7 +27,6 @@ def addToCombatPile (cs : CombatState) (owner : Player) (pcs : PlayerCombatState
     | .bottom card => cards ++ [card]
     | .top card => card :: cards
     | .insertAt index card => cards.insertIdx index card
-    | .replaceAt index card => cards.set index card
     | .batch batch => cards ++ batch
   let gain := pcs.arrows.isEmpty && owner.baseArrowSlots == 0 && cs.isInProgress &&
     dest.isCombatPile && addition.hasShoot
@@ -41,7 +39,7 @@ def addToCombatPile (cs : CombatState) (owner : Player) (pcs : PlayerCombatState
 def enterCombatPile (cs : CombatState) (owner : PlayerId) (dest : PileType)
     (addition : PileAddition) : CombatState :=
   let enteredCardIds := match addition with
-    | .bottom c | .top c | .insertAt _ c | .replaceAt _ c => cs.enteredCardIds.push c.instanceId
+    | .bottom c | .top c | .insertAt _ c => cs.enteredCardIds.push c.instanceId
     | .batch cards => cards.foldl (fun ids c => ids.push c.instanceId) cs.enteredCardIds
   let indexed := { cs with enteredCardIds }
   indexed.updatePlayer owner fun p =>

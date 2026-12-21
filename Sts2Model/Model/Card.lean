@@ -23,6 +23,7 @@ inductive UpgradeInstruction where
   | energy (delta : Int)
   | stars (delta : Int)
   | damage (delta : Dec)
+  | damageByLevel (base : Nat)
   | block (delta : Dec)
   | addKeyword (keyword : CardKeyword)
   | removeKeyword (keyword : CardKeyword)
@@ -175,6 +176,7 @@ def applyUpgradeOp (c : CardInstance) : UpgradeInstruction → CardInstance
         temporaryStarCosts := if delta < 0 then
           c.temporaryStarCosts.filter (fun m => (m.cost : Int) ≤ cost) else c.temporaryStarCosts }
   | .damage delta => { c with baseDamage := c.baseDamage.add delta }
+  | .damageByLevel base => { c with baseDamage := c.baseDamage.add (Dec.ofNat (base + c.upgradeLevel)) }
   | .block delta => { c with baseBlock := c.baseBlock.add delta }
   | .addKeyword kw => c.addKeyword kw
   | .removeKeyword kw => c.removeKeyword kw
@@ -183,6 +185,19 @@ def applyUpgradeOp (c : CardInstance) : UpgradeInstruction → CardInstance
 def applyUpgradeProgram (c : CardInstance) (ops : List UpgradeInstruction) : CardInstance :=
   let upgraded := ops.foldl applyUpgradeOp { c with upgradeLevel := c.upgradeLevel + 1 }
   { upgraded with energyCost := { upgraded.energyCost with wasJustUpgraded := false } }
+
+/-- CardModel.cs:2373–2399 resets the upgraded fields before replaying retained levels.
+    Keep the live instance, external keyword edits and temporary cost modifiers. -/
+def rebuildUpgradeLevel (card base : CardInstance) (ops : List UpgradeInstruction)
+    (levels : Nat) : CardInstance :=
+  let upgraded := base.applyUpgradeProgram ops
+  let localKeys := base.keywords.filter fun k => !upgraded.hasKeyword k || card.hasKeyword k
+  let added := card.keywords.filter fun k => !upgraded.hasKeyword k && !base.hasKeyword k
+  let reset := { card with
+    upgradeLevel := 0, baseDamage := base.baseDamage, baseBlock := base.baseBlock
+    baseStarCost := base.baseStarCost, keywords := localKeys ++ added
+    energyCost := { card.energyCost with baseCost := card.energyCost.canonical } }
+  Nat.repeat (fun c : CardInstance => c.applyUpgradeProgram ops) levels reset
 
 /-- Ref: `CardModel.GetResultLocationForCardPlay()`. -/
 def defaultResultPile (c : CardInstance) : PileType :=

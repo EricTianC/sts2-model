@@ -111,7 +111,9 @@ def encodePower (p : PowerInstance) : WirePower :=
       let .dec amount := val | none
       return (← key.toNat?, amount.mantissa, amount.scale)
   , damageReceivedThisTurn := p.internalData.getNat? "damageReceivedThisTurn"
-  , playsUntilTrigger := p.internalData.getNat? InternalKey.playsUntilTrigger }
+  , playsUntilTrigger := p.internalData.getNat? InternalKey.playsUntilTrigger
+  , bombDamage := p.internalData.getInt? InternalKey.theBombDamage
+  , toricBlock := (p.internalData.getDec? InternalKey.toricToughnessBlock).map fun b => (b.mantissa, b.scale) }
 
 private def encodeLocalCost (m : LocalCostModifier) : WireLocalCost :=
   let kind := match m.costType with | .none => "none" | .absolute => "absolute" | .relative => "relative"
@@ -240,6 +242,7 @@ def encodeCombatSnapshot (cs : CombatState) : WireCombatSnapshot :=
   , currentSide := encodeCombatSide cs.currentSide
   , isInProgress := cs.isInProgress
   , isEnding := cs.isEnding
+  , extraTurnPlayers := cs.extraTurnPlayers
   , nextInstanceId := cs.nextInstanceId
   , enteredCardIds := cs.enteredCardIds
   , nextCreatureId := cs.nextCreatureId

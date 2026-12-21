@@ -114,6 +114,8 @@ structure CombatState where
       `none` falls back to one past the highest existing creature ID. -/
   nextCreatureId   : Option Nat := none
   turnReady        : List PlayerTurnReadyState := []
+  /-- CombatManager.PlayersTakingExtraTurn, in seat order. Empty on normal turns. -/
+  extraTurnPlayers : List PlayerId := []
   ascensionLevel   : Nat := 0
   isDread          : Bool := false
   isBlitz : Bool := false
@@ -140,6 +142,13 @@ structure CombatState where
   deriving Repr, DecidableEq, Inhabited
 
 namespace CombatState
+
+def takesPlayerTurn (cs : CombatState) (pid : PlayerId) : Bool :=
+  cs.extraTurnPlayers.isEmpty || cs.extraTurnPlayers.contains pid
+
+def turnPlayers (cs : CombatState) : List Player :=
+  if cs.extraTurnPlayers.isEmpty then cs.players
+  else cs.players.filter fun p => cs.extraTurnPlayers.contains p.playerId
 
 /-- `CombatState.cs:528–534`: IndexOf returns -1 for unlisted positions. Shift
     every rank by one so the missing position sorts first without signed casts. -/

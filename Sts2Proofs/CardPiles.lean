@@ -46,6 +46,23 @@ theorem upgradeProgram_preserves_card_identity (card : CardInstance) (ops : List
         all_goals split <;> simp
   exact h { card with upgradeLevel := card.upgradeLevel + 1 } ops
 
+/-- Restoring n levels accumulates the bonus at each *new* level, starting
+    from the current damage (including any prior integral adjustments). -/
+theorem damageByLevel_accumulates (card : CardInstance) (damage base n : Nat)
+    (initial : card.baseDamage = Dec.ofNat damage) :
+    let next := (List.range n).foldl (fun (c : CardInstance) _ => c.applyUpgradeProgram [.damageByLevel base]) card
+    next.upgradeLevel = card.upgradeLevel + n ∧
+      next.baseDamage = Dec.ofNat (damage + ((List.range n).map fun i => base + (card.upgradeLevel + i + 1)).sum) := by
+  induction n with
+  | zero => simp [initial]
+  | succ n ih =>
+      obtain ⟨level, value⟩ := ih
+      simp only [List.range_succ, List.foldl_append, List.foldl_cons, List.foldl_nil]
+      generalize List.foldl _ card (List.range n) = prior at level value ⊢
+      simp only [CardInstance.applyUpgradeProgram, List.foldl_cons, List.foldl_nil,
+        CardInstance.applyUpgradeOp, level, value]
+      simp [Dec.add, Dec.ofNat, Dec.pow10, Nat.add_assoc, Int.add_assoc]
+
 /-- The terminal check wins even when a selected card's upgrade rule is missing. -/
 theorem upgradeCombatPileCards_ending (cs : CombatState) (reg : BehaviorRegistry) (pid : PlayerId)
     (piles : List PileType) (select : CardInstance → Bool) (ending : isCombatEnding cs reg = true) :
@@ -107,8 +124,10 @@ theorem transformCombatCard_ending_allocates_without_inserting
     (known : makeCardFromReg (reg cs.allocInstanceId.2) entry pid cs.nextInstanceId = some replacement)
     (ending : cs.isEnding = true) :
     transformCombatCard reg cs pid cid entry upgrade = .ok (cs.allocInstanceId.2, none) := by
-  simp only [CombatState.allocInstanceId] at known
-  simp only [transformCombatCard, CombatState.allocInstanceId, known]
+  simp only [CombatState.allocInstanceId, makeCardFromReg, Option.map_eq_some_iff] at known
+  obtain ⟨make, registered, _⟩ := known
+  simp only [transformCombatCard, transformCombatCards, List.isEmpty_cons, List.length_cons,
+    List.length_nil, registered, Bool.false_eq_true, ↓reduceIte]
   cases cs
   cases ending
   rfl
@@ -407,10 +426,23 @@ theorem enterCombatPile_index (cs : CombatState) (pid : PlayerId) (dest : PileTy
   cases pos <;> simp [resolvePileAddition, enterCombatPile, CombatState.updatePlayer] <;>
     split <;> simp
 
+/-- Removing adjacent originals leaves the same insertion index twice.
+    Only the two replacements swap; both untouched segments retain order. -/
+theorem transform_adjacent_order (before after : List CardInstance) (a b : CardInstance) :
+    let i := before.length
+    let removed := ((before ++ a :: b :: after).eraseIdx i).eraseIdx i
+    ∀ x y, (removed.insertIdx i x).insertIdx i y = before ++ y :: x :: after := by
+  dsimp only
+  induction before with
+  | nil => intros; rfl
+  | cons c cs ih =>
+      intro x y
+      exact congrArg (List.cons c) (ih x y)
+
 /-- A transform issues a new index without recycling the old assignment. -/
 theorem transform_preserves_card_index (cs : CombatState) (pid : PlayerId) (dest : PileType)
     (slot i : Nat) (card : CardInstance) (h : i < cs.enteredCardIds.size) :
-    (enterCombatPile cs pid dest (.replaceAt slot card)).enteredCardIds[i]? = cs.enteredCardIds[i]? := by
+    (enterCombatPile cs pid dest (.insertAt slot card)).enteredCardIds[i]? = cs.enteredCardIds[i]? := by
   simp [enterCombatPile, CombatState.updatePlayer, Array.getElem?_push, h, Nat.ne_of_lt h]
 
 /-- Population creates one combat instance per deck card, linking in original deck order. -/
@@ -567,5 +599,30 @@ theorem removeStoredCard_consumes_one (relic : RelicInstance) (chosen : CardInst
   · have := List.length_pos_of_mem present
     omega
   · simp
+
+/-- At a shuffle pause the unmodified prefix is already in Play, in order.
+    Recovering the old draw stack does not require the choice or any RNG state. -/
+theorem reserveDrawPrefix_partition (cs : CombatState) (p : Player) (pcs next : PlayerCombatState)
+    (n : Nat) (cards : List CardInstance)
+    (h : reserveDrawPrefix cs p pcs n none = .ok (next, cards)) :
+    cards = pcs.piles.draw.take n ∧ next.piles.play = pcs.piles.play ++ cards ∧
+    cards ++ next.piles.draw = pcs.piles.draw ∧ next.piles.hand = pcs.piles.hand ∧
+    next.piles.discard = pcs.piles.discard := by
+  simp [reserveDrawPrefix, List.splitAt_eq] at h
+  obtain ⟨rfl, rfl⟩ := h
+  exact ⟨rfl, rfl, List.take_append_drop _ _, rfl, rfl⟩
+
+/-- A short reservation really exhausts Draw, and the next request is exactly
+    the shortfall, independent of the size of the pre-existing Play pile. -/
+theorem reserveDrawPrefix_shortfall (cs : CombatState) (p : Player) (pcs next : PlayerCombatState)
+    (n : Nat) (cards : List CardInstance)
+    (h : reserveDrawPrefix cs p pcs n none = .ok (next, cards)) (short : cards.length < n) :
+    next.piles.draw = [] ∧ cards = pcs.piles.draw ∧ n - cards.length = n - pcs.piles.draw.length := by
+  obtain ⟨prefixEq, _, partition, _⟩ := reserveDrawPrefix_partition cs p pcs next n cards h
+  have len := congrArg List.length prefixEq
+  rw [List.length_take] at len
+  have full : cards = pcs.piles.draw := prefixEq.trans (List.take_of_length_le (by omega))
+  rw [full] at partition ⊢
+  exact ⟨List.append_cancel_left (partition.trans (List.append_nil _).symm), rfl, rfl⟩
 
 end Sts2Proofs
