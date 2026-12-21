@@ -384,7 +384,7 @@ Lean 的暂停态同时保存外层剩余程序和内层选择；例如 `Survivo
 | [Sts2Sim/RunHistoryAudit.lean](../Sts2Sim/RunHistoryAudit.lean) · [ActMapAudit.lean](../Sts2Sim/ActMapAudit.lean) | `RunHistory` / `SerializableRun` | 两个独立只读命令：schema 9 账目与终局记录，schema 16 当前幕图和已走边 |
 | [tools/Sts2VersionAudit/Program.cs](../tools/Sts2VersionAudit/Program.cs) · [BehaviorInventory.cs](../tools/Sts2VersionAudit/BehaviorInventory.cs) | 轻量化 Roslyn 版本差异审计器 | 仅输出 `docs/model_behavior_inventory.json`（1,527 个具体模型指纹雷达）并支持 `--diff old.json new.json` |
 | [tools/Sts2Replay/](../tools/Sts2Replay/README.md) | 录制解析、原生差分与时间线查看器 | `.sts2rec` (`sts2.rec.v2`) / v1 读取与重打包、战斗与单步差分 (`sts2sim --worker`) 及 HTTP 查看器 |
-| [contrib/](../contrib/README.md) | 归档外围工具与下游示例 | `silent_rl` 与 `examples`（`ModTemplates`、`ReplayAnalyzerExample`） |
+| [contrib/](../contrib/README.md) | 归档下游示例 | `examples`（`ModTemplates`、`ReplayAnalyzerExample`） |
 
 ---
 

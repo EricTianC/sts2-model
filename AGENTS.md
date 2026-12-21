@@ -63,7 +63,7 @@
 | `tools/` | `Sts2VersionAudit/`（Roslyn 行为索引与 `--diff`）、`Sts2CoreExtractor/`（零 Godot 共享状态/快照/FRM2 提取库）、`Sts2StateRecorderMod/`（游戏内实机录制 Mod）、`Sts2HeadlessOracle/`（借鉴 MIT `YuuLuo/spirenet` `SpireHost` 的零 `Mono.Cecil` / 真实 `GodotSharp.dll` `NullGodot` 无头原生 Oracle 与 `MicroProbe`） |
 | `scripts/` | `decompile_reference.py`（本地 `sts2.dll` 反编译校验导出）、`test_run_history_audit.py`、`test_act_map_audit.py` |
 | `tools/Sts2Replay/` | 统一录制读取/还原、实录协议翻译、原生 `sts2sim --worker` 战斗与单步差分、批量扫描、时间线查看器与测试 |
-| `contrib/` | 归档外围工具与下游示例（`silent_rl`、`examples`），不参与默认核心构建 |
+|`contrib/`|归档下游示例（`examples`），不参与默认核心构建|
 | `docs/` | [架构指南](docs/architecture.md)、[交接与续做路线图](docs/handoff.md)、[无头差分验证路线图](docs/verification_roadmap.md)、[多 Agent 协作指南](docs/collaboration.md)、[行为覆盖现状](docs/card_extraction_status.md)、[Mod 指南](docs/modder_guide.md)、[源码与定理溯源](docs/traceability.md)与[行为清单](docs/model_behavior_inventory.json) |
 
 ---

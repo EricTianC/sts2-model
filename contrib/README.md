@@ -6,5 +6,4 @@
 
 | 目录 | 说明 |
 |---|---|
-| [`silent_rl/`](silent_rl/silent_rl.md) | 固定课程单人猎手 JSONL 下游示例环境（早期接口归档） |
 | [`examples/`](examples/) | 原 `ModTemplates.lean`、`ReplayAnalyzerExample.lean` 模板与下游参考（早期接口归档） |
