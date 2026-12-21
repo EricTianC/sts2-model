@@ -30,11 +30,17 @@ uv run python tools/Sts2Replay/differential.py <file> --combat 1 --witness --out
 uv run python tools/Sts2Replay/differential.py case.json --verify-witness
 ```
 
-Worker 协议为 `sts2.replay-input.v3`。步骤使用独立的 `stepId` 与可选 `checkpointSeq`，支持多人交互、Dread 局、已建模附魔/费用修饰、纯局外遗物、暂停与逆序恢复、`GenericHookGameAction` 选牌；缺少必要字段、未知模式（如 Blitz）或未知内容会显式报错或标记 `unsupported`。
+Worker 协议为 `sts2.replay-input.v4`。步骤使用独立的 `stepId` 与可选 `checkpointSeq`，支持多人交互、Dread 局、已建模附魔/费用修饰、纯局外遗物、暂停与逆序恢复、`GenericHookGameAction` 选牌；缺少必要字段、未知模式（如 Blitz）或未知内容会显式报错或标记 `unsupported`。
 
 手动或卡牌强制结束回合后，全员就绪的动作停在 `BeforeFlush` 之后。录像已排入 `ReadyToBeginEnemyTurnAction` 时，对拍此处的手牌、以太牌消耗及钩子结果；独立的 `advance_turn` 再执行弃牌、换边与下一回合。它不是玩家输入。旧录像应重新提取步骤，不直接复用 v2 请求。
 
+首回合进入出牌阶段前就可能获胜。`CombatManager.cs:843–865` 在自动出牌后先判胜，只有战斗仍继续才发布 `TurnStarted`。录像须有 `combat_began`、首回合玩家侧 `Start` 或 `AutoPrePlay` 期间的 `is_ending`、`combat_won` 和 `combat_ended`。此时直接比较 `begin` 的终局，不补玩家动作或虚构回合检查点。只有胜利标记、缺失过程帧或已经进入 `Play` 均不能免除回合证据。
+
+自动阶段中，已预留但无需玩家回答的 Hook 由 `resume_auto` 按原选择者和编号恢复。它不接受答案，也不计作外部输入。开场自动结束时保留 `turn_started` 检查点，再按实际切边生成一次 `advance_turn`；无需额外的 `end_turn`。
+
 牌堆按 `[combat_card_index, entry, current_upgrade_level]` 逐项比较。出牌和选牌也使用网络编号，而非手牌位置或 Lean 内部实例号。整场从开场登记表连续重放，即使原牌被移除也不复用旧编号。
+
+能力按原生监听顺序逐实例比较名称和层数，多实例还比较实例模式、施加者和目标，不比较进程私有编号。炸弹保留各自的伤害，环形坚韧保留修正后的格挡（十进制尾数和小数位数），不从剩余回合数推算。`FUR_COAT` 按存档中成对的列、行和当前房间坐标恢复，不使用显示计数。更新后请 `lake build sts2sim`，从原录像重新生成请求、差分报告与见证（`sts2.differential.v2`、`sts2.witness.v2`）。
 
 ## 单步差分
 
@@ -42,7 +48,7 @@ Worker 协议为 `sts2.replay-input.v3`。步骤使用独立的 `stepId` 与可�
 uv run python tools/Sts2Replay/differential.py <file> --mode step --limit 10
 ```
 
-使用 `sts2.step-input.v2` 对一个已完成的 `PlayCardAction` 边界独立出牌，输出 `match` / `mismatch` / `unsupported` / `incomplete`。
+使用 `sts2.step-input.v3` 对一个已完成的 `PlayCardAction` 边界独立出牌，输出 `match` / `mismatch` / `unsupported` / `incomplete`。
 
 旧录像若缺少 `next_combat_card_index`，单步仍可比较已有卡牌；需要预测新卡编号时返回 `unsupported`。此时请从开场做战斗差分，不能用局中可见的最大编号推算游标。
 
@@ -104,6 +110,8 @@ uv run python -m tools.Sts2Replay.omp_shards --triage-divergences .agent_works/o
 每个并发 worker 进程内常驻 1 个 `Sts2HeadlessOracle --worker` 与 1 个 `sts2sim --worker`，免除单场景重启开销；`--keep-traces` 支持 `diverged`（默认省空间）、`diverged_and_novel`（保留分歧与新增覆盖度样本）及 `all`。
 
 `MAD_SCIENCE` 由 `TINKER_TIME` 事件配置。`deck` 和 `draw_order` 按实例指定，例如 `{"entry":"MAD_SCIENCE","upgraded":true,"tinker_time_rider":"WISDOM"}`。附加效果唯一确定牌型：攻击 `SAPPING/VIOLENCE/CHOKING`，技能 `ENERGIZED/WISDOM/CHAOS`，能力 `EXPERTISE/CURIOUS/IMPROVEMENT`。不能用裸卡名或预览用的 `NONE`。回放读取实录属性，不从场景请求推断缺失的牌型。
+
+历史录像若牌型和附加效果均为 `None`，即使整场没打出该牌，回放也会拒绝。重新审计会分别报告录像配置和请求错误，不覆盖历史批次的可信标记。
 
 `results.jsonl` 的 `status` 是原始差分结果，`audit` 独立报告请求兑现、原生执行和录像完整性。构造牌组在领取遗物前检查，强制抽牌顺序在实际重排后检查；选择按预留编号和实际范围验证。原生测试模式自动选包须有完成凭据。即使 MATCH，任何未通过审计的录像也会保留供排查，且不计入 `trusted_status_counts`。该审计仅涵盖所记录的边界，不证明无头宿主与 UI 完全等价。
 

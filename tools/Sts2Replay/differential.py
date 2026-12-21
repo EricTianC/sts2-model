@@ -12,6 +12,7 @@ import sys
 import time
 import zlib
 from contextlib import contextmanager
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -25,10 +26,10 @@ ROOT = Path(__file__).resolve().parents[2]
 Record = dict[str, Any]
 SUPPORTED_SCHEMAS = frozenset(("sts2_ideal.full_recorder.v1", "sts2_ideal.recorder.v2"))
 PILES = protocol.PILES
-REPLAY_INPUT_SCHEMA = "sts2.replay-input.v3"
-STEP_INPUT_SCHEMA = "sts2.step-input.v2"
-DIFFERENTIAL_SCHEMA = "sts2.differential.v1"
-WITNESS_SCHEMA = "sts2.witness.v1"
+REPLAY_INPUT_SCHEMA = "sts2.replay-input.v4"
+STEP_INPUT_SCHEMA = protocol.STEP_INPUT_SCHEMA
+DIFFERENTIAL_SCHEMA = "sts2.differential.v2"
+WITNESS_SCHEMA = "sts2.witness.v2"
 
 
 def _audit(snapshot: Record, seq: int, previous: Record, events: list) -> None:
@@ -66,6 +67,7 @@ def _extract(path: Path, combat_index: int, context: Record) -> Record:
     session = None
     next_step_id = 1
     opening_emitted = False
+    opening_victory = protocol.OpeningVictory()
     in_flight: dict[int, Record] = {}
     paused: dict[int, Record] = {}
     resumed_ids: dict[int, int] = {}
@@ -73,6 +75,9 @@ def _extract(path: Path, combat_index: int, context: Record) -> Record:
     ready_round = 0
     turn_started_round = 0
     pending_turn_step: Record | None = None
+    # Hook choice IDs are local to a chooser. An automatic pick has a
+    # reservation and queue resume but no player_choice_received event.
+    auto_phase_slots: dict[int, int] = {}
     enemy_turn = False
     flush_queued = False
     finishing = False
@@ -100,7 +105,7 @@ def _extract(path: Path, combat_index: int, context: Record) -> Record:
         checkpoints[seq] = {"label": label, "observed": protocol.observed(snapshot, outcome)}
 
     for expected, raw in enumerate(recording.recording_range(path, first, last), first):
-        row = json.loads(raw)
+        row = json.loads(raw, parse_float=Decimal)
         seq, kind = row["seq"], row["event_kind"]
         if seq != expected or row.get("schema") not in SUPPORTED_SCHEMAS or row["combat_index"] != combat_index:
             raise ValueError(f"unexpected recorder schema, sequence or combat at seq {seq}")
@@ -128,6 +133,8 @@ def _extract(path: Path, combat_index: int, context: Record) -> Record:
                                          "action_class": row.get("active_action_class")})
             continue
         cs = snapshot.get("combat_state") if snapshot else None
+        if not steps:
+            opening_victory.observe(kind, cs)
         if cs:
             enemy_turn = cs["current_side"] == "Enemy"
             _audit(snapshot, seq, previous, context["rng_audit"])
@@ -145,7 +152,12 @@ def _extract(path: Path, combat_index: int, context: Record) -> Record:
                             resumed_old = old_id
                             break
                 if resumed_old is not None:
-                    paused.pop(resumed_old, None)
+                    suspended = paused.pop(resumed_old, None)
+                    if suspended is not None:
+                        player = int(action["owner_id"])
+                        slot = suspended.get("auto_slot")
+                        if slot is not None:
+                            emit("resume_auto", {"player": player, "choice": slot})
                 ensure_begin()
                 in_flight[action_id] = {"kind": "hook", "class": action["action_class"],
                                         "owner": int(action["owner_id"]), "instance_id": instance_id}
@@ -187,6 +199,18 @@ def _extract(path: Path, combat_index: int, context: Record) -> Record:
                     else:
                         ready_players.discard(input_data["player"])
                 continue
+        elif kind == "player_choice_reserved":
+            if cs and any(p["phase"] in ("AutoPrePlay", "AutoPostPlay") for p in cs["players"]):
+                auto_phase_slots[int(payload["player_net_id"])] = payload["choice_id"]
+            continue
+        elif kind == "about_to_switch_to_enemy_turn" and flush_queued:
+            # AutoPrePlay can end a turn without an external action returning.
+            if in_flight or paused:
+                raise ValueError(f"seq {seq}: turn switch with unfinished actions")
+            if pending_turn_step is None:
+                pending_turn_step = emit("advance_turn")
+            flush_queued = False
+            continue
         elif kind == "player_unended_turn":
             # CardSelectCmd.UndoEndTurnIfNecessary can revoke readiness
             # inside EndPlayerTurnAction before the hook starts executing.
@@ -223,6 +247,8 @@ def _extract(path: Path, combat_index: int, context: Record) -> Record:
                         candidate = protocol.action_input(action)
                         meta["input"] = {k: v for k, v in candidate.items() if k != "choices"}
                 meta["instance_id"] = action.get("instance_id", meta.get("instance_id"))
+                if meta["kind"] == "hook":
+                    meta["auto_slot"] = auto_phase_slots.pop(int(meta["owner"]), None)
                 paused[action_id] = meta
             continue
         elif kind == "action_resumed_in_queue":
@@ -234,6 +260,11 @@ def _extract(path: Path, combat_index: int, context: Record) -> Record:
         elif kind == "player_choice_received":
             ensure_begin()
             choice = protocol.choice_input(payload)
+            if auto_phase_slots.get(choice["player"]) == choice["choice"]:
+                del auto_phase_slots[choice["player"]]
+            for meta in paused.values():
+                if meta.get("auto_slot") == choice["choice"] and int(meta["owner"]) == choice["player"]:
+                    del meta["auto_slot"]
             # A BlockingPlayerChoiceContext completes inside the enemy move.
             # A paused action instead resumes via its own answer step.
             if pending_turn_step is not None and enemy_turn and not paused:
@@ -299,6 +330,8 @@ def _extract(path: Path, combat_index: int, context: Record) -> Record:
                 turn_started_round = max(turn_started_round, round_number)
             continue
         elif kind == "combat_ended":
+            if not steps and opening_victory.complete:
+                ensure_begin()
             if not cs or not steps:
                 raise ValueError(f"seq {seq}: no matching terminal transition")
             outcome = "victory" if won else "defeat"
@@ -737,7 +770,7 @@ def _plays(lines):
     pending = {}
     base_run_state: Record | None = None
     for line_no, line in enumerate(lines, 1):
-        row = json.loads(line)
+        row = json.loads(line, parse_float=Decimal)
         if not isinstance(row, dict) or row.get("schema") not in SUPPORTED_SCHEMAS:
             raise ValueError(f"line {line_no}: expected full_recorder.v1 or recorder.v2")
         snapshot = row.get("state_snapshot")

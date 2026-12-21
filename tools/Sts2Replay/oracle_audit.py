@@ -109,6 +109,7 @@ class TraceAudit:
         self.session = self.player = self.encounter = None
         self.initial: dict | None = None
         self.setup = self.began = self.turn = self.won = self.ended = False
+        self.opening_victory = protocol.OpeningVictory()
         self.terminal_action = None
         self.cleanup: set[str] = set()
         self.scenario_checked = False
@@ -271,9 +272,19 @@ class TraceAudit:
             prefix = audit["draw_order"]
             if not _matches_cards(spec.get("draw_order", []), prefix, draw=True) or len(prefix) > len(draw) or any(
                     card["entry"] != draw[i]["entry"] or card["upgraded"] is not draw[i]["is_upgraded"]
-                    or (card["entry"] == "MAD_SCIENCE" and card["tinker_time_rider"] != protocol.tinker_rider(draw[i]))
+                    or (card["entry"] == "MAD_SCIENCE" and card["tinker_time_rider"] != self._rider(draw[i]))
                     for i, card in enumerate(prefix)):
                 self._issue("scenario", "draw_order")
+
+    def _rider(self, card: dict) -> str | None:
+        if card["entry"] != "MAD_SCIENCE":
+            return None
+        try:
+            return protocol.tinker_rider(card)
+        except ValueError:
+            # Preserve independent checks of the request and the rest of the setup.
+            self._issue("recording", "tinker_time_rider")
+            return None
 
     def _combat(self, snapshot: dict, kind: str, p: dict) -> list:
         inventory = set()
@@ -338,10 +349,9 @@ class TraceAudit:
             if (len(ids) != len(deck) or not all(_nat(i) for i in ids) or len(indexes) != len(deck) or cursor != len(deck)
                     or {card["deck_version_id"] for card in piles["Draw"]} != ids):
                 self._issue("recording", "deck_instances")
-            riders = {card["instance_id"]: protocol.tinker_rider(card) for card in deck if card["entry"] == "MAD_SCIENCE"}
+            riders = {card["instance_id"]: self._rider(card) for card in deck if card["entry"] == "MAD_SCIENCE"}
             for card in piles["Draw"]:
-                rider = protocol.tinker_rider(card) if card["entry"] == "MAD_SCIENCE" else None
-                if rider != riders.get(card["deck_version_id"]):
+                if self._rider(card) != riders.get(card["deck_version_id"]):
                     self._issue("recording", "tinker_time_rider")
         return piles["Draw"]
 
@@ -409,6 +419,8 @@ class TraceAudit:
             if not _nat(row[key]) or row[key] != expected:
                 self._issue("recording", key)
         snapshot = row["state_snapshot"]
+        if self.setup and not self.turn:
+            self.opening_victory.observe(kind, snapshot.get("combat_state"))
         run, sync = snapshot["run_state"], snapshot["synchronizer_ids"]
         (p,) = run["players"]
         if kind == "run_started":
@@ -452,7 +464,8 @@ class TraceAudit:
         if not self.ended:
             self._issue("oracle", "missing_terminal_health", unknown=True)
         for name, seen in (("run_started", self.initial), ("combat_setup", self.setup), ("combat_began", self.began),
-                           ("turn_started", self.turn), ("combat_history_entry", self.step), ("combat_ended", self.ended)):
+                           ("turn_started", self.turn or self.opening_victory.complete),
+                           ("combat_history_entry", self.step), ("combat_ended", self.ended)):
             if not seen:
                 self._issue("recording", "missing_" + name)
         return {"version": 1, **self.status, "trusted": self.status == _POSITIVE, "issues": list(self.issues)}

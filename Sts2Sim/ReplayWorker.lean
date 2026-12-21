@@ -150,6 +150,24 @@ private def decodePayload (s : CombatSession) (pid : PlayerId) (kind : String) (
 
 end CombatSession
 
+-- Positions are listener order. Recorder and simulator instance IDs are local to each process.
+private def projectPower (p : PowerInstance) : Except String Json := do
+  let mut fields := [("entry", toJson p.modelId.entry), ("amount", toJson p.amount)]
+  if p.instanceType != .none then
+    let kind := if p.instanceType == .instanced then "Instanced" else "InstancedPerApplier"
+    fields := ("instanceType", toJson kind) :: ("applierId", toJson p.applierId) ::
+      ("targetId", toJson p.targetId) :: fields
+  match p.modelId.entry with
+  | "THE_BOMB_POWER" =>
+    let some damage := p.internalData.getInt? InternalKey.theBombDamage | throw "missing bombDamage"
+    fields := ("bombDamage", toJson damage) :: fields
+  | "TORIC_TOUGHNESS_POWER" =>
+    let some block := p.internalData.getDec? InternalKey.toricToughnessBlock | throw "missing toricBlock"
+    let b := block.normalize
+    fields := ("toricBlock", toJson (b.mantissa, b.scale)) :: fields
+  | _ => pure ()
+  return Json.mkObj fields
+
 private def project (s : CombatSession) : Except String Json := do
   let cs := s.combat
   let streams :=
@@ -174,13 +192,13 @@ private def project (s : CombatSession) : Except String Json := do
       ("potions", toJson (p.potions.map (·.map fun pot => pot.modelId.entry))),
       ("piles", Json.mkObj [("Hand", ← pile ps.hand), ("Draw", ← pile ps.draw), ("Discard", ← pile ps.discard),
         ("Exhaust", ← pile ps.exhaust), ("Play", ← pile ps.play)])])
-  let creatureJson := fun (c : Creature) =>
-    (toString c.id, Json.mkObj [ ("model", toJson c.modelId.entry), ("current_hp", toJson c.currentHp),
+  let creatureJson := fun (c : Creature) => do
+    pure (toString c.id, Json.mkObj [ ("model", toJson c.modelId.entry), ("current_hp", toJson c.currentHp),
       ("max_hp", toJson c.maxHp), ("block", toJson c.block),
-      ("powers", Json.mkObj (c.powers.map fun p => (p.modelId.entry, toJson p.amount))) ])
+      ("powers", toJson (← c.powers.mapM projectPower)) ])
   pure (Json.mkObj [("outcome", toJson outcome), ("round_number", toJson cs.roundNumber),
     ("current_side", toJson (encodeCombatSide cs.currentSide).capitalize), ("rng", Json.mkObj rng),
-    ("creatures", Json.mkObj (cs.allCreatures.map creatureJson)),
+    ("creatures", Json.mkObj (← cs.allCreatures.mapM creatureJson)),
     ("players", Json.mkObj (← cs.players.mapM playerJson))])
 
 /-- The recording carries the encounter ID, not just the currently occupied slots.
@@ -292,12 +310,15 @@ private def applyCombatStep (s : CombatSession) (step : Json) (first : Bool) :
   if !first && kind != "advance_turn" then s.toDriver.checkInput
   let d ← if first then
       unless kind == "begin" do throw "first step must be begin"
-      s.toDriver.opening vanillaEffectEnv s.run
+      s.toDriver.opening vanillaEffectEnv s.run (deferEnd := true)
     else if kind == "begin" then
       throw "begin must be the first step"
     else if kind == "advance_turn" then
       let choices : List Json ← getFieldD step "choices" []
-      s.toDriver.advanceTurn vanillaEffectEnv (← choices.mapM (decodeAnswer s))
+      s.toDriver.advanceTurn vanillaEffectEnv (← choices.mapM (decodeAnswer s)) (deferEnd := true)
+    else if kind == "resume_auto" then
+      if hasField step "result" then throw "automatic resume cannot supply an answer"
+      s.toDriver.resumeAutomatic vanillaEffectEnv (← getFieldReq step "player") (← getFieldReq step "choice")
     else if kind == "answer" then
       let (pid, choiceId, result) ← decodeAnswer s step
       s.toDriver.answer vanillaEffectEnv pid choiceId result
@@ -305,11 +326,11 @@ private def applyCombatStep (s : CombatSession) (step : Json) (first : Bool) :
       let pid : Nat ← getFieldReq step "player"
       let payload ← s.decodePayload pid kind step
       s.toDriver.step vanillaEffectEnv pid payload
-  pure ({ s with toDriver := d }, false)
+  pure ({ s with toDriver := d }, first || kind == "advance_turn")
 
 private def replayCombat (j : Json) : Except String Json := do
   let schema : String ← getFieldReq j "schema"
-  unless schema == "sts2.replay-input.v3" do throw "unsupported replay input schema"
+  unless schema == "sts2.replay-input.v4" do throw "unsupported replay input schema"
   let initialJson ← objectField j "initial"
   let mut session ← openSession initialJson
   let steps : List Json ← getFieldReq j "steps"
@@ -327,25 +348,29 @@ private def replayCombat (j : Json) : Except String Json := do
     match applyCombatStep session step first with
     | .error msg =>
         return Json.mkObj [("frames", .arr frames), ("error", toJson s!"{label}: {msg}")]
-    | .ok (next, nextFirst) =>
+    | .ok (next, turnStarted) =>
         session := next
-        first := nextFirst
+        first := false
         if observe then
           let state ← project session
           frames := frames.push (Json.mkObj
             [ ("stepId", toJson stepId), ("seq", toJson (checkpoint.getD stepId))
             , ("state", state), ("pending_count", toJson session.pending.length) ])
+        if turnStarted then
+          match session.toDriver.maybeEndPlayerPhase vanillaEffectEnv with
+          | .ok d => session := { session with toDriver := d }
+          | .error msg => return Json.mkObj [("frames", .arr frames), ("error", toJson s!"{label}: {msg}")]
   if first then throw "no replay steps"
   if let some (_, pending) := session.pending.head? then
     return Json.mkObj [("frames", .arr frames),
       ("error", toJson s!"seq {lastLabel}: missing choice {pending.choiceId} for {pending.chooser}")]
   pure (Json.mkObj [("frames", .arr frames)])
 
-private def showCreature (c : Creature) : String × Json :=
-  (toString c.id, Json.mkObj [
+private def showCreature (c : Creature) : Except String (String × Json) := do
+  pure (toString c.id, Json.mkObj [
     ("model", toJson (c.modelId.category ++ "." ++ c.modelId.entry)), ("hp", toJson c.currentHp),
     ("maxHp", toJson c.maxHp), ("block", toJson c.block),
-    ("powers", toJson (c.powers.map fun p => (p.modelId.entry, p.amount)))])
+    ("powers", toJson (← c.powers.mapM projectPower))])
 
 private def showRng (rng : Option Rng) : Json :=
   match rng with
@@ -356,7 +381,7 @@ private def showRng (rng : Option Rng) : Json :=
 
 private def runStep (j : Json) : Except String Json := do
   let schema : String ← getFieldReq j "schema"
-  unless schema == "sts2.step-input.v2" do throw "unsupported step input schema"
+  unless schema == "sts2.step-input.v3" do throw "unsupported step input schema"
   let stateJson ← objectField j "state"
   let wire : WireCombatSnapshot ← fromJson? stateJson
   let firstNet : Option Nat ← getFieldOpt stateJson "nextCombatCardIndex"
@@ -417,7 +442,7 @@ private def runStep (j : Json) : Except String Json := do
   let pile := showPile wire.nextInstanceId firstNet cs.enteredCardIds
   let prediction := Json.mkObj [
     ("energy", toJson pcs.energy), ("stars", toJson pcs.stars), ("rng", rng),
-    ("creatures", Json.mkObj ((cs.allies ++ cs.enemies).map showCreature)),
+    ("creatures", Json.mkObj (← (cs.allies ++ cs.enemies).mapM showCreature)),
     ("hand", ← pile pcs.piles.hand), ("draw", ← pile pcs.piles.draw),
     ("discard", ← pile pcs.piles.discard), ("exhaust", ← pile pcs.piles.exhaust),
     ("play", ← pile pcs.piles.play)]

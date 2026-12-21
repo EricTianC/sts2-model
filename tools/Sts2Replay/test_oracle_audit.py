@@ -111,6 +111,23 @@ class OracleAuditTests(unittest.TestCase):
         self.assertIn("recording:tinker_time_rider", issues)
         self.assertIn("scenario:draw_order", issues)
 
+    def test_unconfigured_science_is_not_a_missing_setup(self):
+        rows = _trace()
+        setup = rows[3]
+        bare = {"entry": "MAD_SCIENCE", "upgraded": True}
+        spec = {**_SPEC, "deck": ["STRIKE_IRONCLAD", bare], "draw_order": [bare]}
+        for key in ("deck", "draw_order"):
+            setup["oracle_audit"][key][-1] = bare
+        snap = setup["state_snapshot"]
+        for instance in (snap["run_state"]["players"][0]["master_deck"][0],
+                         snap["combat_state"]["players"][0]["piles"]["Draw"][0]):
+            instance.update(entry="MAD_SCIENCE", type="None",
+                            custom_fields={"tinkerTimeType": "None", "tinkerTimeRider": "None"})
+        result = _audit(rows, spec)
+        self.assertFalse(result["trusted"])
+        self.assertEqual(result["scenario"], "INVALID")
+        self.assertCountEqual(result["issues"], ["recording:tinker_time_rider", "scenario:deck", "scenario:draw_order"])
+
     def test_pre_pickup_deck_not_post_transform_deck(self):
         rows = _trace()
         self.assertTrue(_audit(rows)["trusted"])
@@ -180,6 +197,42 @@ class OracleAuditTests(unittest.TestCase):
         rows = _trace()
         rows[-1]["oracle_audit"]["healthy"] = False
         self.assertEqual(_audit(rows)["oracle"], "INVALID")
+
+    @staticmethod
+    def _opening_win():
+        rows = _trace()
+        rows[-2]["event_kind"] = "combat_won"
+        for row in rows[-4:]:
+            snap = row["state_snapshot"]
+            cs = snap["combat_state"]
+            active = row["event_kind"] in ("combat_began", "combat_history_entry")
+            cs.update(round_number=1, current_side="Player", is_in_progress=active,
+                      is_ending=row["event_kind"] == "combat_history_entry")
+            cs["players"][0]["phase"] = "AutoPrePlay" if cs["is_ending"] else "None"
+            snap["is_combat_in_progress"] = active
+            snap["run_state"]["players"][0]["current_hp"] = 47
+            if row["event_kind"] != "combat_began":
+                cs["creatures"] = cs["creatures"][:1]
+        return rows
+
+    def test_opening_victory_without_play_phase(self):
+        rows = self._opening_win()
+        self.assertTrue(_audit(rows)["trusted"])
+        rows[-1]["oracle_audit"]["healthy"] = False
+        self.assertIn("oracle:healthy", _audit(rows)["issues"])
+        self.assertFalse(_audit(rows)["trusted"])
+
+    def test_win_does_not_replace_missing_turn_evidence(self):
+        for change in ({"is_ending": False}, {"current_side": "Enemy"}, {"round_number": 2}):
+            with self.subTest(change=change):
+                rows = self._opening_win()
+                rows[-3]["state_snapshot"]["combat_state"].update(change)
+                self.assertIn("recording:missing_turn_started", _audit(rows)["issues"])
+
+    def test_missing_turn_after_play_is_not_an_opening_win(self):
+        rows = self._opening_win()
+        rows[-3]["state_snapshot"]["combat_state"]["players"][0]["phase"] = "Play"
+        self.assertIn("recording:missing_turn_started", _audit(rows)["issues"])
 
     def test_checkpoint_identity_rng_and_terminal_invariants(self):
         rows = _trace()

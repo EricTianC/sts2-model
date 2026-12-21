@@ -314,7 +314,7 @@ class ReplayTest(unittest.TestCase):
         monster["custom_fields"] = {"additionalStrength": 0, "witherUpgradeCount": 0}
         response = self.call_worker(request_from_snapshot(snapshot, opening_steps()[:1]))
         self.assertNotIn("error", response)
-        self.assertEqual(differential._states(response)[8]["creatures"]["1"]["powers"]["ARTIFACT_POWER"], 3)
+        self.assertIn({"entry": "ARTIFACT_POWER", "amount": 3}, differential._states(response)[8]["creatures"]["1"]["powers"])
         for fields in (None, {"additionalStrength": 1}, {"additionalStrength": 1, "witherUpgradeCount": 2},
                        {"additionalStrength": 0, "witherUpgradeCount": False}):
             monster["custom_fields"] = fields
@@ -423,9 +423,105 @@ class ReplayTest(unittest.TestCase):
         response = self.call_worker(request)
         self.assertNotIn("error", response)
         powers = differential._states(response)[7]["creatures"]["0"]["powers"]
-        self.assertEqual(powers["DISINTEGRATION_POWER"], 6)
+        self.assertIn({"entry": "DISINTEGRATION_POWER", "amount": 6}, powers)
         request["steps"][-1]["choices"][0]["choice"] = 8
         self.assertIn("invalid player choice", self.call_worker(request)["error"])
+
+    def test_ordered_power_instances_survive_step_and_detect_payload_swaps(self):
+        snapshot = make_snapshot(players=[{"draw": ["THE_BOMB"]}])
+        cs = snapshot["combat_state"]
+        piles = cs["players"][0]["piles"]
+        piles["Hand"], piles["Draw"] = piles["Draw"], []
+        bomb = {"entry": "THE_BOMB_POWER", "id": "POWER.THE_BOMB_POWER", "amount": 3,
+                "type": "Buff", "stack_type": "Counter", "allow_negative": False,
+                "instance_type": "Instanced", "instance_id": 87, "owner_combat_id": 0,
+                "applier_combat_id": 0, "target_combat_id": None,
+                "dynamic_vars": {"Damage": {"base": 50, "preview": 40}}}
+        toric = dict(bomb, entry="TORIC_TOUGHNESS_POWER", id="POWER.TORIC_TOUGHNESS_POWER",
+                     amount=2, instance_id=10, dynamic_vars={"Block": {"base": 3.75}})
+        powers = cs["creatures"][0]["powers"] = [bomb, toric, dict(toric, instance_id=11,
+                                                                 dynamic_vars={"Block": {"base": 0}})]
+        before = event(1, "action_before_execute", {"action": {
+            "action_id": 1, "action_class": "PlayCardAction", "owner_id": "1", "combat_card_index": 0,
+            "card_model_id": "CARD.THE_BOMB", "target_id": None, "state": "WaitingForExecution"}}, snapshot)
+        request = protocol.step_request(before)
+        response = self.call_worker(request)
+        self.assertNotIn("error", response)
+        predicted = response["prediction"]["creatures"]["0"]["powers"]
+        powers.append(dict(bomb, instance_id=12, dynamic_vars={"Damage": {"base": 40}}))
+        observed = protocol.observed(snapshot, "ongoing")["creatures"]["0"]["powers"]
+        self.assertEqual([p.get("toricBlock") for p in observed[1:3]], [[375, 2], [0, 0]])
+        self.assertEqual(predicted, observed)
+        powers[0], powers[3] = powers[3], powers[0]
+        swapped = protocol.step_observed({"state_snapshot": snapshot})["creatures"]["0"]["powers"]
+        self.assertEqual([d["field"] for d in differential._step_differences(swapped, predicted)],
+                         ["[0].bombDamage", "[3].bombDamage"])
+        self.assertTrue(list(differential.differences(swapped, predicted)))
+        del request["state"]["allies"][0]["powers"][1]["toricBlock"]
+        self.assertIn("instance payload", self.call_worker(request)["error"])
+        del bomb["dynamic_vars"]["Damage"]["base"]
+        with self.assertRaisesRegex(ValueError, "Damage.base"):
+            protocol.observed(snapshot, "ongoing")
+
+    def test_power_stacking_keys_do_not_use_target_or_private_id(self):
+        snapshot = make_snapshot()
+        first = {"entry": "IMPALED_POWER", "id": "POWER.IMPALED_POWER", "amount": 1,
+                 "owner_combat_id": 1, "instance_type": "InstancedPerApplier", "instance_id": 9,
+                 "applier_combat_id": None, "target_combat_id": None}
+        second = dict(first, instance_id=8, applier_combat_id=0)
+        snapshot["combat_state"]["creatures"][1]["powers"] = [first, second]
+        actual = protocol.observed(snapshot, "ongoing")["creatures"]["1"]["powers"]
+        self.assertEqual([p["applierId"] for p in actual], [None, 0])
+        second.update(applier_combat_id=None, target_combat_id=0)
+        for mode in ("InstancedPerApplier", "None", "unknown"):
+            first["instance_type"] = second["instance_type"] = mode
+            with self.subTest(mode=mode), self.assertRaises(ValueError):
+                protocol.observed(snapshot, "ongoing")
+        first["instance_type"] = second["instance_type"] = "Instanced"
+        second["instance_id"] = first["instance_id"]
+        with self.assertRaisesRegex(ValueError, "instance_id"):
+            protocol.observed(snapshot, "ongoing")
+
+    def test_fur_coat_uses_paired_saved_coordinates_not_hud_or_act(self):
+        snapshot = make_snapshot(players=[{"draw": ["DEFEND_SILENT"], "relics": ["FUR_COAT"]}])
+        run = snapshot["run_state"]
+        relic = run["players"][0]["relics"][0]
+        saved = relic["saved_properties"] = {"ints": {"FurCoatActIndex": 9}, "bools": {"FurCoatCoordsSet": True},
+            "intArrays": {"FurCoatCoordCols": [2, 3], "FurCoatCoordRows": [1, 4]}}
+        for col, row, hp in ((2, 1, 1), (3, 4, 1), (2, 4, 55)):
+            run["current_map_coord"] = {"col": col, "row": row}
+            relic["display_amount"] = int(hp == 55)
+            response = self.call_worker(request_from_snapshot(snapshot, opening_steps()[:1]))
+            self.assertNotIn("error", response)
+            self.assertEqual(differential._states(response)[8]["creatures"]["1"]["current_hp"], hp)
+        run["current_map_coord"] = {"col": 2, "row": 1}
+        piles = snapshot["combat_state"]["players"][0]["piles"]
+        piles["Hand"], piles["Draw"] = piles["Draw"], []
+        before = event(1, "action_before_execute", {"action": {"owner_id": "1", "combat_card_index": 0,
+                       "card_model_id": "CARD.DEFEND_SILENT", "target_id": None}}, compact_snapshot(snapshot))
+        request = protocol.step_request(before, run)
+        self.assertEqual(request["state"]["players"][0]["relics"][0]["counter"], 1)
+
+    def test_fur_coat_unset_is_not_missing_or_corrupt(self):
+        snapshot = make_snapshot(players=[{"relics": ["FUR_COAT"]}])
+        run = snapshot["run_state"]
+        relic = run["players"][0]["relics"][0]
+        relic["display_amount"] = 1
+        saved = relic["saved_properties"] = {"bools": {"FurCoatCoordsSet": False}}
+        self.assertEqual(protocol.initial(snapshot)["players"][0]["relics"][0]["counter"], 0)
+        del saved["bools"]["FurCoatCoordsSet"]
+        with self.assertRaisesRegex(ValueError, "FUR_COAT"):
+            protocol.initial(snapshot)
+        saved["bools"]["FurCoatCoordsSet"] = True
+        saved["intArrays"] = {"FurCoatCoordCols": [2], "FurCoatCoordRows": [1]}
+        run.pop("current_map_coord", None)
+        with self.assertRaisesRegex(ValueError, "FUR_COAT"):
+            protocol.initial(snapshot)
+        run["current_map_coord"] = {"col": 2, "row": 1}
+        for rows in ([], [True], [1, None]):
+            saved["intArrays"]["FurCoatCoordRows"] = rows
+            with self.assertRaisesRegex(ValueError, "FUR_COAT"):
+                protocol.initial(snapshot)
 
     def test_before_combat_uses_saved_charges_and_empty_potion_slots(self):
         snapshot = make_snapshot(players=[{"relics": ["TEA_OF_DISCOURTESY", "DELICATE_FROND"],
@@ -460,6 +556,72 @@ class ReplayTest(unittest.TestCase):
                              [("begin", 2), ("play_card", 6), ("advance_turn", 7)])
             self.assertEqual([i["kind"] for i in context["inputs"]], ["play_card"])
 
+    def test_auto_pre_end_advances_once_after_turn_started(self):
+        snap = make_snapshot(players=[{"relics": ["WHISPERING_EARRING"], "draw": ["VOID_FORM", "DAZED"],
+                                      "card_over": {"DAZED": {"keywords": ["Ethereal", "Unplayable"]}}}])
+        pre, following = copy.deepcopy(snap), copy.deepcopy(snap)
+        pre["combat_state"]["players"][0]["phase"] = "AutoPrePlay"
+        following["combat_state"]["round_number"] = 2
+        ready = {"action": {"action_class": "ReadyToBeginEnemyTurnAction", "action_id": 4, "owner_id": "1"}}
+        with tempfile.TemporaryDirectory() as temp:
+            path = write_tmp_recording(Path(temp), [
+                event(1, "combat_setup", {}, snap),
+                event(2, "player_ended_turn", {"player_net_id": "1", "can_unend": False}, pre),
+                event(3, "turn_started", {}, snap), event(4, "action_enqueued", ready, snap),
+                event(5, "action_before_execute", ready, snap), event(6, "action_after_execute", ready, snap),
+                event(7, "about_to_switch_to_enemy_turn", {}, snap), event(8, "turn_started", {}, following)])
+            context = differential._context(path)
+            request = differential._extract(path, 1, context)
+        self.assertEqual(context["inputs"], [])
+        self.assertEqual([(s["kind"], s["checkpointSeq"]) for s in request["steps"]],
+                         [("begin", 3), ("advance_turn", 8)])
+        response = self.call_worker(request)
+        self.assertNotIn("error", response)
+        states = differential._states(response)
+        self.assertEqual(states[3]["players"]["1"]["piles"]["Hand"], [[1, "DAZED", 0]])
+        self.assertEqual(states[8]["round_number"], 2)
+        self.assertEqual(states[8]["players"]["1"]["piles"]["Exhaust"], [[1, "DAZED", 0]])
+
+    def test_auto_post_resume_uses_original_slot_without_external_answer(self):
+        snap = make_snapshot(players=[{"draw": ["SIMPLETON", "THE_HERMIT", "WOUND"],
+                                      "card_over": {"WOUND": {"keywords": ["Unplayable"]},
+                                                    "THE_HERMIT": {"keywords": ["Exhaust"]}}}])
+        post, following = copy.deepcopy(snap), copy.deepcopy(snap)
+        post["combat_state"]["players"][0]["phase"] = "AutoPostPlay"
+        following["combat_state"]["round_number"] = 2
+        play = {"action": {"action_id": 0, "action_class": "PlayCardAction", "owner_id": "1",
+                           "combat_card_index": 0, "card_model_id": "CARD.SIMPLETON", "target_id": None}}
+        end = {"action": {"action_id": 1, "action_class": "EndPlayerTurnAction", "owner_id": "1"}}
+        hook = {"action_id": 2, "action_class": "GenericHookGameAction", "owner_id": "1"}
+        resumed = {"action": {**hook, "action_id": 3}}
+        with tempfile.TemporaryDirectory() as temp:
+            path = write_tmp_recording(Path(temp), [
+                event(1, "combat_setup", {}, snap), event(2, "turn_started", {}, snap),
+                event(3, "action_before_execute", play, snap), event(4, "action_after_execute", play, snap),
+                event(5, "action_before_execute", end, snap),
+                event(6, "player_unended_turn", {"player_net_id": "1"}, post),
+                event(7, "player_choice_reserved", {"player_net_id": "1", "choice_id": 7}, post),
+                event(8, "action_after_execute", end, post),
+                event(9, "action_before_execute", {"action": hook}, post),
+                event(10, "action_paused_for_player_choice", {"action": hook}, post),
+                event(11, "action_resumed_in_queue", {"resumed_action_id": 2, "new_action_id": 3}, post),
+                event(12, "action_before_execute", resumed, post),
+                event(13, "action_enqueued", {"action": {"action_class": "ReadyToBeginEnemyTurnAction"}}, snap),
+                event(14, "action_after_execute", resumed, snap), event(15, "turn_started", {}, following)])
+            context = differential._context(path)
+            request = differential._extract(path, 1, context)
+        self.assertEqual([i["kind"] for i in context["inputs"]], ["play_card", "end_turn"])
+        self.assertEqual([(s["kind"], s["checkpointSeq"]) for s in request["steps"][-3:]],
+                         [("end_turn", 8), ("resume_auto", 14), ("advance_turn", 15)])
+        response = self.call_worker(request)
+        self.assertNotIn("error", response)
+        states = differential._states(response)
+        self.assertEqual(states[8]["players"]["1"]["piles"]["Play"], [[1, "THE_HERMIT", 0]])
+        self.assertEqual(states[14]["players"]["1"]["piles"]["Play"], [])
+        self.assertEqual(states[15]["round_number"], 2)
+        request["steps"][-2]["choice"] = 8
+        self.assertIn("invalid choice 8", self.call_worker(request)["error"])
+
     def test_auto_post_choice_precedes_turn_switch(self):
         snapshot = make_snapshot()
         post = copy.deepcopy(snapshot)
@@ -488,6 +650,63 @@ class ReplayTest(unittest.TestCase):
             req = differential._extract(path, 1, differential._context(path))
         self.assertEqual([(s["kind"], s.get("checkpointSeq")) for s in req["steps"]],
                          [("begin", 2), ("end_turn", 5), ("answer", 12), ("advance_turn", 13)])
+
+    @staticmethod
+    def _opening_victory_events():
+        snap = make_snapshot()
+        snap["combat_state"]["players"][0]["phase"] = "None"
+        ending = copy.deepcopy(snap)
+        ending["combat_state"]["players"][0]["phase"] = "AutoPrePlay"
+        ending["combat_state"]["is_ending"] = True
+        ending["combat_state"]["creatures"].pop()
+        terminal = copy.deepcopy(ending)
+        terminal["combat_state"].update(is_in_progress=False, is_ending=False)
+        return [event(1, "combat_setup", {"is_weak": False}, snap),
+                event(2, "combat_began", {}, snap),
+                event(3, "combat_creatures_changed", {}, ending),
+                event(4, "combat_won", {}, terminal),
+                event(5, "combat_ended", {}, terminal)]
+
+    def test_opening_victory_compares_the_end_not_a_synthetic_turn(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = write_tmp_recording(Path(temp), self._opening_victory_events())
+            report, request = differential._analyze(path, 1, self.call_worker)
+        self.assertEqual(request["steps"], [{"kind": "begin", "stepId": 1, "observe": True, "checkpointSeq": 5}])
+        self.assertEqual(report["inputs"], [])
+        # An ordinary hand cannot cause this victory. The worker must expose the mismatch.
+        self.assertEqual(report["status"], "diverged")
+        self.assertEqual(report["first_divergence"]["seq"], 5)
+
+    def test_incomplete_opening_cannot_supply_terminal_step(self):
+        for index in (1, 2, 3):
+            with self.subTest(index=index), tempfile.TemporaryDirectory() as temp:
+                rows = self._opening_victory_events()
+                rows[index]["event_kind"] = "room_entered"
+                if index == 2:
+                    rows[index]["state_snapshot"] = rows[1]["state_snapshot"]
+                path = write_tmp_recording(Path(temp), rows)
+                with self.assertRaisesRegex(ValueError, "no matching terminal transition"):
+                    differential._extract(path, 1, differential._context(path))
+
+    def test_opening_win_does_not_duplicate_begin_on_normal_turn(self):
+        rows = self._opening_victory_events()
+        rows[2]["event_kind"] = "turn_started"
+        rows[2]["state_snapshot"] = make_snapshot()
+        with tempfile.TemporaryDirectory() as temp:
+            path = write_tmp_recording(Path(temp), rows)
+            context = differential._context(path)
+            request = differential._extract(path, 1, context)
+        self.assertEqual([s["kind"] for s in request["steps"]], ["begin"])
+        self.assertEqual(context["checkpoints"][3]["observed"]["outcome"], "ongoing")
+        self.assertEqual(context["checkpoints"][5]["observed"]["outcome"], "victory")
+
+    def test_mad_science_rejects_preview_and_malformed_fields(self):
+        for fields in (None, "Wisdom", {"tinkerTimeType": "None", "tinkerTimeRider": "None"}):
+            with self.subTest(fields=fields):
+                snap = make_snapshot(players=[{"draw": ["MAD_SCIENCE"], "card_over": {
+                    "MAD_SCIENCE": {"type": "None", "custom_fields": fields}}}])
+                with self.assertRaisesRegex(ValueError, "MAD_SCIENCE"):
+                    request_from_snapshot(snap, opening_steps())
 
     def test_async_turn_started_and_generic_hook_extraction(self):
         snapshot = make_snapshot()
@@ -597,7 +816,7 @@ class ReplayTest(unittest.TestCase):
             "action_id": 1, "action_class": "PlayCardAction", "owner_id": "1", "combat_card_index": 4,
             "card_model_id": "CARD.STRIKE_SILENT", "target_id": 1, "state": "Finished"}}, after_snapshot)
         request = protocol.step_request(before)
-        self.assertEqual(request["schema"], "sts2.step-input.v2")
+        self.assertEqual(request["schema"], "sts2.step-input.v3")
         response = self.call_worker(request)
         self.assertNotIn("error", response)
         self.assertEqual(response["prediction"]["creatures"]["1"]["hp"], 49)
@@ -1200,9 +1419,9 @@ for line in sys.stdin.buffer:
             self.assertEqual(first["protocol_sha256"], hashlib.sha256(protocol_path.read_bytes()).hexdigest())
             self.assertEqual(first["differential_sha256"], hashlib.sha256(differential_path.read_bytes()).hexdigest())
             self.assertEqual(first["replay_input_schema"], differential.REPLAY_INPUT_SCHEMA)
-            self.assertEqual(first["step_input_schema"], "sts2.step-input.v2")
-            self.assertEqual(first["differential_schema"], "sts2.differential.v1")
-            self.assertEqual(first["witness_schema"], "sts2.witness.v1")
+            self.assertEqual(first["step_input_schema"], "sts2.step-input.v3")
+            self.assertEqual(first["differential_schema"], "sts2.differential.v2")
+            self.assertEqual(first["witness_schema"], "sts2.witness.v2")
             json.dumps(first)
 
             worker.write_bytes(b"worker-two")

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from decimal import Decimal
 from itertools import count
 from typing import Any
 
@@ -11,6 +12,7 @@ else:
     import recording
 
 Record = dict[str, Any]
+STEP_INPUT_SCHEMA = "sts2.step-input.v3"
 # TinkerTime.cs:115–136: every selectable rider uniquely determines the card type.
 TINKER_RIDERS = {
     "SAPPING": "Attack", "VIOLENCE": "Attack", "CHOKING": "Attack",
@@ -71,6 +73,50 @@ def classify(record: Record) -> str:
     if kind == "rng_consumed":
         return "rng"
     return "observation"
+
+
+class OpeningVictory:
+    """CombatManager.cs:633,843–865,1441–1450: victory can precede TurnStarted.
+
+    Require the live ending transition, not just an absent turn or a win flag.
+    A normal turn, action or phase change rules out this path permanently.
+    """
+
+    def __init__(self):
+        self._stage = "waiting"
+
+    @property
+    def complete(self) -> bool:
+        return self._stage == "complete"
+
+    def observe(self, kind: str, cs: Record | None) -> None:
+        if self._stage in ("excluded", "complete"):
+            return
+        if kind in ("turn_started", "turn_ended", "action_before_execute", "action_after_execute",
+                    "player_ended_turn", "about_to_switch_to_enemy_turn"):
+            self._stage = "excluded"
+            return
+        if self._stage == "waiting" and kind != "combat_began":
+            return
+        if not cs and kind not in ("combat_began", "combat_won", "combat_ended"):
+            return
+        if not cs or cs.get("round_number") != 1 or cs.get("current_side") != "Player":
+            self._stage = "excluded"
+        elif kind == "combat_began":
+            self._stage = "active" if self._stage == "waiting" and cs.get("is_in_progress") is True else "excluded"
+        elif kind == "combat_won":
+            self._stage = "won" if self._stage == "ending" and cs.get("is_in_progress") is False else "excluded"
+        elif kind == "combat_ended":
+            self._stage = "complete" if self._stage == "won" and cs.get("is_in_progress") is False else "excluded"
+        elif cs.get("is_in_progress") is True:
+            players = cs.get("players")
+            if (self._stage == "won" or not players or
+                    any(p.get("phase") not in ("None", "Start", "AutoPrePlay") for p in players)):
+                self._stage = "excluded"
+            elif cs.get("is_ending") is True and any(p["phase"] in ("Start", "AutoPrePlay") for p in players):
+                self._stage = "ending"
+            else:
+                self._stage = "active"
 
 
 def action_input(action: Record) -> Record:
@@ -186,8 +232,11 @@ def _momentum_damage(ench: Record) -> int | None:
 
 
 def tinker_rider(card: Record) -> str:
-    fields = card.get("custom_fields") or {}
-    rider = str(fields.get("tinkerTimeRider") or "").upper()
+    fields = card.get("custom_fields")
+    rider = fields.get("tinkerTimeRider") if isinstance(fields, dict) else None
+    if not isinstance(rider, str):
+        raise ValueError("missing or inconsistent MAD_SCIENCE TinkerTime configuration")
+    rider = rider.upper()
     if (rider not in TINKER_RIDERS or fields.get("tinkerTimeType") != TINKER_RIDERS[rider]
             or card.get("type") != TINKER_RIDERS[rider]):
         raise ValueError("missing or inconsistent MAD_SCIENCE TinkerTime configuration")
@@ -277,6 +326,69 @@ def _wire_card(card: Record, owner: int, instance: int, deck_ids: dict[int, int]
     return out
 
 
+def _power_payload(power: Record, item: Record) -> None:
+    name = power["entry"]
+    if name not in ("THE_BOMB_POWER", "TORIC_TOUGHNESS_POWER"):
+        return
+    key = "Damage" if name == "THE_BOMB_POWER" else "Block"
+    base = ((power.get("dynamic_vars") or {}).get(key) or {}).get("base")
+    if type(base) not in (int, Decimal, float):
+        raise ValueError(f"missing or invalid {name} {key}.base")
+    # C# decimal; do not round via float or Decimal.normalize's ambient precision.
+    value = Decimal(str(base))
+    if not value.is_finite() or value < 0 or value.adjusted() > 28 or value.as_tuple().exponent < -28:
+        raise ValueError(f"invalid {name} {key}.base")
+    whole, _, fraction = format(value, "f").partition(".")
+    fraction = fraction.rstrip("0")
+    mantissa = int(whole + fraction)
+    if mantissa >= 2**96:
+        raise ValueError(f"invalid {name} {key}.base")
+    if key == "Damage":
+        if fraction:
+            raise ValueError("non-integral bombDamage")
+        item["bombDamage"] = mantissa
+    else:
+        item["toricBlock"] = [mantissa, len(fraction)]
+
+
+def _powers(c: Record, ids: Any = None) -> list[Record]:
+    """Keep hook order; local instance IDs check identity but never cross the comparison boundary."""
+    result = []
+    modes = {}
+    seen = set()
+    instances = set()
+    for power in c["powers"]:
+        name = entry(power["id"], "POWER")
+        kind = power["instance_type"]
+        applier, target = power["applier_combat_id"], power["target_combat_id"]
+        if power["owner_combat_id"] != c["combat_id"] or name != power["entry"]:
+            raise ValueError(f"inconsistent power identity for {name}")
+        iid = power["instance_id"]
+        if type(iid) is not int or iid in instances:
+            raise ValueError(f"invalid or repeated instance_id for {name}")
+        instances.add(iid)
+        if kind not in ("None", "Instanced", "InstancedPerApplier") or modes.setdefault(name, kind) != kind:
+            raise ValueError(f"invalid or conflicting instance_type for {name}")
+        if kind != "Instanced":
+            key = (name, applier if kind == "InstancedPerApplier" else None)
+            if key in seen:
+                raise ValueError(f"duplicate {kind} power {name} on creature {c['combat_id']}")
+            seen.add(key)
+        item = {"amount": power["amount"]}
+        if ids is not None:
+            item.update(instanceId=next(ids), modelEntry=name, powerType=power["type"].lower(),
+                        stackType=power["stack_type"].lower(), allowNegative=power["allow_negative"])
+        else:
+            item["entry"] = name
+            if kind != "None":
+                item["instanceType"] = kind
+        if ids is not None or kind != "None":
+            item.update(applierId=applier, targetId=target)
+        _power_payload(power, item)
+        result.append(item)
+    return result
+
+
 def _creature(c: Record, ids: Any = None, *, status_fields: bool = False) -> Record:
     category, name = c["model_id"].split(".", 1)
     result = {"id": c["combat_id"], "modelCategory": category, "modelEntry": name,
@@ -317,17 +429,7 @@ def _creature(c: Record, ids: Any = None, *, status_fields: bool = False) -> Rec
     if c.get("powers"):
         if ids is None:
             raise ValueError("expected pre-hook combat_setup, not an active combat with powers")
-        powers = []
-        for power in c["powers"]:
-            if power["owner_combat_id"] != c["combat_id"]:
-                raise ValueError("wrong power owner")
-            powers.append({
-                "instanceId": next(ids), "modelEntry": entry(power["id"], "POWER"),
-                "amount": power["amount"], "powerType": power["type"].lower(),
-                "stackType": power["stack_type"].lower(), "allowNegative": power["allow_negative"],
-                "applierId": power["applier_combat_id"], "targetId": power["target_combat_id"],
-            })
-        result["powers"] = powers
+        result["powers"] = _powers(c, ids)
     return result
 
 
@@ -372,7 +474,22 @@ def _base_max_energy(combat_player: Record, run_player: Record) -> int:
     return value
 
 
-def _relic_counter(relic: Record, display: int) -> int:
+def _relic_counter(relic: Record, display: int, run: Record) -> int:
+    if relic["entry"] == "FUR_COAT" and not relic["is_melted"]:
+        saved = relic.get("saved_properties") or {}
+        marked = (saved.get("bools") or {}).get("FurCoatCoordsSet")
+        if marked is False:
+            return 0
+        arrays = saved.get("intArrays") or {}
+        cols, rows = arrays.get("FurCoatCoordCols"), arrays.get("FurCoatCoordRows")
+        coord = run.get("current_map_coord")
+        if (marked is not True or not isinstance(coord, dict) or
+                type(coord.get("col")) is not int or type(coord.get("row")) is not int or
+                not isinstance(cols, list) or not isinstance(rows, list) or len(cols) != len(rows) or
+                any(type(n) is not int for axis in (cols, rows) for n in axis)):
+            raise ValueError("missing or invalid FUR_COAT room coordinates")
+        # FurCoat.GetMarkedCoords pairs by index. ActIndex gates generation, not combat entry.
+        return int((coord["col"], coord["row"]) in zip(cols, rows))
     # Timed relics can suppress their HUD counter while still having charges.
     counters = (relic.get("saved_properties") or {}).get("ints") or {}
     return counters.get("CombatsLeft", display)
@@ -464,7 +581,7 @@ def initial(snapshot: Record, setup_payload: Record | None = None,
             "orbCapacity": p["orb_queue"]["capacity"],
             "relics": [{"modelEntry": r["entry"], "rarity": r["rarity"].lower(), "isMelted": r["is_melted"],
                         "isWax": bool(r.get("is_wax", False)),
-                        "counter": _relic_counter(r, r["display_amount"])} for r in rp["relics"]],
+                        "counter": _relic_counter(r, r["display_amount"], run)} for r in rp["relics"]],
             "potions": potions, "arrows": arrows,
         })
     if not wire["players"] or not wire["enemies"]:
@@ -489,12 +606,9 @@ def observed(snapshot: Record, outcome: str, base_run_state: Record | None = Non
     result = {"outcome": outcome, "current_side": cs["current_side"], "round_number": cs["round_number"],
               "players": {}, "creatures": {}, "rng": streams(snapshot)}
     for c in cs["creatures"]:
-        powers = {p["entry"]: p["amount"] for p in c["powers"]}
-        if len(powers) != len(c["powers"]):
-            raise ValueError(f"non-unique power instances on creature {c['combat_id']}")
         result["creatures"][str(c["combat_id"])] = {
             "model": c["model_id"].split(".")[1], "block": c["block"], "current_hp": c["current_hp"],
-            "max_hp": c["max_hp"], "powers": powers}
+            "max_hp": c["max_hp"], "powers": _powers(c)}
     for p in cs["players"]:
         pid = p["player_net_id"]
         result["players"][pid] = {
@@ -514,7 +628,7 @@ def terminal(state: Record) -> Record:
 
 
 def step_request(before: Record, base_run_state: Record | None = None) -> Record:
-    """Build the v2 step-input object for one completed solo PlayCardAction boundary."""
+    """Build the step-input object for one completed solo PlayCardAction boundary."""
     action = before["payload"]["action"]
     snapshot = normalize_snapshot(before["state_snapshot"], base_run_state)
     combat, run = snapshot["combat_state"], snapshot["run_state"]
@@ -552,7 +666,7 @@ def step_request(before: Record, base_run_state: Record | None = None) -> Record
         if r["status"] != "Normal" or r["is_used_up"] or r["is_wax"] or r["is_melted"] or r["stack_count"] != 1:
             raise ValueError(f"stateful relic {r['id']}")
         player["relics"].append({"modelEntry": entry(r["id"], "RELIC"), "rarity": r["rarity"].lower(),
-                                 "counter": _relic_counter(r, r["display_amount"] if r["show_counter"] else -1)})
+                                 "counter": _relic_counter(r, r["display_amount"] if r["show_counter"] else -1, run)})
     indices = []
     for pile in PILES[:-1]:
         cards = []
@@ -590,7 +704,7 @@ def step_request(before: Record, base_run_state: Record | None = None) -> Record
         state["nextCombatCardIndex"] = cursor
     if combat.get("next_creature_id") is not None:
         state["nextCreatureId"] = int(combat["next_creature_id"])
-    return {"schema": "sts2.step-input.v2", "mode": "step", "state": state,
+    return {"schema": STEP_INPUT_SCHEMA, "mode": "step", "state": state,
             "cardId": played, "targetId": target, "gold": owner["gold"],
             "orbCapacity": p["orb_queue"]["capacity"], "totalFloors": run["total_floor"],
             "room": run["room_stack"][-1]["room_type"].lower()}
@@ -609,7 +723,7 @@ def step_observed(after: Record, base_run_state: Record | None = None) -> Record
     result["creatures"] = {
         str(c["combat_id"]): {"model": c["model_id"], "hp": c["current_hp"], "maxHp": c["max_hp"],
                               "block": c["block"],
-                              "powers": [[entry(v["id"], "POWER"), v["amount"]] for v in c["powers"]]}
+                              "powers": _powers(c)}
         for c in combat["creatures"]}
     if len(result["creatures"]) != len(combat["creatures"]):
         raise ValueError("duplicate creature ID")
