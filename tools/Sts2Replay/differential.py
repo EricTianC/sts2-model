@@ -144,7 +144,7 @@ def _extract(path: Path, combat_index: int, context: Record) -> Record:
             continue
         cs = snapshot.get("combat_state") if snapshot else None
         if not steps:
-            opening_victory.observe(kind, cs)
+            opening_victory.observe(row)
         if cs:
             enemy_turn = cs["current_side"] == "Enemy"
             _audit(snapshot, seq, previous, context["rng_audit"])

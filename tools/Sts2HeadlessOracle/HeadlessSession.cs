@@ -161,6 +161,7 @@ internal sealed class HeadlessSession : IDisposable
     private uint? _activeActionId;
     private string? _activeActionClass;
     private bool _inCombat;
+    private bool _uiCalibration;
     private bool _recordingEnabled;
 
     private sealed record RecordedEvent(ulong Seq, int CombatIndex, string EventKind, bool HasFullSnapshot, string JsonLine);
@@ -328,7 +329,13 @@ internal sealed class HeadlessSession : IDisposable
             if (s == null || !s._recordingEnabled) return;
             s.BindPerRunSynchronizers();
             object? rs = args.Length > 0 ? args[0] : s._runState;
-            s.RecordEvent("run_started", RunDecisionExtractor.RunInputs(rs), includeFullState: true, drainHistoryFirst: false);
+            JsonObject? audit = s._uiCalibration ? new JsonObject
+            {
+                ["ui_unlock_state"] = true,
+                ["wongo_points"] = s._player!.UnlockState.WongoPoints
+            } : null;
+            s.RecordEvent("run_started", RunDecisionExtractor.RunInputs(rs), includeFullState: true,
+                drainHistoryFirst: false, audit: audit);
         });
 
         SubscribeEvent(runMgr, "ActEntered", _ =>
@@ -432,6 +439,19 @@ internal sealed class HeadlessSession : IDisposable
     private void BindPerRunSynchronizers()
     {
         object runMgr = RunManager.Instance;
+
+        object? map = GetMember(runMgr, "MapSelectionSynchronizer");
+        if (map != null && BoundObjects.TryAdd(map, map))
+        {
+            SubscribeEvent(map, "PlayerVoteChanged", args =>
+                _active?.RecordIfEnabled("map_vote_changed", new JsonObject
+                {
+                    ["player_net_id"] = NetIdOf(args[0]),
+                    ["old_vote"] = ConvertArbitraryValueToJson(args[1], 2),
+                    ["new_vote"] = ConvertArbitraryValueToJson(args[2], 2),
+                    ["input_kind"] = "map_vote"
+                }, includeFullState: true));
+        }
 
         object? aqs = GetMember(runMgr, "ActionQueueSet");
         if (aqs != null && BoundObjects.TryAdd(aqs, aqs))
@@ -724,7 +744,8 @@ internal sealed class HeadlessSession : IDisposable
             envelope["oracle_audit"] = audit;
         if (includeFullState)
         {
-            bool compactRun = _inCombat && eventKind is not ("combat_setup" or "combat_ended" or "room_entered" or "room_exited" or "run_started" or "act_entered");
+            bool compactRun = !_uiCalibration && _inCombat && eventKind is not
+                ("combat_setup" or "combat_ended" or "room_entered" or "room_exited" or "run_started" or "act_entered");
             envelope["state_snapshot"] = StateSnapshotExtractor.ExtractFullSnapshot(
                 includeCanonicalSaveJson: false, compactRunState: compactRun);
         }
@@ -763,9 +784,41 @@ internal sealed class HeadlessSession : IDisposable
         }
     }
 
+    // UnlockState.cs:146–152,158–165. The registered encounter set includes
+    // models outside ModelDb.AllEncounters (e.g. event-only encounters).
+    private static UnlockState RecordedUnlockState(JsonObject input, int points)
+    {
+        int runs = input["number_of_runs"]?.GetValue<int>() ?? throw new ArgumentException("Missing number_of_runs.");
+        if (runs <= 0 || points < 0 || input["unlocked_epochs"] is not JsonArray epochs ||
+            input["encounters_seen"] is not JsonArray encounters)
+            throw new ArgumentException("Expected a veteran UI unlock state.");
+
+        var epochIds = new HashSet<string>(StringComparer.Ordinal);
+        foreach (JsonNode? node in epochs)
+            if (node?.GetValue<string>() is not string id || !epochIds.Add(id))
+                throw new ArgumentException("Missing or duplicate UI epoch.");
+        if (!epochIds.SetEquals(VeteranProfile.CreateUnlockState().ToSerializable().UnlockedEpochs))
+            throw new ArgumentException("UI calibration requires the full veteran epoch set.");
+
+        var seen = new HashSet<ModelId>();
+        foreach (JsonNode? node in encounters)
+        {
+            ModelId id = ModelId.Deserialize(node?.GetValue<string>() ?? throw new ArgumentException("Missing encounter ID."));
+            if (ModelDb.GetByIdOrNull<AbstractModel>(id) is not EncounterModel || !seen.Add(id))
+                throw new ArgumentException($"Unknown or duplicate UI encounter '{id}'.");
+        }
+        return new UnlockState(epochIds, seen, runs, points);
+    }
+
     private JsonObject ResetRun(JsonObject req, string mode)
     {
-        VeteranProfile.Restore(0);
+        _uiCalibration = req.ContainsKey("ui_unlock_state");
+        if (_uiCalibration && (mode != "natural_run" || req.ContainsKey("act1") || req["ui_unlock_state"] is not JsonObject))
+            throw new ArgumentException("ui_unlock_state requires a natural run without an act override.");
+        JsonObject? input = req["ui_unlock_state"]?.AsObject();
+        int points = input == null ? 0 : input["wongo_points"]?.GetValue<int>()
+            ?? throw new ArgumentException("Missing wongo_points.");
+        VeteranProfile.Restore(points);
         FidelityAndSchedulingPatches.ResetLivelockCounter(armed: true);
 
         string charName = (req["character"]?.GetValue<string>() ?? "IRONCLAD").Trim().ToUpperInvariant();
@@ -773,7 +826,7 @@ internal sealed class HeadlessSession : IDisposable
         int ascension = req["ascension"]?.GetValue<int>() ?? 0;
         string? act1Override = req["act1"]?.GetValue<string>()?.Trim().ToUpperInvariant();
 
-        UnlockState unlockState = VeteranProfile.CreateUnlockState();
+        UnlockState unlockState = input == null ? VeteranProfile.CreateUnlockState() : RecordedUnlockState(input, points);
         CharacterModel character = ResolveCharacter(charName);
         Player player = Player.CreateForNewRun(character, unlockState, 1uL);
 
@@ -1517,7 +1570,9 @@ internal sealed class HeadlessSession : IDisposable
         int col = req["col"]?.GetValue<int>() ?? throw new ArgumentException("select_map_node requires 'col'.");
         int row = req["row"]?.GetValue<int>() ?? throw new ArgumentException("select_map_node requires 'row'.");
         var coord = new MapCoord { col = col, row = row };
-        RunSync(RunManager.Instance.EnterMapCoord(coord));
+        // CombatManager.StartCombatInternal awaits the move action before
+        // starting combat. Direct EnterMapCoord skips that barrier and both IDs.
+        RunManager.Instance.MapSelectionSynchronizer.OnLocalPlayerVotedFor(coord);
         PumpToQuiescence();
     }
 

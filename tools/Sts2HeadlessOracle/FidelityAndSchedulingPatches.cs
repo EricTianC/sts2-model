@@ -5,6 +5,7 @@ using System.Runtime.CompilerServices;
 using HarmonyLib;
 using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Commands;
+using MegaCrit.Sts2.Core.Entities.Actions;
 using MegaCrit.Sts2.Core.Entities.Creatures;
 using MegaCrit.Sts2.Core.Entities.Merchant;
 using MegaCrit.Sts2.Core.GameActions;
@@ -201,6 +202,15 @@ internal static class FidelityAndSchedulingPatches
             PatchCategory.Fidelity,
             "Replace batched TestMode DoDamage in RollingBoulderPower with sequential per-target DoDamage matching real VFX.");
 
+        // ActionExecutor.cs:140–151 calls AfterActionFinished unconditionally in
+        // NonInteractiveMode. The UI receives GameAction.AfterFinished only on
+        // completion (GameAction.cs:141–148), never when Execute yields a choice.
+        PatchLedger.Prefix("fidelity-executor-choice-suspension",
+            AccessTools.DeclaredMethod(typeof(ActionExecutor), "AfterActionFinished", new[] { typeof(GameAction) }),
+            PatchLedger.M(typeof(FidelityAndSchedulingPatches), nameof(AfterActionFinishedPrefix)),
+            PatchCategory.Fidelity,
+            "Retain the running action while gathering a choice, as in the interactive executor.");
+
         // CreatureCmd.Kill: ensure RunManager.OnEnded(false) runs on natural player loss while skipping UI.
         MethodInfo kill = AccessTools.Method(typeof(CreatureCmd), nameof(CreatureCmd.Kill),
             new[] { typeof(IReadOnlyCollection<Creature>), typeof(CardModel), typeof(bool) })
@@ -383,6 +393,9 @@ internal static class FidelityAndSchedulingPatches
         }
         return false;
     }
+
+    private static bool AfterActionFinishedPrefix(ActionExecutor __instance, GameAction __0) =>
+        __0.State != GameActionState.GatheringPlayerChoice || __instance.CurrentlyRunningAction != __0;
 
     public static void RunSavePostfix(ref Task __result)
     {

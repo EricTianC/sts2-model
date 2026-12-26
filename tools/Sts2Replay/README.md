@@ -94,7 +94,11 @@ uv run python -m tools.Sts2Replay.headless --calibrate-recordings reference/stat
 
 `uv run python -m tools.Sts2Replay.headless --calibrate-recordings reference/state_recordings --calibration-combats 1`
 
-按原始种子、角色和进阶启动独立自然局，依录制的事件选择、地图坐标、卡牌网络编号、目标、药水槽、回合与选牌结果驱动原生 worker。仅比较同一程序集下的共同事件帧；报告每步输入、UI 专用回调、首差两端序号和字段路径。检查实例 ID 一一对应、校验游标和补丁账本；不比较进程私有摘要、封装层 FNV、存档副本与压缩模式。UI 地图投票和移动消耗的动作号按实录扣除。TestMode 跳过 UI 校验器；ScrollBoxes 固定选第一包，GodotTimerTask 使用墙钟而非场景计时器，均不代表 UI 等价。
+按原始种子、角色和进阶启动独立自然局。从开局 `canonical_serializable_run.players[0].unlock_state` 读取全解锁老档的纪元、已见遭遇、历史局数与累计 Wongo 点数；不注入生成的幕、房间、战斗结果或 RNG 状态。仅恢复玩家 `UnlockState`，并非复制整个用户档案。缺少开局证据或共同事件不是完整快照时不认证。校准用 `ui_unlock_state` 只适用于不指定首幕的自然局；带此输入的导出不能作为普通 Campaign 场景的可信样本。
+
+依录制的事件选择、地图投票、卡牌网络编号、目标、药水槽、回合与选牌结果驱动原生 worker。投票和移动均走原生队列，直接比较动作号、顺序和暂停状态。仅比较同一程序集下的共同事件帧；检查实例 ID 一一对应、校验游标和补丁账本；不比较进程私有摘要、封装层 FNV 和存档副本。TestMode 跳过 UI 校验器；ScrollBoxes 固定选第一包，GodotTimerTask 使用墙钟而非场景计时器，均不代表 UI 等价。
+
+`frames_matched` 和 `first_divergence` 始终按严格比较统计。`presentation` 分列意图动画缓存、卡牌 `CalculatedDamage.preview` 和攻击历史显示文本的差异次数及两端首例；`presentation_only_frames` 只计没有其他差异的帧。`first_unexplained_divergence` 继续查找同帧及后续帧中的其他差异，包括实际伤害、动作队列和 RNG。即使只剩展示差异，仍为 `diverged`，命令退出非零。
 
 只收原始 RecorderMod 录屏，不收无头导出。无单人样本为 `unknown`；不支持的奖励操作、证据不全或差异都不能判通过。默认比较整份录屏；`--calibration-combats N` 明确限定到第 N 次 combat_ended（含），不是整局通过。跨战领取、重掷、跳过奖励若无等价 worker 输入，报告 `unsupported` 并保留已完成前缀。
 

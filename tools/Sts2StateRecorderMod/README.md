@@ -81,7 +81,7 @@ uv run python tools/Sts2Replay/recording.py "<录制目录>/run_example.sts2rec"
 
 初始化、`run_started` 到 `run_cleanup` 共用 `session_id` 和连续 `seq`，同秒同种子重开追加文件名后缀，不覆盖旧文件。还原后每行是一个完整 UTF-8 JSON 对象。
 
-**主线对照方式**：v2 事件 schema 为 `sts2_ideal.recorder.v2`。完整快照仍保留全部状态；默认 `compact` 模式下，战斗内普通事件写 `run_state_mode: "combat_dynamic"`，只含各玩家 `net_id`、`gold`、`potion_slots`、`player_rng_set`、`relics` 及战斗动态字段，静态 `master_deck`、遗物袋、地图与 `extra_fields` 由最近一条 `full` 帧（如 `combat_setup`）继承。它是实机观测数据，不是 `TraceCodec` 的 `WireTraceBundle`，不能直接传给 `sts2sim --inspect`。不再生成录制器局部的 FNV-1a 快照摘要。新字段不能从旧记录中推断，尤其不要把缺失的 RNG 状态当成零。
+**主线对照方式**：v2 事件 schema 为 `sts2_ideal.recorder.v2`。完整快照仍保留全部状态；默认 `compact` 模式下，战斗内普通事件写 `run_state_mode: "combat_dynamic"`，包含当帧主牌组、玩家资源、药水槽、遗物、随机流、房间栈和玩家及整局 `extra_fields`。地图、遗物袋等由最近一条 `full` 帧继承。旧版精简快照中未记录的战斗统计和房间完成标记不能当成实时值；单人 UI 校准须使用 `full`。它是实机观测数据，不是 `TraceCodec` 的 `WireTraceBundle`，不能直接传给 `sts2sim --inspect`。不再生成录制器局部的 FNV-1a 快照摘要。新字段不能从旧记录中推断，尤其不要把缺失的 RNG 状态当成零。
 
 ### 2.1 录制的事件种类 (`event_kind`)
 

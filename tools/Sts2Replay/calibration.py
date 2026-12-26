@@ -29,13 +29,13 @@ _MAP_ACTIONS = {"VoteForMapCoordAction", "MoveToMapCoordAction"}
 # subscribes to JustBeforeFinished in NonInteractiveMode. These are accounted
 # for separately, not matched to an unrelated adjacent headless snapshot.
 _UI_ONLY = {
-    "run_initialized_new", "run_ended", "run_cleanup", "map_changed", "map_vote_changed",
+    "run_initialized_new", "run_ended", "run_cleanup", "map_changed",
     "event_began", "event_vote_changed", "event_option_chosen", "card_select_cmd_choice",
     "action_just_before_finished", "checksum_generated", "rng_consumed",
     "rewards_set_began", "rewards_skipped_during_room_exit",
 }
 _SHARED = {
-    "run_started", "act_entered", "room_entered", "room_exited", "combat_creatures_changed",
+    "run_started", "act_entered", "map_vote_changed", "room_entered", "room_exited", "combat_creatures_changed",
     "combat_setup", "combat_began", "combat_history_entry", "turn_started", "turn_ended",
     "player_ended_turn", "player_unended_turn", "about_to_switch_to_enemy_turn",
     "action_enqueued", "action_before_execute", "action_paused_for_player_choice",
@@ -71,6 +71,26 @@ def _rows(path: Path, combats: int | None = None) -> Iterator[Record]:
             return
 
 
+def _unlocks(run: Record) -> Record:
+    # UnlockState.cs:212–220. Lifetime points are NOT ExtraPlayerFields.WongoPoints
+    # (points earned this run). Only read inputs, never the save's generated rooms.
+    save = run.get("canonical_serializable_run")
+    if not save:
+        raise Unsupported("requires the original opening save with player unlock_state")
+    player, = save["players"]
+    unlocks = player["unlock_state"]
+    result = {key: _nat(unlocks[key], key) for key in ("number_of_runs", "wongo_points")}
+    if not result["number_of_runs"]:
+        raise Unsupported("requires a veteran profile")
+    for key in ("unlocked_epochs", "encounters_seen"):
+        ids = unlocks[key]
+        if (not isinstance(ids, list) or not all(isinstance(i, str) and i for i in ids)
+                or len(set(ids)) != len(ids)):
+            raise ValueError(f"invalid {key}")
+        result[key] = sorted(ids)
+    return result
+
+
 def _reset(row: Record) -> Record:
     run = row["state_snapshot"]["run_state"]
     player, = run["players"]
@@ -85,7 +105,7 @@ def _reset(row: Record) -> Record:
         raise ValueError("missing string_seed")
     # ActModel.GetRandomList is itself under calibration; never force its output via act1.
     return {"mode": "natural_run", "seed": seed, "ascension": _nat(run["ascension_level"], "ascension_level"),
-            "character": protocol.entry(player["character_id"], "CHARACTER")}
+            "character": protocol.entry(player["character_id"], "CHARACTER"), "ui_unlock_state": _unlocks(run)}
 
 
 def _identity(ui: Record, native: Record) -> None:
@@ -266,45 +286,19 @@ def _drive(client: Any, rows: Iterator[Record], result: Record) -> None:
         raise Unsupported("missing completed battle or different Oracle combat count")
 
 
-def _normalize_action(action: Record, offset: int) -> None:
-    # GameAction.ToString embeds process-local object hashes. All structured
-    # action, network and card fields are still compared.
-    action.pop("summary", None)
-    if not offset:
-        return
-    action["action_id"] = _nat(action["action_id"] - offset, "relative action ID")
-    fields = action.get("fields")
-    if fields and "Id" in fields:
-        fields["Id"] = _nat(fields["Id"] - offset, "relative fields.Id")
-
-
-def _normalize_queue(snapshot: Record, offset: int) -> None:
-    # MapSelectionSynchronizer.cs:123,277 queues a vote and a move; the
-    # worker invokes EnterMapCoord directly. Account only for observed IDs.
+def _normalize_queue(snapshot: Record) -> None:
+    # Only ToString includes process-local hashes. Both sides now execute
+    # the native vote and move; all queue contents and IDs must match.
     queue = snapshot["action_queues"]
-    queue["next_action_id"] -= offset
     current = queue["currently_running_action"]
+    if current is not None:
+        current.pop("summary", None)
     player, = queue["player_queues"]
-    actions = player["queued_actions"]
-    if current and current["action_class"] in _MAP_ACTIONS:
-        if len(actions) != 1 or actions[0]["action_id"] != current["action_id"]:
-            raise Unsupported("overlapping map and combat actions")
-        actions.clear()
-        queue.update(currently_running_action=None, is_empty=True, executor_is_running=False)
-    elif current:
-        _normalize_action(current, offset)
-    for action in actions:
-        _normalize_action(action, offset)
-    if player["action_cancelling_play_card_id"] is not None:
-        player["action_cancelling_play_card_id"] -= offset
-    for item in queue["actions_waiting_for_resumption"]:
-        item["old_id"] -= offset
-        item["new_id"] -= offset
-
+    for action in player["queued_actions"]:
+        action.pop("summary", None)
 
 def _frames(rows: Iterator[Record], ui_only: Counter | None = None) -> Iterator[tuple[int, Record]]:
-    base = None
-    offset = checksums = 0
+    checksums = 0
     for row in rows:
         seq, kind = row["seq"], row["event_kind"]
         p = row.get("payload", {})
@@ -314,11 +308,6 @@ def _frames(rows: Iterator[Record], ui_only: Counter | None = None) -> Iterator[
                 if _nat(p["checksum_id"], "checksum_id") != checksums:
                     raise ValueError(f"out-of-sequence checksum at seq {seq}")
                 checksums += 1
-            if action and action["action_class"] in _MAP_ACTIONS:
-                if kind == "action_enqueued":
-                    offset += 1
-                ui_only[action["action_class"]] += 1
-                continue
             if kind in _UI_ONLY:
                 ui_only[kind] += 1
                 continue
@@ -330,11 +319,17 @@ def _frames(rows: Iterator[Record], ui_only: Counter | None = None) -> Iterator[
             raise Unsupported(f"unknown native event {kind} at seq {seq}")
         snapshot = row["state_snapshot"]
         run = snapshot["run_state"]
-        if kind == "combat_setup":
-            base = None  # Never let an earlier battle supply this battle's master deck.
-        if run.get("run_state_mode", "full") == "full":
-            base = run
-        snapshot = protocol.normalize_snapshot(snapshot, base)
+        if run.get("run_state_mode", "full") != "full":
+            raise Unsupported(f"calibration requires full snapshots at seq {seq}")
+        if kind == "run_started":
+            player, = p["players"]
+            player["encounters_seen"].sort()
+            if ui_only is not None:
+                player["wongo_points"] = _unlocks(run)["wongo_points"]
+            else:
+                if row["oracle_audit"]["ui_unlock_state"] is not True:
+                    raise ValueError("Oracle did not restore the recorded unlock state")
+                player["wongo_points"] = _nat(row["oracle_audit"]["wongo_points"], "wongo_points")
         snapshot.pop("fnv1a_checksum_hex", None)
         snapshot.pop("fnv1a_checksum_u64", None)
         snapshot["run_state"].pop("canonical_serializable_run", None)
@@ -343,12 +338,9 @@ def _frames(rows: Iterator[Record], ui_only: Counter | None = None) -> Iterator[
         # local cursor against its own event stream, never equate FNV and XXH32.
         if _nat(snapshot["synchronizer_ids"].pop("next_checksum_id"), "next_checksum_id") != checksums:
             raise ValueError(f"inconsistent checksum cursor at seq {seq}")
-        _normalize_queue(snapshot, offset)
+        _normalize_queue(snapshot)
         if action:
-            _normalize_action(action, offset)
-        if kind == "action_resumed_in_queue":
-            p["resumed_action_id"] -= offset
-            p["new_action_id"] -= offset
+            action.pop("summary", None)
         if kind == "combat_history_entry":
             p = p["history_entry"]  # The UI and worker clear the active observer at different times.
         elif kind == "action_paused_for_player_choice":
@@ -365,69 +357,113 @@ class _Comparison:
         self.instances = ({}, {})
         self.combat_ids = ({}, {})
 
-    def difference(self, ui: Any, native: Any, path: str = "") -> Record | None:
+    def differences(self, ui: Any, native: Any, path: str = "") -> Iterator[Record]:
+        # Continue past display differences, including for the cross-frame ID map.
         if type(ui) is type(native):
             if isinstance(ui, dict):
                 if ui.keys() != native.keys():
-                    return {"path": path, "ui_only_keys": sorted(ui.keys() - native.keys()),
-                            "oracle_only_keys": sorted(native.keys() - ui.keys())}
+                    yield {"path": path, "ui_only_keys": sorted(ui.keys() - native.keys()),
+                           "oracle_only_keys": sorted(native.keys() - ui.keys())}
                 for key, value in ui.items():
-                    diff = self.difference(value, native[key], f"{path}.{key}" if path else key)
-                    if diff:
-                        return diff
-                return None
+                    if key in native:
+                        yield from self.differences(value, native[key], f"{path}.{key}" if path else key)
+                return
             if isinstance(ui, list):
                 if len(ui) != len(native):
-                    return {"path": path, "ui_length": len(ui), "oracle_length": len(native)}
+                    yield {"path": path, "ui_length": len(ui), "oracle_length": len(native)}
+                    return
                 for index, (left, right) in enumerate(zip(ui, native)):
-                    diff = self.difference(left, right, f"{path}[{index}]")
-                    if diff:
-                        return diff
-                return None
+                    yield from self.differences(left, right, f"{path}[{index}]")
+                return
             if ui is not None and path.endswith((".instance_id", "_instance_id", ".play_id", ".clone_of_id", ".deck_version_id")):
                 forward, reverse = self.instances
             elif ui is not None and path == "state_snapshot.combat_state.combat_id":
                 forward, reverse = self.combat_ids
             elif ui == native:
-                return None
+                return
             else:
-                return {"path": path, "ui": str(ui), "oracle": str(native)}
+                yield {"path": path, "ui": str(ui), "oracle": str(native), "value_type": type(ui).__name__}
+                return
             if forward.setdefault(ui, native) == native and reverse.setdefault(native, ui) == ui:
-                return None
-        return {"path": path, "ui": repr(ui)[:200], "oracle": repr(native)[:200],
-                "ui_type": type(ui).__name__, "oracle_type": type(native).__name__}
+                return
+        yield {"path": path, "ui": repr(ui)[:200], "oracle": repr(native)[:200],
+               "ui_type": type(ui).__name__, "oracle_type": type(native).__name__}
+
+
+_INTENT_CACHE = re.compile(
+    r"(?:state_snapshot\.combat_state\.creatures\[\d+\]\.monster\.next_move|payload\.move)"
+    r"\.intents\[\d+\]\.fields\.cachedAnimationName")
+_DAMAGE_PREVIEW = re.compile(
+    r"(?:state_snapshot\.combat_state\.players\[\d+\]\.piles\.\w+\[\d+\]|payload\.card|"
+    r"(?:payload\.action|state_snapshot\.action_queues\.(?:currently_running_action|"
+    r"player_queues\[\d+\]\.queued_actions\[\d+\]))\.card_snapshot)\.dynamic_vars\.CalculatedDamage\.preview")
+
+
+def _presentation(diff: Record, a: Record, b: Record) -> str | None:
+    """Diagnostic labels only. Every difference still fails strict calibration."""
+    path = diff["path"]
+    # AbstractIntent.GetAnimation caches the prefix when NIntent renders it.
+    if (_INTENT_CACHE.fullmatch(path) and diff.get("ui_type") == "str"
+            and diff.get("oracle_type") == "NoneType"):
+        return "intent_animation_cache"
+    # AttackCommand.cs:700 calls Calculate(target), not PreviewValue.
+    if _DAMAGE_PREVIEW.fullmatch(path) and diff.get("value_type") in ("int", "Decimal"):
+        return "calculated_damage_preview"
+    if path not in ("payload.description", "payload.human_readable") or a["event_kind"] != "combat_history_entry":
+        return None
+    left, right = a["payload"], b["payload"]
+    if (left.get("entry_type") != "CreatureAttackedEntry" or right.get("entry_type") != left["entry_type"]
+            or not left.get("actor") or left["actor"] != right.get("actor")):
+        return None
+    # CreatureAttackedEntry.cs:11 and CombatHistoryEntry.HumanReadableString.
+    for entry in (left, right):
+        text = entry.get("description")
+        if (not isinstance(text, str) or not text.endswith(" attacked") or entry.get("human_readable") !=
+                f"Rd {entry['round_number']} ({entry['current_side']} turn): {text}."):
+            return None
+    return "localized_attack_text"
 
 
 def _compare(ui: Iterator[Record], native: Iterator[Record], result: Record) -> None:
     comparison = _Comparison()
     counts = Counter()
-    result.update(frames_matched=0, frames_total=0, ui_only_events=counts, first_divergence=None)
+    result.update(frames_matched=0, frames_total=0, ui_only_events=counts, first_divergence=None,
+                  presentation_only_frames=0, presentation={}, first_unexplained_divergence=None)
     for left, right in zip_longest(_frames(ui, counts), _frames(native)):
         result["frames_total"] += 1
+        frame = (left or right)[1]
         if left and right:
             a, b = left[1], right[1]
             if a["event_kind"] == b["event_kind"] == "run_started":
-                # The fixed veteran profile cannot be overwritten by reset.
-                # Report the actual run counts separately; compare unlock sets.
-                for label, frame in (("ui", a), ("oracle", b)):
-                    player, = frame["payload"]["players"]
-                    result[f"{label}_number_of_runs"] = player.pop("number_of_runs")
-                    player["encounters_seen"].sort()
+                for label, start in (("ui", a), ("oracle", b)):
+                    result[f"{label}_number_of_runs"] = start["payload"]["players"][0]["number_of_runs"]
             if result["recorder_schema"] == _V1:
                 ui_combat = a["state_snapshot"].get("combat_state")
                 if ui_combat and "next_combat_card_index" not in ui_combat:
                     b["state_snapshot"].get("combat_state", {}).pop("next_combat_card_index", None)
                     counts["v1_missing_next_combat_card_index"] += 1
-            diff = comparison.difference(a, b)
-            if not diff:
-                result["frames_matched"] += 1
-                continue
+            diffs = comparison.differences(a, b)
         else:
-            diff = {"path": "missing UI frame" if not left else "missing Oracle frame"}
-        if result["first_divergence"] is None:
-            result["first_divergence"] = {
-                "ui_seq": left[0] if left else None, "oracle_seq": right[0] if right else None,
-                "combat_index": (left or right)[1]["combat_index"], "event_kind": (left or right)[1]["event_kind"], **diff}
+            diffs = ({"path": "missing UI frame" if not left else "missing Oracle frame"},)
+        matched = explained = True
+        for diff in diffs:
+            matched = False
+            diff.update(ui_seq=left[0] if left else None, oracle_seq=right[0] if right else None,
+                        combat_index=frame["combat_index"], event_kind=frame["event_kind"])
+            if result["first_divergence"] is None:
+                result["first_divergence"] = diff
+            label = _presentation(diff, left[1], right[1]) if left and right else None
+            if label:
+                group = result["presentation"].setdefault(label, {"differences": 0, "first": diff})
+                group["differences"] += 1
+            else:
+                explained = False
+                if result["first_unexplained_divergence"] is None:
+                    result["first_unexplained_divergence"] = diff
+        if matched:
+            result["frames_matched"] += 1
+        elif explained:
+            result["presentation_only_frames"] += 1
 
 
 def _replay(path: Path, open_client: Callable, result: Record, combats: int | None) -> None:
@@ -448,7 +484,8 @@ def _replay(path: Path, open_client: Callable, result: Record, combats: int | No
     result.update(reset=_reset(first), inputs=[], combats=[], version_match=False)
     with open_client() as client, tempfile.TemporaryDirectory(prefix="sts2-calibration-") as directory:
         caps = client.describe_capabilities()
-        result.update(oracle_runtime=caps["runtime"], patch_ledger_hash=caps["patch_ledger"]["hash"])
+        result.update(oracle_runtime=caps["runtime"], oracle_version=caps["oracle_version"],
+                      patch_ledger_hash=caps["patch_ledger"]["hash"])
         _identity(meta["runtime"], caps["runtime"])
         result["version_match"] = True
         if (caps["schema_health"]["ok"] is not True or caps["failed_harmony_patches"] != []

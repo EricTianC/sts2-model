@@ -33,7 +33,7 @@
     4. `PowerCmd.installPower` 对齐 `PowerModel.cs:571`：首次 `Apply` 仅跳过 `modified == 0`，不调用 `ShouldRemoveDueToAmount`（仅 `ModifyAmount` 调用）。
     5. `EffectM.resolveEffectTargets .allAllies` 对齐 `MonsterModel.cs:449`（`CombatState.PlayerCreatures`），排除 Osty/Wuppy/Byrdpip 等非玩家宠物（防止怪物 Debuff 误挂到 Osty）。
   - 以 `--probe-micro Sts2Tests/Data/micro_v01150.tsv` 只读复核 625 条原生向量。费用由 `HasEnoughResourcesFor` 判断可支付性，再在一次性战斗上读取 `CardModel.SpendResources` 的返回值。不可支付向量表示假设结算时索取的资源，不是实际扣款差值，亦不证明出牌合法。
-  - `AUDIT001` 冒烟覆盖六角色、Survivor、连续拾取后败北、Sea Glass 选两张和空选。健康证据按局取增量；Observer 补丁计入哈希。原生匹配不是 UI 校准：尚需[单人原始实录](../tools/Sts2Replay/README.md#单人-ui-校准)。
+  - `AUDIT001` 冒烟覆盖六角色、Survivor、连续拾取后败北、Sea Glass 选两张和空选。健康证据按局取增量；Observer 补丁计入哈希。原生匹配不是 UI 校准：[单人原始实录](../tools/Sts2Replay/README.md#单人-ui-校准)按开局解锁状态和同动作逐帧比较。地图移动走原生投票队列，选牌挂起时保留执行器动作（`ActionExecutor.cs:139–157,211–224`、`GameAction.cs:137–148`，计入 Fidelity 账本）。展示差异单列，不提升为严格通过。
   - `TestMode.IsOn` 剩余边界：`CardSelectCmd.cs:815–817` 直接取 ScrollBoxes 的 `bundles[0]`；`CombatState.cs:639–648` 的 GodotTimerTask 走墙钟 `Task.Delay`；`RunManager.cs:525–542` 不启动 UI 校验追踪器。不能从普通单人战斗外推这些分支等价。
   - **批量运行与 OMP DeepSeek 协作底座就绪**：交付 `tools/Sts2Replay/batch_oracle.py`（多进程常驻 Oracle+Lean 执行器 + 零 LLM 结构化 Fuzzer + 观测语义覆盖度 + 签名去重；18 场景 2-worker 冒烟 25.9 秒跑完、`0 ORACLE_ERROR`、当场捕获 6 簇真实模型分歧）与 `tools/Sts2Replay/omp_shards.py`（`--make-shards` / `--validate-specs` / `--triage-divergences`），`tools/Sts2Replay` 全部 `26/26` 单测通过。
 - **Phase B.5 / C / D / E / F（后续演进）**：

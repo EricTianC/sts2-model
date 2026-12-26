@@ -505,10 +505,12 @@ class TraceAudit:
                 self._issue("recording", key)
         snapshot = row["state_snapshot"]
         if self.setup and not self.turn:
-            self.opening_victory.observe(kind, snapshot.get("combat_state"))
+            self.opening_victory.observe(row)
         run, sync = snapshot["run_state"], snapshot["synchronizer_ids"]
         (p,) = run["players"]
         if kind == "run_started":
+            if (row.get("oracle_audit") or {}).get("ui_unlock_state"):
+                self._issue("scenario", "ui_unlock_state_outside_scenario_spec")
             self.player = p["net_id"]
             self.initial = {"relics": [r["entry"] for r in p["relics"]],
                             "deck": [{"entry": c["entry"], "upgraded": c["is_upgraded"]} for c in p["master_deck"]],

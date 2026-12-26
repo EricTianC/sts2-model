@@ -96,8 +96,8 @@ internal static class StateSnapshotExtractor
     }
 
     /// <summary>
-    /// Combat-only view of RunState. Static fields (grab bags, map,
-    /// extra fields) are inherited from the latest full snapshot by replay readers.
+    /// Combat-only view of RunState. Inherit map and grab bags, not player
+    /// statistics or room completion: both change before CombatEnded.
     /// </summary>
     public static JsonObject ExtractCompactRunState(object runState)
     {
@@ -140,6 +140,7 @@ internal static class StateSnapshotExtractor
                     ["gold"] = GetInt(player, "Gold"),
                     ["player_rng_set"] = ExtractPlayerRngSet(GetMember(player, "PlayerRng")),
                     ["relics"] = relicsArr,
+                    ["extra_fields"] = ConvertArbitraryValueToJson(GetMember(player, "ExtraFields"), 2),
                     ["potion_slots"] = potionsArr
                 });
             }
@@ -153,6 +154,8 @@ internal static class StateSnapshotExtractor
             ["ascension_level"] = GetInt(runState, "AscensionLevel"),
             ["game_mode"] = GetString(runState, "GameMode"),
             ["run_models"] = ModelIds(GetMember(runState, "RunModels")),
+            ["room_stack"] = ExtractRoomStack(GetMember(runState, "_currentRooms")),
+            ["extra_fields"] = ConvertArbitraryValueToJson(GetMember(runState, "ExtraFields"), 2),
             ["run_rng_set"] = ExtractRunRngSet(GetMember(runState, "Rng")),
             ["players"] = playersArr
         };

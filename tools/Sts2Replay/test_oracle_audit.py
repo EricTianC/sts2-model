@@ -279,6 +279,26 @@ class OracleAuditTests(unittest.TestCase):
                 cs["creatures"] = cs["creatures"][:1]
         return rows
 
+    def test_ui_unlock_evidence_cannot_certify_a_campaign_spec(self):
+        rows = _trace(natural=True)
+        rows[0]["oracle_audit"] = {"ui_unlock_state": True, "wongo_points": 64}
+        report = _audit(rows, {"mode": "natural_run", "character": "IRONCLAD", "seed": "AUDIT"})
+        self.assertFalse(report["trusted"])
+        self.assertIn("scenario:ui_unlock_state_outside_scenario_spec", report["issues"])
+
+    def test_move_finishing_before_combat_began_is_not_play(self):
+        rows = self._opening_win()
+        move = deepcopy(rows[3])
+        move.pop("oracle_audit")
+        action = dict(action_class="MoveToMapCoordAction", action_type="NonCombat", state="Finished")
+        move.update(event_kind="action_after_execute", payload={"action": action})
+        rows.insert(4, move)
+        for seq, row in enumerate(rows, 1):
+            row["seq"] = seq
+        self.assertTrue(_audit(rows)["trusted"])
+        action.update(action_class="PlayCardAction", action_type="CombatPlayPhaseOnly")
+        self.assertIn("recording:missing_turn_started", _audit(rows)["issues"])
+
     def test_opening_victory_without_play_phase(self):
         rows = self._opening_win()
         self.assertTrue(_audit(rows)["trusted"])

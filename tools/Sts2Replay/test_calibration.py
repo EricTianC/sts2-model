@@ -45,6 +45,114 @@ class CalibrationTest(unittest.TestCase):
         action["state"] = "ReadyToResumeExecuting"
         self.assertIsNone(cal._step(row, response))
 
+    @staticmethod
+    def _frame(kind, **payload):
+        queue = {"next_action_id": 2, "currently_running_action": None, "player_queues": [{"queued_actions": []}]}
+        return {"seq": 1, "combat_index": 1, "event_kind": kind, "combat_step_idx": 0, "payload": payload,
+                "state_snapshot": {"run_state": {}, "action_queues": queue, "synchronizer_ids": {"next_checksum_id": 0}}}
+
+    @staticmethod
+    def _report(ui, native):
+        result = {"recorder_schema": "sts2_ideal.recorder.v2"}
+        cal._compare(iter(copy.deepcopy(ui)), iter(copy.deepcopy(native)), result)
+        return result
+
+    def test_opening_save_is_input_not_generated_output(self):
+        unlocks = dict(number_of_runs=81, wongo_points=64, unlocked_epochs=["A"], encounters_seen=["ENCOUNTER.B"])
+        run = {"players": [{"net_id": "1", "slot_index": 0, "character_id": "CHARACTER.SILENT",
+                            "extra_fields": {"WongoPoints": 0}}], "current_act_index": 0, "total_floor": 0,
+               "game_mode": "Standard", "is_custom_game": False, "modifiers": [], "ascension_level": 0,
+               "run_rng_set": {"string_seed": "A"}, "act_id": "ACT.HIVE",
+               "canonical_serializable_run": {"players": [{"unlock_state": unlocks}], "rooms": ["generated"]}}
+        row = {"event_kind": "run_initialized_new", "state_snapshot": {"run_state": run}}
+        reset = cal._reset(row)
+        self.assertEqual(reset["ui_unlock_state"], unlocks)
+        self.assertNotIn("act1", reset)
+        for change in ({"number_of_runs": False}, {"wongo_points": -1}, {"encounters_seen": ["A", "A"]}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                cal._unlocks({"canonical_serializable_run": {"players": [{"unlock_state": {**unlocks, **change}}]}})
+        del run["canonical_serializable_run"]
+        with self.assertRaises(cal.Unsupported):
+            cal._reset(row)
+
+    def test_unlocks_are_checked_against_native_run_started(self):
+        ui = self._frame("run_started", players=[dict(number_of_runs=81, encounters_seen=["B", "A"])])
+        native = copy.deepcopy(ui)
+        unlocks = dict(number_of_runs=81, wongo_points=64, unlocked_epochs=[], encounters_seen=["A", "B"])
+        ui["state_snapshot"]["run_state"]["canonical_serializable_run"] = {"players": [{"unlock_state": unlocks}]}
+        native["oracle_audit"] = {"ui_unlock_state": True, "wongo_points": 64}
+        player = native["payload"]["players"][0]
+        player["encounters_seen"].reverse()
+        self.assertEqual(self._report([ui], [native])["frames_matched"], 1)
+        for obj, key, value in ((player, "number_of_runs", 12), (player, "encounters_seen", ["A", "C"]),
+                                (native["oracle_audit"], "wongo_points", 0)):
+            old, obj[key] = obj[key], value
+            self.assertIn(key, self._report([ui], [native])["first_divergence"]["path"])
+            obj[key] = old
+
+    def test_map_queue_ids_and_entry_order_are_literal(self):
+        move = self._frame("action_enqueued", action={"action_class": "MoveToMapCoordAction", "action_id": 1})
+        entered, began = self._frame("room_entered"), self._frame("combat_began")
+        ui = [move, entered, began]
+        self.assertEqual(self._report(ui, ui)["frames_matched"], 3)
+        self.assertEqual(self._report(ui, [move, began, entered])["first_divergence"]["path"], "event_kind")
+        changed = copy.deepcopy(ui)
+        changed[0]["payload"]["action"]["action_id"] = 0
+        self.assertEqual(self._report(ui, changed)["first_divergence"]["path"], "payload.action.action_id")
+
+    def test_compact_cannot_certify_full_ui_state(self):
+        setup, end = self._frame("combat_setup"), self._frame("combat_won")
+        end["state_snapshot"]["run_state"] = {"run_state_mode": "combat_dynamic", "players": []}
+        with self.assertRaises(cal.Unsupported):
+            self._report([setup, end], [setup, end])
+
+    def test_preview_never_hides_damage_or_instance_mismatch(self):
+        ui = self._frame("action_before_execute", action={"card_snapshot": {
+            "dynamic_vars": {"CalculatedDamage": {"preview": 11, "base": 13}}, "instance_id": 24}})
+        native = copy.deepcopy(ui)
+        card = native["payload"]["action"]["card_snapshot"]
+        damage = card["dynamic_vars"]["CalculatedDamage"]
+        damage["preview"] = 13
+        card["instance_id"] = 5
+        report = self._report([ui], [native])
+        self.assertEqual((report["frames_matched"], report["presentation_only_frames"]), (0, 1))
+        self.assertTrue(report["first_divergence"]["path"].endswith(".preview"))
+        damage["base"] = 12
+        self.assertTrue(self._report([ui], [native])["first_unexplained_divergence"]["path"].endswith(".base"))
+        damage["base"] = 13
+        next_ui, other = copy.deepcopy(ui), copy.deepcopy(native)
+        next_ui["seq"] = other["seq"] = 2
+        other["payload"]["action"]["card_snapshot"]["instance_id"] = 6
+        report = self._report([ui, next_ui], [native, other])
+        self.assertEqual(report["first_unexplained_divergence"]["ui_seq"], 2)
+        self.assertTrue(report["first_unexplained_divergence"]["path"].endswith(".instance_id"))
+
+    def test_intent_animation_does_not_mask_repeats_or_missing_fields(self):
+        ui = self._frame("combat_history_entry", history_entry={"move": {"intents": [
+            {"fields": {"cachedAnimationName": "attack"}, "repeats": 4}]}})
+        native = copy.deepcopy(ui)
+        intent = native["payload"]["history_entry"]["move"]["intents"][0]
+        intent["fields"]["cachedAnimationName"] = None
+        self.assertEqual(self._report([ui], [native])["presentation_only_frames"], 1)
+        intent["repeats"] = 1
+        self.assertTrue(self._report([ui], [native])["first_unexplained_divergence"]["path"].endswith(".repeats"))
+        intent["fields"].clear()
+        self.assertTrue(self._report([ui], [native])["first_unexplained_divergence"]["path"].endswith(".fields"))
+
+    def test_attack_text_requires_native_template_and_same_actor(self):
+        def frame(name):
+            return self._frame("combat_history_entry", history_entry=dict(
+                entry_type="CreatureAttackedEntry", actor={"combat_id": 1}, round_number=2, current_side="Enemy",
+                description=f"{name} attacked", human_readable=f"Rd 2 (Enemy turn): {name} attacked."))
+        ui, native = frame("海洋混混"), frame("SEAPUNK.name")
+        report = self._report([ui], [native])
+        self.assertEqual(report["presentation"]["localized_attack_text"]["differences"], 2)
+        entry = native["payload"]["history_entry"]
+        for key, value in (("actor", {"combat_id": 2}), ("human_readable", "missing")):
+            old, entry[key] = entry[key], value
+            self.assertEqual(self._report([ui], [native])["presentation"], {})
+            entry[key] = old
+
     def test_shared_frames_ignore_only_local_metadata_and_keep_first_mismatch(self):
         def frame(seq, actor, offset, hp):
             queue = {"next_action_id": offset + 1, "currently_running_action": None,
@@ -56,11 +164,10 @@ class CalibrationTest(unittest.TestCase):
                     "payload": {"action": action}, "state_snapshot": {"run_state": {"hp": hp}, "action_queues": queue,
                     "synchronizer_ids": {"next_checksum_id": 0}}}
 
-        ui = [{"seq": 1, "event_kind": "action_enqueued", "payload": {"action": {"action_class": "MoveToMapCoordAction"}}},
-              frame(2, 42, 1, 5), frame(3, 42, 1, 3)]
-        ui[1]["state_snapshot"].update(fnv1a_checksum_hex="00", fnv1a_checksum_u64="0")
-        ui[1]["state_snapshot"]["run_state"].update(run_state_mode="full", canonical_serializable_run={})
-        native = [frame(1, 7, 0, 5), frame(2, 7, 0, 3)]
+        ui = [frame(2, 42, 1, 5), frame(3, 42, 1, 3)]
+        ui[0]["state_snapshot"].update(fnv1a_checksum_hex="00", fnv1a_checksum_u64="0")
+        ui[0]["state_snapshot"]["run_state"].update(run_state_mode="full", canonical_serializable_run={})
+        native = [frame(1, 7, 1, 5), frame(2, 7, 1, 3)]
         result = {"recorder_schema": "sts2_ideal.recorder.v2"}
         cal._compare(copy.deepcopy(ui), copy.deepcopy(native), result)
         self.assertEqual((result["frames_matched"], result["first_divergence"]), (2, None))

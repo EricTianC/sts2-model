@@ -89,9 +89,18 @@ class OpeningVictory:
     def complete(self) -> bool:
         return self._stage == "complete"
 
-    def observe(self, kind: str, cs: Record | None) -> None:
+    def observe(self, row: Record) -> None:
         if self._stage in ("excluded", "complete"):
             return
+        kind = row["event_kind"]
+        cs = (row.get("state_snapshot") or {}).get("combat_state")
+        # StartCombatInternal waits for the map move that entered this room
+        # (CombatManager.cs:615–618). Its completion isn't a combat action.
+        if self._stage == "waiting" and kind == "action_after_execute" and cs and cs.get("is_starting") is True:
+            action = row["payload"]["action"]
+            if (action["action_class"] == "MoveToMapCoordAction" and action["state"] == "Finished"
+                    and action["action_type"] == "NonCombat" and cs.get("is_in_progress") is False):
+                return
         if kind in ("turn_started", "turn_ended", "action_before_execute", "action_after_execute",
                     "player_ended_turn", "about_to_switch_to_enemy_turn"):
             self._stage = "excluded"
