@@ -29,6 +29,7 @@ def mkSovereignBlade (instanceId : CardInstanceId) (ownerId : PlayerId)
   , targetType := .anyEnemy
   , keywords := [.retain]
   , energyCost := CardEnergyCost.mkCanonical 2
+  , baseStarCost := -1
   , baseDamage := damage }
 
 private def isSovereignBlade (card : CardInstance) : Bool :=

@@ -425,7 +425,8 @@ def combatVanillaTests : List (String × Bool) :=
   let t23 := ("23_regent_forge_sovereign_blade",
     (cs23b.findPlayer 1 |>.bind (·.combatState)).map (fun st =>
       let blades := getSovereignBlades st true
-      blades.length == 1 && blades.head?.map (fun b => decide (Dec.eqVal b.baseDamage (Dec.ofInt 22))) == some true) == some true)
+      blades.length == 1 && blades.head?.any (fun b => decide (Dec.eqVal b.baseDamage (Dec.ofInt 22)) &&
+        b.currentStarCost == -1 && b.setToFreeThisTurn.currentStarCost == -1)) == some true)
 
   -- 24. Regent Excess Energy with Stars: 1 energy + 2 stars can pay a 2-cost card!
   let pcs24 : PlayerCombatState := { energy := 1, baseMaxEnergy := 3, stars := 2 }
