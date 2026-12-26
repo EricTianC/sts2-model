@@ -471,6 +471,7 @@ Lean 的暂停态同时保存外层剩余程序和内层选择；例如 `Survivo
 | [`thornsBehavior_ignores_unpowered_attacks`](../Sts2Proofs/PowerSystem.lean#L203) | 无动力攻击不触发 Thorns |
 | [`poisonBehavior_schedules_live_instance`](../Sts2Proofs/PowerSystem.lean#L212) | 参与者的 Poison 钩子按实例派发，不预计算单次扣血 |
 | `doomBehavior_side_timing`、`doomBehavior_requires_participant` | 末日处决的侧别、阶段及触发者参与条件；非参与者不能发起 |
+| `lethal_doom_switches_before_defeat`、`enemy_start_consumes_pending_loss` | `DoomPower.cs:71–76`、`CombatManager.cs:1847–1848,1904,870–879`：玩家侧末日在弃牌后处决，敌方回合开始清除格挡后消费待败，不执行怪物招式 |
 | `death_batch_pending_iff`、`pendingLoss_blocks_nonplayer_heal` | `CreatureCmd.cs:457,657–677,947`：死亡批次确认后发布待败；非玩家治疗及其监听不再执行 |
 | `ruinedHelmet_doubles_positive_strength_once` | `RUINED_HELMET` 每场战斗仅对持有者首次收到的正 `STRENGTH_POWER` 翻倍，非正增量与已触发后均不变 |
 | `slowPower_scales_powered_attack_only` | `SLOW_POWER` 仅对持有 `slowCardsPlayed` 的有动力攻击提供乘法增伤，无动力攻击与 0 次出牌均不缩放 |

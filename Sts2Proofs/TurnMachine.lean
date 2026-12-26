@@ -1770,6 +1770,35 @@ theorem lethal_burn_ends_player_side :
         some (.defeat, false, .player) := by
   decide
 
+/-- Unlike Burn, player Doom fires after the flush barrier. The enemy's block
+    is cleared while the loss is pending, without executing an enemy move. -/
+theorem lethal_doom_switches_before_defeat :
+    let hero := ModelId.mkCharacter "NECROBINDER"
+    let doom : PowerInstance :=
+      { instanceId := 3, modelId := ModelId.mkPower "DOOM_POWER", ownerId := 1
+      , powerType := .debuff, stackType := .counter, amount := 5 }
+    let cs : CombatState :=
+      { allies := [{ id := 1, modelId := hero, side := .player, currentHp := 5, maxHp := 8
+                   , playerId := some 1, powers := [doom] }]
+      , enemies := [{ id := 2, modelId := ModelId.mkMonster "DUMMY", side := .enemy
+                    , currentHp := 8, maxHp := 8, block := 6 }]
+      , players := [{ playerId := 1, creatureId := 1, characterId := hero, combatState := some {} }] }
+    (endPlayerTurnPhaseTwo cs (vanillaBehaviorRegistry cs)).toOption.map
+      (fun (next, result) => (result, next.currentSide, next.pendingLoss.isSome,
+        next.allies.map (·.currentHp), next.enemies.map (·.block))) =
+      some (.ongoing, .enemy, true, [0], [0]) := by
+  decide
+
+/-- A pending loss at enemy start precedes poison, intent execution and victory.
+    The cleared block and all other creature fields survive the terminal check. -/
+theorem enemy_start_consumes_pending_loss (cs : CombatState) (reg : BehaviorRegistry)
+    (loss : PendingLossState) (active : cs.isInProgress = true) (pending : cs.pendingLoss = some loss) :
+    let (next, result) := runSideTurnStartLifecycle cs reg .enemy
+    result = .defeat ∧ next.pendingLoss = none ∧ next.isInProgress = false ∧
+      next.currentSide = cs.currentSide ∧ next.allies = cs.allies ∧ next.enemies = cs.enemies := by
+  simp [runSideTurnStartLifecycle, isCombatEnding, active, pending, checkAllPlayersDead,
+    checkWinCondition, setPhaseForAllPlayers]
+
 /-- A temporary free cost excludes the retained card at `AfterFlush`, even
     though the first visible cost on the next turn is positive again. -/
 theorem bookmark_checks_cost_before_turn_cleanup :

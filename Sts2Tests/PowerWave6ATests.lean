@@ -207,21 +207,27 @@ private def testCountdownAndNeurosurge : Bool :=
   let (cs1, _) := runSideTurnStartLifecycle cs0 (vanillaBehaviorRegistry cs0) .player
   let doomId := ModelId.mkPower "DOOM_POWER"
   let enemyDoom := (findC cs1 200).getPowerAmount doomId + (findC cs1 201).getPowerAmount doomId
-  let lethal := cs1.updateCreature 101 fun c => { c with currentHp := 3 }
+  let lethal := (cs1.updateCreature 101 fun c => { c with currentHp := 3 }).updateCreature 200
+    fun c => { c with block := 6 }
   let (before, outcome) := runSideTurnEndHooks lethal (vanillaBehaviorRegistry lethal) .player
   let finish := fun s => (endPlayerTurnPhaseTwo s (vanillaBehaviorRegistry s)).toOption
+  let lostAfterSwitch := fun (s : CombatState) =>
+    let (ended, result) := runSideTurnStartLifecycle s (vanillaBehaviorRegistry s) .enemy
+    s.currentSide == .enemy && s.isInProgress && s.pendingLoss.isSome &&
+      result == .defeat && !ended.isInProgress && ended.pendingLoss.isNone && ended.currentSide == .enemy
   let marked := fun cid pid => mkAlly cid pid "NECROBINDER" 5 70 0 [mkPow cid "DOOM_POWER" cid 5 .debuff]
   let pair := mkState [p1, mkPlayer 2 102] [marked 101 1, marked 102 2] [mkEnemy 200]
   enemyDoom == 6 && (findC cs1 101).getPowerAmount doomId == 3 &&
     outcome == .ongoing && (findC before 101).isAlive &&
-    (finish before).any (fun (s, o) => o == .defeat && (findC s 101).isDead && s.currentSide == .player) &&
+    (finish before).any (fun (s, o) => o == .ongoing && (findC s 101).isDead &&
+      (findC s 200).block == 0 && lostAfterSwitch s) &&
     (finish cs1).any (fun (s, o) => o == .ongoing && (findC s 101).isAlive) &&
     -- A non-participating first owner blocks initiation; a participating first
     -- owner triggers the whole side, not just those taking the extra turn.
     (finish { pair with extraTurnPlayers := [2] }).any (fun (s, o) =>
       o == .ongoing && s.allies.all Creature.isAlive) &&
     (finish { pair with extraTurnPlayers := [1] }).any (fun (s, o) =>
-      o == .defeat && s.allies.all Creature.isDead)
+      o == .ongoing && s.allies.all Creature.isDead && lostAfterSwitch s)
 
 -- 9. Demise deals unblockable HP loss bypassing block; Explosive damages all living players on death
 private def testDemiseAndExplosive : Bool :=

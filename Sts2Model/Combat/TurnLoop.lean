@@ -497,7 +497,7 @@ private def cleanupTurnCosts (pcs : PlayerCombatState) : PlayerCombatState :=
 
 private def runAfterSideTurnEnd (cs : CombatState) (reg : BehaviorRegistry)
     (side : CombatSide) (participants : List CreatureId)
-    (modSubscribers : List (ModId × ModelId)) : CombatState × CombatOutcome :=
+    (modSubscribers : List (ModId × ModelId)) : CombatState :=
   let next := runSnapshotHooks (snapshotCombatListeners cs modSubscribers) cs fun s ref =>
     let hook := reg ref.modelId
     let ctx := resolveListenerCtx s ref
@@ -506,7 +506,7 @@ private def runAfterSideTurnEnd (cs : CombatState) (reg : BehaviorRegistry)
   let late := runSnapshotHooks (snapshotCombatListeners next modSubscribers) next fun s ref =>
     let effects := (reg ref.modelId).afterSideTurnEndLate (resolveListenerCtx s ref) s side participants
     executeHookEffects s reg effects modSubscribers
-  checkWinCondition (checkAllPlayersDead late) reg modSubscribers
+  checkAllPlayersDead late
 
 /-- `CombatManager.EndPlayerTurnPhaseOneInternal`: all end-in-hand effects have
     completed before any player's `BeforeFlush`. Take a new listener snapshot per player. -/
@@ -561,8 +561,9 @@ def endPlayerTurnPhaseTwo (cs : CombatState) (reg : BehaviorRegistry)
       let after ← runAfterFlush flushed pl
       return after.updatePlayer pl.playerId fun pr =>
         { pr with combatState := pr.combatState.map cleanupTurnCosts }) cs
-    let (cs1, outcome) := runAfterSideTurnEnd cs1 reg .player (players.map (·.creatureId)) modSubscribers
-    if !cs1.isInProgress then return (cs1, outcome)
+    -- CombatManager.cs:1847–1848, 1904, 870–879: phase two publishes a
+    -- pending loss. The next side starts (including block clear) before checking it.
+    let cs1 := runAfterSideTurnEnd cs1 reg .player (players.map (·.creatureId)) modSubscribers
     let extraTurnEntries := cs1.players.filterMap fun p =>
       let (take, src?) := shouldTakeExtraTurn cs1 reg p modSubscribers
       if take then some (p, src?) else none
@@ -741,7 +742,9 @@ def runSideTurnEndHooks (cs : CombatState) (reg : BehaviorRegistry) (side : Comb
       let cleaned := { checked with players := checked.players.map fun p =>
         { p with combatState := p.combatState.map cleanupTurnCosts } }
       let afterParticipants := (cleaned.getTeammatesOf side).filterMap fun c => if c.isAlive then some c.id else none
-      return runAfterSideTurnEnd cleaned reg side afterParticipants modSubscribers
+      let after := runAfterSideTurnEnd cleaned reg side afterParticipants modSubscribers
+      return checkWinCondition after reg modSubscribers
+
 /-- Non-interactive callers also cross the barrier and flush the hand. -/
 def runSideTurnEndLifecycle (cs : CombatState) (reg : BehaviorRegistry) (side : CombatSide)
     (modSubscribers : List (ModId × ModelId) := []) : Except String (CombatState × CombatOutcome) := do
