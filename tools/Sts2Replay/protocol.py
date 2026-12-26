@@ -226,19 +226,12 @@ def _star_cost(t: Record) -> Record:
     }
 
 
-def _momentum_damage(ench: Record) -> int | None:
-    for container in (ench, ench.get("custom_fields"), ench.get("dynamic_vars")):
-        if not isinstance(container, dict):
-            continue
-        for key in ("MomentumDamage", "momentum_damage", "momentumDamage"):
-            value = container.get(key)
-            if isinstance(value, int):
-                return value
-            if isinstance(value, dict):
-                for nested in ("enchanted", "base", "value"):
-                    if isinstance(value.get(nested), int):
-                        return value[nested]
-    return None
+def _momentum_damage(ench: Record) -> int:
+    # Momentum.cs:10–36. The extractor strips the leading underscore from _extraDamage.
+    fields = ench.get("custom_fields")
+    if not isinstance(fields, dict) or type(fields.get("extraDamage")) is not int:
+        raise ValueError("missing or invalid MOMENTUM custom_fields.extraDamage")
+    return fields["extraDamage"]
 
 
 def tinker_rider(card: Record) -> str:
@@ -329,9 +322,8 @@ def _wire_card(card: Record, owner: int, instance: int, deck_ids: dict[int, int]
         amount = ench.get("amount") or 0
         disabled = ench.get("status") == "Disabled" or bool(ench.get("disabled", False))
         item: Record = {"modelEntry": model_entry, "amount": int(amount), "disabled": disabled}
-        momentum = _momentum_damage(ench)
-        if momentum is not None:
-            item["momentumDamage"] = momentum
+        if model_entry == "MOMENTUM":
+            item["momentumDamage"] = _momentum_damage(ench)
         out["enchantment"] = item
     return out
 

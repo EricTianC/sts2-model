@@ -81,7 +81,7 @@ dotnet run --no-build --project tools/Sts2VersionAudit/Sts2VersionAudit.csproj -
 
 自动阶段的挂起项先看 `pending.automatic`。为真时用 `resumeAutomatic` 传原选择者和编号，不传答案；否则用 `answer`。只需要玩家决策点时可用 `runToInput` 自动处理内部恢复和强制结束。前置阶段暂停时其他席位仍能操作；后置阶段恢复不必再次结束回合。
 
-战斗快照的 `extraTurnPlayers` 按席位顺序列玩家 ID，缺省或空列表表示普通回合。额外回合仍有开场钩子。玩家侧 Doom 在弃牌和 `AfterFlush` 后结算，敌方在回合结束前结算。
+战斗快照的 `extraTurnPlayers` 按席位顺序列玩家 ID，缺省或空列表表示普通回合。额外回合仍有开场钩子。敌方 Doom 在回合结束前结算，玩家侧 Doom 在弃牌和 `AfterFlush` 后处决。普通换边时，`endPlayerTurnPhaseTwo` 可返回 `.ongoing` 且 `pendingLoss` 非空；须继续执行敌方 `runSideTurnStartLifecycle` 判负，不能直接执行敌方招式。
 
 ### 3.1 模板一：自定义 Power（遵守 `ValueProp` 动力隔离）
 

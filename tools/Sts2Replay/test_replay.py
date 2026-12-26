@@ -352,6 +352,73 @@ class ReplayTest(unittest.TestCase):
         response = self.call_worker(request_from_snapshot(snapshot, steps[:1]))
         self.assertIn("unknown encounter: UNKNOWN", response["error"])
 
+    def test_momentum_restores_native_damage_and_accumulates_on_play(self):
+        enchant = {"id": "ENCHANTMENT.MOMENTUM", "amount": 5, "status": "Normal",
+                   "custom_fields": {"extraDamage": 5}}
+        snap = make_snapshot(players=[{"draw": ["STRIKE_SILENT"],
+                                      "card_over": {"STRIKE_SILENT": {"enchantment": enchant}}}])
+        steps = opening_steps()[:1] + [{"stepId": 2, "kind": "play_card", "player": 1,
+                                        "card": 0, "entry": "STRIKE_SILENT", "target": 1, "checkpointSeq": 9}]
+        frames = differential._states(self.call_worker(request_from_snapshot(snap, steps)))
+        self.assertEqual(frames[9]["creatures"]["1"]["current_hp"], 44)
+        self.assertEqual(frames[9]["players"]["1"]["card_state"]["Discard"][0]["enchantment"],
+                         ["MOMENTUM", 5, False, 10])
+        enchant["custom_fields"]["extraDamage"] = 0
+        observed = protocol.observed(snap, "ongoing")["players"]["1"]
+        self.assertEqual(observed["card_state"]["Draw"][0]["enchantment"], ["MOMENTUM", 5, False, 0])
+        enchant["custom_fields"].clear()
+        with self.assertRaisesRegex(ValueError, "MOMENTUM"):
+            protocol.initial(snap)
+
+    def test_attack_relic_status_tracks_arming_and_consumption(self):
+        snap = make_snapshot(players=[{"draw": ["STRIKE_SILENT"] * 2,
+                                      "relics": ["THROWING_AXE", "KUSARIGAMA", "ART_OF_WAR"]}])
+        steps = opening_steps()[:1] + [{"stepId": i + 2, "kind": "play_card", "player": 1, "card": i,
+                                        "entry": "STRIKE_SILENT", "target": 1, "checkpointSeq": 9 + i}
+                                       for i in range(2)]
+        frames = differential._states(self.call_worker(request_from_snapshot(snap, steps)))
+        statuses = [[r["status"] for r in frames[seq]["players"]["1"]["relics"]] for seq in (8, 9, 10)]
+        self.assertEqual(statuses, [["Active", "Normal", "Active"], ["Normal", "Active", "Normal"],
+                                    ["Normal", "Normal", "Normal"]])
+
+    def test_active_flowers_reset_on_victory_not_at_counter_wrap_only(self):
+        snap = make_snapshot(players=[{"draw": ["STRIKE_SILENT"], "relics": ["HAPPY_FLOWER", "FAKE_HAPPY_FLOWER",
+                                                                             "BURNING_STICKS"]}])
+        for relic, seen in zip(snap["run_state"]["players"][0]["relics"], (1, 3)):
+            relic["saved_properties"] = {"ints": {"TurnsSeen": seen}}
+        snap["combat_state"]["creatures"][1]["current_hp"] = 6
+        steps = opening_steps()[:1] + [{"stepId": 2, "kind": "play_card", "player": 1,
+                                        "card": 0, "entry": "STRIKE_SILENT", "target": 1, "checkpointSeq": 9}]
+        frames = differential._states(self.call_worker(request_from_snapshot(snap, steps)))
+        self.assertEqual(frames[9]["outcome"], "victory")
+        for seq, status in ((8, "Active"), (9, "Normal")):
+            relics = frames[seq]["players"]["1"]["relics"]
+            self.assertEqual([(r["display_amount"], r["status"]) for r in relics], [(n, status) for n in (2, 4, 0)])
+
+    def test_global_keywords_apply_to_combat_copies_without_duplicates(self):
+        snap = make_snapshot(players=[{"draw": ["PHANTOM_BLADES", "SHIV", "SHIV"],
+                                      "card_over": {"SHIV": {"tags": ["Shiv"]}}}])
+        snap["combat_state"]["players"][0]["piles"]["Draw"][2]["keywords"] = ["Retain"]
+        steps = opening_steps()[:1] + [{"stepId": 2, "kind": "play_card", "player": 1,
+                                        "card": 0, "entry": "PHANTOM_BLADES", "checkpointSeq": 9}]
+        frames = differential._states(self.call_worker(request_from_snapshot(snap, steps)))
+        for seq, expected in ((8, [[], ["retain"]]), (9, [["retain"], ["retain"]])):
+            hand = frames[seq]["players"]["1"]["card_state"]["Hand"]
+            self.assertEqual([c["keywords"] for c in hand if c["entry"] == "SHIV"], expected)
+
+    def test_victory_keeps_frost_but_removes_focus(self):
+        snap = make_snapshot(players=[{"character": "DEFECT", "draw": ["COLD_SNAP", "STRIKE_DEFECT"],
+                                      "potions": ["FOCUS_POTION"]}])
+        snap["combat_state"]["creatures"][1]["current_hp"] = 12
+        steps = opening_steps()[:1] + [
+            {"stepId": 2, "kind": "use_potion", "player": 1, "slot": 0, "target": 0, "observe": False},
+            {"stepId": 3, "kind": "play_card", "player": 1, "card": 0, "entry": "COLD_SNAP", "target": 1, "checkpointSeq": 9},
+            {"stepId": 4, "kind": "play_card", "player": 1, "card": 1, "entry": "STRIKE_DEFECT", "target": 1, "checkpointSeq": 10}]
+        frames = differential._states(self.call_worker(request_from_snapshot(snap, steps)))
+        self.assertEqual(frames[10]["outcome"], "victory")
+        for seq, values in ((9, [4, 7]), (10, [2, 5])):
+            self.assertEqual(frames[seq]["players"]["1"]["orb_queue"]["orbs"], [["FROST_ORB", *values]])
+
     def test_pure_run_relic_and_modeled_enchantments(self):
         snapshot = make_snapshot(players=[{
             "pid": 1, "character": "SILENT",

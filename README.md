@@ -78,6 +78,7 @@ lake exe sts2sim --audit-act-map /path/to/current_run.save
 
 - `.run` schema 9 核对录入的路线事实与跨点账目，不能导出地图边；`.save` schema 16 核对当前幕存图及已走的边，不能确认领过奖励或终局；两项审核都不重演战斗，不修改或上传原版文件。
 - 实机验收参考：v0.107.1 的 SILENT 胜局三幕 17/16/15 点，47 次跨点余额相符；schema 16 存图当前幕索引 1、16 个已访问坐标与 15 条边。录制检视、单步与整场差分入口统一位于 [tools/Sts2Replay/](tools/Sts2Replay/README.md)。
+- 战斗差分保留败北时的实际阵营与格挡。玩家侧末日处决后可先进入敌方回合再判负，不代表怪物已行动。
 
 ---
 

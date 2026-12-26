@@ -189,6 +189,15 @@ private def cardState (c : CardInstance) : Json :=
     ("replay", toJson [w.baseReplayCount, w.extraReplayThisTurn]), ("single_turn_sly", toJson c.singleTurnSly),
     ("exhaust_on_next_play", toJson c.exhaustOnNextPlay)]
 
+-- CardModel.cs:1302–1329. Resolve the global keyword sources once per
+-- checkpoint. Only combat copies see their grants; never mutate local keywords.
+private def combatCardState (cs : CombatState) : CardInstance → Json :=
+  let reg := vanillaBehaviorRegistry cs
+  let grants := (Sts2Model.Hook.snapshotCombatListeners cs).map fun ref =>
+    (reg ref.modelId).tryModifyKeywordsInCombat (Sts2Model.Hook.resolveListenerCtx cs ref) cs
+  fun card => cardState (grants.foldl (fun acc grant =>
+    (grant card).foldl CardInstance.addKeyword acc) card)
+
 private def powerState (s : CombatSession) (p : PowerInstance) : Except String Json := do
   let net := networkId s.firstNewCard (some s.firstNewCard) s.combat.enteredCardIds
   let d := p.internalData
@@ -245,7 +254,8 @@ private def powerState (s : CombatSession) (p : PowerInstance) : Except String J
       | _ => []
   return Json.mkObj (("skip", toJson p.skipNextDurationTick) :: extra)
 
-private def relicState (p : Player) (turn : Nat) (ended : Bool) (r : RelicInstance) : Json :=
+private def relicState (p : Player) (turn : Nat) (outcome : CombatOutcome) (r : RelicInstance) : Json :=
+  let ended := outcome != .ongoing
   let name := r.modelId.entry
   let n := r.counter.toNat
   let data := r.internalData
@@ -273,9 +283,18 @@ private def relicState (p : Player) (turn : Nat) (ended : Bool) (r : RelicInstan
     | "SILVER_CRUCIBLE" => n >= 3 && data.getNatD InternalKey.treasureRoomsEntered > 0
     | "BONE_TEA" | "EMBER_TEA" | "TEA_OF_DISCOURTESY" => n == 0
     | _ => data.getBoolD InternalKey.relicUsedUp
-  let active := data.getBoolD InternalKey.venerableTeaSetArmed ||
-    (name == "POCKETWATCH" && !ended && n ≤ 3) ||
-    (name == "BELT_BUCKLE" && !ended && p.potions.all Option.isNone)
+  -- Only victory dispatches AfterCombatEnd. PendingLoss preserves the last
+  -- armed status, including Art of War's attack flag across the flush barrier.
+  let active := data.getBoolD InternalKey.venerableTeaSetArmed || match name with
+    | "POCKETWATCH" => !ended && n ≤ 3
+    | "BELT_BUCKLE" => !ended && p.potions.all Option.isNone
+    | "HAPPY_FLOWER" => outcome != .victory && n == 2
+    | "FAKE_HAPPY_FLOWER" => outcome != .victory && n == 4
+    | "KUSARIGAMA" => n % 3 == 2
+    | "THROWING_AXE" | "BURNING_STICKS" => outcome != .victory && n == 0
+    | "ART_OF_WAR" => outcome != .victory && !data.getBoolD InternalKey.artOfWarAttacksThisTurn &&
+        !data.getBoolD InternalKey.artOfWarAttacksLastTurn
+    | _ => false
   Json.mkObj [("entry", toJson name), ("display_amount", toJson display),
     ("status", toJson (if used || r.isMelted then "Disabled" else if active then "Active" else "Normal")),
     ("is_used_up", toJson used), ("is_melted", toJson r.isMelted), ("is_wax", toJson r.isWax)]
@@ -409,13 +428,16 @@ private def project (s : CombatSession) : Except String Json := do
     | .defeat => "defeat"
     | .ongoing => "ongoing"
   let pile := showPile s.firstNewCard (some s.firstNewCard) cs.enteredCardIds
+  let inCombat := combatCardState cs
   let playerJson := fun (p : Player) => do
     let some pcs := p.combatState | throw "missing player combat state"
     let ps := pcs.piles
     let some streams := s.playerStreams.lookup p.playerId | throw "missing player RNG"
     let some ncg := p.nonCombatGenerationRng | throw "missing NonCombatGeneration RNG"
     let some hero := cs.findCreature p.creatureId | throw "missing player creature"
-    let focus := hero.getPowerAmount (ModelId.mkPower "FOCUS_POWER")
+    -- Player.AfterCombatEnd (Player.cs:848–851) removes powers before the
+    -- native victory snapshot. Keep the actual orb queue, including Dark charge.
+    let focus := if s.outcome == .victory then 0 else hero.getPowerAmount (ModelId.mkPower "FOCUS_POWER")
     let orbs := pcs.orbQueue.orbs.map fun orb => Json.arr #[toJson orb.modelId.entry,
       toJson (Sts2Model.Command.effectivePassiveVal focus orb).truncate,
       toJson (Sts2Model.Command.effectiveEvokeVal focus orb).truncate]
@@ -426,10 +448,10 @@ private def project (s : CombatSession) : Except String Json := do
       ("gold", toJson p.gold), ("master_deck", toJson (p.deck.map cardState)),
       ("player_rng_set", Json.mkObj ((("NonCombatGeneration", ncg) :: streams).map fun (k, v) => (k, rngState v))),
       ("orb_queue", Json.mkObj [("capacity", toJson pcs.orbQueue.capacity), ("orbs", toJson orbs)]),
-      ("arrows", toJson arrows), ("relics", toJson (p.relics.map (relicState p pcs.turnNumber (s.outcome != .ongoing)))),
-      ("card_state", Json.mkObj [("Hand", toJson (ps.hand.map cardState)), ("Draw", toJson (ps.draw.map cardState)),
-        ("Discard", toJson (ps.discard.map cardState)), ("Exhaust", toJson (ps.exhaust.map cardState)),
-        ("Play", toJson (ps.play.map cardState))]),
+      ("arrows", toJson arrows), ("relics", toJson (p.relics.map (relicState p pcs.turnNumber s.outcome))),
+      ("card_state", Json.mkObj [("Hand", toJson (ps.hand.map inCombat)), ("Draw", toJson (ps.draw.map inCombat)),
+        ("Discard", toJson (ps.discard.map inCombat)), ("Exhaust", toJson (ps.exhaust.map inCombat)),
+        ("Play", toJson (ps.play.map inCombat))]),
       ("potions", toJson (p.potions.map (·.map fun pot => pot.modelId.entry))),
       ("piles", Json.mkObj [("Hand", ← pile ps.hand), ("Draw", ← pile ps.draw), ("Discard", ← pile ps.discard),
         ("Exhaust", ← pile ps.exhaust), ("Play", ← pile ps.play)])])
