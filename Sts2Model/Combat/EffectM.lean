@@ -2806,7 +2806,10 @@ def escapeActor : EffectM Unit := do
   let ctx ← getCtx
   modifyCombat fun cs => escapeCreature cs (ctx.behaviorReg cs) ctx.actorCid
 
-def spawnMonster (spec : SpawnMonsterSpec) (afterAdded : EffectM Unit := pure ()) : EffectM Unit := do
+/-- CreatureCmd.cs:54–83: room setup runs as the new creature. The summoner
+    resumes only after AfterCreatureAddedToCombat has finished. -/
+def spawnMonster (spec : SpawnMonsterSpec) (afterAdded : EffectM Unit := pure ())
+    (afterSpawn : CreatureId → EffectM Unit := fun _ => pure ()) : EffectM Unit := do
   let ctx ← getCtx
   let cs ← getCombat
   if !cs.isInProgress || cs.isEnding then return ()
@@ -2825,14 +2828,16 @@ def spawnMonster (spec : SpawnMonsterSpec) (afterAdded : EffectM Unit := pure ()
       powerApplier := none }) afterAdded
   modifyCombat fun state =>
     Command.dispatchCreatureAddedToCombat state (ctx.behaviorReg state) enemy.id
+  afterSpawn enemy.id
 
 def spawnMonstersInLastFreeSlots (count : Nat) (spec : SpawnMonsterSpec)
-    (afterAdded : EffectM Unit := pure ()) (fromEnd : Bool := true) : EffectM Unit := do
+    (afterAdded : EffectM Unit := pure ()) (fromEnd : Bool := true)
+    (afterSpawn : CreatureId → EffectM Unit := fun _ => pure ()) : EffectM Unit := do
   for _ in [:count] do
     let cs ← getCombat
     if !cs.isInProgress || cs.isEnding then break
     let some slot := cs.freeEnemySlot fromEnd | break
-    spawnMonster { spec with slotName := slot } afterAdded
+    spawnMonster { spec with slotName := slot } afterAdded afterSpawn
 
 def incrementActorEscalation : EffectM Unit := do
   let ctx ← getCtx

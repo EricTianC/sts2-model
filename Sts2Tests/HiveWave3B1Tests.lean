@@ -259,6 +259,8 @@ private def ovicopterTest : Bool :=
   let eggsReady := eggs.all fun e =>
     e.hasPower (ModelId.mkPower "MINION_POWER") &&
       e.getPowerAmount (ModelId.mkPower "HATCH_POWER") == 1
+  let stone := cs0.updatePlayer 1 fun p => { p with relics := [{ modelId := ModelId.mkRelic "PHILOSOPHERS_STONE" }] }
+  let spawned := (enemyTurn! stone).enemies.filter (·.modelId == ModelId.mkMonster "TOUGH_EGG")
   -- Turn 2: SMASH_MOVE (16 dmg) + 3 eggs hatch (still 4 enemies alive!)
   let t2 := enemyTurn! t1
   -- Turn 3: TENDERIZER_MOVE (7 dmg + Vuln 2) + 3 hatchlings NIBBLE (4*3 = 12)
@@ -275,6 +277,9 @@ private def ovicopterTest : Bool :=
   let announced := enemyTurn! (prune t2)
   let laid := enemyTurn! announced
   eggs.map (·.id) == [203, 202, 201] && slots == ["egg3", "egg4", "egg5"] && eggsReady &&
+    spawned.map (·.id) == [203, 202, 201] && spawned.all (fun egg =>
+      egg.powers.map (·.modelId.entry) == ["HATCH_POWER", "STRENGTH_POWER", "MINION_POWER"] &&
+      (egg.getPower (ModelId.mkPower "MINION_POWER")).any (·.applierId == some 200)) &&
     playerHp t2 == 64 && playerHp t3 == 45 &&
     m4 == "NUTRITIONAL_PASTE_MOVE" && str4 == 3 &&
     (locked.findCreature 200).any (fun c => c.getPowerAmount (ModelId.mkPower "STRENGTH_POWER") == 3) &&

@@ -18,10 +18,6 @@ private def toughEggAfterAdded : EffectM Unit := do
   EffectM.applyPower .self (mkGenPower "HATCH_POWER" .buff .counter .none false)
     (Dec.ofNat (if cs.currentSide == .enemy then 2 else 1))
 
-private def toughEggMinionAfterAdded : EffectM Unit := do
-  toughEggAfterAdded
-  EffectM.applyPower .self mkMinionPower Dec.one
-
 private def mkDecimillipedeSegment (id : String) : MonsterDef :=
   { id := id
   , initialStateId := "WRITHE_MOVE"
@@ -278,7 +274,7 @@ def act2MonsterDefs : List MonsterDef := [
           { modelId := ModelId.mkMonster "TOUGH_EGG"
           , minHpBase := 14, maxHpBase := 18, minHpAsc := 15, maxHpAsc := 19
           , initialMoveId := "HATCH_MOVE" }
-          toughEggMinionAfterAdded },
+          toughEggAfterAdded (afterSpawn := fun egg => EffectM.applyPower (.creature egg) mkMinionPower Dec.one) },
       { moveId := "SMASH_MOVE", isAttackIntent := true, effect := EffectM.attackAsc .allAllies { threshold := 9, ascVal := 17, baseVal := 16 } 1 DamageProps.monsterMove true },
       { moveId := "TENDERIZER_MOVE", isAttackIntent := true, effect := (do
         EffectM.attackAsc .allAllies { threshold := 9, ascVal := 8, baseVal := 7 } 1 DamageProps.monsterMove true

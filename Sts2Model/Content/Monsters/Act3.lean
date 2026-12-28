@@ -60,10 +60,9 @@ private def spawnBot (pool : List SpawnMonsterSpec) : EffectM Unit := do
   let (some spec, next) := rng.nextItem options | EffectM.fail "empty Fabricator spawn pool"
   EffectM.setCombat <| ({ cs with monsterAiRng := some next } : CombatState).updateCreature ctx.actorCid fun c =>
     { c with monster := c.monster.map fun m => { m with lastSpawned := some spec.modelId.entry } }
-  EffectM.spawnMonstersInLastFreeSlots 1 spec (do
-    if spec.modelId == ModelId.mkMonster "ZAPBOT" then highVoltage
-    EffectM.withCtx (fun child => { child with powerApplier := some ctx.actorCid })
-      (EffectM.applyPower .self (mkMinionPower 0) Dec.one)) false
+  EffectM.spawnMonstersInLastFreeSlots 1 spec
+    (if spec.modelId == ModelId.mkMonster "ZAPBOT" then highVoltage else pure ())
+    (fromEnd := false) (afterSpawn := fun botId => EffectM.applyPower (.creature botId) (mkMinionPower 0) Dec.one)
 
 private def bootUp : EffectM Unit := do
   let remaining ← EffectM.getActorPowerAmount (ModelId.mkPower "STOCK_POWER")

@@ -19,11 +19,15 @@ private def factoryRoom (seed : UInt64 := 0) : CombatState :=
   { combat [fabricator] 9 seed with encounterSlots := vanillaEncounterSlots "FABRICATOR_NORMAL" }
 
 private def assemblyLine : Bool := Id.run do
+  let stone := (factoryRoom 0).updatePlayer 1 fun p => { p with relics := [{ modelId := ModelId.mkRelic "PHILOSOPHERS_STONE" }] }
+  let some withStone := turn stone | return false
+  let [bot, _] := withStone.enemies | return false
   let some first := turn (factoryRoom 0) | return false
   let some second := turn first | return false
   let some third := turn second | return false
   let [stab, guard, owner, stab2] := second.enemies | return false
   return hp first 379 && intent first "FABRICATE_MOVE" && hp second 367 &&
+    bot.powers.map (·.modelId.entry) == ["STRENGTH_POWER", "MINION_POWER"] &&
     owner.id == 200 &&
     [stab, guard, stab2].map (·.modelId.entry) == ["STABBOT", "GUARDBOT", "STABBOT"] &&
     [stab, guard, stab2].map (·.maxHp) == [20, 21, 24] &&
