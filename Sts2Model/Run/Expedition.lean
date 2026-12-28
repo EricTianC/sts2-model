@@ -440,13 +440,19 @@ private def pullRewardRelic (s : Expedition) (shared : RelicGrabBag) (personal :
   let (mid, shared', personal') := pullRelicOfRarity s shared personal (rarityOfRelicSample sample)
   (mid, shared', personal', next)
 
+-- SpecialCardReward carries an existing instance, not a card-choice template.
+private def isSpecialCard : ExpeditionOffer → Bool
+  | .cards [_] true true => true
+  | _ => false
+
 /-- `RewardsSet.GenerateWithoutOffering` populates first, then sorts by RewardsSetIndex.
     Do not sort resolved or linked offers supplied by callers. -/
 private def rewardOrder : ExpeditionReward → Nat
   | .independent (.gold _) _ => 1
   | .independent (.potion _) _ => 2
   | .independent (.relic _) _ | .independent (.waxRelic _) _ => 3
-  | .independent (.cards [_] true true) _ => 4
+  | .independent .cardRemoval _ => 7
+  | .independent offer _ => if isSpecialCard offer then 4 else 5
   | _ => 5
 
 private def displayOrder (offers : List ExpeditionReward) : List ExpeditionReward :=
@@ -634,6 +640,12 @@ private def resolveCombatRewards (env : EffectEnv) (s : Expedition) (p : Player)
     Except String (RunNavigationState × Option RelicGrabBag × List ExpeditionReward × List RelicInstance × Option Rng) := do
   let rs := s.nav.runState
   let finalBoss := rs.currentRoom == .boss && rs.currentActIndex == 2
+  -- CombatRoom.ExtraRewards are already populated. Include them before native display sorting.
+  let roomExtras :=
+    (cs.returnedGoldFor p.playerId).map (fun amount => ExpeditionReward.independent (.gold amount)) ++
+    (cs.extraGoldRewardsFor p.playerId).map (fun amount => ExpeditionReward.independent (.gold amount)) ++
+    (cs.returnedCardsFor p.playerId).map (fun card => ExpeditionReward.independent (.cards [card] true true)) ++
+    List.replicate (cs.extraCardRemovalCountFor p.playerId) (ExpeditionReward.independent .cardRemoval)
   if s.standardRewardPools.isNone || finalBoss || !s.shouldGiveRewards then
     -- Resolved defaults and the last boss can still receive relic-generated rewards and CombatRoom.ExtraRewards.
     let (offers, relics, next) ← populateCardRewards env.runRelic env.upgradeSpec p (s.rewards ++ s.extraRewards) rng
@@ -658,7 +670,7 @@ private def resolveCombatRewards (env : EffectEnv) (s : Expedition) (p : Player)
     let (specOffers, ownerSpec, sharedSpec, personalSpec, oddsSpec, streamSpec) ←
       rollExtraRunRewardSpecs env s { p with relics := items } nav.grabBag personal nav.rarityOdds stream s.extraRewardSpecs
     let navSpec := { nav with grabBag := sharedSpec, rarityOdds := oddsSpec }
-    return (navSpec, personalSpec, offers ++ extras.reverse ++ specOffers, ownerSpec.relics, streamSpec)
+    return (navSpec, personalSpec, offers ++ extras.reverse ++ specOffers ++ roomExtras, ownerSpec.relics, streamSpec)
   let some pool := s.standardRewardPools | throw "missing standard combat reward pools"
   -- `EncounterModel.CalculateGoldProportion` changes the ordinary gold range after escapes.
   let share ← if (rs.currentRoom == .monster || rs.currentRoom == .elite) &&
@@ -759,7 +771,7 @@ private def resolveCombatRewards (env : EffectEnv) (s : Expedition) (p : Player)
   let (specOffers, ownerSpec, sharedSpec, personalSpec, oddsSpec, finalRng) ←
     rollExtraRunRewardSpecs env s { p with relics := relicsFinal } sharedBag personalBag curOdds extraRng s.extraRewardSpecs
   let nav := { s.nav with potionOdds := rolled.potionOdds, rarityOdds := oddsSpec, grabBag := sharedSpec }
-  return (nav, personalSpec, displayOrder (offers ++ extraOffers ++ specOffers), ownerSpec.relics, finalRng)
+  return (nav, personalSpec, displayOrder (offers ++ extraOffers ++ specOffers ++ roomExtras), ownerSpec.relics, finalRng)
 
 /-- Commit the shared combat streams once, before any personal victory hooks. -/
 def combatRngs (rng : RunRngSet) (cs : CombatState) : Except String RunRngSet := do
@@ -794,12 +806,6 @@ private def acceptCombat (env : EffectEnv) (s : Expedition) (cs : CombatState)
     let (nav, personalBag, rewards, relics, next) ← if won then
         resolveCombatRewards env s p stream cs
       else pure (s.nav, s.personalRelicBag, [], p.relics, rngs.rewards)
-    let rewards := if won then
-        rewards ++
-        (cs.returnedGoldFor p.playerId).map (fun amount => ExpeditionReward.independent (.gold amount)) ++
-        (cs.extraGoldRewardsFor p.playerId).map (fun amount => ExpeditionReward.independent (.gold amount)) ++
-        List.replicate (cs.extraCardRemovalCountFor p.playerId) (ExpeditionReward.independent .cardRemoval)
-      else rewards
     let rng := rs.rngSet
     let rngSet ← if s.partyControlled then pure rng else pure { rng with
       shuffle := cs.shuffleRng.getD rng.shuffle
@@ -2428,7 +2434,14 @@ def step (env : EffectEnv) (s : Expedition) (action : ExpeditionAction) : Except
       let p ← s.singlePlayer
       let card ← selectRewardCard env p.playerId offer k
       let state : DeckAcquisition := ⟨p, s.nav.runState.gold, s.currentHp, s.maxHp, freshDeckId p.deck s.nextInstanceId⟩
-      let result ← state.add env.runRelic env.upgradeSpec card
+      let result ← if isSpecialCard offer then do
+          -- SpecialCardReward.OnSelect adds the card itself; only hook-created copies need new IDs.
+          unless card.ownerId == p.playerId do throw "special card belongs to another player"
+          if p.deck.any (·.instanceId == card.instanceId) then throw "special card is already in the deck"
+          let owner ← addNewCardToDeck env.runRelic env.upgradeSpec p card card.instanceId
+          afterDeckCardAdded env.runRelic env.upgradeSpec
+            { state with owner, nextId := max state.nextId (card.instanceId + 1) }
+        else state.add env.runRelic env.upgradeSpec card
       pure
         { s.settle i r (.claimed j (some k)) with
           nav.runState.players := [result.owner]
@@ -2438,7 +2451,9 @@ def step (env : EffectEnv) (s : Expedition) (action : ExpeditionAction) : Except
           nextInstanceId := result.nextId }
   | .rewards, .sacrificeCardReward i j selected =>
       let r ← s.rewardAt i
-      match ← r.select j with
+      let offer ← r.select j
+      if isSpecialCard offer then throw "special cards cannot be sacrificed"
+      match offer with
       | .cards .. | .rolledCards .. => pure ()
       | _ => throw "reward is not a card reward"
       let p ← s.singlePlayer

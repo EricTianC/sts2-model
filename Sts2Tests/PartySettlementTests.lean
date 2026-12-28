@@ -98,6 +98,51 @@ private def rewardFlow (profile : SeededProfile) : Except String Bool := do
     both.nav.playerRngs == r.nav.playerRngs && r.nav.playerRngs != b.run.nav.playerRngs &&
     both.seats.all (·.rarityOdds.isScarcity) && both.nav.runState.rngSet == r.nav.runState.rngSet
 
+-- Two owners lose the same model. Only one takes it back, with its original identity and hooks.
+private def swipeRewards : Except String Bool := do
+  let start ← begin 2 .standardA10
+  let c :: _ ← start.nav.travelable env.runRelic | throw "missing first room"
+  let room ← vote start c
+  let [p,q] := room.nav.runState.players | throw "missing party"
+  let some strike := p.deck.find? (·.modelId.entry == "STRIKE_SILENT") | throw "missing Strike"
+  let some base := env.cardFactory "DASH" p.playerId room.nextInstanceId | throw "missing Dash"
+  let dash ← Sts2Model.Hook.DeckEnchantment.applyToDeckCard .sharp 3
+    (← Sts2Model.Command.upgradeCardWith env.upgradeSpec base)
+  let other := { base with ownerId := q.playerId, instanceId := room.nextInstanceId + 1 }
+  let p := { p with deck := [strike,dash], relics :=
+    [{ modelId := ModelId.mkRelic "LUCKY_FYSH" }, { modelId := ModelId.mkRelic "PAELS_WING" }] }
+  let q := { q with deck := [other], relics := [{ modelId := ModelId.mkRelic "MOLTEN_EGG" }] }
+  let opened ← startPartyCombat { room with
+    actId := "HIVE", nav.runState.currentActIndex := 1, encounter := some "THIEVING_HOPPER_WEAK",
+    nav.runState.players := [p,q], nextInstanceId := room.nextInstanceId + 2 }
+  let stolen ← (← opened.act env 0 .endTurn).act env 1 .endTurn
+  let [hopper] := stolen.combat.enemies | throw "missing Hopper"
+  let some hand := (stolen.combat.findPlayer p.playerId).bind (·.combatState) | throw "missing hand"
+  let some hit := hand.piles.hand.find? (·.deckVersionId == some strike.instanceId) | throw "missing lethal"
+  let cs := stolen.combat.updateCreature hopper.id fun e => { e with currentHp := 1 }
+  let won ← PartyBattle.act { stolen with combat := cs } env 0 (.playCard hit.instanceId (some hopper.id))
+  let pending ← won.settle env
+  let [a,b] := pending.nav.runState.players | throw "missing recipients"
+  unless a.deck == [strike] && b.deck.isEmpty && a.gold == p.gold do return false
+  let specialIndex (s : Expedition) (card : CardInstance) : Except String Nat := do
+    let some i := s.rewards.findIdx? (· == .independent (.cards [card] true true))
+      | throw "missing owner's special reward"
+    match s.rewards[i+1]? with
+    | some (.independent (.rolledCards _) _) | some (.independent (.cards _ false false) _) => return i
+    | _ => throw "expected special reward immediately before the ordinary card reward"
+  let i ← specialIndex (← pending.atSeat 0) dash
+  let j ← specialIndex (← pending.atSeat 1) other
+  let skipped ← pending.choose env 1 (.skipReward j)
+  let taken ← skipped.choose env 0 (.chooseCard i 0)
+  let [x,y] := taken.nav.runState.players | throw "missing settled party"
+  -- The other player's Egg applies on insertion, never while displaying the stolen card.
+  let alternate ← pending.choose env 1 (.chooseCard j 0)
+  let upgraded ← Sts2Model.Command.upgradeCardWith env.upgradeSpec other
+  return x.deck == [strike,dash] && x.gold == a.gold + 15 && y == b && taken.nextInstanceId == pending.nextInstanceId &&
+    alternate.nav.runState.players[1]?.any (·.deck == [upgraded]) &&
+    !(pending.choose env 0 (.sacrificeCardReward i)).isOk && !(pending.choose env 0 (.chooseCard i 1)).isOk &&
+    !(taken.choose env 0 (.chooseCard i 0)).isOk && !(taken.choose env 1 (.chooseCard j 0)).isOk
+
 private def shopRest : Except String Bool := do
   let start ← begin 2 .dreadA10
   let r ← vote { start with nav.actMap := linearActMap [.shop,.restSite] } ⟨3,1⟩
@@ -201,6 +246,7 @@ def allPartySettlementTests : List (String × Bool) :=
   let wins := modes.flatMap fun (name,mode) => [1,2].map fun n =>
     (s!"settlement_{name}_{n}_double_boss", bosses n mode)
   (losses ++ wins ++ [("settlement_personal_rewards",rewardFlow .standardA10),
+    ("settlement_swipe_owner_claim_and_skip",swipeRewards),
     ("settlement_dread_rewards",rewardFlow .dreadA10),("settlement_shop_and_mend",shopRest),
     ("settlement_chest_skip",do return (← chest 1) && (← chest 3)),
     ("settlement_contested_chest",contest),("settlement_scarcity_cutoffs",economy)])
