@@ -75,10 +75,6 @@ private def magiKnight : Bool := Id.run do
     ((dampen.findCreature cid).bind (·.getPower (ModelId.mkPower "DAMPEN_POWER"))).any
       (·.internalData.getNatListD InternalKey.dampenCasters == [200])
   let dead := hit bomb 500 200
-  let duo := [enemy 200 "MAGI_KNIGHT" 89 "DAMPEN_MOVE", enemy 201 "MAGI_KNIGHT" 89 "DAMPEN_MOVE"]
-  let some both := turn (combat duo) | return false
-  let one := hit both 500 200
-  let neither := hit one 500 201
   let some dagger := instantiateCard "DINGY_DAGGER" 1 50 | return false
   let .ok three := vanillaUpgradeCard dagger >>= vanillaUpgradeCard >>= vanillaUpgradeCard | return false
   let some stripped := turn (modifyCardInPiles shield 1 50 fun _ => three) | return false
@@ -91,8 +87,47 @@ private def magiKnight : Bool := Id.run do
     ((piles stripped).bind (·.findCard 50)).any (fun c => c.upgradeLevel == 0 && c.baseDamage == Dec.ofNat 7) &&
     ((piles restored).bind (·.findCard 50)).any (fun c => c.upgradeLevel == 3 && c.baseDamage == Dec.ofNat 22) &&
     hp ram 382 && (prep.findCreature 200).any (·.block == 9) &&
-    hp bomb 342 && !hasPower dead 101 "DAMPEN_POWER" && !hasPower dead 102 "DAMPEN_POWER" &&
-    power one 101 "DAMPEN_POWER" 1 && !hasPower neither 101 "DAMPEN_POWER"
+    hp bomb 342 && !hasPower dead 101 "DAMPEN_POWER" && !hasPower dead 102 "DAMPEN_POWER"
+
+private def dampenSnapshot : Bool := Id.run do
+  let start := combat [enemy 200 "MAGI_KNIGHT" 89] 9
+  let some card := (piles start).bind (·.findCard 50) | return false
+  let some upgraded := tryUpgradeCard (vanillaBehaviorRegistry start) card | return false
+  let some shield := turn (modifyCardInPiles start 1 50 (fun _ => upgraded)) | return false
+  let some dampened := turn shield | return false
+  let .ok wire := Lean.fromJson? (Lean.toJson (Sts2Model.Replay.encodeCombatSnapshot dampened)) | return false
+  let .ok restored := Sts2Model.Replay.decodeCombatSnapshot wire | return false
+  let killed := (kill restored (vanillaBehaviorRegistry restored) 200).1
+  return ((piles restored).bind (·.findCard 50)).any (·.upgradeLevel == 0) &&
+    ((piles killed).bind (·.findCard 50)).any (·.upgradeLevel == 1) && !hasPower killed 101 "DAMPEN_POWER"
+
+-- Dampen restores once per removed instance, not once per caster. Dagger's high
+-- upgrade cap makes a duplicate restoration observable even after explicit removal.
+private def dampenOwnerDeath : Bool := Id.run do
+  let duo := [enemy 200 "MAGI_KNIGHT" 89 "DAMPEN_MOVE", enemy 201 "MAGI_KNIGHT" 89 "DAMPEN_MOVE"]
+  let start := combat duo (multiplayer := true)
+  let some dagger := instantiateCard "DINGY_DAGGER" 1 50 | return false
+  let .ok plus := vanillaUpgradeCard dagger | return false
+  let some both := turn (modifyCardInPiles start 1 50 fun _ => plus) | return false
+  let mid := ModelId.mkPower "DAMPEN_POWER"
+  let some dampen := (both.findCreature 101).bind (·.getPower mid) | return false
+  let levelIs := fun (cs : CombatState) (level : Nat) =>
+    ((piles cs).bind (·.findCard 50)).any (·.upgradeLevel == level)
+  let one := hit both 500 200
+  let neither := hit one 500 201
+  let reg := vanillaBehaviorRegistry both
+  let (dead, _) := kill both reg 101
+  let retain : BehaviorRegistry := fun id =>
+    if id == mid then { reg id with shouldPowerBeRemovedOnDeath := fun _ _ => false } else reg id
+  let (retained, _) := kill both retain 101
+  let removed := removePowerWithHooks both reg 101 dampen.instanceId
+  let (afterRemoval, _) := kill removed (vanillaBehaviorRegistry removed) 101
+  return levelIs both 0 && power one 101 "DAMPEN_POWER" 1 && levelIs one 0 &&
+    !hasPower neither 101 "DAMPEN_POWER" && levelIs neither 1 &&
+    hp dead 0 && !hasPower dead 101 "DAMPEN_POWER" && levelIs dead 1 &&
+    hasPower dead 102 "DAMPEN_POWER" && hp retained 0 && hasPower retained 101 "DAMPEN_POWER" &&
+    levelIs retained 0 && !hasPower removed 101 "DAMPEN_POWER" && levelIs removed 1 &&
+    hp afterRemoval 0 && levelIs afterRemoval 1
 
 -- 3. SpectralKnight Hex lifecycle (afflicts every card, dies with its caster) and attacks.
 private def spectralKnight : Bool := Id.run do
@@ -192,6 +227,8 @@ private def torchHeadAmalgam : Bool := Id.run do
 def allGloryWave3C2Tests : List (String × Bool) :=
   [ ("glory_flail_knight_ram_opener_and_chant", flailKnight)
   , ("glory_magi_knight_dampen_casters", magiKnight)
+  , ("glory_dampen_owner_death_and_explicit_removal", dampenOwnerDeath)
+  , ("glory_dampen_reload_then_kill_caster", dampenSnapshot)
   , ("glory_spectral_knight_hex_lifecycle", spectralKnight)
   , ("glory_globe_head_galvanic_power_cards", globeHead)
   , ("glory_owl_magistrate_soar_verdict", owlMagistrate)

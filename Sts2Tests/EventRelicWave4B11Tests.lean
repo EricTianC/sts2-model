@@ -278,9 +278,10 @@ private def wuppyLifecycleTest : Except String Bool := do
     w0.getPowerAmount (ModelId.mkPower "WUPPYS_LOYALTY_POWER") == 1
   -- Give player 10 block, then hit with 20 powered attack -> Wuppy absorbs all 20; block stays 10.
   let (csBlk, _) := gainBlock cs0 (vanillaEffectEnv.behaviorReg cs0) 101 (Dec.ofNat 10) BlockProps.card
-  let (csHit1, _) := damageSingleTarget csBlk (vanillaEffectEnv.behaviorReg csBlk)
+  let (csHit1, receipts) := damageSingleTarget csBlk (vanillaEffectEnv.behaviorReg csBlk)
     101 (Dec.ofNat 20) DamageProps.monsterMove (some 2) none
   let hit1Ok := (csHit1.findCreature w0.id).any (·.currentHp == 40) &&
+    receipts.map (fun r => (r.receiverId, r.unblockedDamage)) == [(101, 0), (w0.id, 20)] &&
     (csHit1.findCreature 101).any (fun c => c.block == 10 && c.currentHp == 75) &&
     (csHit1.findPlayer 1).any (·.relics.any (fun r => r.modelId == ModelId.mkRelic "WUPPY" && r.counter == 40))
   -- Unpowered HP loss of 10 bypasses Wuppy completely.

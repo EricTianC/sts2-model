@@ -91,31 +91,6 @@ def encodeTimelineEvent (ev : TimelineEvent) : WireTimelineEvent :=
   | .opaqueStep delta =>
       { base with kind := "opaqueStep", opaqueDelta := some (encodeOpaqueDelta delta) }
 
-def encodePower (p : PowerInstance) : WirePower :=
-  { instanceId := p.instanceId
-  , modelEntry := p.modelId.entry
-  , applierId := p.applierId
-  , targetId := p.targetId
-  , powerType := encodePowerType p.powerType
-  , stackType := encodePowerStackType p.stackType
-  , allowNegative := p.allowNegative
-  , amount := p.amount
-  , skipNextDurationTick := p.skipNextDurationTick
-  , impaled := ImpaledArrows.fromData p.internalData
-  , yahTriggered := p.internalData.getBoolD InternalKey.yahTriggered false
-  , skittishTriggered := p.internalData.getBoolD InternalKey.skittishTriggered false
-  , lullabyTriggered := p.internalData.getBoolD InternalKey.lullabyTriggered false
-  , darkEmbraceEtherealCount := p.internalData.getNatD InternalKey.darkEmbraceEtherealCount 0
-  , drawsUntilTrigger := p.internalData.getNat? InternalKey.drawsUntilTrigger
-  , stolenGold := p.internalData.getNat? "stolenGold"
-  , stolenStats := p.internalData.entries.filterMap fun (key, val) => do
-      let .dec amount := val | none
-      return (← key.toNat?, amount.mantissa, amount.scale)
-  , damageReceivedThisTurn := p.internalData.getNat? "damageReceivedThisTurn"
-  , playsUntilTrigger := p.internalData.getNat? InternalKey.playsUntilTrigger
-  , bombDamage := p.internalData.getInt? InternalKey.theBombDamage
-  , toricBlock := (p.internalData.getDec? InternalKey.toricToughnessBlock).map fun b => (b.mantissa, b.scale) }
-
 private def encodeLocalCost (m : LocalCostModifier) : WireLocalCost :=
   let kind := match m.costType with | .none => "none" | .absolute => "absolute" | .relative => "relative"
   ⟨m.amount, kind, m.expiration.endOfTurn, m.expiration.whenPlayed, m.isReduceOnly⟩
@@ -153,6 +128,38 @@ def encodeCard (c : CardInstance) : WireCard :=
   , singleTurnSly := c.singleTurnSly
   , keywords := c.keywords.filterMap fun kw => (cardKeywordNames.find? (·.2 == kw)).map (·.1)
   , tags := c.tags.filterMap fun tag => (cardTagNames.find? (·.2 == tag)).map (·.1) }
+
+def encodePower (p : PowerInstance) : WirePower :=
+  { instanceId := p.instanceId
+  , modelEntry := p.modelId.entry
+  , applierId := p.applierId
+  , targetId := p.targetId
+  , powerType := encodePowerType p.powerType
+  , stackType := encodePowerStackType p.stackType
+  , allowNegative := p.allowNegative
+  , amount := p.amount
+  , skipNextDurationTick := p.skipNextDurationTick
+  , impaled := ImpaledArrows.fromData p.internalData
+  , yahTriggered := p.internalData.getBoolD InternalKey.yahTriggered false
+  , skittishTriggered := p.internalData.getBoolD InternalKey.skittishTriggered false
+  , lullabyTriggered := p.internalData.getBoolD InternalKey.lullabyTriggered false
+  , darkEmbraceEtherealCount := p.internalData.getNatD InternalKey.darkEmbraceEtherealCount 0
+  , drawsUntilTrigger := p.internalData.getNat? InternalKey.drawsUntilTrigger
+  , stolenGold := p.internalData.getNat? "stolenGold"
+  , storedCard := p.storedCard.map encodeCard
+  , dampenCasters := p.internalData.getNatListD InternalKey.dampenCasters
+  , dampenLevels := if p.modelId.entry != "DAMPEN_POWER" then [] else
+      p.internalData.entries.filterMap fun (key, val) => do
+        let .nat level := val | none
+        guard (key.startsWith InternalKey.dampenLevelPrefix)
+        return (← (key.drop InternalKey.dampenLevelPrefix.length).toString.toNat?, level)
+  , stolenStats := p.internalData.entries.filterMap fun (key, val) => do
+      let .dec amount := val | none
+      return (← key.toNat?, amount.mantissa, amount.scale)
+  , damageReceivedThisTurn := p.internalData.getNat? "damageReceivedThisTurn"
+  , playsUntilTrigger := p.internalData.getNat? InternalKey.playsUntilTrigger
+  , bombDamage := p.internalData.getInt? InternalKey.theBombDamage
+  , toricBlock := (p.internalData.getDec? InternalKey.toricToughnessBlock).map fun b => (b.mantissa, b.scale) }
 
 def encodeRelic (r : RelicInstance) : WireRelic :=
   { modelEntry := r.modelId.entry
@@ -265,6 +272,7 @@ def encodeCombatSnapshot (cs : CombatState) : WireCombatSnapshot :=
   , enemies := cs.enemies.map encodeCreature
   , encounterSlots := cs.encounterSlots
   , returnedGold := cs.returnedGold, isBlitz := cs.isBlitz, isDread := cs.isDread
+  , returnedCards := cs.returnedCards.map encodeCard
   , escapedCreatures := cs.escapedCreatures.map encodeCreature
   , deathSnapshots := cs.deathSnapshots.map encodeCreature
   , players := cs.players.map encodePlayer }

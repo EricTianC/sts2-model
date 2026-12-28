@@ -138,7 +138,7 @@ def prepareSideTurn (cs : CombatState) (reg : BehaviorRegistry) (side : CombatSi
     let participants := match only with
       | some ids => ids
       | none => (cs.getTeammatesOf side).map (·.id)
-    let before := runSnapshotHooks (snapshotCombatListeners prepared modSubscribers) prepared fun s ref =>
+    let before := runSnapshotHooks (turnHookListeners prepared reg modSubscribers) prepared fun s ref =>
       let ctx := resolveListenerCtx s ref
       let hook := reg ref.modelId
       let next := executeHookEffects s reg (hook.beforeSideTurnStart ctx s side participants) modSubscribers
@@ -147,7 +147,7 @@ def prepareSideTurn (cs : CombatState) (reg : BehaviorRegistry) (side : CombatSi
       (s.findCreature cid).elim s fun c =>
         clearTurnStartBlock.clearCreatureTurnStartBlock s reg side c modSubscribers) before
     participants.foldl (fun state cid =>
-      runSnapshotHooks (snapshotCombatListeners state modSubscribers) state fun s ref =>
+      runSnapshotHooks (turnHookListeners state reg modSubscribers) state fun s ref =>
         match s.findCreature cid with
         | none => s
         | some creature =>

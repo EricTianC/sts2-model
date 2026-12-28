@@ -93,7 +93,7 @@ def doomKill {m : Type → Type} [Monad m] (cs : CombatState) (behaviorReg : Com
     let c ← match cs.findCreature original.id with
       | some current => some current
       | none => (cs.deathSnapshots.find? (·.id == original.id)).map fun dead =>
-          { dead with powers := dead.powers.filter fun p => !shouldRemovePowerOnDeath reg dead p }
+          { dead with powers := dead.powers.filter fun p => !shouldRemovePowerOnDeath reg [] p }
     return (c, shouldOwnerDeathTriggerFatal cs reg c)
   return runSnapshotHooks (snapshotCombatListeners cs modSubscribers) cs fun s ref =>
     let effects := (reg ref.modelId).afterDiedToDoom (resolveListenerCtx s ref) s creatures

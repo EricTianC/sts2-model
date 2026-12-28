@@ -232,6 +232,17 @@ private def powerIllusion : Bool :=
     liveMinion.monster.any (fun mi => mi.currentMoveId == "REVIVE_MOVE" &&
       mi.nextMoveId == "SPAWNED_MOVE" && mi.stateLog.getLast? == some "SPAWNED_MOVE" && mi.stunFollowUp.isNone)
 
+private def illusionProtectsOtherOwner : Bool :=
+  let aim := mkPow 1 101 "AIM_POWER" 6
+  let strength := mkPow 2 101 "STRENGTH_POWER" (-2)
+  let temporary := mkPow 3 101 "DARK_SHACKLES_POWER" 2 .debuff
+  let ally := { mkAlly with powers := [aim, mkPow 4 101 "WEAK_POWER" 2 .debuff, strength, temporary] }
+  let die (powers : List PowerInstance) :=
+    let cs := mkState [mkPlayer] [ally] [mkEnemy 200 "BIG_DUMMY" 80 80 "" "" powers]
+    ((kill cs (vanillaBehaviorRegistry cs) 101).1.findCreature 101).map (·.powers)
+  die [mkPow 5 200 "ILLUSION_POWER" 1 .buff .single] == some [aim, strength, temporary] &&
+    die [] == some []
+
 private def monsterCrossbowRubyRaider : Bool :=
   let m0 := mkEnemy 200 "CROSSBOW_RUBY_RAIDER" 20 20 "RELOAD_MOVE"
   let cs0 := mkState [mkPlayer] [mkAlly] [m0]
@@ -412,6 +423,7 @@ def allOvergrowthWave2ATests : List (String × Bool) :=
   , ("power_plow", powerPlow)
   , ("power_infested", powerInfested)
   , ("power_illusion", powerIllusion)
+  , ("illusion_other_owner_aim_temporary_and_signed_stat", illusionProtectsOtherOwner)
   , ("monster_crossbow_ruby_raider", monsterCrossbowRubyRaider)
   , ("monster_tracker_ruby_raider", monsterTrackerRubyRaider)
   , ("monster_leaf_slime_s", monsterLeafSlimeS)

@@ -489,20 +489,28 @@ def removePower (cs : CombatState) (targetId : CreatureId) (instId : PowerInstan
 def removePowerByModel (cs : CombatState) (targetId : CreatureId) (powerModelId : ModelId) : CombatState :=
   (cs.findCreature targetId).elim cs fun owner => removePowers cs owner (·.modelId == powerModelId)
 
-/-- Detach one instance and run its `AfterRemoved` card edits (native `PowerCmd.Remove`).
-    Uses the detached instance's own context, since the live listener is already gone. -/
+private def afterPowerRemovedWithHooks (reg : BehaviorRegistry) (owner : Creature)
+    (cs : CombatState) (power : PowerInstance) : CombatState :=
+  let ctx := ListenerCtx.ofPower owner.id power
+  let hooks := reg power.modelId
+  let removed := afterPowerRemoved cs owner power
+  let afterCards := applyCardUpgradeEffects removed reg (hooks.afterPowerRemoved ctx removed)
+  applyPowerLifecycleEffects afterCards (hooks.afterPowerRemovedEffects ctx afterCards)
+
+/-- `Creature.cs:679–691`, `CreatureCmd.cs:756–771`: detach the entire batch before
+    `AfterRemoved`. The original instances supply context even after the owner leaves combat. -/
+def removePowersWithHooks (cs : CombatState) (reg : BehaviorRegistry) (owner : Creature)
+    (shouldRemove : PowerInstance → Bool) : CombatState :=
+  let parts := owner.powers.partition shouldRemove
+  if parts.1.isEmpty then cs else
+  let detached := cs.updateCreature owner.id fun c => { c with powers := parts.2 }
+  parts.1.foldl (afterPowerRemovedWithHooks reg owner) detached
+
+/-- Remove one live instance and run its `AfterRemoved` (`PowerCmd.cs:291–298`). -/
 def removePowerWithHooks (cs : CombatState) (reg : BehaviorRegistry)
     (ownerId : CreatureId) (instId : PowerInstanceId) : CombatState :=
-  match cs.findCreature ownerId with
-  | none => cs
-  | some owner =>
-      match owner.powers.find? (·.instanceId == instId) with
-      | none => cs
-      | some power =>
-          let ctx := resolveListenerCtx cs (.power ownerId instId power.modelId)
-          let removed := removePower cs ownerId instId
-          let afterCards := applyCardUpgradeEffects removed reg ((reg power.modelId).afterPowerRemoved ctx removed)
-          applyPowerLifecycleEffects afterCards ((reg power.modelId).afterPowerRemovedEffects ctx afterCards)
+  (cs.findCreature ownerId).elim cs fun owner =>
+    removePowersWithHooks cs reg owner (·.instanceId == instId)
 
 /-- Directly assign a power's amount (`PowerModel.SetAmount`, e.g. `RollingBoulderPower`). -/
 def setPowerAmountDirect (cs : CombatState) (ownerId : CreatureId) (instId : PowerInstanceId)
@@ -765,19 +773,33 @@ theorem removePower_preserves_orbCapacities (cs : CombatState) (target : Creatur
   · rfl
   · exact removePowers_preserves_orbCapacities _ _ _
 
-/-- Detaching a power and applying its `AfterRemoved` card edits preserves every
-    player's orb-slot capacity (only combat piles and creature powers change). -/
+theorem removePowersWithHooks_preserves_orbCapacities (cs : CombatState) (reg : BehaviorRegistry)
+    (owner : Creature) (shouldRemove : PowerInstance → Bool) :
+    playerOrbCapacities (removePowersWithHooks cs reg owner shouldRemove) = playerOrbCapacities cs := by
+  have fold (ps : List PowerInstance) (s : CombatState) :
+      playerOrbCapacities (ps.foldl (afterPowerRemovedWithHooks reg owner) s) = playerOrbCapacities s := by
+    induction ps generalizing s with
+    | nil => rfl
+    | cons p rest ih =>
+      rw [List.foldl_cons, ih]
+      unfold afterPowerRemovedWithHooks
+      dsimp only
+      rw [applyPowerLifecycleEffects_preserves_orbCapacities,
+        applyCardUpgradeEffects_preserves_orbCapacities, afterPowerRemoved_preserves_orbCapacities]
+  unfold removePowersWithHooks
+  dsimp only
+  split
+  · rfl
+  · rw [fold]
+    rfl
+
 theorem removePowerWithHooks_preserves_orbCapacities (cs : CombatState) (reg : BehaviorRegistry)
     (ownerId : CreatureId) (iid : PowerInstanceId) :
     playerOrbCapacities (removePowerWithHooks cs reg ownerId iid) = playerOrbCapacities cs := by
   unfold removePowerWithHooks
-  split
+  cases cs.findCreature ownerId
   · rfl
-  · split
-    · rfl
-    · dsimp only
-      rw [applyPowerLifecycleEffects_preserves_orbCapacities,
-        applyCardUpgradeEffects_preserves_orbCapacities, removePower_preserves_orbCapacities]
+  · exact removePowersWithHooks_preserves_orbCapacities _ _ _ _
 
 private theorem applyListenerPatch_preserves_orbCapacities (s : CombatState) (ref : ListenerRef)
     (patches : List (String × Option InternalVal)) :

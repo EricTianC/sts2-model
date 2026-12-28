@@ -260,84 +260,6 @@ private instance : FromJson ImpaledArrows where
     let hitCounter ← getFieldReq j "hitCounter"
     return ⟨slots, hitCounter⟩
 
-structure WirePower where
-  instanceId    : Nat := 0
-  modelEntry    : String
-  applierId     : Option Nat := none
-  targetId      : Option Nat := none
-  powerType     : String := "buff"
-  stackType     : String := "counter"
-  allowNegative : Bool := false
-  amount        : Int := 0
-  skipNextDurationTick : Bool := false
-  impaled       : Option ImpaledArrows := none
-  yahTriggered  : Bool := false
-  skittishTriggered : Bool := false
-  lullabyTriggered : Bool := false
-  darkEmbraceEtherealCount : Nat := 0
-  drawsUntilTrigger : Option Nat := none
-  stolenGold : Option Nat := none
-  stolenStats : List (Nat × Int × Nat) := []
-  damageReceivedThisTurn : Option Nat := none
-  playsUntilTrigger : Option Nat := none
-  bombDamage : Option Int := none
-  toricBlock : Option (Int × Nat) := none
-  deriving Repr, DecidableEq, Inhabited
-
-instance : ToJson WirePower where
-  toJson p := Json.mkObj (
-    [ ("instanceId", toJson p.instanceId)
-    , ("modelEntry", toJson p.modelEntry)
-    , ("powerType", toJson p.powerType)
-    , ("stackType", toJson p.stackType)
-    , ("allowNegative", toJson p.allowNegative)
-    , ("amount", toJson p.amount) ] ++
-    (if p.skipNextDurationTick then [("skipNextDurationTick", toJson true)] else []) ++
-    (p.applierId.elim [] fun applier => [("applierId", toJson applier)]) ++
-    (p.targetId.elim [] fun target => [("targetId", toJson target)]) ++
-    (p.impaled.elim [] fun arrows => [("impaled", toJson arrows)]) ++
-    (if p.yahTriggered then [("yahTriggered", toJson true)] else []) ++
-    (if p.skittishTriggered then [("skittishTriggered", toJson true)] else []) ++
-    (if p.lullabyTriggered then [("lullabyTriggered", toJson true)] else []) ++
-    (if p.darkEmbraceEtherealCount != 0 then [("darkEmbraceEtherealCount", toJson p.darkEmbraceEtherealCount)] else []) ++
-    (p.drawsUntilTrigger.elim [] fun left => [("drawsUntilTrigger", toJson left)]) ++
-    (p.stolenGold.elim [] fun n => [("stolenGold", toJson n)]) ++
-    (if p.stolenStats.isEmpty then [] else [("stolenStats", toJson p.stolenStats)]) ++
-    (p.damageReceivedThisTurn.elim [] fun n => [("damageReceivedThisTurn", toJson n)]) ++
-    (p.playsUntilTrigger.elim [] fun left => [("playsUntilTrigger", toJson left)]) ++
-    (p.bombDamage.elim [] fun damage => [("bombDamage", toJson damage)]) ++
-    (p.toricBlock.elim [] fun block => [("toricBlock", toJson block)]))
-
-instance : FromJson WirePower where
-  fromJson? j := do
-    let iid ← getFieldD j "instanceId" 0
-    let ent ← getFieldReq j "modelEntry"
-    let applier ← getFieldOpt j "applierId"
-    let target ← getFieldOpt j "targetId"
-    let pt ← getFieldD j "powerType" "buff"
-    let st ← getFieldD j "stackType" "counter"
-    let an ← getFieldD j "allowNegative" false
-    let amt ← getFieldD j "amount" 0
-    let skipNextDurationTick ← getFieldD j "skipNextDurationTick" false
-    let impaled ← match getFieldOpt j "impaled" with
-      | .ok state => pure state
-      | .error err => if ent == "IMPALED_POWER" then throw s!"invalid Impaled state for power {iid}" else throw err
-    let yah ← getFieldD j "yahTriggered" false
-    let skittishTriggered ← getFieldD j "skittishTriggered" false
-    let lullabyTriggered ← getFieldD j "lullabyTriggered" false
-    let darkEmbraceEtherealCount ← getFieldD j "darkEmbraceEtherealCount" 0
-    let drawsUntilTrigger ← getFieldOpt j "drawsUntilTrigger"
-    let stolenGold ← getFieldOpt j "stolenGold"
-    let stolenStats ← getFieldD j "stolenStats" []
-    let damageReceivedThisTurn ← getFieldOpt j "damageReceivedThisTurn"
-    let playsUntilTrigger ← getFieldOpt j "playsUntilTrigger"
-    let bombDamage ← getFieldOpt j "bombDamage"
-    let toricBlock ← getFieldOpt j "toricBlock"
-    .ok { instanceId := iid, modelEntry := ent, applierId := applier, targetId := target, powerType := pt, stackType := st,
-          allowNegative := an, amount := amt, skipNextDurationTick, impaled, yahTriggered := yah, skittishTriggered, lullabyTriggered,
-          darkEmbraceEtherealCount, drawsUntilTrigger, playsUntilTrigger, stolenGold, stolenStats, damageReceivedThisTurn,
-          bombDamage, toricBlock }
-
 def cardKeywordNames : List (String × CardKeyword) :=
   [ ("none", .none), ("exhaust", .exhaust), ("ethereal", .ethereal), ("innate", .innate)
   , ("unplayable", .unplayable), ("retain", .retain), ("sly", .sly), ("eternal", .eternal) ]
@@ -524,6 +446,94 @@ instance : FromJson WireCard where
         , starCost := sc, starCostX := sx, upgradeLevel := upg, baseDamage := bd, baseBlock := bb, gainsBlock := gb
         , baseReplayCount, extraReplayThisTurn, enchantment
         , unknownPointQuest, florescenceExhausted, singleTurnSly, keywords := kw, tags }
+
+structure WirePower where
+  instanceId    : Nat := 0
+  modelEntry    : String
+  applierId     : Option Nat := none
+  targetId      : Option Nat := none
+  powerType     : String := "buff"
+  stackType     : String := "counter"
+  allowNegative : Bool := false
+  amount        : Int := 0
+  skipNextDurationTick : Bool := false
+  impaled       : Option ImpaledArrows := none
+  yahTriggered  : Bool := false
+  skittishTriggered : Bool := false
+  lullabyTriggered : Bool := false
+  darkEmbraceEtherealCount : Nat := 0
+  drawsUntilTrigger : Option Nat := none
+  stolenGold : Option Nat := none
+  storedCard : Option WireCard := none
+  dampenCasters : List Nat := []
+  dampenLevels : List (Nat × Nat) := []
+  stolenStats : List (Nat × Int × Nat) := []
+  damageReceivedThisTurn : Option Nat := none
+  playsUntilTrigger : Option Nat := none
+  bombDamage : Option Int := none
+  toricBlock : Option (Int × Nat) := none
+  deriving Repr, DecidableEq, Inhabited
+
+instance : ToJson WirePower where
+  toJson p := Json.mkObj (
+    [ ("instanceId", toJson p.instanceId)
+    , ("modelEntry", toJson p.modelEntry)
+    , ("powerType", toJson p.powerType)
+    , ("stackType", toJson p.stackType)
+    , ("allowNegative", toJson p.allowNegative)
+    , ("amount", toJson p.amount) ] ++
+    (if p.skipNextDurationTick then [("skipNextDurationTick", toJson true)] else []) ++
+    (p.applierId.elim [] fun applier => [("applierId", toJson applier)]) ++
+    (p.targetId.elim [] fun target => [("targetId", toJson target)]) ++
+    (p.impaled.elim [] fun arrows => [("impaled", toJson arrows)]) ++
+    (if p.yahTriggered then [("yahTriggered", toJson true)] else []) ++
+    (if p.skittishTriggered then [("skittishTriggered", toJson true)] else []) ++
+    (if p.lullabyTriggered then [("lullabyTriggered", toJson true)] else []) ++
+    (if p.darkEmbraceEtherealCount != 0 then [("darkEmbraceEtherealCount", toJson p.darkEmbraceEtherealCount)] else []) ++
+    (p.drawsUntilTrigger.elim [] fun left => [("drawsUntilTrigger", toJson left)]) ++
+    (p.stolenGold.elim [] fun n => [("stolenGold", toJson n)]) ++
+    (p.storedCard.elim [] fun card => [("storedCard", toJson card)]) ++
+    (if p.dampenCasters.isEmpty then [] else [("dampenCasters", toJson p.dampenCasters)]) ++
+    (if p.dampenLevels.isEmpty then [] else [("dampenLevels", toJson p.dampenLevels)]) ++
+    (if p.stolenStats.isEmpty then [] else [("stolenStats", toJson p.stolenStats)]) ++
+    (p.damageReceivedThisTurn.elim [] fun n => [("damageReceivedThisTurn", toJson n)]) ++
+    (p.playsUntilTrigger.elim [] fun left => [("playsUntilTrigger", toJson left)]) ++
+    (p.bombDamage.elim [] fun damage => [("bombDamage", toJson damage)]) ++
+    (p.toricBlock.elim [] fun block => [("toricBlock", toJson block)]))
+
+instance : FromJson WirePower where
+  fromJson? j := do
+    let iid ← getFieldD j "instanceId" 0
+    let ent ← getFieldReq j "modelEntry"
+    let applier ← getFieldOpt j "applierId"
+    let target ← getFieldOpt j "targetId"
+    let pt ← getFieldD j "powerType" "buff"
+    let st ← getFieldD j "stackType" "counter"
+    let an ← getFieldD j "allowNegative" false
+    let amt ← getFieldD j "amount" 0
+    let skipNextDurationTick ← getFieldD j "skipNextDurationTick" false
+    let impaled ← match getFieldOpt j "impaled" with
+      | .ok state => pure state
+      | .error err => if ent == "IMPALED_POWER" then throw s!"invalid Impaled state for power {iid}" else throw err
+    let yah ← getFieldD j "yahTriggered" false
+    let skittishTriggered ← getFieldD j "skittishTriggered" false
+    let lullabyTriggered ← getFieldD j "lullabyTriggered" false
+    let darkEmbraceEtherealCount ← getFieldD j "darkEmbraceEtherealCount" 0
+    let drawsUntilTrigger ← getFieldOpt j "drawsUntilTrigger"
+    let stolenGold ← getFieldOpt j "stolenGold"
+    let storedCard ← getFieldOpt j "storedCard"
+    let dampenCasters ← getFieldD j "dampenCasters" []
+    let dampenLevels ← getFieldD j "dampenLevels" []
+    let stolenStats ← getFieldD j "stolenStats" []
+    let damageReceivedThisTurn ← getFieldOpt j "damageReceivedThisTurn"
+    let playsUntilTrigger ← getFieldOpt j "playsUntilTrigger"
+    let bombDamage ← getFieldOpt j "bombDamage"
+    let toricBlock ← getFieldOpt j "toricBlock"
+    .ok { instanceId := iid, modelEntry := ent, applierId := applier, targetId := target, powerType := pt, stackType := st,
+          allowNegative := an, amount := amt, skipNextDurationTick, impaled, yahTriggered := yah, skittishTriggered, lullabyTriggered,
+          darkEmbraceEtherealCount, drawsUntilTrigger, playsUntilTrigger, stolenGold, stolenStats, damageReceivedThisTurn,
+          storedCard, dampenCasters, dampenLevels,
+          bombDamage, toricBlock }
 
 structure WireRelic where
   modelEntry : String
@@ -793,6 +803,7 @@ structure WireCombatSnapshot where
   enemies        : List WireCreature := []
   encounterSlots : List String := []
   returnedGold : List (Nat × Nat) := []
+  returnedCards : List WireCard := []
   isBlitz : Bool := false
   isDread : Bool := false
   escapedCreatures : List WireCreature := []
@@ -828,6 +839,7 @@ instance : ToJson WireCombatSnapshot where
     (c.combatPotionGenerationRng.elim [] fun rng => [("combatPotionGenerationRng", toJson rng)]) ++
     (c.nicheRng.elim [] fun rng => [("nicheRng", toJson rng)]) ++
     (if c.returnedGold.isEmpty then [] else [("returnedGold", toJson c.returnedGold)]) ++
+    (if c.returnedCards.isEmpty then [] else [("returnedCards", toJson c.returnedCards)]) ++
     (if c.isBlitz then [("isBlitz", toJson true)] else []) ++
     (if c.isDread then [("isDread", toJson true)] else []) ++
     (if c.escapedCreatures.isEmpty then [] else [("escapedCreatures", toJson c.escapedCreatures)]) ++
@@ -859,6 +871,7 @@ instance : FromJson WireCombatSnapshot where
     let en ← getFieldD j "enemies" []
     let encounterSlots ← getFieldD j "encounterSlots" []
     let returnedGold ← getFieldD j "returnedGold" []
+    let returnedCards ← getFieldD j "returnedCards" []
     let isBlitz ← getFieldD j "isBlitz" false
     let isDread ← getFieldD j "isDread" false
     let escaped ← getFieldD j "escapedCreatures" []
@@ -867,7 +880,7 @@ instance : FromJson WireCombatSnapshot where
     let historyStartsAtCombatStart ← getFieldD j "historyStartsAtCombatStart" false
     .ok { combatId := cid, roundNumber := rn, currentSide := cs, isInProgress := ip
         , isEnding := ie, nextInstanceId := nid, nextCreatureId := ncid, ascensionLevel := asc
-        , extraTurnPlayers, enteredCardIds
+        , extraTurnPlayers, enteredCardIds, returnedCards
         , rng := rng, monsterAiRng, shuffleRng, combatEnergyCostsRng, allies := al, enemies := en, escapedCreatures := escaped, returnedGold, isBlitz, players := pl
         , combatCardSelectionRng, combatOrbsRng, combatCardGenerationRng, combatPotionGenerationRng, nicheRng
         , historyStartsAtCombatStart, isDread, deathSnapshots, encounterSlots }

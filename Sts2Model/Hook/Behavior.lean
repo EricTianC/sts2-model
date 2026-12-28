@@ -34,17 +34,18 @@ structure ListenerCtx where
   internalData      : InternalData := {}
   deriving Repr, DecidableEq, Inhabited
 
+def ListenerCtx.ofPower (ownerId : CreatureId) (p : PowerInstance) : ListenerCtx :=
+  { ref := .power ownerId p.instanceId p.modelId, ownerId := some ownerId,
+    applierId := p.applierId, targetId := p.targetId, amount := p.amount,
+    amountOnTurnStart := p.amountOnTurnStart, storedCard := p.storedCard, internalData := p.internalData }
+
 def resolveListenerCtx (cs : CombatState) (ref : ListenerRef) : ListenerCtx :=
   match ref with
   | .power ownerId instId _ =>
       let power := (cs.findCreature ownerId).bind fun c => c.powers.find? (·.instanceId == instId)
-      { ref := ref, ownerId := some ownerId,
-        applierId := power.bind (·.applierId),
-        targetId := power.bind (·.targetId),
-        amount := power.elim 0 (·.amount),
-        amountOnTurnStart := power.elim 0 (·.amountOnTurnStart),
-        storedCard := power.bind (·.storedCard),
-        internalData := power.elim {} (·.internalData) }
+      match power with
+      | some p => ListenerCtx.ofPower ownerId p
+      | none => { ref, ownerId := some ownerId }
   | .monster cid _ =>
       { ref := ref, ownerId := some cid, escalation := ((cs.findCreature cid).bind (·.monster)).elim 0 (·.escalation) }
   | .relic pid _ =>
@@ -270,13 +271,17 @@ structure SpawnMonsterSpec where
   shouldDisappearFromDoom : Bool := true
   deriving Repr, DecidableEq
 
+inductive BeforeDeathEffect where
+  | returnGold (player : PlayerId) (amount : Nat)
+  | returnCard (card : CardInstance)
+  deriving Repr, DecidableEq
+
 inductive AfterDeathEffect where
   | spawnRolled (spec : SpawnMonsterSpec)
       (initialPower : Option (PowerInstance × Nat))
   | setMaxAndCurrentHp (target : CreatureId) (amount : Nat)
   | spawnPair (first second : SpawnMonsterSpec) (firstPowers : List (PowerInstance × Nat))
       (applier : CreatureId)
-  | returnGold (player : PlayerId) (amount : Nat)
   | modifyCardEnergyCost (player : PlayerId) (card : CardInstanceId) (modifier : LocalCostModifier)
   | increaseCardDataNatAndRemovePower (player : PlayerId) (card : CardInstanceId)
       (deckVersion : Option CardInstanceId) (key : String) (delta : Nat)
@@ -292,7 +297,6 @@ inductive AfterDeathEffect where
   | removePower (ownerId : CreatureId) (instId : PowerInstanceId)
   | updatePowerData (ownerId : CreatureId) (instId : PowerInstanceId) (patches : List (String × Option InternalVal))
   | setMonsterMove (ownerId : CreatureId) (moveId : String) (followUp : Option String := none)
-  | returnStolenDeckCard (targetCid : CreatureId) (card : CardInstance)
   | damageLivingPlayers (amount : Dec) (props : ValueProp)
   deriving Repr, DecidableEq
 
@@ -612,6 +616,7 @@ structure HookBehavior where
     Option CardInstance → List DamageReceivedEffect := fun _ _ _ _ _ => []
   afterDamageGiven : ListenerCtx → CombatState → DamageResult → Option CreatureId →
     Option CardInstance → Option DamageGivenEffect := fun _ _ _ _ _ => none
+  beforeDeath : ListenerCtx → CombatState → Creature → Option BeforeDeathEffect := fun _ _ _ => none
   afterDeath : ListenerCtx → CombatState → Creature → Bool → Bool → List AfterDeathEffect := fun _ _ _ _ _ => []
   afterDeathWithSource : ListenerCtx → CombatState → Creature → Option CardInstance → Bool → Bool → List AfterDeathEffect :=
     fun _ _ _ _ _ _ => []

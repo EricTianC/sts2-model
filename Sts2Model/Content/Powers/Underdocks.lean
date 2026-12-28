@@ -124,9 +124,9 @@ private def surpriseBehavior : HookBehavior :=
         (dead.powers.map fun p => .removePower dead.id p.instanceId) }
 
 private def heistBehavior : HookBehavior :=
-  { afterDeath := fun ctx cs dead prevented _ =>
-      if ctx.ownerId != some dead.id || prevented then [] else
-      ((ctx.targetId.bind cs.findCreature).bind (·.playerId)).toList.map fun pid =>
+  { beforeDeath := fun ctx cs dead =>
+      if ctx.ownerId != some dead.id then none else
+      ((ctx.targetId.bind cs.findCreature).bind (·.playerId)).map fun pid =>
         .returnGold pid ctx.amount.toNat }
 
 def underdocksPowerEntries : List (String × (CombatState → HookBehavior)) :=

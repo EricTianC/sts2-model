@@ -121,6 +121,8 @@ structure CombatState where
   isBlitz : Bool := false
   deathEffectError : Option String := none
   returnedGold : List (PlayerId × Nat) := []
+  /-- Original deck instances offered as SpecialCardRewards, not yet claimed. -/
+  returnedCards : List CardInstance := []
   extraGoldRewards : List (PlayerId × Nat) := []
   extraCardRewards : List PlayerId := []
   extraCardRemovalRewards : List PlayerId := []
@@ -184,6 +186,12 @@ def recordReturnedGold (cs : CombatState) (pid : PlayerId) (amount : Nat) : Comb
 
 def returnedGoldFor (cs : CombatState) (pid : PlayerId) : List Nat :=
   cs.returnedGold.filterMap fun (owner, amount) => if owner == pid then some amount else none
+
+def recordReturnedCard (cs : CombatState) (card : CardInstance) : CombatState :=
+  { cs with returnedCards := cs.returnedCards ++ [card] }
+
+def returnedCardsFor (cs : CombatState) (pid : PlayerId) : List CardInstance :=
+  cs.returnedCards.filter (·.ownerId == pid)
 
 def recordExtraGoldReward (cs : CombatState) (pid : PlayerId) (amount : Nat) : CombatState :=
   { cs with extraGoldRewards := cs.extraGoldRewards ++ [(pid, amount)] }

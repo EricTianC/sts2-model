@@ -346,11 +346,6 @@ def shouldDie (cs : CombatState) (reg : BehaviorRegistry) (c : Creature)
   if !ok1 then (false, p1)
   else evalShouldAll listeners fun ctx => (reg ctx.ref.modelId).shouldDieLate ctx c
 
-def shouldClearBlock (cs : CombatState) (reg : BehaviorRegistry) (c : Creature)
-    (modSubscribers : List (ModId × ModelId) := []) : Bool × Option ListenerRef :=
-  let listeners := (snapshotCombatListeners cs modSubscribers).map (resolveListenerCtx cs)
-  evalShouldAll listeners fun ctx => (reg ctx.ref.modelId).shouldClearBlock ctx c
-
 def shouldDraw (cs : CombatState) (reg : BehaviorRegistry) (player : Player) (fromHandDraw : Bool)
     (modSubscribers : List (ModId × ModelId) := []) : Bool × Option ListenerRef :=
   let listeners := (snapshotCombatListeners cs modSubscribers).map (resolveListenerCtx cs)
@@ -379,9 +374,21 @@ def isCombatEnding (cs : CombatState) (reg : BehaviorRegistry)
   else if cs.enemies.any (fun e => e.isAlive && e.isPrimaryEnemy) then false
   else !shouldStopCombatFromEnding cs reg modSubscribers
 
+/-- Hook.cs:35–67: gate each turn dispatch once, not each listener. Unlike
+    death hooks, these dispatches are never part of pre-combat setup. -/
+def turnHookListeners (cs : CombatState) (reg : BehaviorRegistry)
+    (mods : List (ModId × ModelId)) : List ListenerRef :=
+  if !cs.isInProgress || cs.isEnding || isCombatEnding cs reg mods then []
+  else snapshotCombatListeners cs mods
+
+def shouldClearBlock (cs : CombatState) (reg : BehaviorRegistry) (c : Creature)
+    (modSubscribers : List (ModId × ModelId) := []) : Bool × Option ListenerRef :=
+  let listeners := (turnHookListeners cs reg modSubscribers).map (resolveListenerCtx cs)
+  evalShouldAll listeners fun ctx => (reg ctx.ref.modelId).shouldClearBlock ctx c
+
 def shouldTakeExtraTurn (cs : CombatState) (reg : BehaviorRegistry) (player : Player)
     (modSubscribers : List (ModId × ModelId) := []) : Bool × Option ListenerRef :=
-  let listeners := (snapshotCombatListeners cs modSubscribers).map (resolveListenerCtx cs)
+  let listeners := (turnHookListeners cs reg modSubscribers).map (resolveListenerCtx cs)
   let (ok1, s1) := evalShouldAny listeners fun ctx => (reg ctx.ref.modelId).shouldTakeExtraTurnEarly ctx cs player
   if ok1 then (true, s1)
   else evalShouldAny listeners fun ctx => (reg ctx.ref.modelId).shouldTakeExtraTurn ctx player

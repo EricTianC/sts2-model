@@ -277,15 +277,11 @@ def surroundedBehavior : HookBehavior :=
           else []
       | _ => [] }
 
-/-- `SwipePower`: returns stolen deck card to its original player's deck upon owner's death.
-    Ref: `SwipePower.cs:50-67`. -/
+/-- SwipePower.cs:50–65 registers the original deck instance before prevention.
+    SpecialCardReward.cs:86–94 adds it to the deck only on selection. -/
 def swipeBehavior : HookBehavior :=
-  { afterDeath := fun ctx _ dead wasRemovalPrevented _ =>
-      if !wasRemovalPrevented && ctx.ownerId == some dead.id then
-        match ctx.targetId, ctx.storedCard with
-        | some tid, some card => [.returnStolenDeckCard tid card]
-        | _, _ => []
-      else [] }
+  { beforeDeath := fun ctx _ dead =>
+      if ctx.ownerId == some dead.id then ctx.storedCard.map BeforeDeathEffect.returnCard else none }
 
 /-- `TaintedPower`: adds `Amount` incoming powered attack damage to owner; expires at owner side turn start.
     Ref: `TaintedPower.cs:19-40` (`v0.115.0`). -/

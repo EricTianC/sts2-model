@@ -14,6 +14,7 @@ open Sts2Model.Hook
 open Sts2Model.Command
 open Sts2Model.Combat
 open Sts2Model.Content
+open Sts2Model.Replay
 
 private def mkCard! (entry : String) (pid : PlayerId := 1) (id : CardInstanceId)
     (deckVer : Option CardInstanceId := none) : CardInstance :=
@@ -456,7 +457,8 @@ private def thievingHopperPriorityStealAndReturnTest : Bool :=
     (afterSkip.findPlayer 1).any (·.deck == [quest]) && playerHp afterSkip == 103
   let rKill := execPlayCardHeadless vanillaEffectEnv t1 1 10 (some 200)
   let returnedOk := rKill.accepted && rKill.outcome == .victory &&
-    (rKill.combat.findPlayer 1).any (·.deck == [quest, imbued, basic, rare, uncommon])
+    (rKill.combat.findPlayer 1).any (·.deck == [quest, imbued, basic, rare]) &&
+    rKill.combat.returnedCardsFor 1 == [uncommon]
   -- EscapeArtist decrements 5 -> 4 -> 3 -> 2 -> 1 and stays 1 on BigDummy
   let csEsc := mkState [mkPlayer] [mkAlly]
     [mkEnemy 200 "BIG_DUMMY" 80 80 "" "" [mkPow 10 200 "ESCAPE_ARTIST_POWER" 5]]
@@ -498,7 +500,50 @@ private def thievingHopperFlutterStunAndEscapeTest : Bool :=
   let escapedDeck := ((t5.findPlayer 1).getD default).deck
   stunnedOk && creatureMove t3 200 == "STUNNED" && creatureMove t4 200 == "NAB_MOVE" &&
     playerHp t3 == playerHp t4 + 14 && t5.enemies.isEmpty && t5.escapedCreatures.length == 1 &&
-    !escapedDeck.contains uncDeck
+    !escapedDeck.contains uncDeck && t5.returnedCards.isEmpty
+
+private def swipe (owner : CreatureId) (card : CardInstance) : PowerInstance :=
+  { mkPow 51 owner "SWIPE_POWER" 1 .buff .single with
+    instanceType := .instanced, storedCard := some card, targetId := some 101 }
+
+private def swipeBeforePrevention : Bool :=
+  let card := mkCard! "INFLAME" 1 3
+  let heist := { mkPow 52 101 "HEIST_POWER" 15 with targetId := some 101, instanceType := .instanced }
+  let player := { mkPlayer with potions := [some { modelId := ModelId.mkPotion "FAIRY_IN_A_BOTTLE" }] }
+  let cs := mkState [player] [{ mkAlly with powers := [swipe 101 card, heist] }] [mkEnemy]
+  let (saved, died) := kill cs (vanillaBehaviorRegistry cs) 101
+  !died && (saved.findCreature 101).any Creature.isAlive && saved.returnedCardsFor 1 == [card] &&
+    saved.returnedGoldFor 1 == [15] && (saved.findPlayer 1).any (fun p => p.deck.isEmpty && p.potions == [none])
+
+private def swipeLastSecondary : Bool :=
+  let card := mkCard! "INFLAME" 1 3
+  let minion := { mkPow 52 201 "MINION_POWER" 1 .buff .single with ownerIsSecondaryEnemy := true }
+  let cs := mkState [mkPlayer] [mkAlly] [mkEnemy, mkEnemy 201 "THIEVING_HOPPER" 50 79 "" "" [swipe 201 card, minion]]
+  let dead := (kill cs (vanillaBehaviorRegistry cs) 200).1
+  dead.enemies.isEmpty && dead.returnedCardsFor 1 == [card] && (dead.findPlayer 1).any (·.deck.isEmpty)
+
+private def swipeSnapshot : Bool := Id.run do
+  let card := { mkCard! "STRIKE_IRONCLAD" 1 3 with
+    upgradeLevel := 1, enchantment := some { modelId := ModelId.mkEnchantment "SHARP", amount := 2 } }
+  let cs := { mkState [mkPlayer] [mkAlly] [mkEnemy 200 "THIEVING_HOPPER" 50 79 "" "" [swipe 200 card]] with
+    nextCreatureId := some 201 }
+  let roundTrip (s : CombatState) : Except String CombatState := do
+    decodeCombatSnapshot (← Lean.fromJson? (Lean.toJson (encodeCombatSnapshot s)))
+  let .ok restored := roundTrip cs | return false
+  let dead := (kill restored (vanillaBehaviorRegistry restored) 200 true).1
+  let .ok claimedLater := roundTrip dead | return false
+  let [reward] := claimedLater.returnedCardsFor 1 | return false
+  return reward.modelId == card.modelId && reward.instanceId == 3 && reward.upgradeLevel == 1 &&
+    reward.enchantment == card.enchantment && (claimedLater.findPlayer 1).any (·.deck.isEmpty)
+
+private def invalidSwipeSnapshot : Bool :=
+  let card := mkCard! "INFLAME" 2 3
+  let cs := mkState [mkPlayer] [mkAlly] [mkEnemy 200 "THIEVING_HOPPER" 50 79 "" "" [swipe 200 card]]
+  let power := encodePower (swipe 200 card)
+  let snapshot := encodeCombatSnapshot cs
+  !(decodePower 200 { power with storedCard := none }).isOk &&
+    !(decodeCombatSnapshot snapshot).isOk &&
+    !(decodeCombatSnapshot { snapshot with enemies := [], returnedCards := [encodeCard card] }).isOk
 
 -- 11. 2-player multiplayer scaling: Reattach 60, Flutter 12, KnowledgeDemon Ponder heal 60 & independent Curse choices
 private def hiveWave3B2MultiplayerScalingTest : Bool :=
@@ -537,6 +582,10 @@ def allHiveWave3B2Tests : List (String × Bool) :=
   , ("hive3b2_knowledge_demon_curse_powers", knowledgeDemonCursePowersTest)
   , ("hive3b2_thieving_hopper_steal_return", thievingHopperPriorityStealAndReturnTest)
   , ("hive3b2_thieving_hopper_flutter_stun_escape", thievingHopperFlutterStunAndEscapeTest)
+  , ("hive3b2_loot_before_death_prevention", swipeBeforePrevention)
+  , ("hive3b2_swipe_secondary_cleanup", swipeLastSecondary)
+  , ("hive3b2_swipe_snapshot_before_and_after_forced_kill", swipeSnapshot)
+  , ("hive3b2_swipe_snapshot_rejects_lost_card_and_wrong_recipient", invalidSwipeSnapshot)
   , ("hive3b2_multiplayer_scaling", hiveWave3B2MultiplayerScalingTest)
   ]
 

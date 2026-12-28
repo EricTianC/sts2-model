@@ -356,6 +356,9 @@ private def testTheGambitUnmovableAndRegistry : Bool :=
   -- Unblocked powered hit (10 dmg vs 5 blk -> 5 unblocked) triggers TheGambit -> removes power & kills owner!
   let (csKill, _) := damageSingleTarget csUnpow (vanillaBehaviorRegistry csUnpow) 101 (Dec.ofNat 10)
     DamageProps.monsterMove (some 200) none
+  let attacking := csUnpow.beginCreatureAction 101
+  let (during, _) := kill attacking (vanillaBehaviorRegistry attacking) 101 true
+  let after := endCreatureAction during (vanillaBehaviorRegistry during)
   let allResolved := wave6CombatPowerEntries.length == 23 &&
     wave6CombatPowerEntries.all (fun (id, _) => (lookupPowerBehavior id).isSome)
   (findC r1.combat 101).block == 10 &&
@@ -363,6 +366,7 @@ private def testTheGambitUnmovableAndRegistry : Bool :=
     (findC csBlk 101).isAlive &&
     (findC csUnpow 101).isAlive &&
     (findC csKill 101).isDead &&
+    (during.findPlayer 1).any (·.isActiveForHooks) && (after.findPlayer 1).any (!·.isActiveForHooks) &&
     csUnpow.pendingLoss.isNone && csKill.isInProgress && csKill.pendingLoss.isSome &&
     (checkWinCondition csKill (vanillaBehaviorRegistry csKill)).2 == .defeat &&
     !(findC csKill 101).hasPower (ModelId.mkPower "THE_GAMBIT_POWER") &&

@@ -207,8 +207,9 @@ private def testCountdownAndNeurosurge : Bool :=
   let (cs1, _) := runSideTurnStartLifecycle cs0 (vanillaBehaviorRegistry cs0) .player
   let doomId := ModelId.mkPower "DOOM_POWER"
   let enemyDoom := (findC cs1 200).getPowerAmount doomId + (findC cs1 201).getPowerAmount doomId
-  let lethal := (cs1.updateCreature 101 fun c => { c with currentHp := 3 }).updateCreature 200
-    fun c => { c with block := 6 }
+  let armored := cs1.updateCreature 200 fun c =>
+    { c with block := 6, powers := mkPow 20 "BURROWED_POWER" 200 1 .buff .single :: c.powers }
+  let lethal := armored.updateCreature 101 fun c => { c with currentHp := 3 }
   let (before, outcome) := runSideTurnEndHooks lethal (vanillaBehaviorRegistry lethal) .player
   let finish := fun s => (endPlayerTurnPhaseTwo s (vanillaBehaviorRegistry s)).toOption
   let lostAfterSwitch := fun (s : CombatState) =>
@@ -220,8 +221,8 @@ private def testCountdownAndNeurosurge : Bool :=
   enemyDoom == 6 && (findC cs1 101).getPowerAmount doomId == 3 &&
     outcome == .ongoing && (findC before 101).isAlive &&
     (finish before).any (fun (s, o) => o == .ongoing && (findC s 101).isDead &&
-      (findC s 200).block == 0 && lostAfterSwitch s) &&
-    (finish cs1).any (fun (s, o) => o == .ongoing && (findC s 101).isAlive) &&
+      (findC s 200).block == 0 && (findC s 200).hasPower (ModelId.mkPower "BURROWED_POWER") && lostAfterSwitch s) &&
+    (finish armored).any (fun (s, o) => o == .ongoing && (findC s 101).isAlive && (findC s 200).block == 6) &&
     -- A non-participating first owner blocks initiation; a participating first
     -- owner triggers the whole side, not just those taking the extra turn.
     (finish { pair with extraTurnPlayers := [2] }).any (fun (s, o) =>

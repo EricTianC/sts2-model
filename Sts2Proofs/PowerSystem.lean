@@ -287,6 +287,17 @@ theorem illusionPower_blocks_hitting_while_reviving (ctx : ListenerCtx) (c : Cre
   · intro hNotRev
     simp [illusionBehavior, hOwner, hNotRev]
 
+/-- A veto anywhere in the attached combat protects the candidate, independently
+    of its owner. Illusion protects buffs and temporary debuffs this way. -/
+theorem death_power_listener_veto (reg : BehaviorRegistry) (listeners : List ListenerCtx)
+    (p : PowerInstance) (ctx : ListenerCtx) (member : ctx ∈ listeners)
+    (veto : (reg ctx.ref.modelId).shouldOtherPowerBeRemovedOnDeath ctx p = false) :
+    shouldRemovePowerOnDeath reg listeners p = false := by
+  apply Bool.eq_false_iff.mpr
+  intro h
+  have all := (Bool.and_eq_true_iff.mp h).2
+  exact Bool.false_ne_true (veto.symm.trans (List.all_eq_true.mp all ctx member))
+
 /-- `InfestedPower` prevents combat from ending while active (`InfestedPower.ShouldStopCombatFromEnding`). -/
 theorem infestedPower_stops_combat_from_ending (ctx : ListenerCtx) :
     infestedBehavior.shouldStopCombatFromEnding ctx = true := rfl
@@ -357,6 +368,12 @@ theorem returnedGold_recipient (cs : CombatState) (pid : PlayerId) (n : Nat) :
 theorem returnedGold_other (cs : CombatState) (pid other : PlayerId) (n : Nat) (h : pid ≠ other) :
     (cs.recordReturnedGold pid n).returnedGoldFor other = cs.returnedGoldFor other := by
   simp [CombatState.recordReturnedGold, CombatState.returnedGoldFor, h]
+
+theorem returnedCard_owner_and_isolation (cs : CombatState) (card : CardInstance)
+    (other : PlayerId) (h : card.ownerId ≠ other) :
+    (cs.recordReturnedCard card).returnedCardsFor card.ownerId = cs.returnedCardsFor card.ownerId ++ [card] ∧
+    (cs.recordReturnedCard card).returnedCardsFor other = cs.returnedCardsFor other := by
+  simp [CombatState.recordReturnedCard, CombatState.returnedCardsFor, h]
 
 /-- Only a loss applied by the possessor updates its per-player ledger. -/
 theorem possess_records_loss (ctx : ListenerCtx) (stat power : PowerInstance)

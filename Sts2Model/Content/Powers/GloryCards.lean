@@ -44,12 +44,10 @@ private def galvanicBehavior : HookBehavior :=
 
 /-- `DampenPower.cs:12–79`: keep the saved levels on the power, keyed by original
     instance. Clones made during suppression must not inherit a right to restoration. -/
-private def dampenLevel (card : CardInstance) := s!"dampen.level.{card.instanceId}"
-
 private def dampenBehavior : HookBehavior :=
   { initPowerData := fun cs owner data =>
       (combatCards cs (some owner)).foldl (fun d card =>
-        if card.upgradeLevel == 0 then d else d.set (dampenLevel card) (.nat card.upgradeLevel)) data
+        if card.upgradeLevel == 0 then d else d.set (InternalKey.dampenLevel card.instanceId) (.nat card.upgradeLevel)) data
   , afterPowerApplied := fun ctx cs =>
       (combatCards cs (ctx.ownerId.bind cs.findCreature)).filterMap fun card =>
         if card.upgradeLevel > 0 then some (.downgrade card) else none
@@ -65,7 +63,7 @@ private def dampenBehavior : HookBehavior :=
       | _ => []
   , afterPowerRemoved := fun ctx cs =>
       (combatCards cs (ctx.ownerId.bind cs.findCreature)).filterMap fun card =>
-        (ctx.internalData.getNat? (dampenLevel card)).map (.upgrade card ·) }
+        (ctx.internalData.getNat? (InternalKey.dampenLevel card.instanceId)).map (.upgrade card ·) }
 
 /-- `HexPower` (`HexPower.cs:11-76`): every owner card is Hexed on application and entry;
     Hexed cards gain Ethereal dynamically; the power is removed when its applier dies and

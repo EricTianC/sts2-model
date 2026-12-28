@@ -143,6 +143,56 @@ def decodeTimelineEvent (w : WireTimelineEvent) : Except String TimelineEvent :=
       , actorPlayerId := w.actorPlayerId
       , kind := kind }
 
+private def decodeLocalCost (w : WireLocalCost) : Except String LocalCostModifier := do
+  let kind ← match w.type with
+    | "none" => pure LocalCostType.none
+    | "absolute" => pure .absolute
+    | "relative" => pure .relative
+    | tag => throw s!"Unknown local cost type: {tag}"
+  pure ⟨w.amount, kind, ⟨w.endOfTurn, w.whenPlayed⟩, w.reduceOnly⟩
+
+def decodeCard (w : WireCard) : Except String CardInstance := do
+  let ct ← decodeCardType w.cardType
+  let rar ← decodeCardRarity w.rarity
+  let tt ← decodeTargetType w.targetType
+  let kws ← decodeCardNames cardKeywordNames "keyword" w.keywords
+  let tags ← decodeCardNames cardTagNames "tag" w.tags
+  let modifiers ← w.energyCostModifiers.mapM decodeLocalCost
+  if let some e := w.enchantment then
+    unless isModeledWireEnchantment e.modelEntry do throw s!"unsupported enchantment: {e.modelEntry}"
+    if e.modelEntry == "GOOPY" && !w.deckVersionKnown && w.deckVersionId.isNone then
+      throw s!"missing deckVersionId for Goopy card {w.instanceId}"
+  let unknownPointQuest ← w.unknownPointQuest.mapM fun q => do
+    return UnknownPointQuest.mk q.visits q.reward (← q.finalBlacklist.mapM decodeRoomType)
+  .ok { instanceId := w.instanceId
+      , modelId := ModelId.mkCard w.modelEntry
+      , ownerId := w.ownerId
+      , deckVersionId := w.deckVersionId
+      , cardType := ct
+      , rarity := rar
+      , targetType := tt
+      , keywords := kws
+      , singleTurnSly := w.singleTurnSly
+      , tags := tags
+      , energyCost := { CardEnergyCost.mkCanonical w.baseCost w.costsX with
+          canonical := w.canonicalCost.getD (if w.costsX then 0 else w.baseCost)
+          localModifiers := modifiers }
+      , baseStarCost := w.starCost
+      , temporaryStarCosts := w.temporaryStarCosts.map (fun m => ⟨m.cost, m.endOfTurn, m.whenPlayed⟩)
+      , hasStarCostX := w.starCostX
+      , upgradeLevel := w.upgradeLevel
+      , baseReplayCount := w.baseReplayCount
+      , extraReplayThisTurn := w.extraReplayThisTurn
+      , enchantment := w.enchantment.map fun e =>
+          { modelId := ModelId.mkEnchantment e.modelEntry, amount := e.amount, momentumDamage := e.momentumDamage
+            disabled := e.disabled }
+      , baseDamage := Dec.ofInt w.baseDamage
+      , baseBlock := Dec.ofInt w.baseBlock
+      , unknownPointQuest
+      , internalData := InternalData.empty.setOptNat InternalKey.florescenceExhausted w.florescenceExhausted
+          |> (·.setNatNonZero InternalKey.questRoomsEntered (w.unknownPointQuest.elim 0 (·.roomsEntered)))
+      , gainsBlock := w.gainsBlock }
+
 private def nonSingletonPowers : List Sts2Model.Catalog.PowerCatalogEntry :=
   Sts2Model.Catalog.allPowers.filter (·.instanceType != .none)
 
@@ -193,6 +243,16 @@ def decodePower (ownerId : CreatureId) (w : WirePower) : Except String PowerInst
     if (data.get? (toString cid)).isSome || value ≤ 0 || scale > 28 then
       throw s!"invalid stolen stat for creature {cid}"
     return data.set (toString cid) (.dec (Dec.ofScaled value scale))) d
+  let storedCard ← w.storedCard.mapM decodeCard
+  if w.modelEntry == "SWIPE_POWER" && (storedCard.isNone || w.targetId.isNone) then
+    throw s!"missing Swipe card or target for power {w.instanceId}"
+  unless (w.modelEntry == "DAMPEN_POWER") == !w.dampenCasters.isEmpty &&
+      (w.dampenLevels.isEmpty || !w.dampenCasters.isEmpty) && decide w.dampenCasters.Nodup do
+    throw s!"invalid Dampen casters for power {w.instanceId}"
+  let d ← w.dampenLevels.foldlM (fun data (id, level) => do
+    let key := InternalKey.dampenLevel id
+    if level == 0 || (data.get? key).isSome then throw s!"invalid Dampen level for card {id}"
+    return data.set key (.nat level)) (d.setNatList InternalKey.dampenCasters w.dampenCasters)
   .ok { instanceId := w.instanceId
       , modelId := ModelId.mkPower w.modelEntry
       , ownerId := ownerId
@@ -203,59 +263,10 @@ def decodePower (ownerId : CreatureId) (w : WirePower) : Except String PowerInst
       , stackType := st
       , allowNegative := w.allowNegative
       , amount := w.amount
+      , storedCard
       , skipNextDurationTick := w.skipNextDurationTick
       , ownerIsSecondaryEnemy := w.modelEntry == "MINION_POWER"
       , internalData := d }
-
-private def decodeLocalCost (w : WireLocalCost) : Except String LocalCostModifier := do
-  let kind ← match w.type with
-    | "none" => pure LocalCostType.none
-    | "absolute" => pure .absolute
-    | "relative" => pure .relative
-    | tag => throw s!"Unknown local cost type: {tag}"
-  pure ⟨w.amount, kind, ⟨w.endOfTurn, w.whenPlayed⟩, w.reduceOnly⟩
-
-def decodeCard (w : WireCard) : Except String CardInstance := do
-  let ct ← decodeCardType w.cardType
-  let rar ← decodeCardRarity w.rarity
-  let tt ← decodeTargetType w.targetType
-  let kws ← decodeCardNames cardKeywordNames "keyword" w.keywords
-  let tags ← decodeCardNames cardTagNames "tag" w.tags
-  let modifiers ← w.energyCostModifiers.mapM decodeLocalCost
-  if let some e := w.enchantment then
-    unless isModeledWireEnchantment e.modelEntry do throw s!"unsupported enchantment: {e.modelEntry}"
-    if e.modelEntry == "GOOPY" && !w.deckVersionKnown && w.deckVersionId.isNone then
-      throw s!"missing deckVersionId for Goopy card {w.instanceId}"
-  let unknownPointQuest ← w.unknownPointQuest.mapM fun q => do
-    return UnknownPointQuest.mk q.visits q.reward (← q.finalBlacklist.mapM decodeRoomType)
-  .ok { instanceId := w.instanceId
-      , modelId := ModelId.mkCard w.modelEntry
-      , ownerId := w.ownerId
-      , deckVersionId := w.deckVersionId
-      , cardType := ct
-      , rarity := rar
-      , targetType := tt
-      , keywords := kws
-      , singleTurnSly := w.singleTurnSly
-      , tags := tags
-      , energyCost := { CardEnergyCost.mkCanonical w.baseCost w.costsX with
-          canonical := w.canonicalCost.getD (if w.costsX then 0 else w.baseCost)
-          localModifiers := modifiers }
-      , baseStarCost := w.starCost
-      , temporaryStarCosts := w.temporaryStarCosts.map (fun m => ⟨m.cost, m.endOfTurn, m.whenPlayed⟩)
-      , hasStarCostX := w.starCostX
-      , upgradeLevel := w.upgradeLevel
-      , baseReplayCount := w.baseReplayCount
-      , extraReplayThisTurn := w.extraReplayThisTurn
-      , enchantment := w.enchantment.map fun e =>
-          { modelId := ModelId.mkEnchantment e.modelEntry, amount := e.amount, momentumDamage := e.momentumDamage
-            disabled := e.disabled }
-      , baseDamage := Dec.ofInt w.baseDamage
-      , baseBlock := Dec.ofInt w.baseBlock
-      , unknownPointQuest
-      , internalData := InternalData.empty.setOptNat InternalKey.florescenceExhausted w.florescenceExhausted
-          |> (·.setNatNonZero InternalKey.questRoomsEntered (w.unknownPointQuest.elim 0 (·.roomsEntered)))
-      , gainsBlock := w.gainsBlock }
 
 def decodeRelic (w : WireRelic) : Except String RelicInstance := do
   let rar ← decodeRelicRarity w.rarity
@@ -414,6 +425,9 @@ def decodeCombatSnapshot (w : WireCombatSnapshot) (fallbackAsc : Nat := 0) : Exc
       else throw s!"missing {r.modelId.entry} counter for player {p.playerId}"
     return { p with relics }
   validateCombatDeckVersions pl
+  let returnedCards ← w.returnedCards.mapM decodeCard
+  for card in returnedCards do
+    unless pl.any (·.playerId == card.ownerId) do throw s!"unknown returned card owner: {card.ownerId}"
   let monsterAiRng ← w.monsterAiRng.mapM decodeRng
   let shuffleRng ← w.shuffleRng.mapM decodeRng
   let combatEnergyCostsRng ← w.combatEnergyCostsRng.mapM decodeRng
@@ -450,6 +464,9 @@ def decodeCombatSnapshot (w : WireCombatSnapshot) (fallbackAsc : Nat := 0) : Exc
   for target in al ++ en do
     let mut attachedBy : List CreatureId := []
     for p in target.powers do
+      if p.modelId.entry == "SWIPE_POWER" then
+        unless al.any (fun a => some a.id == p.targetId && a.playerId == p.storedCard.map (·.ownerId)) do
+          throw s!"invalid Swipe recipient for power {p.instanceId}"
       if let some impaled := ImpaledArrows.fromData p.internalData then
         let invalid := s!"invalid Impaled state for power {p.instanceId}"
         let some applier := p.applierId | throw invalid
@@ -495,6 +512,7 @@ def decodeCombatSnapshot (w : WireCombatSnapshot) (fallbackAsc : Nat := 0) : Exc
       , enemies := en
       , encounterSlots := w.encounterSlots
       , returnedGold := w.returnedGold, isBlitz := w.isBlitz
+      , returnedCards
       , escapedCreatures := escaped.map fun c => { c with isHittableFlag := false }
       , deathSnapshots
       , players := pl }

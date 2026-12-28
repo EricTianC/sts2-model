@@ -150,7 +150,8 @@ def containsListener (cs : CombatState) (ref : ListenerRef) : Bool :=
   match ref with
   | .power ownerId instId mid =>
       match cs.findCreature ownerId with
-      | some c => c.powers.any fun p => p.instanceId == instId && p.modelId == mid
+      | some c => !(c.playerId.bind cs.findPlayer).any (!·.isActiveForHooks) &&
+          c.powers.any fun p => p.instanceId == instId && p.modelId == mid
       | none   => false
   | .monster cid mid =>
       match cs.findCreature cid with
@@ -214,16 +215,16 @@ private def cardListeners (pid : PlayerId) (c : CardInstance) : List ListenerRef
   (match c.enchantment with | some e => [.enchantment pid c.instanceId e.modelId] | none => [])
 
 private def creatureListeners (cs : CombatState) (c : Creature) : List ListenerRef :=
+  let owner := c.playerId.bind cs.findPlayer
+  if owner.any (!·.isActiveForHooks) then [] else
   let pows := c.powers.map fun p => ListenerRef.power c.id p.instanceId p.modelId
   let body :=
     match c.playerId with
     | none => if c.isMonster then [.monster c.id c.modelId] else []
     | some pid =>
-        match cs.findPlayer pid with
+        match owner with
         | none => []
         | some player =>
-            if !player.isActiveForHooks then []
-            else
               let rels := (player.relics.filter (!·.isMelted)).map fun r => ListenerRef.relic pid r.modelId
               let pots := (player.potions.zipIdx).filterMap fun (opt, idx) =>
                 opt.map fun pot => ListenerRef.potion pid idx pot.modelId

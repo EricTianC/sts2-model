@@ -227,9 +227,10 @@ def combatVanillaTests : List (String × Bool) :=
     , enemies := [mkEnemyCreature 200 50 0]
     , players := [mkTestPlayer 1 100] }
   let (cs7Summ, _) := summonOsty cs7Base (vanillaBehaviorRegistry cs7Base) 1 (Dec.ofInt 10)
-  let (cs7After, _) := damageSingleTarget cs7Summ (vanillaBehaviorRegistry cs7Summ) 100 (Dec.ofInt 20) DamageProps.monsterMove (some 200) none
+  let (cs7After, hits) := damageSingleTarget cs7Summ (vanillaBehaviorRegistry cs7Summ) 100 (Dec.ofInt 20) DamageProps.monsterMove (some 200) none
   -- 20 dmg - 5 block = 15 unblocked -> Osty takes 10 (dies, overkill 5) -> Necrobinder takes 5 -> HP = 75
   let t7 := ("07_osty_die_for_you_and_overkill_spill",
+    (findOsty cs7After 1).any (fun o => hits.map (fun r => (r.receiverId, r.unblockedDamage)) == [(100, 5), (o.id, 10)]) &&
     (findOsty cs7After 1).map (·.currentHp) == some 0 &&
     (cs7After.findCreature 100).map (fun c => c.currentHp == 75 && c.block == 0) == some true)
 
@@ -246,11 +247,15 @@ def combatVanillaTests : List (String × Bool) :=
   let cs9 : CombatState :=
     { allies := [mkPlayerCreature 100 1 80 18 [mkPow 10 100 "BARRICADE_POWER" 1 .buff .single]]
     , players := [mkTestPlayer 1 100] }
-  let cs9Barricade := clearTurnStartBlock { cs9 with players := cs9.players.map fun p =>
+  let secondTurn := { cs9 with players := cs9.players.map fun p =>
       { p with combatState := p.combatState.map fun st => { st with turnNumber := 2 } } }
-    (vanillaBehaviorRegistry cs9) .player
+  let live := { secondTurn with enemies := [mkEnemyCreature 200] }
+  let cs9Barricade := clearTurnStartBlock live (vanillaBehaviorRegistry live) .player
+  -- CombatManager.cs:450–468: no primary enemy means this dispatch is already ending.
+  let ending := clearTurnStartBlock secondTurn (vanillaBehaviorRegistry secondTurn) .player
   let t9 := ("09_barricade_retains_block",
-    (cs9Barricade.findCreature 100).map (·.block) == some 18)
+    (cs9Barricade.findCreature 100).map (·.block) == some 18 &&
+    (ending.findCreature 100).map (·.block) == some 0)
 
   -- 10. Turn 1 automatically skips turn-start block clear even without Barricade
   let cs10 : CombatState := { allies := [mkPlayerCreature 100 1 80 12], players := [mkTestPlayer 1 100] }

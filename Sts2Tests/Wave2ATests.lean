@@ -257,9 +257,21 @@ private def checkReactiveHooksWave2A : Bool :=
   let melAfterReattach := ((playerPiles rKillReattach.combat).hand.find? (·.instanceId == 10)).getD mel
   let rKillReal := execPlayCardHeadless vanillaEffectEnv rKillReattach.combat 1 12 (some 201)
   let melAfterReal := ((playerPiles rKillReal.combat).hand.find? (·.instanceId == 10)).getD mel
+  -- A lethal spill publishes the owner first. A direct kill instead kills a
+  -- living Osty recursively while the owner's listeners are still active.
+  let pair := mkState [mkPlayer 1 101 (discard := [mel]), mkPlayer 2 102 (draw := [mkCard! "MELANCHOLY" 2 20])]
+    [mkAlly 101 1 3, mkAlly 102 2] [mkEnemy 200]
+  let (pets, _) := summonOsty pair (vanillaBehaviorRegistry pair) 1 (Dec.ofNat 2)
+  let (spill, _) := damageSingleTarget pets (vanillaBehaviorRegistry pets) 101 (Dec.ofNat 5)
+    DamageProps.monsterMove (some 200) none
+  let (direct, _) := kill pets (vanillaBehaviorRegistry pets) 101 true
+  let discounts := fun (s : CombatState) pid =>
+    (playerPiles s pid).allCards.map (·.energyCost.localModifiers.length)
   let melOk := rKillReattach.accepted && rKillReal.accepted &&
     cardCost rKillReattach.combat melAfterReattach == 2 &&
-    cardCost rKillReal.combat melAfterReal == 1
+    cardCost rKillReal.combat melAfterReal == 1 &&
+    discounts spill 1 == [1] && discounts spill 2 == [2] &&
+    discounts direct 1 == [2] && discounts direct 2 == [2]
   -- 6. MAKE_IT_SO: returns from discard on 3rd Skill played this turn
   let mis := mkCard! "MAKE_IT_SO" 1 10
   let sk1 := mkCard! "DEFEND_REGENT" 1 11

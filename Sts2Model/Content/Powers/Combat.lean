@@ -722,10 +722,9 @@ def infestedBehavior : HookBehavior :=
 
 def illusionBehavior : HookBehavior :=
   { onPowerAppliedEnsurePower := some (ModelId.mkPower "MINION_POWER", 1, .buff, .single, true)
-  , shouldOtherPowerBeRemovedOnDeath := fun ctx p =>
-      if ctx.ownerId != some p.ownerId then true
-      else if p.powerType == .debuff then (Sts2Model.Catalog.temporaryPowerLink p.modelId.entry).isNone
-      else false
+  -- IllusionPower.cs:59–65 checks the candidate's declared type, not its owner.
+  , shouldOtherPowerBeRemovedOnDeath := fun _ p =>
+      p.powerType == .debuff && (Sts2Model.Catalog.temporaryPowerLink p.modelId.entry).isNone
   , shouldAllowHitting := fun ctx c =>
       if ctx.ownerId == some c.id && ctx.internalData.getBoolD InternalKey.illusionReviving false then false else true
   , shouldCreatureBeRemovedFromCombatAfterDeath := fun ctx c => ctx.ownerId != some c.id

@@ -124,9 +124,11 @@ private def down : Except String Bool := do
     b ← b.act env 1 .endTurn
   let lost ← b.act env 1 .endTurn
   return b.outcome == .ongoing && b.combat.allies.map (·.currentHp) == [0,12] &&
+    b.combat.players.map (·.isActiveForHooks) == [false, true] &&
     b.combat.turnReady.any (fun r => r.playerId == 1 && r.readyToEnd && !r.canBackOut) &&
     (b.act env 0 .undoEndTurn).toOption.isNone && (b.act env 0 .endTurn).toOption.isNone &&
     lost.outcome == .defeat && lost.combat.allies.all Creature.isDead && !lost.queues.isInCombat &&
+    lost.combat.players.all (!·.isActiveForHooks) &&
     (lost.act env 1 .endTurn).toOption.isNone
 
 private def revive : Except String Bool := do
