@@ -578,24 +578,10 @@ def executeCardPileHookSteps (cs : CombatState) (reg : BehaviorRegistry) (steps 
                 | .error msg => { withRng with deathEffectError := some msg }
         | _ => s) cs
 
-/-- `CombatManager.CheckForEmptyHand`: dispatch `AfterHandEmptied` when `player`'s hand is empty. -/
-def checkForEmptyHand (cs : CombatState) (reg : BehaviorRegistry) (pid : PlayerId)
-    (modSubscribers : List (ModId × ModelId) := []) : CombatState :=
-  if !cs.isInProgress || cs.isEnding || isCombatEnding cs reg modSubscribers then cs
-  else match cs.findPlayer pid with
-    | none => cs
-    | some player =>
-        match player.combatState with
-        | none => cs
-        | some pcs =>
-            if !pcs.piles.hand.isEmpty then cs
-            else runSnapshotHooks (snapshotCombatListeners cs modSubscribers) cs fun s ref =>
-              match s.findPlayer pid with
-              | none => s
-              | some livePlayer =>
-                  executeCardPileHookSteps s reg
-                    ((reg ref.modelId).afterHandEmptied (resolveListenerCtx s ref) s livePlayer)
-                    modSubscribers
+/-- CombatManager.cs:1237–1241. The caller checks that no card or potion is still executing. -/
+def emptyHandOwner? (cs : CombatState) (reg : BehaviorRegistry) (pid : PlayerId) : Option Player :=
+  if !cs.isInProgress || cs.isEnding || isCombatEnding cs reg then none
+  else (cs.findPlayer pid).filter fun p => p.combatState.any (·.piles.hand.isEmpty)
 
 /-- The `CardCmd.Discard` batch opens once, then moves and notifies for each instance
     in order. A mid-batch win suppresses later moves and new dispatches, not the

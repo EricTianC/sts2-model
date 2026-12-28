@@ -546,6 +546,36 @@ private def spentTailAndDeath : Except String Bool := do
     dead.playerOrbCapacities == [(1,some 0),(2,some 3)] && saved.playerOrbCapacities == cs.playerOrbCapacities &&
     (Sts2Model.Replay.encodeRelic tail).isUsedUp
 
+private def emptyHandDraw : Except String Bool := do
+  let top : RelicInstance := { modelId := ModelId.mkRelic "UNCEASING_TOP" }
+  let p := { (mkPlayer (draw := [strike 21, defend 22])) with
+    relics := [top], potions := [some { modelId := ModelId.mkPotion "BLOCK_POTION" }] }
+  let cs := mkState [p] [mkAlly (powers := [hellraiser])] [mkEnemy 200]
+  let env := vanillaEffectEnv
+  let potion := execUsePotionResumable env cs 1 0 (some 101)
+  let phase ← runAutoPhase env cs 1 false 0 {}
+  let opening ← setupPlayerTurnResumable env cs 1 1
+  let refilled := fun (r : HeadlessCardResult) => r.error.isNone && r.pending.isNone &&
+    autoIds r == [21] && (findC r.combat 200).currentHp == 74 &&
+    (pilesOf r.combat 1).hand.map (·.instanceId) == [22]
+  return potion.accepted && (findC potion.combat 101).block == 12 && refilled potion && refilled phase &&
+    autoIds opening == [21] && (pilesOf opening.combat 1).hand.isEmpty &&
+    (pilesOf opening.combat 1).draw.map (·.instanceId) == [22]
+
+private def emptyHandShuffleResume : Except String Bool := do
+  let p := { (mkPlayer (hand := [defend 20]) (draw := [strike 21]) (discard := [defend 22])) with
+    relics := [{ modelId := ModelId.mkRelic "UNCEASING_TOP" }] }
+  let cs := mkState [p] [mkAlly (powers := [hellraiser, stratagem])] [mkEnemy 200]
+  let play := execPlayCardHeadless vanillaEffectEnv cs 1 20 (some 101)
+  let done ← pick play [21]
+  let direct := execPlayCardHeadless vanillaEffectEnv cs 1 20 (some 101) (choiceStream := [(1,0,.cards [21])])
+  return autoIds play == [21] && (findC play.combat 200).currentHp == 74 &&
+    (pilesOf play.combat 1).hand.isEmpty && done.pending.isNone &&
+    (pilesOf done.combat 1).hand.head?.any (·.instanceId == 21) &&
+    (pilesOf done.combat 1).hand.length == 2 && done.combat == direct.combat &&
+    done.sync == direct.sync && play.history ++ done.history == direct.history &&
+    play.attributions ++ done.attributions == direct.attributions
+
 def allPowerWave6DTests : List (String × Bool) :=
   [ ("wave6d_aggression_pulls_and_upgrades_discard_attacks", testAggression)
   , ("wave6d_calamity_generates_attacks_on_attack_play", testCalamity)
@@ -575,6 +605,8 @@ def allPowerWave6DTests : List (String × Bool) :=
   , ("distilled_chaos_repeats_shuffle_after_hand_overflow", chaosFullHand.toOption == some true)
   , ("death_draw_resumes_before_cleanup_and_explosive_damage", deathDraw.toOption == some true)
   , ("spent_lizard_tail_clears_only_dead_orb_queue", spentTailAndDeath.toOption == some true)
+  , ("empty_hand_draw_potion_preplay_and_opening", emptyHandDraw.toOption == some true)
+  , ("empty_hand_shuffle_resumes_after_early_strike", emptyHandShuffleResume.toOption == some true)
   ]
 
 end Sts2Tests.PowerWave6DTests

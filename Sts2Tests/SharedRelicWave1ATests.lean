@@ -302,12 +302,14 @@ private def testUnceasingTop : Bool :=
   let cs0 := mkState [p1] [mkAlly 101] [mkEnemy 200]
   let res := execPlayCardHeadless vanillaEffectEnv cs0 1 10 (some 200)
   -- Phase guard: End phase does NOT trigger Unceasing Top.
-  let pEnd := mkPlayer 1 101 "IRONCLAD" 3 1 [] [cDraw] [top] (phase := .«end»)
+  let pEnd := mkPlayer 1 101 "IRONCLAD" 3 1 [] [cDraw] [top]
+    [some { modelId := ModelId.mkPotion "BLOCK_POTION" }] .«end»
   let csEnd := mkState [pEnd] [mkAlly 101] [mkEnemy 200]
-  let afterEnd := checkForEmptyHand csEnd (vanillaBehaviorRegistry csEnd) 1
+  let afterEnd := execUsePotionResumable vanillaEffectEnv csEnd 1 0 (some 101)
   okPlay res &&
     (playerPiles res.combat 1).hand.map (·.instanceId) == [11] &&
-    (playerPiles afterEnd 1).hand.isEmpty
+    okPlay afterEnd && (findCreature afterEnd.combat 101).block == 12 &&
+    (playerPiles afterEnd.combat 1).hand.isEmpty
 
 private def testUnsettlingLamp : Bool :=
   let lamp : RelicInstance := { modelId := ModelId.mkRelic "UNSETTLING_LAMP" }

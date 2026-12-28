@@ -2815,4 +2815,26 @@ theorem prepareEnemyIntents_mandatory (env : EffectEnv) (cs : CombatState)
     obtain ⟨follow, allowed, move⟩ := required node entry
     simp [MonsterStateMachine.needsIntent, pending, entry, move]
 
+theorem emptyHandOwner_requires_live_empty_hand (cs : CombatState) (reg : BehaviorRegistry)
+    (pid : PlayerId) (p : Player) (scheduled : emptyHandOwner? cs reg pid = some p) :
+    cs.isInProgress = true ∧ cs.isEnding = false ∧ isCombatEnding cs reg = false ∧
+      cs.findPlayer pid = some p ∧ ∃ pcs, p.combatState = some pcs ∧ pcs.piles.hand = [] := by
+  unfold emptyHandOwner? at scheduled
+  split at scheduled
+  · contradiction
+  next live =>
+    simp [not_or] at live
+    obtain ⟨found, empty⟩ := Option.filter_eq_some_iff.mp scheduled
+    refine ⟨live.1.1, live.1.2, live.2, found, ?_⟩
+    cases h : p.combatState with
+    | none => simp [h] at empty
+    | some pcs => exact ⟨pcs, rfl, by simpa [h] using empty⟩
+
+theorem unceasingTop_draw_iff_active_owner (ctx : ListenerCtx) (cs : CombatState) (p : Player)
+    (pcs : PlayerCombatState) (active : p.combatState = some pcs) :
+    unceasingTopBehavior.afterHandEmptied ctx cs p = [.draw p.playerId 1] ↔
+      ctx.playerId = some p.playerId ∧
+        (pcs.phase = .autoPrePlay ∨ pcs.phase = .play ∨ pcs.phase = .autoPostPlay) := by
+  cases h : pcs.phase <;> simp [unceasingTopBehavior, active, h]
+
 end Sts2Proofs
