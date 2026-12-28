@@ -7,6 +7,7 @@ import Sts2Model.Content.Powers.Combat
 import Sts2Model.Mechanics.Necrobinder
 import Sts2Model.Mechanics.Fool
 import Sts2Model.Mechanics.Melody
+import Sts2Model.Mechanics.Regent
 
 namespace Sts2Model.Content
 
@@ -76,32 +77,36 @@ def stretchPowerId : ModelId := ModelId.mkPower "STRETCH_POWER"
 def stretchMatchesPlay (bound : StretchPlay) (play : CardPlay) : Bool :=
   bound.cardId == play.cardId && bound.playIndex == play.playIndex
 
-private def qualifiesForStretch (card : CardInstance) : Bool :=
-  card.gainsBlock || card.enchantment.any (·.onPlayBlock.isSome)
+private def qualifiesForStretch (cs : CombatState) (owner : Player) (card : CardInstance) : Bool :=
+  -- SovereignBlade.cs:53,232–250: Parry can change after forging or restoring the blade.
+  let gainsBlock := if card.modelId == sovereignBladeModelId then
+      (cs.findCreature owner.creatureId).any (fun c => c.getPowerAmount (ModelId.mkPower "PARRY_POWER") > 0) &&
+        owner.combatState.any (fun pcs => (pcs.piles.findPileOf card.instanceId).isSome)
+    else card.gainsBlock
+  gainsBlock || card.enchantment.any (·.onPlayBlock.isSome)
 
 def stretchBehavior (cs : CombatState) : HookBehavior :=
   { beforeCardPlayed := fun ctx state card play =>
       match ctx.ref with
       | .power owner id _ =>
-          if (StretchPlay.fromData ctx.internalData).isNone && qualifiesForStretch card &&
-              (state.findPlayer play.playerId).any (·.creatureId == owner) then
+          if (StretchPlay.fromData ctx.internalData).isNone &&
+              (state.findPlayer play.playerId).any (fun p => p.creatureId == owner && qualifiesForStretch state p card) then
             [.updatePowerData owner id (StretchPlay.toPatches (some ⟨play.cardId, play.playIndex, ctx.amount, false⟩))]
           else []
       | _ => []
     modifyBlockAdditive := fun ctx _ _ props source play =>
       if !props.isPoweredCardOrMonsterMoveBlock then Dec.zero else
-      match source with
-      | none => Dec.zero
-      | some card =>
-          let owner := (cs.findPlayer card.ownerId).map (·.creatureId)
-          if owner != ctx.ownerId then Dec.zero else
+      match source, source.bind (fun card => cs.findPlayer card.ownerId) with
+      | some card, some owner =>
+          if some owner.creatureId != ctx.ownerId then Dec.zero else
           match play, StretchPlay.fromData ctx.internalData with
-          | none, none => if qualifiesForStretch card then Dec.ofInt ctx.amount else Dec.zero
+          | none, none => if qualifiesForStretch cs owner card then Dec.ofInt ctx.amount else Dec.zero
           | some active, some bound =>
               if stretchMatchesPlay bound active && active.playerId == card.ownerId then
                 Dec.ofInt bound.startedAmount
               else Dec.zero
           | _, _ => Dec.zero
+      | _, _ => Dec.zero
     afterModifyBlockForPlay := fun ctx play =>
       match StretchPlay.fromData ctx.internalData with
       | some bound =>

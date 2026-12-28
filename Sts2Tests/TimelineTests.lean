@@ -1323,6 +1323,31 @@ def tl_47_lost_lute_awaits_choice_before_next_observer : Bool := Id.run do
     ((final.findPlayer 2).bind (·.combatState)).any (fun p =>
       p.energy == 3 && p.piles.hand == [sampleStrikePlusCard] && p.piles.draw == [sampleTwinStrikeCard])
 
+def tl_48_stretch_tracks_parry_after_forging : Bool := Id.run do
+  let some cs := sampleCoopInit.combat | return false
+  let some parry := instantiateCard "PARRY" 1 1001 | return false
+  let cs := cs.updatePlayer 1 fun p =>
+    { p with combatState := some { energy := 3, piles.hand := [{ parry with upgradeLevel := 1 }] } }
+  let cs := cs.updateCreature 101 fun c =>
+    { c with powers := [{ instanceId := 25, ownerId := 101, modelId := stretchPowerId, amount := 10 }] }
+  let env := vanillaEffectEnv
+  let (forged, _) := forgeSovereignBlade env.behaviorReg cs 1 (Dec.ofNat 5)
+  let some pcs := (forged.findPlayer 1).bind (·.combatState) | return false
+  let some blade := (getSovereignBlades pcs false).head? | return false
+  let preview (state : CombatState) (card : CardInstance) :=
+    (state.findCreature 101).map fun c =>
+      (Sts2Model.Hook.modifyBlock state (env.behaviorReg state) c
+        (Dec.ofInt (c.getPowerAmount (ModelId.mkPower "PARRY_POWER"))) BlockProps.card (some card)).1.truncate
+  let without := execPlayCardHeadless env forged 1 blade.instanceId (some 200)
+  let buff := execPlayCardHeadless env forged 1 parry.instanceId (some 101)
+  let withParry := execPlayCardHeadless env buff.combat 1 blade.instanceId (some 200)
+  return without.accepted && buff.accepted && withParry.accepted &&
+    preview forged { blade with gainsBlock := true } == some 0 &&
+    (without.combat.findCreature 101).any (fun c => c.block == 0 && c.getPowerAmount stretchPowerId == 10) &&
+    preview buff.combat blade == some 24 &&
+    preview buff.combat { blade with instanceId := 9999 } == some 14 &&
+    (withParry.combat.findCreature 101).any (fun c => c.block == 24 && !c.hasPower stretchPowerId)
+
 def allTimelineTests : List (String × Bool) :=
   [ ("tl_01_concurrent_queues_player_choice_pause_resume", tl_01_concurrent_queues_player_choice_pause_resume)
   , ("tl_02_early_resume_buffered_before_pause", tl_02_early_resume_buffered_before_pause)
@@ -1372,6 +1397,7 @@ def allTimelineTests : List (String × Bool) :=
   , ("tl_44_stretch_spends_only_starting_amount_after_nested_shot", tl_44_stretch_spends_only_starting_amount_after_nested_shot)
   , ("tl_45_vigor_spends_only_the_claimed_amount", tl_45_vigor_spends_only_the_claimed_amount)
   , ("tl_46_skittish_scales_only_on_new_enemy_application", tl_46_skittish_scales_only_on_new_enemy_application)
-  , ("tl_47_lost_lute_awaits_choice_before_next_observer", tl_47_lost_lute_awaits_choice_before_next_observer) ]
+  , ("tl_47_lost_lute_awaits_choice_before_next_observer", tl_47_lost_lute_awaits_choice_before_next_observer)
+  , ("tl_48_stretch_tracks_parry_after_forging", tl_48_stretch_tracks_parry_after_forging) ]
 
 end Sts2Tests
