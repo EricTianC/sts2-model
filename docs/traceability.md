@@ -8,7 +8,7 @@
 
 **回合遗物与能力。** `RingOfTheDrake.ModifyHandDraw` 为持有者的第 1–3 回合加 2；`PaelsBlood.ModifyHandDraw` 每回合加 1。`Fiddle` 每回合起手加 2，只拦截持有者所属一侧回合的普通抽牌；敌方回合与其他玩家不受限。`IceCream.ShouldPlayerResetEnergy` 仅跳过持有者首回合以后的重置，转用 `PlayerCombatState.AddMaxEnergyToCurrent`。`RunicPyramid.ShouldFlush` 只阻止持有者常规弃手牌；`CombatManager.DoTurnEnd` 的 Ethereal 消耗先执行。`MachineLearningPower` 按当前层数增加持有者的起手；`DemesnePower` 同时增加起手与 `MaxEnergy`。两张能力牌均通过出牌后推进一回合的用例验证。
 
-`PyrePower.ModifyMaxEnergy` 按层数增加持有者的最大能量，不增加抽牌。`SpinnerPower.AfterEnergyReset` 复用球命令按层数充入 Glass；普通与 Late 回调均先于手牌抽取。`Spinner+` 在施加能力前已充入一个 Glass。差分同时覆盖无原生球槽的角色：第一个球获得一槽，再充能会先激发前球。`Hellraiser` 已提取 `OnPlay` 的能力施加，但 `HellraiserPower` 的 Strike 自动出牌未建模。
+`PyrePower.ModifyMaxEnergy` 按层数增加持有者的最大能量，不增加抽牌。`SpinnerPower.AfterEnergyReset` 复用球命令按层数充入 Glass；普通与 Late 回调均先于手牌抽取。`Spinner+` 在施加能力前已充入一个 Glass。差分同时覆盖无原生球槽的角色：第一个球获得一槽，再充能会先激发前球。`HellraiserPower.cs:42–73` 在抽到 Strike 时等待自动出牌。`UnceasingTop.cs:16–35`、`CombatManager.cs:894,1237–1241`：出牌或用药结束、进入自动行动阶段时，空手补牌可触发下一次自动打击；初始手牌抽取和回合结束时不补牌。参见 `emptyHandOwner_requires_live_empty_hand` 与 `unceasingTop_draw_iff_active_owner`。
 
 **牌面提取增量。** 新收录 `DAGGER_SPRAY`、`FLASH_OF_STEEL`、`HELLRAISER`、`INFLAME`、`NEUTRALIZE`、`PYRE`、`SLICE`、`SPINNER`、`SUPPRESS`、`SWEEPING_BEAM`；原有 373 个生成条目及变体程序不变。静态 `IsUpgraded` 分支逐变体解析；视觉回调只有在识别为纯表现时才跳过。`ARMAMENTS` 的选择、`MYTHIC_FORM` 的能力内部状态变更继续拒收。
 
@@ -140,7 +140,7 @@ Lean 的暂停态同时保存外层剩余程序和内层选择；例如 `Survivo
 
 `BlossomShot.cs:36–51`：成功射击后由 `AttackCommand` 先完成伤害与死亡回调，汇总全组 `TotalDamage + OverkillDamage`，再走普通 `PowerCmd.Apply` 给射手 Stretch，随后才附着新箭与派发爆炸。全格挡计入回执；击杀最后一名主敌时，能力命令拒绝终场施加。若射手被反伤杀死但队友仍维持战斗，原版能力命令不以施加目标的 HP 拒绝，已提交的射击继续结算。
 
-`StretchPower.cs:35–111`、`CreatureCmd.cs:751–783`、`BlockVar.cs:43`：在 `BeforeCardPlayed` 绑定持有者本次有 `GainsBlock` 的出牌；每次匹配的动力格挡计算加当前层数。预览不绑定；不同玩家、嵌套出牌与非动力格挡不借用绑定。普通 `AfterCardPlayed` 仅在实际计算过增益时减去出牌开始层数。`Glitterstream.cs:30–36` 的延迟格挡先用同一次 `CardPlay` 计算再存入能力，`Rally` 则由同一次出牌给多个队友格挡。回放覆盖 `Survivor` 暂停、Sly 自动出牌新增层数、附着钩子已观察到新层数，以及外层出牌恢复后只消耗原层数。
+`StretchPower.cs:35–111`、`CreatureCmd.cs:751–783`、`BlockVar.cs:43`：在 `BeforeCardPlayed` 绑定持有者本次有 `GainsBlock` 的出牌；每次匹配的动力格挡计算加入绑定时的层数。`SovereignBlade.cs:53,232–250` 在预览和出牌前按当前状态判断：剑在战斗牌堆中且持有者的 Parry 为正时才自带格挡。预览不绑定；不同玩家、嵌套出牌与非动力格挡不借用绑定。普通 `AfterCardPlayed` 仅在实际计算过增益时减去出牌开始层数。`Glitterstream.cs:30–36` 的延迟格挡先用同一次 `CardPlay` 计算再存入能力，`Rally` 则由同一次出牌给多个队友格挡。回放覆盖 `Survivor` 暂停、Sly 自动出牌新增层数、附着钩子已观察到新层数，以及外层出牌恢复后只消耗原层数。
 
 `MelodyCmd.cs:33–74` 从已完成的出牌记录按出牌者和精确回合查询 Wah、Cho、Ki；旋律 VFX 不写状态。`MelodicShot.cs:32–62` 在占槽前计算 `1 + 不同标签数`，整组只用一支箭；同标签重复不叠加，一张多标签牌分别贡献不同标签，队友标签不计。旧箭先受本次全部命中并可能触发 Twine，新箭随后从 3 起算。v1 Trace 默认不持有起点前的历史；只有明确声明初始快照从战斗开始，才允许运行依赖完整历史的牌。
 
@@ -258,7 +258,7 @@ Lean 的暂停态同时保存外层剩余程序和内层选择；例如 `Survivo
 
 `FatGremlin.cs:50–79` 先醒来（仅演出），下一次行动进入共享逃跑命令。逃跑发生在敌方回合末的 Doom 之前。`CombatManager.cs:1506–1523` 每只怪行动后检查终局；只剩带 `MinionPower` 的次要敌人时，后续敌方行动及回合末不再执行。v1 可选 `escapedCreatures` 恢复逃跑名单，保留 HP 与逃跑顺序；FNV v1 不单独哈希该名单。
 
-**范围边界。** 尚未接入 Gremlin Merc 的召唤、Heist 与赃款奖励，以及 Thieving Hopper 的偷牌和逃跑分支；Fossil Stalker 的完整状态机、Test Subject 的复活阶段及 Hellraiser 的抽牌自动出牌仍未覆盖。v1 Trace 未序列化攻击绑定；也不从已暂停的初始快照恢复出牌。v1 可恢复已建模的附魔实例及 Goopy 链接；局外附魔施加走显式 Expedition 动作，不从战斗快照推断。严格回放拒绝未建模的出牌和所需升级（包括 Dingy Dagger 的逐级增伤、Show Off 的实例累积）；能打出某张牌不代表所有能力或遗物组合已经实现。`AfterOrbEvoked` 的其他订阅者仍未覆盖。
+**范围边界。** Gremlin Merc 的赃款与 Thieving Hopper 的失牌都进入对应玩家的战后奖励；逃跑不返还。战斗快照保留 Swipe 持有的原牌、待领取的原牌、Dampen 施加者与原升级等级。Fossil Stalker 的完整状态机和 Test Subject 的复活阶段仍未覆盖。v1 Trace 未序列化攻击绑定；也不从已暂停的初始快照恢复出牌。v1 可恢复已建模的附魔实例及 Goopy 链接；局外附魔施加走显式 Expedition 动作，不从战斗快照推断。严格回放拒绝未建模的出牌和所需升级（包括 Dingy Dagger 的逐级增伤、Show Off 的实例累积）；能打出某张牌不代表所有能力或遗物组合已经实现。`AfterOrbEvoked` 的其他订阅者仍未覆盖。
 
 本批以本地反编译树为规则输入：`AssemblyInformationalVersion` 含 `d09d48e516…`；3,887 个 C# 文件的原始指纹为 `ee7e2f617cdf5bfe515240e3cf3d68b27bcc0e1647711de7b615a060a9e049e8`，无 `decompilation.json`，不等同于锁定的 Windows x64 导出。未做实机验收。
 
@@ -473,9 +473,13 @@ Lean 的暂停态同时保存外层剩余程序和内层选择；例如 `Survivo
 | `doomBehavior_side_timing`、`doomBehavior_requires_participant` | 末日处决的侧别、阶段及触发者参与条件；非参与者不能发起 |
 | `lethal_doom_switches_before_defeat`、`enemy_start_consumes_pending_loss` | `DoomPower.cs:71–76`、`CombatManager.cs:1847–1848,1904,870–879`：玩家侧末日在弃牌后处决，敌方回合开始清除格挡后消费待败，不执行怪物招式 |
 | `death_batch_pending_iff`、`pendingLoss_blocks_nonplayer_heal` | `CreatureCmd.cs:457,657–677,947`：死亡批次确认后发布待败；非玩家治疗及其监听不再执行 |
+| `death_listener_scope` | `DamageResults.cs:24–39`、`CreatureCmd.cs:780–791`、`AttackCommand.cs:551–564`：原目标先于转移目标报告；玩家在清理存活的 Osty 后停用自己的监听，攻击中则延至最外层退出 |
+| `pendingLoss_disables_turn_vetoes` | `Hook.cs:35–67,2314–2326,2578–2599`：待败期间没有保甲或额外回合的监听者 |
 | `ruinedHelmet_doubles_positive_strength_once` | `RUINED_HELMET` 每场战斗仅对持有者首次收到的正 `STRENGTH_POWER` 翻倍，非正增量与已触发后均不变 |
 | `slowPower_scales_powered_attack_only` | `SLOW_POWER` 仅对持有 `slowCardsPlayed` 的有动力攻击提供乘法增伤，无动力攻击与 0 次出牌均不缩放 |
 | `illusionPower_blocks_hitting_while_reviving` | `ILLUSION_POWER` 复活锁启用期间阻断对其施暴命中及常规死亡结算，直至复活态清除 |
+| `death_power_listener_veto` | `Creature.cs:679–691`、`Hook.cs:2626–2639`、`IllusionPower.cs:59–65`：仍在场时任一监听者可否决清除。Illusion 保护全场增益和临时减益；脱离战斗后只检查能力自身。 |
+| `dispatchBeforeDeath_preserves_players`、`returnedCard_owner_and_isolation` | `CreatureCmd.cs:735–737`、`SwipePower.cs:50–65`：免死判定前登记奖励，不改玩家牌组，原牌只归原持有者。 |
 | `infestedPower_stops_combat_from_ending` | `INFESTED_POWER` 存活宿主存在时显式声明 `shouldStopCombatFromEnding` 阻止战斗提前结算胜利 |
 | `plowPower_ceremonialBeast_applies_ritual_iff_dread` | `CEREMONIAL_BEAST` 打破 `PLOW_POWER` 时清理力量并切换 `BEAST_CRY_MOVE`，且仅当 `cs.isDread` 为真时施加 2 层 `RITUAL_POWER` |
 | `applyPower_minionPower_sets_secondary_enemy` | 通过 `applyPower` 新安装 `MINION_POWER` 时强制设置 `ownerIsSecondaryEnemy = true`，保证首领战死后立即判定胜利 |
@@ -635,7 +639,7 @@ Lean 的暂停态同时保存外层剩余程序和内层选择；例如 `Survivo
 
 ## 4. 黄金回归向量库与关键语义边界（`lake test`）
 
-当前 `lake test` 包含 874 项单元/见证和 881 条活跃语料：625 条原生 `v0.115.0` Micro、196 条自洽 `InternalContract`、60 条非引擎 `QUEUE_SET` 矩阵。下表按物理文件列出；历史 2,205 条只用 `--legacy` 单独运行。
+当前 `lake test` 包含 885 项单元/见证和 881 条活跃语料：625 条原生 `v0.115.0` Micro、196 条自洽 `InternalContract`、60 条非引擎 `QUEUE_SET` 矩阵。下表按物理文件列出；历史 2,205 条只用 `--legacy` 单独运行。
 
 | 回归域 | 黄金语料 | 族与向量数 | 覆盖要点 |
 |---|---|---|---|
@@ -673,7 +677,7 @@ Lean 的暂停态同时保存外层剩余程序和内层选择；例如 `Survivo
 | `Monsters/DecimillipedeSegment.cs:123–178`、`Powers/ReattachPower.cs:30–108` | 分节生命去重、死亡待机、再接合与最后一节的致命奖励；见 `setMonsterMoveImmediate_sets_move_and_preserves_orbCapacities`、`reattach_blocks_hitting_while_reviving_and_allows_otherwise`。 |
 | `Powers/PersonalHivePower.cs:23–42`、`VitalSparkPower.cs:25–98` | 有动力攻击向攻击者的抽牌堆插入晕眩；棱镜的技能污染随能力增长、移除而清除。 |
 | `Monsters/KnowledgeDemon.cs:137–200`、`Powers/SlothPower.cs:22–51`、`DisintegrationPower.cs:19–26` | 每名玩家独立选择；出牌上限见 `sloth_blocks_play_at_limit`，解体在回合结束晚期结算。 |
-| `Monsters/ThievingHopper.cs:189–235`、`Powers/SwipePower.cs:50–78`、`FlutterPower.cs:27–56` | 四级偷牌优先序、死亡归还与逃跑丢失、振翅减伤和眩晕后的行动。 |
+| `Monsters/ThievingHopper.cs:189–235`、`Powers/SwipePower.cs:50–78`、`SpecialCardReward.cs:86–104`、`FlutterPower.cs:27–56` | 四级偷牌优先序、死亡登记原牌奖励、领取后才回牌组，跳过或逃跑不返还；振翅减伤和眩晕后的行动。 |
 
 ### Underdocks Wave 3A-2
 
@@ -718,6 +722,7 @@ Lean 的暂停态同时保存外层剩余程序和内层选择；例如 `Survivo
 - `Axebot.cs:40–55,84–136`、`StockPower.cs:17–40`：本体先用 Hammer Uppercut。两次替换都在原槽创建新实例，固定生命也消耗 Niche，剩余库存为零时不再施加 Stock。Boot Up 力量按已替换次数计算。`Creature.cs:748–755`、`MultiplayerScalingModel.cs:32–46`：第三幕多人生命乘人数及普通战 1.2 / Boss 战 1.3。
 - `TestSubject.cs:81–113,172–188,201–230,263–349`、`AdaptablePower.cs:24–60`：前两次死亡保留实例、阻止结算与受击；`CombatManager.cs:1506–1518` 让仍在场的怪物执行强制复活行动。第二形态按爪击次数递增连击，并由 `PainfulStabsPower.cs` 按未格挡命中生成 Wound；第三形态移除 Adaptable 和 Painful Stabs，`NemesisPower.cs` 仅在自身参与的回合结束时交替施加或移除 Intangible。[复活与替换测试](../Sts2Tests/GloryWave3C2RevivalTests.lean) 覆盖多人生命缩放、缺失 Niche 拒绝及 `TraceCodec` 往返后的 Dread 与各阶段 Doom 消失标记。
 - `FlailKnight.cs:42–64`、`SpectralKnight.cs:42–68`、`MagiKnight.cs:57–112`：三骑士分别从 Ram、Hex、Power Shield 开始。`HexPower.cs` 只对 Hexed 牌提供虚无，施加者死亡后清除；`DampenPower.cs` 记录原升级等级，最后一个施加者死亡后恢复。`GlobeHead.cs:43–89`、`GalvanicPower.cs` 对应开战及新入场能力牌的 Galvanized，出牌后的无动力伤害仍受格挡。
+- `CreatureCmd.cs:756–771`、`DampenPower.cs:41–70`：持有者死亡时先整批卸下应移除的能力，再逐项执行移除效果；Dampen 只恢复原实例的升级。
 - `ScrollOfBiting.cs:73–125`、`PaperCutsPower.cs:16–23`、`CreatureCmd.cs:955–971`：仅来自持有者、穿透格挡的动力攻击按命中降低玩家生命上限。`OwlMagistrate.cs:95–146`、`SoarPower.cs` 仅将持有者受到的动力攻击减半，Verdict 后移除。
 - `Queen.cs:129–168,175–256`、`TorchHeadAmalgam.cs:32–65`：Dread 合并两次开场减益；随从死亡仅打断已预告的 Burn Bright for Me。`ChainsOfBindingPower.cs:33–98` 在抽牌后施加 Bound，手动和自动出牌共享每回合一次的限制。相关行为见 [GloryWave3C2Tests](../Sts2Tests/GloryWave3C2Tests.lean)。
 

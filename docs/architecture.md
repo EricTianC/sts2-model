@@ -14,7 +14,7 @@
 |---|---|---|
 | `Sts2Model` | `lean_lib` | 核心规则引擎 + 局外状态机 + 原版静态/行为内容库（零 `Sts2Proofs` / `Sts2Tests` / `Sts2Sim` / `contrib/` 导入） |
 | `Sts2Proofs` | `lean_lib` | 10 个独立形式化证明模块（单向依赖 `Sts2Model`，不参与运行时体积） |
-| `Sts2Tests` / `sts2test` | `lean_lib` / `testDriver` | `lake test` 一键执行 874 项 Lean 单元/见证测试 + 881 条活跃语料（`Sts2Tests/Data/*.tsv` 另保留 2,205 条 `Legacy v0.113.1` 向量供 `--legacy` 诊断） |
+| `Sts2Tests` / `sts2test` | `lean_lib` / `testDriver` | `lake test` 一键执行 885 项 Lean 单元/见证测试 + 881 条活跃语料（`Sts2Tests/Data/*.tsv` 另保留 2,205 条 `Legacy v0.113.1` 向量供 `--legacy` 诊断） |
 | `Sts2Sim` / `sts2sim` | `lean_lib` / `lean_exe` | 极简 CLI：卡牌程序覆盖审计、样例 Trace 导出与 `--inspect --verify`、只读原生 `.run`/`.save` 审计 |
 
 严格无环依赖顺序如下：
@@ -32,7 +32,7 @@ flowchart TD
     Run["Run (Map · Odds · Rewards · Merchant · Acquisition · Rooms · CrystalSphere · Expedition)"]
     Content["Content (Cards/* · Powers/* · Relics/* · Potions/* · Monsters/* · Characters/* · Events/* · Encounters/* · CombatPools · Registry)"]
     Proofs["Sts2Proofs (10 个独立证明模块)"]
-    Tests["Sts2Tests (874 单元/见证 + 881 活跃语料 / 2,205 Legacy)"]
+    Tests["Sts2Tests (885 单元/见证 + 881 活跃语料 / 2,205 Legacy)"]
     CLI["Sts2Sim (sts2sim 极简 CLI)"]
 
     Core --> Model --> Hook --> Command --> Mechanics --> Combat
@@ -68,6 +68,7 @@ flowchart TD
    - 用正交底层原语 `CombatStep`（伤害、格挡、能力、抽弃消耗、资源、充能球、Osty、Fool 箭矢、`autoPlayTop`、`awaitChoice`）与续体单子 `EffectM` 表达全部卡牌、药水与怪物招式。
    - `CombatManager.cs:767–773,1191–1198`：有随机分支的怪物在开场和普通玩家回合开始前按敌方顺序发布意图。`nextMoveId` 是已选招式，`stateLog` 含已发布意图；执行时不重抽、不重复记入。固定和动态权重共用 `Float32` 扫描。
    - [遭遇槽位](../Sts2Model/Content/Encounters/Slots.lean) 包含空位。创建顺序决定 ID 和 `Niche` 抽样，加入后按槽序发布 `enemies`。本次敌方行动读取回合开始时的 ID 快照，不因召唤而插队。战斗快照保留完整槽序。
+   - `CreatureCmd.Add` 依次执行新生物的入场效果、全场 `AfterCreatureAddedToCombat`，再回到召唤者。卵和机器人由召唤者在最后一步施加仆从，晚于贤者之石的力量。
    - 选牌暂停点统一为 `awaitChoice`，纯数据 `ChoiceMeta` 与运行态续体分层，`seek` / `forkTimeline` 通过重演保持严格确定性与关键帧等价。
    - 普通命令、基础命令和续体共用 [CardPile.lean](../Sts2Model/Command/CardPile.lean) 的 `addToCombatPile`：牌堆和持有者箭槽一起更新。命令负责选择目的堆与位置、移除来源，并在入堆后通知监听者；批量入堆仅用于中途无回调的情形。
    - 首次入堆通过 `enterCombatPile` 记录战斗共享的登记顺序。内部实例号可被能力、球或未选中的候选牌消耗，不等于网络卡牌编号。出牌、选牌和牌堆投影共用同一映射，移堆和复洗不重复登记。

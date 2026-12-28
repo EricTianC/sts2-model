@@ -25,7 +25,7 @@ sts2_ideal/
 │   ├── Catalog/      # 静态目录 Relics (316) / Powers (304) / TemporaryPowers (22) 与 Verify.lean
 │   └── Content/      # Cards/ (717 CardDef)、Powers/、Relics/、Potions/、Monsters/、Characters/、Encounters/、Registry
 ├── Sts2Proofs/       # 10 个独立形式化证明模块（全项目零 sorry / zero axiom / zero native_decide）
-├── Sts2Tests/        # `lake test`：874 项单元/见证 + 881 条活跃语料，另有 2,205 条只读历史向量
+├── Sts2Tests/        # `lake test`：885 项单元/见证 + 881 条活跃语料，另有 2,205 条只读历史向量
 ├── Sts2Sim/          # 极简可执行 CLI (`lake exe sts2sim`)
 ├── scripts/          # `decompile_reference.py` 与原生存档只读审计测试 (`test_*_audit.py`)
 ├── tools/            # `Sts2VersionAudit/` (Roslyn 版本行为索引/diff) 与 `Sts2StateRecorderMod/`
@@ -382,6 +382,8 @@ v1 牌张快照用可选的 `canonicalCost`、`energyCostModifiers`（应用顺�
 提取器保留 `DamageCmd.Attack` 与 `CreatureCmd.Damage` 的区别。`Thumbscrew` 在攻击命令开始时只给持有者的多段攻击牌增加一段。反伤致死只停止后续段数，不取消已经开始的这段群攻的其余目标。
 
 致死后 `findCreature` 可能返回 `none`。用 `DamageResult` 判断命中和致死，用命中前的目标取得阵营等不变量，再从结算后的战场选择溅射目标。复活机制通过 `shouldCreatureBeRemovedFromCombatAfterDeath` 保留实体，不要在每个召唤点按血量过滤。自定义攻击必须配对 `AttackCommand.begin` 与 `finish`（不记录攻击历史的特殊结算用 `dispatchAfterAttack`）。
+
+召唤时把自身入场能力放在 `afterAdded`，把召唤者施加的能力放在 `afterSpawn`。后者收到新生物 ID，以召唤者为施加者，且发生在遗物响应入场之后。
 
 ---
 

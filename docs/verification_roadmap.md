@@ -7,7 +7,7 @@
 | 层级 | 组件 | 外部依赖 |
 |---|---|---|
 | **Tier 0** | `Sts2Model`、`Sts2Proofs`、`lake build` | 纯 Lean `v4.36.0`（`Std`，零 `Mathlib`、零 `sorry`/`axiom`/`native_decide`） |
-| **Tier 1** | `Sts2Tests` 单元与见证（874 项） | 纯 Lean，离线确定性执行 |
+| **Tier 1** | `Sts2Tests` 单元与见证（885 项） | 纯 Lean，离线确定性执行 |
 | **Tier 2** | 离线语料重放（`InternalContract` 196 + `QUEUE_SET` 60 + **原生 `v0.115.0` `MicroProbe` 核证语料 `micro_v01150.tsv` 625 条** + `micro_v01150.provenance.json`）；只读 `Legacy v0.113.1`（2,205 条，经 `--legacy` 独立诊断）；`Sts2CoreExtractor` / `Sts2StateRecorderMod` / `Sts2VersionAudit` | 纯 Lean / 零第三方 NuGet `.NET 9` / Python 标准库 |
 | **Tier 3** | `tools/Sts2HeadlessOracle`（复用 MIT `YuuLuo/spirenet` `SpireHost` 的 `NullGodot` / `PatchLedger` / `Fidelity` / `Scheduling` / `NetworkGuard` / `HostSaveStore` / `VeteranProfile` 架构，内置 `MicroProbe --export-verified` 与 `--worker`）、`tools/Sts2Replay/headless.py` | 本机合法 `sts2.dll` + 真实 `GodotSharp.dll` 及同目录运行库（只读引用，零磁盘改写、零 `Mono.Cecil`、零手写 GodotStubs、零提交游戏 DLL） |
 | **Tier 4** | `tools/Sts2Replay/batch_oracle.py`（多进程常驻 Oracle+Lean 执行器、`sts2.scenario-spec.v1` 严格校验、零 LLM 结构化 Fuzzer、观测驱动语义覆盖度报告与分歧签名聚类） | 本机 Tier 3 + Python 标准库 |
