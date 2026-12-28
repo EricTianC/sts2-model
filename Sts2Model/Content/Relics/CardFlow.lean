@@ -128,11 +128,20 @@ private def tuningForkBehavior : HookBehavior :=
         else [update count] }
 
 private def rippleBasinBehavior : HookBehavior :=
-  { beforeSideTurnEnd := fun ctx cs _ participants =>
+  { beforeSideTurnStart := fun ctx _ _ participants =>
+      if ctx.ownerId.any participants.contains then
+        ctx.playerId.elim [] fun pid =>
+          [.updateRelicData pid ctx.ref.modelId [(InternalKey.relicActive, some (.bool true))]]
+      else []
+    afterCardPlayed := fun ctx _ card _ =>
+      if ctx.playerId == some card.ownerId && card.cardType == .attack then clearRelicActive ctx else []
+    afterCombatEnd := fun ctx _ => clearRelicActive ctx
+    beforeSideTurnEnd := fun ctx cs _ participants =>
       match ctx.playerId, ctx.ownerId with
       | some pid, some owner =>
           if participants.contains owner && !cs.finishedCardTypeThisTurn pid .attack then
-            [.gainBlock owner (Dec.ofNat 4) BlockProps.nonCardUnpowered]
+            [ .updateRelicData pid ctx.ref.modelId [(InternalKey.relicActive, none)]
+            , .gainBlock owner (Dec.ofNat 4) BlockProps.nonCardUnpowered ]
           else []
       | _, _ => [] }
 

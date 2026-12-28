@@ -40,6 +40,7 @@ TAGS = {
     "ostyattack": "ostyAttack", "shiv": "shiv", "wah": "wah", "cho": "cho",
     "ki": "ki", "shoot": "shoot",
 }
+_RELIC_USE_FLAGS = {"MAW_BANK": "HasItemBeenBought", "WONGOS_MYSTERY_TICKET": "GaveRelic"}
 
 
 def entry(model: Any, category: str) -> str:
@@ -334,7 +335,7 @@ def _power_payload(power: Record, item: Record) -> None:
         return
     key = "Damage" if name == "THE_BOMB_POWER" else "Block"
     base = ((power.get("dynamic_vars") or {}).get(key) or {}).get("base")
-    mantissa, scale = _nonnegative_decimal(base, f"{name} {key}.base")
+    mantissa, scale = _decimal_magnitude(base, f"{name} {key}.base")
     if key == "Damage":
         if scale:
             raise ValueError("non-integral bombDamage")
@@ -343,14 +344,15 @@ def _power_payload(power: Record, item: Record) -> None:
         item["toricBlock"] = [mantissa, scale]
 
 
-def _nonnegative_decimal(base: Any, label: str) -> tuple[int, int]:
+def _decimal_magnitude(base: Any, label: str, *, negative: bool = False) -> tuple[int, int]:
     if type(base) not in (int, Decimal, float):
         raise ValueError(f"missing or invalid {label}")
     # C# decimal; do not round via float or Decimal.normalize's ambient precision.
     value = Decimal(str(base))
-    if not value.is_finite() or value < 0 or value.adjusted() > 28 or value.as_tuple().exponent < -28:
+    if (not value.is_finite() or (value < 0) != negative or value.adjusted() > 28
+            or value.as_tuple().exponent < -28):
         raise ValueError(f"invalid {label}")
-    whole, _, fraction = format(value, "f").partition(".")
+    whole, _, fraction = format(value.copy_abs(), "f").partition(".")
     fraction = fraction.rstrip("0")
     mantissa = int(whole + fraction)
     if mantissa >= 2**96:
@@ -544,19 +546,33 @@ def _relic_counter(relic: Record, display: int, run: Record) -> int:
     return display
 
 
-def _wire_relic(r: Record, run: Record, card_ids: dict[int, int]) -> Record:
+def _wire_relic(r: Record, run: Record, card_ids: dict[int, int], owner: int) -> Record:
     name = r["entry"]
     saved = r.get("saved_properties") or {}
     ints, flags = saved.get("ints") or {}, saved.get("bools") or {}
     private = r.get("custom_fields") or {}
     used = r["is_used_up"]
-    if type(used) is not bool or ("WasUsed" in flags and flags["WasUsed"] is not used):
+    use_key = _RELIC_USE_FLAGS.get(name, "WasUsed")
+    if type(used) is not bool or (use_key in flags and flags[use_key] is not used):
         raise ValueError(f"inconsistent {name} use state")
     out = {"modelEntry": name, "rarity": r["rarity"].lower(), "isMelted": r["is_melted"],
            "isUsedUp": used, "isWax": r["is_wax"], "counter": _relic_counter(r, r["display_amount"], run)}
     if name == "TOY_BOX":
         out["waxCombats"] = out["counter"]
-    if name == "SILVER_CRUCIBLE":
+    elif name == "PAELS_TOOTH":
+        cards = (saved.get("cardArrays") or {}).get("SerializableCards")
+        if not isinstance(cards, list) or len(cards) != out["counter"]:
+            raise ValueError("missing or inconsistent PAELS_TOOTH SerializableCards")
+        stored = []
+        for c in cards:
+            if (not isinstance(c, dict) or c.get("type") != "SerializableCard" or
+                    type(c.get("instance_id")) is not int or type(c.get("upgrade_level")) is not int or
+                    c["upgrade_level"] < 0 or c.get("enchantment") or c.get("props")):
+                raise ValueError("invalid or unsupported PAELS_TOOTH saved card")
+            stored.append({"modelEntry": entry(c.get("id"), "CARD"), "ownerId": owner,
+                           "instanceId": c["instance_id"], "upgradeLevel": c["upgrade_level"]})
+        out["storedCards"] = stored
+    elif name == "SILVER_CRUCIBLE":
         out["treasureRoomsEntered"] = ints.get("TreasureRoomsEntered", 0)
     elif name == "JOSS_PAPER":
         out["jossPaperEtherealCount"] = private.get("etherealCount", 0)
@@ -593,9 +609,12 @@ def initial(snapshot: Record, setup_payload: Record | None = None,
         raise ValueError("duplicate creature ID")
     rng = streams(snapshot)
     wire = {field: rng[name] for name, field in STREAMS.items()}
+    point = run.get("current_map_point_type")
     wire.update(combatId=int(combat["combat_id"]), historyStartsAtCombatStart=True,
                 encounterEntry=entry(combat["encounter_id"], "ENCOUNTER"),
                 roomType=run["room_stack"][-1]["room_type"].lower(), ascensionLevel=run["ascension_level"],
+                isSubroom=len(run["room_stack"]) > 1,
+                mapPointType=point[:1].lower() + point[1:] if point else "unassigned",
                 seed=run["run_rng_set"]["seed_u64"], actIndex=run["current_act_index"], totalFloors=run["total_floor"],
                 allies=[c for c in creatures if c["side"] == "player"],
                 enemies=[c for c in creatures if c["side"] == "enemy"], players=[], gold=[],
@@ -662,7 +681,7 @@ def initial(snapshot: Record, setup_payload: Record | None = None,
             "turnNumber": p["turn_number"],
             "deck": decks[pid], "draw": draw, "nonCombatGenerationRng": rp["player_rng_set"]["NonCombatGeneration"],
             "orbCapacity": p["orb_queue"]["capacity"],
-            "relics": [_wire_relic(r, run, card_ids) for r in rp["relics"]],
+            "relics": [_wire_relic(r, run, card_ids, pid) for r in rp["relics"]],
             "playerStreams": [[name, rp["player_rng_set"][name]] for name in _RUN_PLAYER_STREAMS],
             "potions": potions, "arrows": arrows,
         })
@@ -719,7 +738,9 @@ def _power_state(p: Record, arrows: dict[int, int], cards: dict[int, int]) -> Re
         for key, value in data.pop(field).items():
             if not key.startswith("creature:") or not key[9:].isdecimal():
                 raise ValueError(f"unresolved {name} target {key}")
-            stolen[key[9:]] = list(_nonnegative_decimal(value, field))
+            # Possess{Strength,Speed}Power.cs:45–65 accumulates negative deltas;
+            # Lean stores the positive amount to refund on death.
+            stolen[key[9:]] = list(_decimal_magnitude(value, field, negative=True))
         state["stolen"] = stolen
     elif name == "DAMPEN_POWER":
         state["casters"] = sorted(c["combat_id"] for c in data.pop("casters"))
@@ -735,7 +756,7 @@ def _power_state(p: Record, arrows: dict[int, int], cards: dict[int, int]) -> Re
         selected = data.pop("selectedCard")
         state["selectedCard"] = None if selected is None else [entry(selected["id"], "CARD"), selected["upgrade_level"]]
     elif name == "HARDENED_SHELL_POWER":
-        amount, scale = _nonnegative_decimal(data.pop("damageReceivedThisTurn"), name)
+        amount, scale = _decimal_magnitude(data.pop("damageReceivedThisTurn"), name)
         if scale:
             raise ValueError("non-integral unblocked damage")
         state["damageReceivedThisTurn"] = amount

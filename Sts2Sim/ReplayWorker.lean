@@ -73,6 +73,26 @@ private def materializeCards (j : Json) (k : String) : Except String (List CardI
   let xs ← arrayField j k
   xs.mapM materializeCardJson
 
+private def materializeRelic (pid : PlayerId) (r : RelicInstance) : Except String RelicInstance := do
+  let name := r.modelId.entry
+  if (Sts2Model.Catalog.lookupRelic name).isNone then throw s!"unknown relic: {name}"
+  let data := r.internalData
+  match name with
+  | "MAW_BANK" =>
+    return { r with internalData := data.setBool InternalKey.mawBankBought (data.getBoolD InternalKey.relicUsedUp) }
+  | "BOOK_OF_FIVE_RINGS" =>
+    return { r with internalData := data.setNatNonZero InternalKey.bookOfFiveRingsCardsAdded r.counter.toNat }
+  | "PAELS_TOOTH" =>
+    unless r.counter == (r.storedCards.length : Int) do throw "inconsistent PAELS_TOOTH storage"
+    let storedCards ← r.storedCards.mapM fun saved => do
+      let some base := instantiateCard saved.modelId.entry pid saved.instanceId
+        | throw s!"unknown stored card: {saved.modelId.entry}"
+      let mut card := base
+      for _ in [:saved.upgradeLevel] do card ← vanillaUpgradeCard card
+      return { saved with baseDamage := card.baseDamage, baseBlock := card.baseBlock }
+    return { r with storedCards }
+  | _ => return r
+
 private def materializePlayer (rj : Json) (p : Player) (orbCapacity : Option Nat) :
     Except String Player := do
   let some pcs := p.combatState | throw "missing player combat state"
@@ -86,7 +106,8 @@ private def materializePlayer (rj : Json) (p : Player) (orbCapacity : Option Nat
     | some cap => { pcs with orbQueue := { pcs.orbQueue with capacity := cap } }
     | none => pcs
   let baseOrbSlots := match orbCapacity with | some cap => cap | none => p.baseOrbSlots
-  pure { p with deck, baseOrbSlots, combatState := some pcs }
+  let relics ← p.relics.mapM (materializeRelic p.playerId)
+  pure { p with deck, relics, baseOrbSlots, combatState := some pcs }
 
 private def checkNamedCombatRng (cs : CombatState) : Except String Unit := do
   let streams :=
@@ -118,8 +139,7 @@ private def showPile (firstLocal : Nat) (firstNet : Option Nat) (entered : Array
 private structure CombatSession extends Driver where
   firstNewCard : Nat
   run : RunState
-  -- Combat never advances Rewards/Shops/Transformations. Unlike these three,
-  -- NonCombatGeneration must always be read back from the live player.
+  -- Victory can advance Rewards; NonCombatGeneration lives on the player.
   playerStreams : List (Nat × List (String × Rng))
   monsterStreams : List (Nat × Rng)
   monsterSeed : UInt64
@@ -205,8 +225,8 @@ private def powerState (s : CombatSession) (p : PowerInstance) : Except String J
   let extra : List (String × Json) ← match p.modelId.entry with
     | "DAMPEN_POWER" => do
       let levels ← d.entries.filterMapM fun (key, value) => do
-        unless key.startsWith "dampen.level." do return none
-        let some id := (key.drop 13).toString.toNat? | throw "invalid Dampen card"
+        unless key.startsWith InternalKey.dampenLevelPrefix do return none
+        let some id := (key.drop InternalKey.dampenLevelPrefix.length).toString.toNat? | throw "invalid Dampen card"
         let .nat level := value | throw "invalid Dampen level"
         return some (toString (← net id), toJson level)
       pure [("casters", toJson (d.getNatListD InternalKey.dampenCasters).mergeSort), ("levels", Json.mkObj levels)]
@@ -254,13 +274,14 @@ private def powerState (s : CombatSession) (p : PowerInstance) : Except String J
       | _ => []
   return Json.mkObj (("skip", toJson p.skipNextDurationTick) :: extra)
 
-private def relicState (p : Player) (turn : Nat) (outcome : CombatOutcome) (r : RelicInstance) : Json :=
+private def relicState (cs : CombatState) (p : Player) (hero : Creature) (turn : Nat) (outcome : CombatOutcome)
+    (r : RelicInstance) : Json :=
   let ended := outcome != .ongoing
   let name := r.modelId.entry
   let n := r.counter.toNat
   let data := r.internalData
   let display : Int := match name with
-    | "KUNAI" | "KUSARIGAMA" | "LETTER_OPENER" | "ORNAMENTAL_FAN" | "SHURIKEN" | "TOY_BOX" => ↑(n % 3)
+    | "KUNAI" | "KUSARIGAMA" | "LETTER_OPENER" | "ORNAMENTAL_FAN" | "SHURIKEN" | "FISHING_ROD" | "TOY_BOX" => ↑(n % 3)
     | "NUNCHAKU" | "PEN_NIB" | "GALACTIC_DUST" => ↑(n % 10)
     | "LASTING_CANDY" | "PAELS_WING" => ↑(n % 2)
     | "BOOK_OF_FIVE_RINGS" => ↑(n % 5)
@@ -268,35 +289,53 @@ private def relicState (p : Player) (turn : Nat) (outcome : CombatOutcome) (r : 
     | "SILVER_CRUCIBLE" | "WINGED_BOOTS" => 3 - (n : Int)
     | "WONGOS_MYSTERY_TICKET" => 5 - (n : Int)
     | "BYRDPIP" => ↑(min 6 n)
+    | "METRONOME" => ↑(min 7 n)
     | "PAELS_FLESH" => ↑turn
     | "PAELS_LEGION" => if ended || n == 0 then -1 else ↑n
     | "STONE_CALENDAR" => if ended || turn >= 7 then -1 else ↑turn
+    | "VELVET_CHOKER" => ↑(velvetChokerPlays cs p.playerId)
     | "HAPPY_FLOWER" | "FAKE_HAPPY_FLOWER" | "GIRYA" | "JOSS_PAPER" | "PENDULUM" | "POLLINOUS_CORE"
     | "BONE_TEA" | "EMBER_TEA" | "POCKETWATCH" | "TUNING_FORK" | "PUMPKIN_CANDLE" | "SWORD_OF_STONE"
-    | "VELVET_CHOKER" | "BRILLIANT_SCARF" | "METRONOME" | "PAELS_TOOTH" | "WUPPY" | "FISHING_ROD" => ↑n
+    | "BRILLIANT_SCARF" | "PAELS_TOOTH" | "WUPPY" => ↑n
     | _ => 0
   let used := match name with
     | "LIZARD_TAIL" => data.getBoolD InternalKey.lizardTailUsed
     | "BATH_ROBES" => n == 1
-    | "TOY_BOX" => n >= 15
+    | "TOY_BOX" => data.getNatD InternalKey.waxCombats >= 15
     | "WINGED_BOOTS" => n >= 3
     | "SILVER_CRUCIBLE" => n >= 3 && data.getNatD InternalKey.treasureRoomsEntered > 0
     | "BONE_TEA" | "EMBER_TEA" | "TEA_OF_DISCOURTESY" => n == 0
     | _ => data.getBoolD InternalKey.relicUsedUp
-  -- Only victory dispatches AfterCombatEnd. PendingLoss preserves the last
-  -- armed status, including Art of War's attack flag across the flush barrier.
+  -- Persistent counters keep their armed state across victory. Only the
+  -- combat-scoped group below receives AfterCombatEnd; PendingLoss skips it.
   let active := data.getBoolD InternalKey.venerableTeaSetArmed || match name with
-    | "POCKETWATCH" => !ended && n ≤ 3
-    | "BELT_BUCKLE" => !ended && p.potions.all Option.isNone
-    | "HAPPY_FLOWER" => outcome != .victory && n == 2
-    | "FAKE_HAPPY_FLOWER" => outcome != .victory && n == 4
-    | "KUSARIGAMA" => n % 3 == 2
-    | "THROWING_AXE" | "BURNING_STICKS" => outcome != .victory && n == 0
-    | "ART_OF_WAR" => outcome != .victory && !data.getBoolD InternalKey.artOfWarAttacksThisTurn &&
-        !data.getBoolD InternalKey.artOfWarAttacksLastTurn
-    | _ => false
+    | "IRON_CLUB" => display == 3
+    | "NUNCHAKU" | "PEN_NIB" | "TUNING_FORK" => display == 9
+    | "JOSS_PAPER" => n == 4
+    | _ => outcome != .victory && match name with
+      | "KUNAI" | "KUSARIGAMA" | "SHURIKEN" | "ORNAMENTAL_FAN" | "LETTER_OPENER" => display == 2
+      | "BRILLIANT_SCARF" => n == 5
+      | "METRONOME" => n == 6
+      | "PENDULUM" | "HAPPY_FLOWER" => n == 2
+      | "POLLINOUS_CORE" => n == 3
+      | "FAKE_HAPPY_FLOWER" => n == 4
+      | "POCKETWATCH" => n ≤ 3
+      | "BELT_BUCKLE" => p.potions.all Option.isNone
+      | "MEAT_ON_THE_BONE" => hero.currentHp ≤ hero.maxHp / 2
+      | "RED_SKULL" => data.getBoolD InternalKey.redSkullStrengthApplied
+      | "RAINBOW_RING" => data.getBoolD InternalKey.rainbowRingActivated
+      | "UNSETTLING_LAMP" => !data.getBoolD InternalKey.unsettlingLampFinished
+      | "VAMBRACE" => (data.getNat? InternalKey.vambraceCardId).isNone
+      | "PAELS_FLESH" => turn ≥ 3
+      | "PAELS_LEGION" => n == 0
+      | "THROWING_AXE" | "BURNING_STICKS" => n == 0
+      | "ART_OF_WAR" => !data.getBoolD InternalKey.artOfWarAttacksThisTurn &&
+          !data.getBoolD InternalKey.artOfWarAttacksLastTurn
+      | _ => data.getBoolD InternalKey.relicActive
+  let disabled := used || r.isMelted || (name == "PAELS_TOOTH" && r.storedCards.isEmpty) ||
+    (name == "WUPPY" && n == 0)
   Json.mkObj [("entry", toJson name), ("display_amount", toJson display),
-    ("status", toJson (if used || r.isMelted then "Disabled" else if active then "Active" else "Normal")),
+    ("status", toJson (if disabled then "Disabled" else if active then "Active" else "Normal")),
     ("is_used_up", toJson used), ("is_melted", toJson r.isMelted), ("is_wax", toJson r.isWax)]
 
 
@@ -396,7 +435,9 @@ private def publishedMove (c : Creature) : Except String (String × Bool × List
     | none => pure ("UNSET_MOVE", false)
     | some m => do
       if !m.nextMoveId.isEmpty then pure (m.nextMoveId, m.intendsToAttack)
-      else if m.currentMoveId.isEmpty then pure ("UNSET_MOVE", false)
+      -- CombatManager.cs:1191–1197: enemy-side summons have an initial AI
+      -- state (possibly a branch), but no NextMove until the player-side roll.
+      else if m.spawnedThisTurn || m.currentMoveId.isEmpty then pure ("UNSET_MOVE", false)
       else if m.currentMoveId == "STUNNED" || m.currentMoveId == "REVIVE_MOVE" then pure (m.currentMoveId, false)
       else
         let some bp := env.monsterBlueprint m.modelId | throw s!"unknown monster {m.modelId.entry}"
@@ -411,6 +452,14 @@ private def rngState (r : Rng) : Json :=
   let w := encodeRng r
   Json.mkObj [("counter", toJson w.counter), ("s0", toJson w.s0), ("s1", toJson w.s1),
               ("s2", toJson w.s2), ("s3", toJson w.s3)]
+
+private def orbState (modify : OrbKind → Dec → Dec) (orb : OrbInstance) : Json :=
+  let passive := if orb.kind == .plasma then orb.basePassive else modify orb.kind orb.basePassive
+  let evoke := match orb.kind with
+    | .dark | .plasma => orb.baseEvoke
+    | .glass => passive.mul (Dec.ofInt 2)
+    | _ => modify orb.kind orb.baseEvoke
+  Json.arr #[toJson orb.modelId.entry, toJson passive.truncate, toJson evoke.truncate]
 
 private def project (s : CombatSession) : Except String Json := do
   let cs := s.combat
@@ -435,12 +484,13 @@ private def project (s : CombatSession) : Except String Json := do
     let some streams := s.playerStreams.lookup p.playerId | throw "missing player RNG"
     let some ncg := p.nonCombatGenerationRng | throw "missing NonCombatGeneration RNG"
     let some hero := cs.findCreature p.creatureId | throw "missing player creature"
-    -- Player.AfterCombatEnd (Player.cs:848–851) removes powers before the
-    -- native victory snapshot. Keep the actual orb queue, including Dark charge.
-    let focus := if s.outcome == .victory then 0 else hero.getPowerAmount (ModelId.mkPower "FOCUS_POWER")
-    let orbs := pcs.orbQueue.orbs.map fun orb => Json.arr #[toJson orb.modelId.entry,
-      toJson (Sts2Model.Command.effectivePassiveVal focus orb).truncate,
-      toJson (Sts2Model.Command.effectiveEvokeVal focus orb).truncate]
+    -- Hook.cs:56–65,1952–1959: end snapshots retain stored charges but skip all combat listeners.
+    let orbs := if pcs.orbQueue.orbs.isEmpty then [] else
+      let reg := vanillaBehaviorRegistry cs
+      let modify := if cs.isEnding || !cs.isInProgress || Sts2Model.Hook.isCombatEnding cs reg then
+          fun _ amount => amount
+        else fun kind amount => Sts2Model.Hook.modifyCombatOrbValue cs reg p kind amount
+      pcs.orbQueue.orbs.map (orbState modify)
     let arrows := pcs.arrows.map fun a => Json.arr #[toJson (if a.isAvailable then "Retrieved" else "Away"),
       toJson a.isAvailable]
     pure (toString p.playerId, Json.mkObj [
@@ -448,7 +498,7 @@ private def project (s : CombatSession) : Except String Json := do
       ("gold", toJson p.gold), ("master_deck", toJson (p.deck.map cardState)),
       ("player_rng_set", Json.mkObj ((("NonCombatGeneration", ncg) :: streams).map fun (k, v) => (k, rngState v))),
       ("orb_queue", Json.mkObj [("capacity", toJson pcs.orbQueue.capacity), ("orbs", toJson orbs)]),
-      ("arrows", toJson arrows), ("relics", toJson (p.relics.map (relicState p pcs.turnNumber s.outcome))),
+      ("arrows", toJson arrows), ("relics", toJson (p.relics.map (relicState cs p hero pcs.turnNumber s.outcome))),
       ("card_state", Json.mkObj [("Hand", toJson (ps.hand.map inCombat)), ("Draw", toJson (ps.draw.map inCombat)),
         ("Discard", toJson (ps.discard.map inCombat)), ("Exhaust", toJson (ps.exhaust.map inCombat)),
         ("Play", toJson (ps.play.map inCombat))]),
@@ -494,6 +544,7 @@ private def openSession (initial : Json) : Except String CombatSession := do
   unless cs0.enteredCardIds.isEmpty do throw "expected fresh combat card registry"
   let roomStr : String ← getFieldReq initial "roomType"
   let room ← decodeRoomType roomStr
+  let mut cs := cs0
   let floor : Nat ← getFieldReq initial "totalFloors"
   let gold : List (Nat × Nat) ← getFieldReq initial "gold"
   let seedText : String ← getFieldReq initial "seed"
@@ -530,9 +581,6 @@ private def openSession (initial : Json) : Except String CombatSession := do
     let streams : List (String × WireRng) ← getFieldReq rj "playerStreams"
     unless streams.map Prod.fst == ["Rewards", "Shops", "Transformations"] do throw "missing player RNG streams"
     playerStreams := (p.playerId, ← streams.mapM fun (name, rng) => do pure (name, ← decodeRng rng)) :: playerStreams
-    for r in p.relics do
-      if (Sts2Model.Catalog.lookupRelic r.modelId.entry).isNone then
-        throw s!"unknown relic: {r.modelId.entry}"
     for pot in p.potions do
       if let some potion := pot then
         if (env.potionEffect potion.modelId).isNone then
@@ -540,14 +588,24 @@ private def openSession (initial : Json) : Except String CombatSession := do
     let orbCap : Nat ← getFieldReq rj "orbCapacity"
     let p ← materializePlayer rj p (some orbCap)
     let some balance := gold.lookup p.playerId | throw s!"missing player gold: {p.playerId}"
-    -- CombatSetUp has cloned the deck, but BeforeCombatStart has not run yet.
-    players := players ++ [{ p with gold := balance }]
+    -- CombatRoom.cs:225–230: CombatSetUp precedes AfterRoomEntered and the first draw.
+    let mut owner := { p with gold := balance }
+    if p.relics.any (fun r => !r.isMelted && !(env.runRelic r.modelId).roomEntered.isEmpty) then
+      let point ← decodeMapPointType (← getFieldReq initial "mapPointType")
+      let subroom : Bool ← getFieldReq initial "isSubroom"
+      let some hero := cs.findCreature p.creatureId | throw "missing player creature"
+      let (entered, gold, hp, cap) := Sts2Model.Run.afterRunRoomEnteredFull env.runRelic room point subroom
+        false owner balance hero.currentHp hero.maxHp
+      owner := { entered with gold }
+      if hp != hero.currentHp || cap != hero.maxHp then
+        cs := cs.updateCreature hero.id fun c => { c with currentHp := hp, maxHp := cap }
+    players := players ++ [owner]
   for enemy in cs0.enemies do
     let some bp := env.monsterBlueprint enemy.modelId | throw s!"unmodeled enemy: {enemy.modelId.entry}"
     let some m := enemy.monster | throw "missing monster state"
     if (bp.stateMachine.nodes m.currentMoveId).isNone then
       throw s!"unknown initial move: {m.currentMoveId}"
-  let ready := { cs0 with
+  let ready := { cs with
     players := players
     shuffleRng := some (← decodeRng shuffle)
     monsterAiRng := some (← decodeRng ai)
@@ -578,6 +636,33 @@ private def decodeAnswer (s : CombatSession) (step : Json) : Except String (Play
     | other => pure other
   return (pid, choiceId, result)
 
+-- CombatManager.cs:1404–1450: commit persistent changes once on the winning
+-- transition, including automatic phases, before the combat-ended snapshot.
+private def commitDriver (s : CombatSession) (d : Driver) : Except String CombatSession := do
+  if d.outcome != .victory || s.outcome == .victory then return { s with toDriver := d }
+  let mut cs := d.combat
+  let mut playerStreams := []
+  let mut nextId := cs.nextInstanceId
+  for p in cs.players do
+    let some hero := cs.findCreature p.creatureId | throw "missing player creature"
+    let some (("Rewards", rewards) :: rest) := s.playerStreams.lookup p.playerId | throw "missing player Rewards RNG"
+    let initial : Sts2Model.Run.DeckAcquisition := ⟨p, p.gold, hero.currentHp, hero.maxHp, nextId⟩
+    let (after, stream) ← Sts2Model.Run.applyVictoryRelics env.runRelic env.upgradeSpec env.cardFactory
+      cs.roomType initial (some rewards)
+    let some rng := stream | throw "lost player Rewards RNG"
+    playerStreams := (p.playerId, ("Rewards", rng) :: rest) :: playerStreams
+    nextId := after.nextId
+    -- WongosMysteryTicket.cs:72–111 increments even after use. GaveRelic
+    -- changes only during reward generation, outside the recorded combat.
+    let relics := after.owner.relics.map fun r =>
+      if p.isActiveForHooks && !r.isMelted && r.modelId.entry == "WONGOS_MYSTERY_TICKET" then
+        { r with counter := r.counter + 1 }
+      else r
+    cs := cs.updatePlayer p.playerId fun _ => { after.owner with relics, gold := after.gold }
+    if after.hp != hero.currentHp || after.maxHp != hero.maxHp then
+      cs := cs.updateCreature hero.id fun c => { c with currentHp := after.hp, maxHp := after.maxHp }
+  return { s with toDriver := { d with combat := cs }, playerStreams }
+
 private def applyCombatStep (s : CombatSession) (step : Json) (first : Bool) :
     Except String (CombatSession × Bool) := do
   let kind : String ← getFieldReq step "kind"
@@ -600,7 +685,7 @@ private def applyCombatStep (s : CombatSession) (step : Json) (first : Bool) :
       let pid : Nat ← getFieldReq step "player"
       let payload ← s.decodePayload pid kind step
       s.toDriver.step vanillaEffectEnv pid payload
-  pure ({ s with toDriver := d }, first || kind == "advance_turn")
+  pure (← commitDriver s d, first || kind == "advance_turn")
 
 private def checkpointFrame (s : CombatSession) (stepId seq : Nat) : Except String Json := do
   let state ← project s
@@ -640,7 +725,7 @@ private def replayCombat (j : Json) : Except String Json := do
               ("error", toJson s!"seq {seq}: no automatic turn end after {label}")]
         if turnStarted then
           match session.toDriver.maybeEndPlayerPhase vanillaEffectEnv with
-          | .ok d => session := { session with toDriver := d }
+          | .ok d => session ← commitDriver session d
           | .error msg => return Json.mkObj [("frames", .arr frames), ("error", toJson s!"{label}: {msg}")]
           if let some seq := afterTurn then
             lastLabel := seq

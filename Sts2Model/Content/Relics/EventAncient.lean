@@ -119,7 +119,13 @@ private def paelsEyeBehavior : HookBehavior :=
         ctx.playerId.elim [] fun pid =>
           let wasPart := ctx.ownerId.any participants.contains
           [.updateRelicData pid ctx.ref.modelId
-            [(InternalKey.paelsEyeNotPartOfLastTurn, if wasPart then none else some (.bool true))]]
+            [ (InternalKey.paelsEyeNotPartOfLastTurn, if wasPart then none else some (.bool true))
+            , (InternalKey.relicActive, if wasPart then some (.bool true) else none) ]]
+      else []
+    beforeCardPlayed := fun ctx cs card play =>
+      if cs.isInProgress && ctx.playerId == some card.ownerId && !play.isAutoPlay &&
+          ctx.internalData.getBoolD InternalKey.relicActive then
+        [.updateRelicData card.ownerId ctx.ref.modelId [(InternalKey.relicActive, none)]]
       else []
     beforeSideTurnEndEarlyExhaustHand := fun ctx cs _ participants =>
       match ctx.playerId.bind cs.findPlayer with
@@ -138,12 +144,14 @@ private def paelsEyeBehavior : HookBehavior :=
         !paelsEyeAnyPlayed cs player
     afterTakingExtraTurn := fun ctx player =>
       if ctx.playerId == some player.playerId then
-        [.updateRelicData player.playerId ctx.ref.modelId [(InternalKey.paelsEyeUsed, some (.bool true))]]
+        [.updateRelicData player.playerId ctx.ref.modelId
+          [(InternalKey.paelsEyeUsed, some (.bool true)), (InternalKey.relicActive, none)]]
       else []
     afterCombatEnd := fun ctx _ =>
       ctx.playerId.elim [] fun pid =>
         [.updateRelicData pid ctx.ref.modelId
-          [(InternalKey.paelsEyeUsed, none), (InternalKey.paelsEyeNotPartOfLastTurn, none)]] }
+          [(InternalKey.paelsEyeUsed, none), (InternalKey.paelsEyeNotPartOfLastTurn, none),
+           (InternalKey.relicActive, none)]] }
 
 /-- `PaelsLegion.cs:20–229`: summon `PAELS_LEGION` pet and double block on one card play every 2 turns. -/
 private def paelsLegionBehavior : HookBehavior :=

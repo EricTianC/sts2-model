@@ -64,13 +64,27 @@ private def beatingRemnantBehavior : HookBehavior :=
           [.setRelicCounter pid ctx.ref.modelId (Int.ofNat (ctx.amount.toNat + result.unblockedDamage))]
       else [] }
 
+def clearRelicActive (ctx : ListenerCtx) : List HookEffect :=
+  if !ctx.internalData.getBoolD InternalKey.relicActive then [] else
+  ctx.playerId.elim [] fun pid => [.updateRelicData pid ctx.ref.modelId [(InternalKey.relicActive, none)]]
+
+/-- EmotionChip.cs:21–61: the indicator uses positive unblocked damage, not
+    the previous-turn history predicate used to activate the orbs. -/
 private def emotionChipBehavior : HookBehavior :=
-  { afterPlayerTurnStart := fun ctx cs player => do
-      if ctx.playerId != some player.playerId ||
-          !player.combatState.any (fun pcs => !pcs.orbQueue.orbs.isEmpty) then return []
+  { afterDamageReceived := fun ctx cs hit _ _ =>
+      if cs.isInProgress && ctx.ownerId == some hit.receiverId && hit.unblockedDamage > 0 &&
+          !ctx.internalData.getBoolD InternalKey.relicActive then
+        ctx.playerId.elim [] fun pid =>
+          [.updateRelicData pid ctx.ref.modelId [(InternalKey.relicActive, some (.bool true))]]
+      else []
+  , afterCombatEnd := fun ctx _ => clearRelicActive ctx
+  , afterPlayerTurnStart := fun ctx cs player => do
+      if ctx.playerId != some player.playerId then return []
+      let clear := clearRelicActive ctx
+      if !player.combatState.any (fun pcs => !pcs.orbQueue.orbs.isEmpty) then return clear
       let some trigger := cs.receivedNonFullyBlockedDamageLastTurn player |
         throw s!"missing previous player turn damage history for Emotion Chip (player {player.playerId})"
-      return if trigger then [.activateCountedOrbQueue player.playerId] else [] }
+      return if trigger then clear ++ [.activateCountedOrbQueue player.playerId] else clear }
 
 private def handDrillBehavior : HookBehavior :=
   { afterBlockBroken := fun ctx target breaker => do
@@ -515,11 +529,19 @@ def beltBuckleBehavior : HookBehavior :=
       | _, _ => [] }
 
 def stoneCalendarBehavior : HookBehavior :=
-  { beforeSideTurnEnd := fun ctx cs _ participants =>
+  { afterSideTurnStart := fun ctx cs _ participants =>
+      if ctx.ownerId.any participants.contains &&
+          ((ctx.playerId.bind cs.findPlayer).bind (·.combatState)).any (·.turnNumber == 7) then
+        ctx.playerId.elim [] fun pid =>
+          [.updateRelicData pid ctx.ref.modelId [(InternalKey.relicActive, some (.bool true))]]
+      else []
+    afterCombatEnd := fun ctx _ => clearRelicActive ctx
+    beforeSideTurnEnd := fun ctx cs _ participants =>
       match ctx.ownerId, ctx.playerId.bind cs.findPlayer with
       | some cid, some p =>
           if participants.contains cid && p.combatState.any (·.turnNumber == 7) then
-            [.damageEnemies cid (Dec.ofNat 52) DamageProps.nonCardUnpowered]
+            [ .updateRelicData p.playerId ctx.ref.modelId [(InternalKey.relicActive, none)]
+            , .damageEnemies cid (Dec.ofNat 52) DamageProps.nonCardUnpowered ]
           else []
       | _, _ => [] }
 
@@ -538,15 +560,17 @@ private def ancientEnergyBonus : HookBehavior :=
   { modifyMaxEnergy := fun ctx player amount =>
       if ctx.playerId == some player.playerId then amount.add Dec.one else amount }
 
+/-- `VelvetChoker.cs:23–51`: the display and the play limit read the same history. -/
+def velvetChokerPlays (cs : CombatState) (pid : PlayerId) : Nat :=
+  if !cs.isInProgress then 0 else
+    cs.history.countP fun
+      | .cardPlayStarted turn play _ => play.playerId == pid && cs.matchesTurnStamp turn
+      | _ => false
+
 private def velvetChokerBehavior : HookBehavior :=
   { ancientEnergyBonus with
     shouldPlay := fun ctx cs card _ =>
-      if !cs.isInProgress || ctx.playerId != some card.ownerId then true
-      else
-        let started := cs.history.countP fun
-          | .cardPlayStarted turn play _ => play.playerId == card.ownerId && cs.matchesTurnStamp turn
-          | _ => false
-        started < 6 }
+      ctx.playerId != some card.ownerId || velvetChokerPlays cs card.ownerId < 6 }
 
 def combatRelicEntries : List (String × (CombatState → HookBehavior)) :=
   [ ("SELF_FORMING_CLAY", fun _ => selfFormingClayBehavior)

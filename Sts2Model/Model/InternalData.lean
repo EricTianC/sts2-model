@@ -155,6 +155,8 @@ def lullabyPaidCompletions : String := "lullaby.paidCompletions"
 def darkEmbraceEtherealCount : String := "darkEmbrace.etherealCount"
 def drawsUntilTrigger : String := "drawsUntilTrigger"
 def playsUntilTrigger : String := "playsUntilTrigger"
+/-- RelicStatus.Active for event-driven relics with no corresponding counter. -/
+def relicActive : String := "relic.active"
 def treasureRoomsEntered : String := "silverCrucible.treasureRooms"
 def jossPaperEtherealCount : String := "jossPaper.etherealCount"
 def pocketwatchPlayedLastTurn : String := "pocketwatch.playedLastTurn"

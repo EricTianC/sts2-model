@@ -14,6 +14,7 @@ import tempfile
 import time
 import unittest
 from contextlib import ExitStack
+from decimal import Decimal
 from pathlib import Path
 from unittest import mock
 
@@ -352,6 +353,44 @@ class ReplayTest(unittest.TestCase):
         response = self.call_worker(request_from_snapshot(snapshot, steps[:1]))
         self.assertIn("unknown encounter: UNKNOWN", response["error"])
 
+    def test_summon_needs_a_roll_but_summoner_keeps_its_last_move_on_defeat(self):
+        steps = [{"stepId": 1, "kind": "begin"}, {"stepId": 2, "kind": "end_turn", "player": 1},
+                 {"stepId": 3, "kind": "advance_turn"}]
+        for hp in (5, 6):
+            snap = make_snapshot(players=[{"hp": hp, "draw": ["DEFEND_SILENT"]}])
+            cs = snap["combat_state"]
+            cs["encounter_id"] = "ENCOUNTER.LIVING_FOG_NORMAL"
+            fog = cs["creatures"][1]
+            fog.update(model_id="MONSTER.LIVING_FOG", slot_name="livingFog")
+            fog["monster"]["move_state_machine"]["current_state_id"] = "BLOAT_MOVE"
+            frames = differential._states(self.call_worker(request_from_snapshot(snap, steps)))
+            end = frames[3]
+            bomb = end["creatures"]["2"]["monster"]
+            if hp == 5:
+                self.assertEqual(end["outcome"], "defeat")
+                self.assertEqual(end["creatures"]["1"]["monster"]["next_move_id"], "BLOAT_MOVE")
+                self.assertEqual((bomb["next_move_id"], bomb["intends_to_attack"], bomb["intents"]),
+                                 ("UNSET_MOVE", False, []))
+            else:
+                self.assertEqual(end["outcome"], "ongoing")
+                self.assertEqual((bomb["next_move_id"], bomb["intends_to_attack"], bomb["intents"]),
+                                 ("EXPLODE_MOVE", True, ["DeathBlow"]))
+
+    def test_unrolled_rat_branch_is_not_a_performed_move(self):
+        snap = make_snapshot(players=[{"hp": 8, "draw": ["DEFEND_SILENT"]}], enemies=[1, 2])
+        cs = snap["combat_state"]
+        cs["encounter_id"] = "ENCOUNTER.TWO_TAILED_RATS_NORMAL"
+        for rat, slot, move in zip(cs["creatures"][1:], ("first", "second"),
+                                   ("CALL_FOR_BACKUP_MOVE", "SCRATCH_MOVE"), strict=True):
+            rat.update(model_id="MONSTER.TWO_TAILED_RAT", slot_name=slot)
+            rat["monster"]["move_state_machine"]["current_state_id"] = move
+        steps = [{"stepId": 1, "kind": "begin"}, {"stepId": 2, "kind": "end_turn", "player": 1},
+                 {"stepId": 3, "kind": "advance_turn"}]
+        frames = differential._states(self.call_worker(request_from_snapshot(snap, steps)))
+        self.assertEqual(frames[3]["outcome"], "defeat")
+        self.assertEqual([frames[3]["creatures"][i]["monster"]["next_move_id"] for i in ("1", "2", "3")],
+                         ["CALL_FOR_BACKUP_MOVE", "SCRATCH_MOVE", "UNSET_MOVE"])
+
     def test_momentum_restores_native_damage_and_accumulates_on_play(self):
         enchant = {"id": "ENCHANTMENT.MOMENTUM", "amount": 5, "status": "Normal",
                    "custom_fields": {"extraDamage": 5}}
@@ -395,6 +434,152 @@ class ReplayTest(unittest.TestCase):
             relics = frames[seq]["players"]["1"]["relics"]
             self.assertEqual([(r["display_amount"], r["status"]) for r in relics], [(n, status) for n in (2, 4, 0)])
 
+    def test_persistent_attack_thresholds_survive_victory_not_turn_bonuses(self):
+        snap = make_snapshot(players=[{"draw": ["STRIKE_SILENT"] * 3,
+                                      "relics": ["PEN_NIB", "NUNCHAKU", "IRON_CLUB", "KUNAI", "SHURIKEN", "ORNAMENTAL_FAN"]}])
+        for relic, prop, n in zip(snap["run_state"]["players"][0]["relics"],
+                                  ("AttacksPlayed", "AttacksPlayed", "CardsPlayed"), (7, 7, 1)):
+            relic["saved_properties"] = {"ints": {prop: n}}
+        steps = [{"stepId": 1, "kind": "begin"}] + [
+            {"stepId": i + 2, "kind": "play_card", "player": 1, "card": i, "entry": "STRIKE_SILENT", "target": 1}
+            for i in range(3)]
+        frames = differential._states(self.call_worker(request_from_snapshot(snap, steps)))
+        self.assertEqual([r["status"] for r in frames[3]["players"]["1"]["relics"]], ["Active"] * 6)
+        self.assertEqual([(r["status"], r["display_amount"]) for r in frames[4]["players"]["1"]["relics"]],
+                         [("Normal", 0)] * 6)
+        snap["combat_state"]["creatures"][1]["current_hp"] = 12
+        win = differential._states(self.call_worker(request_from_snapshot(snap, steps[:3])))[3]
+        self.assertEqual(win["outcome"], "victory")
+        self.assertEqual([r["status"] for r in win["players"]["1"]["relics"]], ["Active"] * 3 + ["Normal"] * 3)
+
+    def test_skill_and_exhaust_counters_arm_independently(self):
+        snap = make_snapshot(players=[{"draw": ["DEFEND_SILENT"] * 3 + ["SHIV"] * 2,
+                                      "relics": ["LETTER_OPENER", "TUNING_FORK", "JOSS_PAPER"]}])
+        _, fork, paper = snap["run_state"]["players"][0]["relics"]
+        fork["saved_properties"] = {"ints": {"SkillsPlayed": 7}}
+        paper["saved_properties"] = {"ints": {"CardsExhausted": 3}}
+        for card in snap["combat_state"]["players"][0]["piles"]["Draw"][3:]:
+            card["keywords"] = ["Exhaust"]
+            card["energy_cost"]["base"] = 0
+        steps = [{"stepId": 1, "kind": "begin"}] + [
+            {"stepId": i + 2, "kind": "play_card", "player": 1, "card": i,
+             "entry": "DEFEND_SILENT" if i < 3 else "SHIV", "target": None if i < 3 else 1} for i in range(5)]
+        frames = differential._states(self.call_worker(request_from_snapshot(snap, steps)))
+        self.assertEqual([[r["entry"] for r in frames[i]["players"]["1"]["relics"] if r["status"] == "Active"]
+                          for i in (3, 4, 5, 6)], [["LETTER_OPENER", "TUNING_FORK"], [], ["JOSS_PAPER"], []])
+
+    def test_relic_status_at_choice_and_before_flush(self):
+        snap = make_snapshot(players=[{"draw": ["SURVIVOR", "DEFEND_SILENT", "STRIKE_SILENT"],
+                                      "relics": ["PAELS_EYE", "RIPPLE_BASIN", "VAMBRACE"]}])
+        steps = [{"stepId": 1, "kind": "begin"},
+                 {"stepId": 2, "kind": "play_card", "player": 1, "card": 0, "entry": "SURVIVOR"},
+                 {"stepId": 3, "kind": "answer", "player": 1, "choice": 7, "result": {"type": "cards", "ids": [1]}},
+                 {"stepId": 4, "kind": "end_turn", "player": 1}, {"stepId": 5, "kind": "advance_turn"}]
+        response = self.call_worker(request_from_snapshot(snap, steps))
+        self.assertNotIn("error", response)
+        frames = differential._states(response)
+        self.assertEqual([[r["status"] for r in frames[i]["players"]["1"]["relics"]] for i in (1, 2, 4, 5)],
+                         [["Active"] * 3, ["Normal", "Active", "Normal"], ["Normal"] * 3,
+                          ["Active", "Active", "Normal"]])
+
+    def test_paels_eye_extra_turn_consumes_activation_only_for_owner(self):
+        snap = make_snapshot(players=[{"draw": ["STRIKE_SILENT"], "relics": ["PAELS_EYE"]},
+                                      {"draw": ["STRIKE_SILENT"], "relics": ["PAELS_EYE"]}])
+        steps = [{"stepId": 1, "kind": "begin"},
+                 {"stepId": 2, "kind": "play_card", "player": 2, "card": 100, "entry": "STRIKE_SILENT", "target": 2},
+                 {"stepId": 3, "kind": "end_turn", "player": 1}, {"stepId": 4, "kind": "end_turn", "player": 2},
+                 {"stepId": 5, "kind": "advance_turn"}]
+        frames = differential._states(self.call_worker(request_from_snapshot(snap, steps)))
+        self.assertEqual([[frames[i]["players"][pid]["relics"][0]["status"] for pid in ("1", "2")] for i in (2, 5)],
+                         [["Active", "Normal"], ["Normal", "Normal"]])
+        self.assertEqual([frames[5]["players"][pid]["turn_number"] for pid in ("1", "2")], [2, 1])
+
+    def test_block_debuff_and_rainbow_relics_consume_different_plays(self):
+        snap = make_snapshot(players=[{"draw": ["NEUTRALIZE", "DEFEND_SILENT", "INFLAME"],
+                                      "card_over": {"INFLAME": {"type": "Power", "target_type": "Self"}},
+                                      "relics": ["UNSETTLING_LAMP", "PAELS_LEGION", "RAINBOW_RING", "RIPPLE_BASIN"]}])
+        steps = [{"stepId": 1, "kind": "begin"}] + [
+            {"stepId": i + 2, "kind": "play_card", "player": 1, "card": i, "entry": name, "target": 1 if not i else None}
+            for i, name in enumerate(("NEUTRALIZE", "DEFEND_SILENT", "INFLAME"))]
+        steps.extend([{"stepId": 5, "kind": "end_turn", "player": 1}, {"stepId": 6, "kind": "advance_turn"},
+                      {"stepId": 7, "kind": "end_turn", "player": 1}, {"stepId": 8, "kind": "advance_turn"}])
+        frames = differential._states(self.call_worker(request_from_snapshot(snap, steps)))
+        self.assertEqual([[r["entry"] for r in frames[i]["players"]["1"]["relics"] if r["status"] == "Active"]
+                          for i in (1, 2, 3, 4, 6, 8)], [["UNSETTLING_LAMP", "PAELS_LEGION", "RIPPLE_BASIN"],
+                          ["PAELS_LEGION"], [], ["RAINBOW_RING"], ["RIPPLE_BASIN"], ["PAELS_LEGION", "RIPPLE_BASIN"]])
+
+    def test_turn_thresholds_and_hidden_calendar_counter(self):
+        snap = make_snapshot(players=[{"draw": ["DEFEND_SILENT"],
+                                      "relics": ["PENDULUM", "POLLINOUS_CORE", "PAELS_FLESH", "STONE_CALENDAR"]}])
+        steps = [{"stepId": 1, "kind": "begin"}]
+        for i in range(2, 14, 2):
+            steps.extend([{"stepId": i, "kind": "end_turn", "player": 1}, {"stepId": i+1, "kind": "advance_turn"}])
+        steps.append({"stepId": 14, "kind": "end_turn", "player": 1})
+        frames = differential._states(self.call_worker(request_from_snapshot(snap, steps)))
+        self.assertEqual([[r["entry"] for r in frames[i]["players"]["1"]["relics"] if r["status"] == "Active"]
+                          for i in (3, 5, 7)], [["PENDULUM"], ["POLLINOUS_CORE", "PAELS_FLESH"], ["PAELS_FLESH"]])
+        self.assertEqual([(r["status"], r["display_amount"]) for i in (13, 14)
+                          for r in [frames[i]["players"]["1"]["relics"][-1]]], [("Active", -1), ("Normal", -1)])
+        self.assertEqual(frames[14]["creatures"]["1"]["current_hp"], 3)
+
+    def test_half_hp_and_emotion_chip_clear_on_different_boundaries(self):
+        snap = make_snapshot(players=[{"hp": 37, "draw": ["HEMOKINESIS"],
+                                      "relics": ["MEAT_ON_THE_BONE", "RED_SKULL", "EMOTION_CHIP"]}])
+        steps = [{"stepId": 1, "kind": "begin"},
+                 {"stepId": 2, "kind": "play_card", "player": 1, "card": 0, "entry": "HEMOKINESIS", "target": 1},
+                 {"stepId": 3, "kind": "end_turn", "player": 1}, {"stepId": 4, "kind": "advance_turn"}]
+        frames = differential._states(self.call_worker(request_from_snapshot(snap, steps)))
+        self.assertEqual(frames[2]["creatures"]["0"]["current_hp"], 35)
+        self.assertEqual([[r["status"] for r in frames[i]["players"]["1"]["relics"]] for i in (1, 2, 4)],
+                         [["Normal"] * 3, ["Active"] * 3, ["Active", "Active", "Normal"]])
+        snap["combat_state"]["creatures"][1]["current_hp"] = 10
+        win = differential._states(self.call_worker(request_from_snapshot(snap, steps[:2])))[2]
+        self.assertEqual(win["creatures"]["0"]["current_hp"], 47)
+        self.assertEqual([r["status"] for r in win["players"]["1"]["relics"]], ["Normal"] * 3)
+
+    def test_pending_loss_retains_armed_relics_but_lethal_hit_does_not_arm_chip(self):
+        steps = [{"stepId": 1, "kind": "begin"}, {"stepId": 2, "kind": "end_turn", "player": 1},
+                 {"stepId": 3, "kind": "advance_turn"}]
+        for hp, enemies, chip in ((4, [1], "Normal"), (5, [1, 2], "Active")):
+            snap = make_snapshot(players=[{"hp": hp, "draw": ["STRIKE_SILENT"], "potions": [None],
+                                          "relics": ["POCKETWATCH", "BELT_BUCKLE", "EMOTION_CHIP"]}], enemies=enemies)
+            end = differential._states(self.call_worker(request_from_snapshot(snap, steps)))[3]
+            self.assertEqual(end["outcome"], "defeat")
+            self.assertEqual([r["status"] for r in end["players"]["1"]["relics"]], ["Active", "Active", chip])
+
+    def test_wuppy_zero_hp_disables_without_spending(self):
+        for hp, status in ((0, "Disabled"), (1, "Normal")):
+            snap = make_snapshot(players=[{"draw": ["STRIKE_SILENT"], "relics": ["WUPPY"]}])
+            snap["run_state"]["players"][0]["relics"][0]["saved_properties"] = {"ints": {"CurrentHp": hp, "MaxHp": 60}}
+            opened = differential._states(self.call_worker(request_from_snapshot(snap, opening_steps()[:1])))[8]
+            pet, = opened["players"]["1"]["relics"]
+            self.assertEqual((pet["display_amount"], pet["status"], pet["is_used_up"]), (hp, status, False))
+
+    def test_velvet_choker_counts_started_plays_by_owner_across_a_pause(self):
+        snap = make_snapshot(players=[{"draw": ["SURVIVOR", "DEFEND_SILENT", "STRIKE_SILENT"], "relics": ["VELVET_CHOKER"]},
+                                      {"draw": ["STRIKE_SILENT"], "relics": ["VELVET_CHOKER"]}])
+        steps = [{"stepId": 1, "kind": "begin"},
+            {"stepId": 2, "kind": "play_card", "player": 1, "card": 0, "entry": "SURVIVOR"},
+            {"stepId": 3, "kind": "play_card", "player": 2, "card": 100, "entry": "STRIKE_SILENT", "target": 2},
+            {"stepId": 4, "kind": "answer", "player": 1, "choice": 7, "result": {"type": "cards", "ids": [1]}},
+            {"stepId": 5, "kind": "end_turn", "player": 1}, {"stepId": 6, "kind": "end_turn", "player": 2},
+            {"stepId": 7, "kind": "advance_turn"}]
+        frames = differential._states(self.call_worker(request_from_snapshot(snap, steps)))
+        self.assertEqual([[frames[i]["players"][p]["relics"][0]["display_amount"] for p in ("1", "2")]
+                          for i in (2, 3, 4, 7)], [[1, 0], [1, 1], [1, 1], [0, 0]])
+
+    def test_velvet_choker_display_and_play_limit_agree(self):
+        snap = make_snapshot(players=[{"draw": ["DEFEND_SILENT"] * 7,
+                                      "relics": ["VELVET_CHOKER", "BAG_OF_PREPARATION"]}])
+        for card in snap["combat_state"]["players"][0]["piles"]["Draw"]:
+            card["energy_cost"]["base"] = 0
+        steps = [{"stepId": 1, "kind": "begin"}] + [
+            {"stepId": 2 + i, "kind": "play_card", "player": 1, "card": i, "entry": "DEFEND_SILENT"}
+            for i in range(7)]
+        response = self.call_worker(request_from_snapshot(snap, steps))
+        self.assertEqual(differential._states(response)[7]["players"]["1"]["relics"][0]["display_amount"], 6)
+        self.assertIn("card cannot be played: DEFEND_SILENT", response["error"])
+
     def test_global_keywords_apply_to_combat_copies_without_duplicates(self):
         snap = make_snapshot(players=[{"draw": ["PHANTOM_BLADES", "SHIV", "SHIV"],
                                       "card_over": {"SHIV": {"tags": ["Shiv"]}}}])
@@ -418,6 +603,28 @@ class ReplayTest(unittest.TestCase):
         self.assertEqual(frames[10]["outcome"], "victory")
         for seq, values in ((9, [4, 7]), (10, [2, 5])):
             self.assertEqual(frames[seq]["players"]["1"]["orb_queue"]["orbs"], [["FROST_ORB", *values]])
+
+    def test_infused_core_stacks_with_focus_until_combat_ends(self):
+        snap = make_snapshot(players=[{"character": "DEFECT", "draw": ["STRIKE_DEFECT"],
+                                      "potions": ["FOCUS_POTION"], "relics": ["INFUSED_CORE"]}])
+        snap["combat_state"]["creatures"][1]["current_hp"] = 6
+        steps = [{"stepId": 1, "kind": "begin"},
+            {"stepId": 2, "kind": "use_potion", "player": 1, "slot": 0, "target": 0},
+            {"stepId": 3, "kind": "play_card", "player": 1, "card": 0, "entry": "STRIKE_DEFECT", "target": 1}]
+        frames = differential._states(self.call_worker(request_from_snapshot(snap, steps)))
+        self.assertEqual(frames[3]["outcome"], "victory")
+        for seq, values in ((1, [4, 9]), (2, [6, 11]), (3, [3, 8])):
+            self.assertEqual(frames[seq]["players"]["1"]["orb_queue"]["orbs"], [["LIGHTNING_ORB", *values]] * 3)
+
+    def test_infused_core_is_owner_and_lightning_specific(self):
+        snap = make_snapshot(players=[{"character": "DEFECT", "relics": ["INFUSED_CORE"],
+                                       "orb_capacity": 4, "draw": ["COLD_SNAP"]},
+                                      {"character": "DEFECT", "relics": ["CRACKED_CORE"], "draw": ["STRIKE_DEFECT"]}])
+        steps = [{"stepId": 1, "kind": "begin"},
+                 {"stepId": 2, "kind": "play_card", "player": 1, "card": 0, "entry": "COLD_SNAP", "target": 2}]
+        players = differential._states(self.call_worker(request_from_snapshot(snap, steps)))[2]["players"]
+        self.assertEqual(players["1"]["orb_queue"]["orbs"], [["LIGHTNING_ORB", 4, 9]] * 3 + [["FROST_ORB", 2, 5]])
+        self.assertEqual(players["2"]["orb_queue"]["orbs"], [["LIGHTNING_ORB", 3, 8]])
 
     def test_pure_run_relic_and_modeled_enchantments(self):
         snapshot = make_snapshot(players=[{
@@ -746,6 +953,115 @@ class ReplayTest(unittest.TestCase):
         self.assertEqual(report["status"], "diverged")
         self.assertEqual(report["first_divergence"]["seq"], 5)
 
+    def test_room_entry_before_first_draw_uses_live_gold_hooks(self):
+        snap = make_snapshot(players=[{"draw": ["DEFEND_SILENT"],
+                                       "relics": ["MAW_BANK", "BOWLER_HAT", "DRAGON_FRUIT", "PLANISPHERE"]},
+                                      {"draw": ["STRIKE_SILENT"], "relics": ["MAW_BANK", "ECTOPLASM"]}])
+        run = snap["run_state"]
+        run["current_map_point_type"] = "Unknown"
+        for nested, expected in ((False, (114, 66, 71)), (True, (99, 60, 70))):
+            if nested:
+                run["room_stack"].insert(0, {"room_type": "Event"})
+            frame = differential._states(self.call_worker(request_from_snapshot(snap, opening_steps()[:1])))[8]
+            hero = frame["creatures"]["0"]
+            self.assertEqual((frame["players"]["1"]["gold"], hero["current_hp"], hero["max_hp"]), expected)
+            self.assertEqual(frame["players"]["2"]["gold"], 99)
+
+    def test_bank_stops_after_purchase_or_melt(self):
+        snap = make_snapshot(players=[{"draw": ["STRIKE_SILENT"], "relics": ["MAW_BANK"]}])
+        bank, = snap["run_state"]["players"][0]["relics"]
+        for bought in (True, False):
+            bank.update(is_used_up=bought, is_melted=not bought, is_wax=not bought,
+                        saved_properties={"bools": {"HasItemBeenBought": bought}})
+            player = differential._states(self.call_worker(request_from_snapshot(snap, opening_steps()[:1])))[8]["players"]["1"]
+            self.assertEqual((player["gold"], player["relics"][0]["status"]), (99, "Disabled"))
+        bank["is_used_up"] = True
+        with self.assertRaisesRegex(ValueError, "MAW_BANK"):
+            protocol.initial(snap)
+
+    def _opening_win(self, snap):
+        snap["combat_state"]["creatures"][-1]["current_hp"] = 3
+        result = differential._states(self.call_worker(request_from_snapshot(snap, opening_steps()[:1])))[8]
+        self.assertEqual(result["outcome"], "victory")
+        return result
+
+    def test_fishing_rod_samples_only_eligible_cards_every_third_normal_victory(self):
+        snap = make_snapshot(players=[{"draw": ["STRIKE_SILENT"], "relics": ["FISHING_ROD", "MERCURY_HOURGLASS"]}])
+        run = snap["run_state"]
+        owner = run["players"][0]
+        owner["relics"][0]["saved_properties"] = {"ints": {"CombatsSeen": 5}}
+        for room, level, expected in (("Elite", 0, (2, 0, 0)), ("Monster", 0, (0, 1, 1)), ("Monster", 1, (0, 1, 0))):
+            run["room_stack"][0]["room_type"] = room
+            owner["master_deck"][0]["current_upgrade_level"] = level
+            p = self._opening_win(snap)["players"]["1"]
+            self.assertEqual((p["relics"][0]["display_amount"], p["master_deck"][0]["upgrade"],
+                              p["player_rng_set"]["NonCombatGeneration"]["counter"]), expected)
+            self.assertEqual(p["player_rng_set"]["Rewards"], RNG)
+
+    def test_toy_box_melts_first_live_wax_relic_at_last_threshold_then_stops(self):
+        snap = make_snapshot(players=[{"draw": ["STRIKE_SILENT"], "relics": [
+            "TOY_BOX", "BOWLER_HAT", "LUCKY_FYSH", "DRAGON_FRUIT", "MERCURY_HOURGLASS"]}])
+        relics = snap["run_state"]["players"][0]["relics"]
+        for wax in relics[1:4]:
+            wax["is_wax"] = True
+        relics[1]["is_melted"] = True
+        for seen in (14, 15):
+            relics[0].update(saved_properties={"ints": {"CombatsSeen": seen}}, is_used_up=seen == 15)
+            box, old, first, last, _ = self._opening_win(snap)["players"]["1"]["relics"]
+            self.assertEqual((box["display_amount"], box["is_used_up"], box["status"]), (0, True, "Disabled"))
+            self.assertEqual([x["is_melted"] for x in (old, first, last)], [True, seen == 14, False])
+
+    def test_ticket_counts_victory_even_after_redemption_without_rolling_rewards(self):
+        snap = make_snapshot(players=[{"draw": ["STRIKE_SILENT"],
+                                       "relics": ["WONGOS_MYSTERY_TICKET", "MERCURY_HOURGLASS"]}])
+        ticket = snap["run_state"]["players"][0]["relics"][0]
+        for seen in (4, 5):
+            ticket.update(is_used_up=seen == 5, saved_properties={"ints": {"CombatsFinished": seen},
+                                                                 "bools": {"GaveRelic": seen == 5}})
+            p = self._opening_win(snap)["players"]["1"]
+            result = p["relics"][0]
+            self.assertEqual((result["display_amount"], result["is_used_up"]), (4 - seen, seen == 5))
+            self.assertEqual(p["player_rng_set"]["Rewards"], RNG)
+
+    def test_tooth_returns_last_card_via_owner_deck_hooks_and_rewards_stream(self):
+        snap = make_snapshot(players=[{"draw": ["STRIKE_SILENT"], "relics": ["MERCURY_HOURGLASS"]},
+                                      {"hp": 30, "draw": ["DEFEND_SILENT"],
+                                       "relics": ["PAELS_TOOTH", "BOOK_OF_FIVE_RINGS", "LUCKY_FYSH"]}])
+        tooth, book, _ = snap["run_state"]["players"][1]["relics"]
+        saved = {"type": "SerializableCard", "instance_id": 23, "id": "CARD.DEFEND_SILENT", "upgrade_level": 0}
+        tooth.update(display_amount=1, saved_properties={"cardArrays": {"SerializableCards": [saved]}})
+        book["saved_properties"] = {"ints": {"CardsAdded": 9}}
+        result = self._opening_win(snap)
+        owner = result["players"]["2"]
+        self.assertEqual([(c["entry"], c["upgrade"]) for c in owner["master_deck"]],
+                         [("STRIKE_SILENT", 0), ("DEFEND_SILENT", 1)])
+        self.assertEqual((owner["gold"], result["creatures"]["1"]["current_hp"]), (114, 50))
+        empty = owner["relics"][0]
+        self.assertEqual((empty["display_amount"], empty["status"], empty["is_used_up"]), (0, "Disabled", False))
+        self.assertEqual(owner["player_rng_set"]["Rewards"]["counter"], 1)
+        self.assertEqual(owner["player_rng_set"]["NonCombatGeneration"], RNG)
+        self.assertEqual(result["players"]["1"]["player_rng_set"]["Rewards"], RNG)
+
+    def test_tooth_rejects_missing_or_inconsistent_storage_at_setup(self):
+        snap = make_snapshot(players=[{"draw": ["STRIKE_SILENT"], "relics": ["PAELS_TOOTH"]}])
+        tooth, = snap["run_state"]["players"][0]["relics"]
+        tooth["display_amount"] = 1
+        for arrays in ({}, {"SerializableCards": []}, {"SerializableCards": [{"id": "CARD.DEFEND_SILENT"}]}):
+            tooth["saved_properties"] = {"cardArrays": arrays}
+            with self.assertRaisesRegex(ValueError, "PAELS_TOOTH"):
+                protocol.initial(snap)
+
+    def test_pending_loss_never_settles_victory_relics(self):
+        snap = make_snapshot(players=[{"hp": 1, "draw": ["VOID_FORM", "BURN"],
+                                       "card_over": {"BURN": {"keywords": ["Unplayable"]}},
+                                       "relics": ["WHISPERING_EARRING", "FISHING_ROD", "WONGOS_MYSTERY_TICKET", "TOY_BOX"]}])
+        snap["run_state"]["players"][0]["relics"][2]["display_amount"] = 5
+        steps = [{"stepId": 1, "kind": "begin", "checkpointSeq": 3, "afterTurnSeq": 4}]
+        frames = differential._states(self.call_worker(request_from_snapshot(snap, steps)))
+        self.assertEqual(frames[4]["outcome"], "defeat")
+        for seq in (3, 4):
+            self.assertEqual([r["display_amount"] for r in frames[seq]["players"]["1"]["relics"][1:]], [0, 5, 0])
+
     def test_persistent_state_and_snapshot_removals_at_opening(self):
         snap = make_snapshot(players=[{"pid": 1, "character": "SILENT", "draw": ["SHIV"],
                                        "relics": ["LIZARD_TAIL", "VENERABLE_TEA_SET", "IRON_CLUB"]}])
@@ -780,6 +1096,39 @@ class ReplayTest(unittest.TestCase):
         nib["custom_fields"]["attackToDouble"]["instance_id"] = 999
         with self.assertRaisesRegex(ValueError, "PEN_NIB"):
             protocol.initial(snap)
+
+    def test_possession_compares_refunds_without_rounding_or_accepting_gains(self):
+        snap = make_snapshot()
+        for name, field in (("POSSESS_STRENGTH_POWER", "stolenStrength"), ("POSSESS_SPEED_POWER", "stolenDexterity")):
+            losses = {"creature:0": Decimal("-7.9228162514264337593543950335")}
+            snap["combat_state"]["creatures"][1]["powers"] = [{
+                "entry": name, "id": f"POWER.{name}", "amount": 1, "instance_id": 1, "owner_combat_id": 1,
+                "instance_type": "None", "skip_next_duration_tick": False, "applier_combat_id": None,
+                "target_combat_id": None, "internal_data": {field: losses}}]
+            power, = protocol.observed(snap, "ongoing")["creatures"]["1"]["power_state"]
+            self.assertEqual(power["stolen"], {"0": [2**96 - 1, 28]})
+            for bad in (2, 0, True, -(2**96), Decimal("-1e-29")):
+                losses["creature:0"] = bad
+                with self.assertRaisesRegex(ValueError, field):
+                    protocol.observed(snap, "ongoing")
+
+    def test_possession_refunds_only_the_dead_monsters_stat(self):
+        snap = make_snapshot(players=[{"draw": ["STRIKE_SILENT"]}], enemies=[1, 2])
+        cs = snap["combat_state"]
+        cs["encounter_id"] = "ENCOUNTER.THE_LOST_AND_FORGOTTEN_NORMAL"
+        lost, forgotten = cs["creatures"][1:]
+        lost.update(model_id="MONSTER.THE_LOST", current_hp=4)
+        lost["monster"]["move_state_machine"]["current_state_id"] = "DEBILITATING_SMOG"
+        forgotten["model_id"] = "MONSTER.THE_FORGOTTEN"
+        forgotten["monster"]["move_state_machine"]["current_state_id"] = "MIASMA"
+        steps = [{"stepId": 1, "kind": "begin"}, {"stepId": 2, "kind": "end_turn", "player": 1},
+                 {"stepId": 3, "kind": "advance_turn"},
+                 {"stepId": 4, "kind": "play_card", "player": 1, "card": 0, "entry": "STRIKE_SILENT", "target": 1}]
+        frames = differential._states(self.call_worker(request_from_snapshot(snap, steps)))
+        for cid in ("1", "2"):
+            self.assertEqual(frames[1]["creatures"][cid]["power_state"][0]["stolen"], {})
+            self.assertEqual(frames[3]["creatures"][cid]["power_state"][0]["stolen"], {"0": [2, 0]})
+        self.assertEqual(frames[4]["creatures"]["0"]["powers"], [{"entry": "DEXTERITY_POWER", "amount": -2}])
 
     def test_power_state_and_intent_deltas_do_not_require_hp_or_amount_changes(self):
         snap = make_snapshot()

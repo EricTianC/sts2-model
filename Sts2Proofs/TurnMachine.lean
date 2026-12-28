@@ -2469,7 +2469,8 @@ theorem stoneCalendar_triggers_turn7_only (ctx : ListenerCtx) (cs : CombatState)
     (pcs.turnNumber ≠ 7 → stoneCalendarBehavior.beforeSideTurnEnd ctx cs side participants = []) ∧
     (participants.contains cid = true → pcs.turnNumber = 7 →
       stoneCalendarBehavior.beforeSideTurnEnd ctx cs side participants =
-        [.damageEnemies cid (Dec.ofNat 52) DamageProps.nonCardUnpowered]) := by
+        [ .updateRelicData p.playerId ctx.ref.modelId [(InternalKey.relicActive, none)]
+        , .damageEnemies cid (Dec.ofNat 52) DamageProps.nonCardUnpowered ]) := by
   constructor
   · intro hNot7
     simp [stoneCalendarBehavior, hOwner, hPlayer, hPcs, hNot7]
