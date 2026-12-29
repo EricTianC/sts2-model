@@ -157,6 +157,20 @@ private def defendBurn : Except String Bool := do
   return cut.nodes == 1 && short.depthCuts == 2 && xs == [.playCard 11, .endTurn, strike] &&
     hp unguarded == some 58 && hp final == some 60
 
+-- Six distinct immediate hits crowd out a zero-damage draw. None is
+-- lethal and Burn prevents waiting. Only drawing Twin Strike before
+-- spending the last energy can win this turn.
+private def recoverDraw : Except String Bool := do
+  let strikes ← ["IRONCLAD", "SILENT", "DEFECT", "REGENT", "NECROBINDER", "FOOL"].zipIdx.mapM
+    fun (hero, i) => card (10 + i) ("STRIKE_" ++ hero)
+  let d := combat 10 {
+    hand := strikes ++ [← card 20 "MODDED", ← card 21 "BURN"]
+    draw := [← card 22 "TWIN_STRIKE"] } [] 1 "DEFECT"
+  let .won xs final stats ← plan d env ⟨400, 6⟩ | throw "discarded the only winning draw"
+  let verified ← check d env xs
+  return xs == [.playCard 20, .playCard 22 (some 200)] && final == verified &&
+    stats.nodes ≤ 400 && stats.deepest ≤ 6
+
 def allCombatSearchTests : List (String × Bool) :=
   [ ("combat_search_targeted_potion_exact_witness", exactWitness)
   , ("combat_search_turn_pump_and_two_budgets", turnBudgets)
@@ -165,7 +179,8 @@ def allCombatSearchTests : List (String × Bool) :=
   , ("combat_search_ordered_redraw_lazy_frontier", ordered)
   , ("combat_search_unordered_keyword_subsets", unordered)
   , ("combat_plan_saves_potion_across_turn", conserve)
-  , ("combat_plan_blocks_burn_within_budget", defendBurn) ]
+  , ("combat_plan_blocks_burn_within_budget", defendBurn)
+  , ("combat_plan_recovers_pruned_draw", recoverDraw) ]
   |>.map fun (name, result) => (name, result.toOption == some true)
 
 end Sts2Tests.CombatSearchTests

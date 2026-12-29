@@ -364,7 +364,10 @@ private def expand (env : EffectEnv) (pid : PlayerId) (limits : Limits)
 
 private def beam (d : Driver) (env : EffectEnv) (pid : PlayerId) (limits : Limits) : Draft := Id.run do
   if limits.maxDepth == 0 then return .stopped .depthLimit { depthCuts := 1 }
-  let mut active := [evaluate d [] 0]
+  let root := evaluate d [] 0
+  let mut active := [root]
+  let mut scale := 1
+  let mut pruned := false
   let mut w : Wave := {}
   let mut start := 0
   let mut layer := 0
@@ -374,8 +377,9 @@ private def beam (d : Driver) (env : EffectEnv) (pid : PlayerId) (limits : Limit
   for _ in [:limits.maxNodes] do
     let first :: _ := active | break
     let turns := 1 + danger first.driver.combat / 16
-    let quota := min 160 (max 16 ((limits.maxNodes - start) / turns))
-    let width := min 6 (max 1 (quota / 16))
+    let slice := min 160 (max 16 ((limits.maxNodes - start) / turns))
+    let width := min 6 (slice / 16) * scale
+    let quota := slice * scale * scale
     for line in active do
       if w.stats.nodes ≥ limits.maxNodes then
         w := { w with truncated := true }
@@ -387,11 +391,22 @@ private def beam (d : Driver) (env : EffectEnv) (pid : PlayerId) (limits : Limit
       | none => (w.current, w.future)
       | some win => (w.current.filter (healthier · win), w.future.filter (healthier · win))
     if same.isEmpty || (!later.isEmpty && layer ≥ 4 && w.stats.nodes - start ≥ quota) then
-      active := select later (min 3 ((width + 1) / 2))
+      let carry := (width + 1) / 2
+      pruned := pruned || !same.isEmpty || later.length > carry
+      active := select later carry
       w := { w with current := [], future := [] }
       start := w.stats.nodes
       layer := 0
+      -- A narrow frontier can die with most of the budget unused. Reopen
+      -- only a pruned search, with more siblings and longer within-turn
+      -- chains. Keep the cumulative node charge, not the discarded states.
+      if active.isEmpty && w.winner.isNone && pruned && 2 * start ≤ limits.maxNodes &&
+          w.stats.depthCuts == 0 && w.stats.rejected == 0 && w.stats.deadEnds == 0 then
+        active := [root]
+        scale := scale * 2
+        pruned := false
     else
+      pruned := pruned || same.length > width
       active := select same width
       w := { w with current := [], future := later }
     if w.stats.nodes ≥ limits.maxNodes then break

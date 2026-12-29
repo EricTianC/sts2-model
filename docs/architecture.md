@@ -76,7 +76,9 @@ flowchart TD
 
 [RunReplay](../Sts2Sim/RunReplay.lean) 从真实录制还原动作顺序，[PartyReplay](../Sts2Sim/PartyReplay.lean) 接受文本动作。二者调用模型，不在适配器解释遗物、事件 ID 或药水是否可拿。只有独立战斗回放从战斗快照恢复；整局回放从种子推演，存档仅作比较。
 
-[RunSession](../Sts2Sim/RunSession.lean) 与 [PartySession](../Sts2Sim/PartySession.lean) 在持久工作进程中处理单人和多席请求。`DecisionPoint` 把待选、投票与战斗分开；候选只描述当前可提交输入，不承诺所有后续效果均可执行。`solve` 搜索不写回状态，`check` 从同一战斗根独立重放。只有显式提交动作才推进会话。搜索失败或超预算不能推断没有解。
+[RunSession](../Sts2Sim/RunSession.lean) 与 [PartySession](../Sts2Sim/PartySession.lean) 在持久工作进程中处理单人和多席请求。`DecisionPoint` 把待选、投票与战斗分开；候选只描述当前可提交输入，不承诺所有后续效果均可执行。
+
+`solve` 从当前单人战斗状态规划，不写回会话。剪枝后的候选全部失败且预算足够时，规划器可保留累计开销、扩大搜索宽度再试。`check` 只从同一战斗根独立重放所声明的动作，不依赖搜索排名。只有显式提交动作才推进会话。搜索失败或超预算不能推断没有解。
 
 ## 2. 四大核心抽象设计
 
