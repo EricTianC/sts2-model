@@ -664,4 +664,20 @@ theorem reserveDrawPrefix_shortfall (cs : CombatState) (p : Player) (pcs next : 
   rw [full] at partition ⊢
   exact ⟨List.append_cancel_left (partition.trans (List.append_nil _).symm), rfl, rfl⟩
 
+/-- Both a one-level downgrade and Dampen's complete reset keep the original
+    instance, model and owner, even when the retained levels edit keywords. -/
+theorem rebuildUpgradeLevel_preserves_card_identity (card base : CardInstance)
+    (ops : List UpgradeInstruction) (levels : Nat) :
+    let next := card.rebuildUpgradeLevel base ops levels
+    (next.instanceId, next.modelId, next.ownerId) = (card.instanceId, card.modelId, card.ownerId) := by
+  have retained (c : CardInstance) (n : Nat) :
+      let next := Nat.repeat (fun x : CardInstance => x.applyUpgradeProgram ops) n c
+      (next.instanceId, next.modelId, next.ownerId) = (c.instanceId, c.modelId, c.ownerId) := by
+    induction n generalizing c with
+    | zero => rfl
+    | succ n ih =>
+        exact (upgradeProgram_preserves_card_identity _ ops).trans (ih c)
+  unfold CardInstance.rebuildUpgradeLevel
+  exact (CardInstance.refreshEnchantment_preserves_identity _).trans (retained _ levels)
+
 end Sts2Proofs

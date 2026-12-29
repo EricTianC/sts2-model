@@ -93,13 +93,18 @@ private def dampenSnapshot : Bool := Id.run do
   let start := combat [enemy 200 "MAGI_KNIGHT" 89] 9
   let some card := (piles start).bind (·.findCard 50) | return false
   let some upgraded := tryUpgradeCard (vanillaBehaviorRegistry start) card | return false
-  let some shield := turn (modifyCardInPiles start 1 50 (fun _ => upgraded)) | return false
+  let .ok ember := DeckEnchantment.tezcatarasEmber.applyToDeckCard 1 upgraded | return false
+  let live := { ember with energyCost := ember.energyCost.setUntilPlayed 2 }
+  let some shield := turn (modifyCardInPiles start 1 50 (fun _ => live)) | return false
   let some dampened := turn shield | return false
   let .ok wire := Lean.fromJson? (Lean.toJson (Sts2Model.Replay.encodeCombatSnapshot dampened)) | return false
   let .ok restored := Sts2Model.Replay.decodeCombatSnapshot wire | return false
   let killed := (kill restored (vanillaBehaviorRegistry restored) 200).1
-  return ((piles restored).bind (·.findCard 50)).any (·.upgradeLevel == 0) &&
-    ((piles killed).bind (·.findCard 50)).any (·.upgradeLevel == 1) && !hasPower killed 101 "DAMPEN_POWER"
+  let intact := fun (cs : CombatState) level =>
+    ((piles cs).bind (·.findCard 50)).any fun c =>
+      c.upgradeLevel == level && c.enchantment == ember.enchantment && c.hasKeyword .eternal &&
+      c.energyCost.baseCost == 0 && c.energyCost.localModifiers == [⟨0, .absolute, .onlyWhenPlayed, false⟩]
+  return intact restored 0 && intact killed 1 && !hasPower killed 101 "DAMPEN_POWER"
 
 -- Dampen restores once per removed instance, not once per caster. Dagger's high
 -- upgrade cap makes a duplicate restoration observable even after explicit removal.

@@ -94,10 +94,10 @@ private def hungryForMushroomsTest : Except String Bool := do
 /-- 5. `REFLECTIONS`: `TOUCH_A_MIRROR` downgrades 2 upgraded cards then upgrades 4 upgradable cards;
     `SHATTER` clones the entire deck and adds `BAD_LUCK`. -/
 private def reflectionsTest : Except String Bool := do
-  let sRaw ← startRun ["STRIKE_SILENT", "STRIKE_SILENT", "DEFEND_SILENT", "DEFEND_SILENT", "SURVIVOR", "NEUTRALIZE"]
+  let sRaw ← startRun ["STRIKE_SILENT", "ANOINTED", "DEFEND_SILENT", "DEFEND_SILENT", "SURVIVOR", "NEUTRALIZE"]
   let p0 ← player sRaw
-  let up1 ← vanillaUpgradeCard p0.deck[0]!
-  let up2 ← vanillaUpgradeCard p0.deck[1]!
+  let up1 ← vanillaUpgradeCard (← DeckEnchantment.tezcatarasEmber.applyToDeckCard 1 p0.deck[0]!)
+  let up2 ← vanillaUpgradeCard (← DeckEnchantment.steady.applyToDeckCard 1 p0.deck[1]!)
   let deckWith2Up := [up1, up2] ++ p0.deck.drop 2
   let s0 := { sRaw with nav.runState.players := [{ p0 with deck := deckWith2Up }] }
   let ev ← enterEvent s0 "REFLECTIONS"
@@ -106,6 +106,8 @@ private def reflectionsTest : Except String Bool := do
   let shatter ← step ev (.chooseEventOption 1)
   let pS ← player shatter
   return pT.deck.length == 6 && pT.deck.countP (·.upgradeLevel == 1) == 4 &&
+    pT.deck[0]?.any (fun c => c.energyCost.baseCost == 0 && c.hasKeyword .eternal) &&
+    pT.deck[1]?.any (·.hasKeyword .retain) &&
     pS.deck.length == 13 && pS.deck.any (·.modelId == ModelId.mkCard "BAD_LUCK") &&
     pS.deck.countP (·.upgradeLevel == 1) == 4
 

@@ -87,30 +87,11 @@ def applyToCard (kind : DeckEnchantment) (amount : Int) (card : CardInstance)
     (inDeck : Bool) : Except String CardInstance :=
   if kind.canEnchant card inDeck then
     let attached := { card with enchantment := some { modelId := kind.modelId, amount } }
-    let withKw := match kind with
-      | .goopy => attached.addKeyword .exhaust
-      | .steady => attached.addKeyword .retain
-      | .soulsPower => attached.removeKeyword .exhaust
-      | .royallyApproved => (attached.addKeyword .innate).addKeyword .retain
-      | .tezcatarasEmber =>
-          let delta := -attached.energyCost.getWithModifiers attached.isCanonical CostModifiers.none
-          let ecost := attached.energyCost.upgradeBy delta
-          ({ attached with energyCost := { ecost with wasJustUpgraded := false } }).addKeyword .eternal
-      | _ => attached
-    .ok withKw
+    .ok attached.refreshEnchantment
   else .error s!"cannot enchant deck card {card.instanceId}"
 
 def applyToDeckCard (kind : DeckEnchantment) (amount : Int) (card : CardInstance) : Except String CardInstance :=
   kind.applyToCard amount card true
-
-private theorem addKeyword_preserves_identity (c : CardInstance) (kw : CardKeyword) :
-    (c.addKeyword kw).instanceId = c.instanceId ∧ (c.addKeyword kw).ownerId = c.ownerId := by
-  unfold CardInstance.addKeyword
-  split <;> exact ⟨rfl, rfl⟩
-
-private theorem removeKeyword_preserves_identity (c : CardInstance) (kw : CardKeyword) :
-    (c.removeKeyword kw).instanceId = c.instanceId ∧ (c.removeKeyword kw).ownerId = c.ownerId :=
-  ⟨rfl, rfl⟩
 
 /-- Applying an enchantment cannot change the identity referenced by future combat copies. -/
 theorem applyToDeckCard_preserves_identity (kind : DeckEnchantment) (amount : Int)
@@ -118,19 +99,10 @@ theorem applyToDeckCard_preserves_identity (kind : DeckEnchantment) (amount : In
     next.instanceId = card.instanceId ∧ next.ownerId = card.ownerId := by
   unfold applyToDeckCard applyToCard at applied
   split at applied
-  · split at applied
-    · cases applied; exact addKeyword_preserves_identity _ .exhaust
-    · cases applied; exact addKeyword_preserves_identity _ .retain
-    · cases applied; exact removeKeyword_preserves_identity _ .exhaust
-    · cases applied
-      have h1 := addKeyword_preserves_identity
-        { card with enchantment := some { modelId := DeckEnchantment.modelId .royallyApproved, amount } } .innate
-      have h2 := addKeyword_preserves_identity
-        ({ card with enchantment := some { modelId := DeckEnchantment.modelId .royallyApproved, amount } }.addKeyword .innate) .retain
-      exact ⟨h2.1.trans h1.1, h2.2.trans h1.2⟩
-    · cases applied
-      exact addKeyword_preserves_identity _ .eternal
-    · cases applied; exact ⟨rfl, rfl⟩
+  · cases applied
+    have identity := CardInstance.refreshEnchantment_preserves_identity
+      { card with enchantment := some { modelId := kind.modelId, amount } }
+    exact ⟨congrArg Prod.fst identity, congrArg (fun t => t.2.2) identity⟩
   · contradiction
 
 end DeckEnchantment

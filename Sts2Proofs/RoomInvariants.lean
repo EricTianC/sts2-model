@@ -761,30 +761,36 @@ private theorem addKeyword_hasKeyword (c : CardInstance) (kw : CardKeyword) :
   · assumption
   · simp [CardInstance.hasKeyword]
 
+/-- Reapplying an existing Ember does not require the card to be eligible for attachment again. -/
+theorem refreshEmber_zero_cost_and_eternal (card : CardInstance) (ember : EnchantmentInstance)
+    (attached : card.enchantment = some ember) (kind : ember.modelId.entry = "TEZCATARAS_EMBER")
+    (hNonX : card.energyCost.costsX = false) :
+    let next := card.refreshEnchantment
+    next.energyCost.baseCost = 0 ∧ next.hasKeyword .eternal = true ∧ next.isRemovable = false := by
+  have hCost : card.energyCost.getWithModifiers card.isCanonical CostModifiers.none = card.energyCost.baseCost := by
+    unfold CardEnergyCost.getWithModifiers
+    split
+    · rfl
+    · simp [CostModifiers.none] at *; omega
+  simp only [CardInstance.refreshEnchantment, attached, kind]
+  refine ⟨?_, addKeyword_hasKeyword _ .eternal, ?_⟩
+  · rw [addKeyword_preserves_energyCost]
+    dsimp only
+    rw [hCost]
+    unfold CardEnergyCost.upgradeBy
+    split
+    · simp [hNonX] at *; omega
+    · simp; omega
+  · simp [CardInstance.isRemovable, addKeyword_hasKeyword]
+
 theorem tezcatarasEmber_sets_zero_cost_and_eternal (card next : CardInstance) (amount : Int)
-    (hNonX : card.energyCost.costsX = false) (hNonNeg : 0 ≤ card.energyCost.baseCost)
-    (hCan : card.isCanonical = false)
+    (hNonX : card.energyCost.costsX = false)
     (applied : DeckEnchantment.tezcatarasEmber.applyToCard amount card true = .ok next) :
     next.energyCost.baseCost = 0 ∧ next.hasKeyword .eternal = true ∧ next.isRemovable = false := by
   unfold DeckEnchantment.applyToCard at applied
   split at applied
   · cases applied
-    have hCost : card.energyCost.getWithModifiers card.isCanonical CostModifiers.none = card.energyCost.baseCost := by
-      simp [CardEnergyCost.getWithModifiers, hCan, hNonX, show ¬(card.energyCost.baseCost < 0) by omega,
-        CostModifiers.none]
-      omega
-    have hUpg : (card.energyCost.upgradeBy (-card.energyCost.baseCost)).baseCost = 0 := by
-      unfold CardEnergyCost.upgradeBy
-      rw [hNonX]
-      by_cases hZero : -card.energyCost.baseCost = 0
-      · simp [hZero]; omega
-      · simp [hZero]; omega
-    refine ⟨?_, addKeyword_hasKeyword _ .eternal, ?_⟩
-    · rw [addKeyword_preserves_energyCost]
-      dsimp only
-      rw [hCost]
-      exact hUpg
-    · simp [CardInstance.isRemovable, addKeyword_hasKeyword]
+    exact refreshEmber_zero_cost_and_eternal _ _ rfl rfl hNonX
   · contradiction
 
 theorem wingedBoots_exhausted_no_freeTravel (runRelics : RunRelicRegistry) (p : Player) (r : RelicInstance)
@@ -1219,8 +1225,7 @@ theorem steady_adds_retain_keyword (amount : Int) (card next : CardInstance)
   unfold DeckEnchantment.applyToDeckCard DeckEnchantment.applyToCard at hOk
   split at hOk
   · cases hOk
-    unfold CardInstance.addKeyword CardInstance.hasKeyword
-    by_cases hMem : CardKeyword.retain ∈ card.keywords <;> simp [hMem]
+    exact addKeyword_hasKeyword _ .retain
   · contradiction
 
 /-- `SoulsPower.cs:12–28`: `DeckEnchantment.soulsPower` requires the `Exhaust` keyword and removes it
@@ -1235,8 +1240,8 @@ theorem soulsPower_requires_and_removes_exhaust (amount : Int) (card next : Card
     unfold DeckEnchantment.canEnchant at hCan
     simp only [Bool.and_eq_true] at hCan
     refine ⟨hCan.2, ?_⟩
-    unfold CardInstance.removeKeyword CardInstance.hasKeyword
-    simp
+    simp [CardInstance.refreshEnchantment, DeckEnchantment.modelId, ModelId.mkEnchantment,
+      CardInstance.removeKeyword, CardInstance.hasKeyword]
   · contradiction
 
 /-- `PerfectFit.cs:10–17`: `applyPerfectFitShuffleOrder` preserves exact draw pile length. -/

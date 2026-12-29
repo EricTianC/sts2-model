@@ -186,8 +186,25 @@ def applyUpgradeProgram (c : CardInstance) (ops : List UpgradeInstruction) : Car
   let upgraded := ops.foldl applyUpgradeOp { c with upgradeLevel := c.upgradeLevel + 1 }
   { upgraded with energyCost := { upgraded.energyCost with wasJustUpgraded := false } }
 
-/-- CardModel.cs:2373–2399 resets the upgraded fields before replaying retained levels.
-    Keep the live instance, external keyword edits and temporary cost modifiers. -/
+/-- `EnchantmentModel.ModifyCard` runs on attachment and after a downgrade, not on
+    cloning. Passive enchantments are evaluated separately by damage/block and hooks. -/
+def refreshEnchantment (card : CardInstance) : CardInstance :=
+  match card.enchantment with
+  | none => card
+  | some e =>
+    match e.modelId.entry with
+    | "GOOPY" => card.addKeyword .exhaust
+    | "STEADY" => card.addKeyword .retain
+    | "SOULS_POWER" => card.removeKeyword .exhaust
+    | "ROYALLY_APPROVED" => (card.addKeyword .innate).addKeyword .retain
+    | "TEZCATARAS_EMBER" =>
+        let delta := -card.energyCost.getWithModifiers card.isCanonical CostModifiers.none
+        let cost := card.energyCost.upgradeBy delta
+        ({ card with energyCost := { cost with wasJustUpgraded := false } }).addKeyword .eternal
+    | _ => card
+
+/-- CardModel.cs:2373–2403 resets the upgraded fields, replays retained levels, then
+    refreshes the attached enchantment without rechecking attachment eligibility. -/
 def rebuildUpgradeLevel (card base : CardInstance) (ops : List UpgradeInstruction)
     (levels : Nat) : CardInstance :=
   let upgraded := base.applyUpgradeProgram ops
@@ -197,7 +214,18 @@ def rebuildUpgradeLevel (card base : CardInstance) (ops : List UpgradeInstructio
     upgradeLevel := 0, baseDamage := base.baseDamage, baseBlock := base.baseBlock
     baseStarCost := base.baseStarCost, keywords := localKeys ++ added
     energyCost := { card.energyCost with baseCost := card.energyCost.canonical } }
-  Nat.repeat (fun c : CardInstance => c.applyUpgradeProgram ops) levels reset
+  (Nat.repeat (fun c : CardInstance => c.applyUpgradeProgram ops) levels reset).refreshEnchantment
+
+theorem refreshEnchantment_preserves_identity (c : CardInstance) :
+    let next := c.refreshEnchantment
+    (next.instanceId, next.modelId, next.ownerId) = (c.instanceId, c.modelId, c.ownerId) := by
+  unfold refreshEnchantment
+  cases c.enchantment with
+  | none => rfl
+  | some e =>
+    dsimp only
+    split <;> try rfl
+    all_goals unfold addKeyword; repeat' first | rfl | split
 
 /-- Ref: `CardModel.GetResultLocationForCardPlay()`. -/
 def defaultResultPile (c : CardInstance) : PileType :=
