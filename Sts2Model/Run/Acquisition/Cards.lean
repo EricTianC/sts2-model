@@ -107,22 +107,31 @@ private def runDeckAdded (reg : RunRelicRegistry) (s : DeckAcquisition) (card : 
 /-- The appended card has already passed `ModifyCardBeingAddedToDeck`. A hook-created
     copy runs both phases but cannot generate another copy (`CardPileCmd.cs:495–542`). -/
 private def notifyDeckAddition (reg : RunRelicRegistry) (lookup : CardUpgradeLookup)
-    (s : DeckAcquisition) (card : CardInstance) : Except String DeckAcquisition :=
-  runDeckAdded reg s card (some fun acc source => do
+    (s : DeckAcquisition) (card : CardInstance) : Except String DeckAcquisition := do
+  let clone := fun (acc : DeckAcquisition) (source : CardInstance) => do
     let next ← acc.insert reg lookup source
-    let some clone := next.owner.deck.getLast? | throw "missing cloned deck card"
-    runDeckAdded reg next clone none)
+    let some copy := next.owner.deck.getLast? | throw "missing cloned deck card"
+    runDeckAdded reg next copy none
+  let mut acc ← runDeckAdded reg s card (some clone)
+  -- Hoarder.cs:13–27: only a None → Deck move with clonedBy == null.
+  for _ in [:s.owner.extraDeckCopies] do acc ← clone acc card
+  return acc
 
 def afterDeckCardAdded (reg : RunRelicRegistry) (lookup : CardUpgradeLookup) (s : DeckAcquisition) :
     Except String DeckAcquisition := do
   let some card := s.owner.deck.getLast? | throw "missing added deck card"
   notifyDeckAddition reg lookup s card
 
+/-- CardPileCmd.cs:388–407 rejects a dead owner before insertion or hooks.
+    The HP-free acquisition API uses 0/0, not a creature with zero HP. -/
+private def DeckAcquisition.ownerDead (s : DeckAcquisition) : Bool :=
+  s.hp == 0 && s.maxHp > 0
+
 /-- CardPileCmd.cs:476–544 inserts the whole batch before dispatching pile changes.
     This places hook-created copies after both the chosen card and the curse. -/
 def DeckAcquisition.addBatch (s : DeckAcquisition) (reg : RunRelicRegistry) (lookup : CardUpgradeLookup)
     (cards : List CardInstance) : Except String DeckAcquisition := do
-  if cards.isEmpty then return s
+  if cards.isEmpty || s.ownerDead then return s
   -- Pre-insertion modifiers read only the owner's identity, activity and relics.
   -- Build the suffix once; notifications still see the entire batch in the deck.
   let mut addedRev : List CardInstance := []
@@ -137,6 +146,7 @@ def DeckAcquisition.addBatch (s : DeckAcquisition) (reg : RunRelicRegistry) (loo
 
 def DeckAcquisition.add (s : DeckAcquisition) (reg : RunRelicRegistry) (lookup : CardUpgradeLookup)
     (card : CardInstance) : Except String DeckAcquisition := do
+  if s.ownerDead then return s
   afterDeckCardAdded reg lookup (← s.insert reg lookup card)
 
 structure RunCardResolution where

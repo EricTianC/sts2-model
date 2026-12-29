@@ -74,7 +74,8 @@ private def flight : Except String Bool := do
   let exhausted ← walk fork [⟨3,2⟩,⟨6,3⟩,⟨0,4⟩]
   let [owner] := exhausted.runState.players | throw "missing traveler"
   return (← fork.travelable reg) == [⟨0,2⟩,⟨1,2⟩,⟨3,2⟩,⟨6,2⟩] &&
-    (fork.previewStep reg ⟨2,2⟩).toOption.isNone && owner.relics.any (fun x => x.modelId == boots && x.counter == 3) &&
+    (fork.previewStep reg ⟨2,2⟩).toOption.isNone && owner.relics.any (fun x => x.modelId == boots && x.counter == 3 &&
+      x.internalData.getBoolD InternalKey.relicUsedUp) &&
     (← exhausted.travelable reg) == [⟨0,5⟩] && (exhausted.previewStep reg ⟨6,5⟩).toOption.isNone
 
 private def withQuest (party : List String) : Except String SeededRun := do

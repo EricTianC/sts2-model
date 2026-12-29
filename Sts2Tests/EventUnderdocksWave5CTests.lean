@@ -121,6 +121,9 @@ private def punchOffTest : Except String Bool := do
   let e0 := cs.enemies[0]!
   let e1 := cs.enemies[1]!
   return earlyBlocked &&
+    ev.nav.runState.rngSet.niche.counter == s0.nav.runState.rngSet.niche.counter + 2 &&
+    ev.nav.runState.rngSet.niche == page2.nav.runState.rngSet.niche &&
+    combatExp.nav.runState.rngSet.niche == ev.nav.runState.rngSet.niche &&
     nabbed.phase == .rewards && nabbed.rewards.length == 1 &&
     pNab.deck.any (·.modelId == ModelId.mkCard "INJURY") &&
     combatExp.phase == .combat &&

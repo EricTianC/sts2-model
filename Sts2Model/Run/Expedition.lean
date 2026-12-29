@@ -1,5 +1,7 @@
 import Sts2Model.Run.Expedition.Events
 import Sts2Model.Run.Expedition.Claims
+import Sts2Model.Run.Expedition.BlitzMerchant
+import Sts2Model.Run.Expedition.StartingGrants
 
 namespace Sts2Model.Run
 
@@ -40,11 +42,16 @@ private def openTreasureChestRoom (env : EffectEnv) (s : Expedition) : Except St
         let (extraGold, hp', maxHp') := applyRunGoldGain env.runRelic owner q.goldAmount hp maxHp
         hp := hp'
         maxHp := maxHp'
+        -- The native marker holds a card instance per owner (SpoilsMap.cs:120–147).
+        -- Our map deduplicates model IDs: keep one until the last owner opens.
+        let shared := s.companions.any fun other => other.deck.any fun c =>
+          c.modelId == card.modelId && c.spoilsMapQuest.any fun otherQuest =>
+            otherQuest.actIndex == nav.runState.currentActIndex && otherQuest.coord == some (pt.coord.col, pt.coord.row)
         nav := { nav with
           runState.gold := nav.runState.gold + extraGold
           completedQuests := nav.completedQuests ++
             [(nav.runState.currentActIndex, nav.runState.totalFloors, owner.playerId, card.modelId)]
-          actMap := nav.actMap.removeQuest pt.coord card.modelId }
+          actMap := if shared then nav.actMap else nav.actMap.removeQuest pt.coord card.modelId }
         owner := { owner with deck := owner.deck.filter (·.instanceId != card.instanceId) }
   return { s with
     nav := { nav with runState.players := [owner] }
@@ -57,6 +64,9 @@ def step (env : EffectEnv) (s : Expedition) (action : ExpeditionAction) : Except
   | .terminal _, _ => throw "expedition already ended"
   | _, .abandon => pure { s with phase := .terminal .abandoned, battle := none, rewards := [] }
   | .map, .enterPoint coord room => s.enterPoint env coord room
+  | .ancient (.grants (grant :: rest)), .chooseGrant => s.beginGrant env grant.2 rest
+  | .ancient (.grid grant cards count rounds rest), .chooseRelicCards slots =>
+      s.finishGrantGrid env grant cards count rounds rest slots
   | .ancient (.choosing _ offers supported payload), .chooseAncientRelic slot selected =>
       let some mid := offers[slot]? | throw "ancient relic slot out of range"
       unless supported.contains mid do throw s!"unsupported ancient relic effect: {mid.entry}"
@@ -115,7 +125,9 @@ def step (env : EffectEnv) (s : Expedition) (action : ExpeditionAction) : Except
   | .room, .restHatch => s.restHatch env
   | .room, .openTreasureChest => openTreasureChestRoom env s
   | .room, .enterEvent eventId => s.enterEventRoom env eventId
+  | .room, .buyBlitz slot kind cards => Expedition.purchaseBlitz env s slot kind cards
   | .room, .leaveRoom =>
+      if s.blitzShop.isSome then return (← s.leaveBlitz).resolved
       if s.nav.runState.currentRoom == .shop && s.merchantStock.isNone &&
           s.nav.runState.players.any (Expedition.autoShop env) then throw "automatic shop requires inventory"
       if Expedition.isCombatRoom s.nav.runState.currentRoom then throw "combat room is not settled"
@@ -150,7 +162,10 @@ def step (env : EffectEnv) (s : Expedition) (action : ExpeditionAction) : Except
       if s.requiredRewardCurse.isSome then throw "these rewards must all be claimed"
       let r ← s.rewardAt i
       if r.status == .pending then pure (s.settle i r .skipped) else throw "reward already resolved"
-  | .rewards, .leaveRewards => s.leaveRewards env
+  | .rewards, .leaveRewards => do
+      let next ← s.leaveRewards env
+      if next.phase == .room && (next.blitzShop.bind (·.pending)).isSome then Expedition.resumeBlitz env next
+      else pure next
   | .nextAct, .enterNextAct map => s.enterNextAct map
   | .nextAct, .enterFinalEvent => s.enterFinalEvent env
   | .finalEvent, .confirmVictory => pure { s with phase := .terminal .victory }
@@ -210,7 +225,7 @@ theorem legal_move_adds_one (env : EffectEnv) (s next : Expedition) (dest : MapC
     cases result <;>
       simp [step, phase, Expedition.enterPoint, moveToPoint, found, compatible, prepared, started, fresh, commitDeck, edge,
         bind, Except.bind, pure, Except.pure] at moved <;>
-      subst next <;> rfl
+      exact applyRoomCost_floors _ _ _ moved
 
 /-- Already consumed or skipped offers cannot award gold, even via an alternate index. -/
 theorem resolved_gold_rejected (env : EffectEnv) (s : Expedition) (r : ExpeditionReward) (i j : Nat)

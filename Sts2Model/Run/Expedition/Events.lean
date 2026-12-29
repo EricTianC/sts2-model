@@ -113,6 +113,24 @@ private def completeCrystalSphere (env : EffectEnv) (s : Expedition) (game : Cry
       phase := .rewards, rewards := Expedition.displayOrder offers.reverse
       resumeEvent := some (.settled eventId) }
 
+private def eventCreatures (env : EffectEnv) (s : Expedition) (launch : EventCombatLaunch) :
+    Except String (List Creature × Rng) := do
+  let members := launch.members.map fun m => EncounterMember.mk m.entry m.minHp m.maxHp
+  let rs := s.nav.runState
+  let act ← if h : rs.currentActIndex < 3 then pure (⟨rs.currentActIndex, h⟩ : Fin 3) else throw "invalid combat act"
+  let (rawEnemies, niche') ← prepareEncounterEnemies env members rs.rngSet.niche 200 launch.openingMove
+    (fun i => launch.slots[i]?.getD "") (CombatState.enemyScale (1 + s.companions.length) act .monster)
+  let enemies := List.zipWith (fun (e : Creature) (m : EventCombatMember) =>
+    if m.startingHpReduction > 0 then { e with currentHp := max 1 (e.currentHp - m.startingHpReduction) }
+    else e) rawEnemies launch.members
+  return (enemies, niche')
+
+/-- EventCombatSynchronizer.cs:64–88,147. Materialize once; the fight reuses the layout. -/
+def prepareEventLayout (env : EffectEnv) (s : Expedition) (spec : EventSpec) : Except String Expedition := do
+  let some launch := spec.combatLayout | return s
+  let (enemies, niche) ← eventCreatures env s (launch s.nav.runState)
+  return { s with eventEnemies := some enemies, nav.runState.rngSet.niche := niche }
+
 protected def enterEventRoom (env : EffectEnv) (s : Expedition) (eventId : String) : Except String Expedition := do
   let p ← s.standardRoomPlayer env .event
   let some spec := env.eventSpec eventId | throw s!"unknown event: {eventId}"
@@ -157,27 +175,21 @@ protected def enterEventRoom (env : EffectEnv) (s : Expedition) (eventId : Strin
           vars := vars.set s!"{keyPrefix}{i}" (.nat price)
           rng := next
         nav := nav.setPlayerRngs p.playerId { streams with shops := some rng }
-  pure { s with
+  let entered := { s with
+    eventEnemies := none
     nav := { nav with grabBag := sharedBag, runState := nav.runState.addVisitedEvent (ModelId.mkEvent spec.id) }
     personalRelicBag := personalBag
     phase := .event (.active spec.id "INITIAL" curRng vars) }
+  if s.partyControlled then return entered
+  prepareEventLayout env entered spec
 
 private def launchEventCombat (env : EffectEnv) (s : Expedition) (spec : EventSpec)
     (page : String) (rng : Rng) (vars : InternalData) (launch : EventCombatLaunch) : Except String Expedition := do
   unless spec.isShared do throw s!"cannot enter combat in non-shared event: {spec.id}"
   let p ← s.singlePlayer
-  let members := launch.members.map fun m => EncounterMember.mk m.entry m.minHp m.maxHp
-  let rs := s.nav.runState
-  let act ← if h : rs.currentActIndex < 3 then pure (⟨rs.currentActIndex, h⟩ : Fin 3) else throw "invalid combat act"
-  let (rawEnemies, niche') ← match s.eventEnemies with
-    | some enemies => pure (enemies, rs.rngSet.niche)
-    | none =>
-      prepareEncounterEnemies env members rs.rngSet.niche 200 launch.openingMove
-        (fun i => launch.slots[i]?.getD "")
-        (CombatState.enemyScale (1 + s.companions.length) act .monster)
-  let enemies := List.zipWith (fun (e : Creature) (m : EventCombatMember) =>
-    if s.eventEnemies.isNone && m.startingHpReduction > 0 then { e with currentHp := max 1 (e.currentHp - m.startingHpReduction) }
-    else e) rawEnemies launch.members
+  let (enemies, niche') ← match s.eventEnemies with
+    | some enemies => pure (enemies, s.nav.runState.rngSet.niche)
+    | none => eventCreatures env s launch
   let mut nextId := freshDeckId p.deck s.nextInstanceId
   let mut rewardsRev : List ExpeditionReward := []
   for entry in launch.extraSpecialCards do

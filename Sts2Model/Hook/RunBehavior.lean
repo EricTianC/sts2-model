@@ -159,6 +159,7 @@ inductive RunRewardSpec where
   | relicOfRarity (rarity : RelicRarity)
   | specificRelic (modelId : ModelId)
   | cards (encounter : Bool)
+  | defaultOddsCards
   | uniformCards (rarity : CardRarity)
   | colorlessCards
   | classUniformCards (characterId : ModelId) (rarity : CardRarity)
@@ -434,6 +435,8 @@ structure EventOptionSpec where
 /-- Data-driven ordinary/shared event specification (`Core.Models/EventModel.cs`). -/
 structure EventSpec where
   id            : String
+  /-- EventRoom.cs:63–74 generates these creatures after BeginEvent, even if the player never fights. -/
+  combatLayout : Option (RunState → EventCombatLaunch) := none
   isShared      : Bool := false
   /-- A custom screen can exit without using EventSynchronizer's ballot. -/
   customExit    : Option String := none

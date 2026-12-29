@@ -86,7 +86,7 @@ def moveToPoint (env : EffectEnv) (s : Expedition) (coord : MapCoord) (room : Ro
     unless coord == s.nav.actMap.startPoint do throw "first point must be the act start"
   else
     if s.nav.visited.contains coord then throw "map point already visited"
-    if flight && !(shouldAllowFreeTravel env.runRelic s.nav.runState.players &&
+    if flight && !((s.nav.rules.freeTravel || shouldAllowFreeTravel env.runRelic s.nav.runState.players) &&
         coord.row == s.nav.currentCoord.row + 1) then throw "map edge does not exist"
   let moved := { s.setRoom room with
     phase := .room, nav.currentCoord := coord, nav.visited := s.nav.visited ++ [coord]
@@ -101,13 +101,34 @@ def afterRoomEntry (s : Expedition) (reg : RunRelicRegistry) (pointType : MapPoi
     (p' :: acc, g', hp', mhp')) ([], rs.gold, s.currentHp, s.maxHp)
   { s with currentHp := hp, maxHp, nav.runState.gold := gold, nav.runState.players := playersRev.reverse }
 
+/-- Terminal.cs:14–28 applies once to the base room, after relic entry hooks.
+    Any HP exceeding the new cap passes through the usual non-card damage hooks. -/
+def applyRoomCost (s : Expedition) (env : EffectEnv) : Except String Expedition := do
+  if !s.nav.rules.terminal || s.maxHp ≤ 1 then return s
+  let p ← s.singlePlayer
+  return s.commitDeck (← loseRunMaxHp (some env.behaviorReg) s.nav.runState (s.deckState p) 1)
+
+theorem applyRoomCost_floors (s next : Expedition) (env : EffectEnv)
+    (ok : s.applyRoomCost env = .ok next) :
+    next.nav.runState.totalFloors = s.nav.runState.totalFloors := by
+  unfold applyRoomCost at ok
+  split at ok
+  · cases ok; rfl
+  · cases hp : s.singlePlayer with
+    | error msg => simp [hp, bind, Except.bind] at ok
+    | ok p =>
+      cases loss : loseRunMaxHp (some env.behaviorReg) s.nav.runState (s.deckState p) 1 <;>
+        simp [hp, loss, bind, Except.bind, pure, Except.pure] at ok
+      subst next
+      rfl
+
 protected def enterPoint (env : EffectEnv) (s : Expedition) (coord : MapCoord)
     (room : RoomType) : Except String Expedition := do
   let (moved, pointType, flight) ← moveToPoint env s coord room
-  return moved.afterRoomEntry env.runRelic pointType flight
+  (moved.afterRoomEntry env.runRelic pointType flight).applyRoomCost env
 
 def enterAncient (s : Expedition) (spec : AncientSpec) (offers : List ModelId)
-    (runRelics : RunRelicRegistry := fun _ => RunRelicBehavior.neutral)
+    (env : EffectEnv := {})
     (rewardCharacter : Option ModelId := none) :
     Except String Expedition := do
   unless s.phase == .map do throw "action is not allowed in the current expedition phase"
@@ -116,8 +137,7 @@ def enterAncient (s : Expedition) (spec : AncientSpec) (offers : List ModelId)
       (s.nav.actMap.getPoint start).any (·.pointType == .ancient) do
     throw "ancient must be entered at the start of its act"
   s.checkStandardRun true
-  if s.nav.runState.isBlitz then throw "unsupported Blitz ancient options"
-  let entered ← Expedition.enterPoint { runRelic := runRelics } s start .event
+  let entered ← Expedition.enterPoint env s start .event
   let p ← entered.singlePlayer
   unless spec.validOffers p offers do throw "invalid resolved ancient offers"
   -- Darv.cs:157–165, DustyTome.cs:SetupForPlayer: the roll belongs to display,
@@ -125,7 +145,7 @@ def enterAncient (s : Expedition) (spec : AncientSpec) (offers : List ModelId)
   let mut nav := entered.nav
   let mut payload := rewardCharacter
   for mid in offers do
-    if let .upgradedClassCard targets := (runRelics mid).pickup then
+    if let .upgradedClassCard targets := (env.runRelic mid).pickup then
       let streams := nav.rngsFor p.playerId
       let some rng := streams.rewards | throw "missing player Rewards RNG"
       let ids := targets.filterMap fun (id, entry) =>
@@ -149,7 +169,7 @@ protected def enterNextAct (s : Expedition) (map : ActMap) : Except String Exped
 
 protected def enterFinalEvent (env : EffectEnv) (s : Expedition) : Except String Expedition := do
   unless s.nav.runState.currentActIndex + 1 == s.actCount do throw "not the last act"
-  let entered := (s.setRoom .event).afterRoomEntry env.runRelic .unassigned false
+  let entered ← ((s.setRoom .event).afterRoomEntry env.runRelic .unassigned false).applyRoomCost env
   pure { entered with phase := .finalEvent }
 
 end Expedition

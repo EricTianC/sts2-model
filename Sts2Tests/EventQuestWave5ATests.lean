@@ -71,6 +71,8 @@ private def lanternKeyReturnGoldTest : Except String Bool := do
   let returned ← step ev (.chooseEventOption 0)
   let left ← step returned .leaveRoom
   return returned.nav.runState.gold == 225 &&
+    ev.nav.runState.rngSet.niche.counter == s0.nav.runState.rngSet.niche.counter + 1 &&
+    returned.nav.runState.rngSet.niche == ev.nav.runState.rngSet.niche &&
     (match returned.phase with | .event (.settled "THE_LANTERN_KEY") => true | _ => false) &&
     left.phase == .map
 

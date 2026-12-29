@@ -16,14 +16,16 @@ def resolveMapVote (run : PartyRun) (reg : RunRelicRegistry) (votes : List MapCo
   return (coord, { run with mapSelection := rng })
 
 /-- Reconstruct each native float accumulator by repeated addition of the
-    base odds. Multiplication rounds differently. Standard/Dread have no
-    modifier changing the increment (UnknownMapPointOdds.cs:122–182). -/
+    base odds. Multiplication rounds differently (UnknownMapPointOdds.cs:122–182). -/
 private def accumulated (v : Dec) (pct : Nat) (base : Float32) : Float32 :=
   let increments := (v.mul (Dec.ofNat 100)).truncate.toNat / pct
   (List.range increments).foldl (fun x _ => x + base) 0
 
 def rollUnknown (run : PartyRun) (reg : RunRelicRegistry) (point : MapPoint) :
     Except String (RoomType × PartyRun) := do
+  if run.nav.rules.firstRun then
+    if run.nav.counts.unknown < 2 then return (.event, run)
+    if run.nav.counts.unknown == 2 then return (.monster, run)
   let allShops := !point.children.isEmpty && point.children.all fun c =>
     (run.nav.actMap.getPoint c).any (·.pointType == .shop)
   let base := if run.previousRoom == some .shop || allShops then [RoomType.shop] else []
@@ -35,16 +37,27 @@ def rollUnknown (run : PartyRun) (reg : RunRelicRegistry) (point : MapPoint) :
   let (sample, rng) := run.nav.runState.rngSet.unknownMap.nextFloat32
   let mut chosen := initial
   let mut sum : Float32 := 0
+  -- DeadlyEvents.cs:16–31 changes the elite base, but only the increment
+  -- for treasure. Repeated Float32 additions keep the native rounding.
+  let dangerous := run.nav.rules.deadlyEvents
+  let treasure := if dangerous then
+      (List.range (((u.treasureOdds.mul (Dec.ofNat 100)).truncate.toNat - 2) / 4)).foldl
+        (fun (x : Float32) _ => x + 0.04) 0.02
+    else accumulated u.treasureOdds 2 0.02
   for (kind, value) in [(RoomType.monster, accumulated u.monsterOdds 10 0.1),
-      (.treasure, accumulated u.treasureOdds 2 0.02), (.shop, accumulated u.shopOdds 3 0.03)] do
-    if allowed kind then
+      (.elite, if dangerous then accumulated u.eliteOdds 10 0.1 else -1),
+      (.treasure, treasure), (.shop, accumulated u.shopOdds 3 0.03)] do
+    if allowed kind && value ≥ 0 then
       sum := sum + value
       if sample ≤ sum then
         chosen := kind
         break
   let odds := UnknownMapPointOdds.trackedTypes.foldl (fun acc t =>
     if chosen == t then acc.setOdds t (u.getBaseOdds t)
-    else if allowed t then acc.setOdds t ((u.getOdds t).add (u.getBaseOdds t)) else acc) u
+    else if allowed t then
+      let added := u.getBaseOdds t
+      acc.setOdds t ((u.getOdds t).add (if dangerous && t == .treasure then added.add added else added))
+    else acc) u
   return (chosen, { run with nav.unknownOdds := odds, nav.runState.rngSet.unknownMap := rng })
 
 private def nextEvent (run : PartyRun) (env : EffectEnv) : Except String (String × ActRoomSet) := do
@@ -74,13 +87,20 @@ inductive Arrival where
 
 def Arrival.finish (arrival : Arrival) (env : EffectEnv) : Except String PartyRun := do
   match arrival with
-  | .ready run => pure run
+  | .ready run =>
+    let some seat := run.seats.head? | throw "empty party"
+    let .event (.active id ..) := seat.progress.phase | return run
+    let some spec := env.eventSpec id | throw s!"unknown event: {id}"
+    if spec.combatLayout.isNone then return run
+    let entered ← Expedition.prepareEventLayout env (← run.atSeat 0) spec
+    return { run with eventEnemies := entered.eventEnemies, nav.runState.rngSet.niche := entered.nav.runState.rngSet.niche }
   | .merchant stocked pointType flight =>
     let mut cur := stocked
     for slot in [:stocked.seats.length] do
       let s ← cur.atSeat slot
-      let entered := s.afterRoomEntry env.runRelic pointType flight
-      cur ← cur.updateSeat slot (← Expedition.openShop env entered)
+      let entered ← (s.afterRoomEntry env.runRelic pointType flight).applyRoomCost env
+      let ready ← if entered.nav.runState.isBlitz then pure entered else Expedition.openShop env entered
+      cur ← cur.updateSeat slot ready
     return cur
 
 /-- TreasureRoom.EnterInternal calls BeginRelicPicking after entry hooks and
@@ -90,26 +110,37 @@ private def reserveTreasure (run : PartyRun) (env : EffectEnv) : Except String P
   let mut bag := run.nav.grabBag
   let mut rng := rs.rngSet.treasureRoomRelics
   let mut relics := []
-  for (p, slot) in rs.players.zipIdx do
-    let some seat := run.seats[slot]? | throw "missing treasure seat"
-    if run.nav.runState.isBlitz then throw "unsupported Blitz treasure room"
-    unless seat.progress.personalRelicBag.isSome do throw "missing personal relic bag"
-    if shouldGenerateTreasure env.runRelic p then
+  let mut seats := run.seats
+  -- TreasureRoomRelicSynchronizer.cs:128–148: Blitz adds one more roll
+  -- per seat independently of the permission gate on the first pass.
+  for pass in [:(if rs.isBlitz then 2 else 1)] do
+    for (p, slot) in rs.players.zipIdx do
+      let some seat := run.seats[slot]? | throw "missing treasure seat"
+      let some personal := seat.progress.personalRelicBag | throw "missing personal relic bag"
+      if pass == 0 && !shouldGenerateTreasure env.runRelic p then continue
       let some spec := seat.progress.nativeCharacterPools | throw "missing native treasure pool"
       if relics.isEmpty then bag := spec.pruneRelicBag rs.totalFloors bag
       let (sample, next) := rng.nextFloat32
+      if pass == 0 && rs.players.length == 1 && run.nav.counts.treasure ≤ 1 then
+        if let some forced := seat.progress.tutorial.treasure.head? then
+          if personal.contains forced then
+            seats := seats.set slot { seat with progress.personalRelicBag := some (personal.removeRelic forced) }
+            bag := bag.removeRelic forced
+            relics := forced :: relics
+            rng := next
+            continue
       let (remaining, drawn) := bag.pullFromFront (rarityOfRelicSample sample)
       let relic ← match drawn with
         | some id => do
           unless spec.sharedRelics.any (fun row => ModelId.mkRelic row.id == id) do
             throw s!"unknown shared treasure relic: {id}"
           pure id
-        | none => pure (ModelId.mkRelic "CIRCLET") -- RelicFactory.FallbackRelic
+        | none => pure fallbackRelic
       relics := relic :: relics
       bag := remaining
       rng := next
-  return { run with nav.grabBag := bag, nav.runState.rngSet.treasureRoomRelics := rng
-                    treasureRelics := relics.reverse }
+  return { run with seats, nav.grabBag := bag, nav.runState.rngSet.treasureRoomRelics := rng
+                    treasureRelics := relics.reverse, extraTreasureRound := rs.isBlitz }
 
 /-- RunManager.cs:952–1010,1045–1085,1298–1309. Draw the room once, then
     enter it for each owner from the same previous coordinate and floor. -/
@@ -127,7 +158,15 @@ def arrive (run : PartyRun) (env : EffectEnv) (coord : MapCoord)
     | .boss => pure (.boss,run)
     | .restSite => pure (.restSite,run)
     | .unassigned => throw "unassigned map point"
-  let mut cur := start
+  let counts := start.nav.counts
+  let counts := if pt.pointType == .unknown then { counts with unknown := counts.unknown + 1 } else counts
+  let counts := match room with
+    | .monster => { counts with monsters := counts.monsters + 1 }
+    | .elite => if pt.pointType == .elite then { counts with elites := counts.elites + 1 } else counts
+    | .boss => { counts with bosses := counts.bosses + 1 }
+    | .treasure => { counts with treasure := counts.treasure + 1 }
+    | _ => counts
+  let mut cur := { start with nav.counts := counts }
   let mut event := none
   let mut encounter := none
   if room == .event && pt.pointType != .ancient then
@@ -148,7 +187,8 @@ def arrive (run : PartyRun) (env : EffectEnv) (coord : MapCoord)
     if room == .shop then
       let (moved, kind, flight) ← Expedition.moveToPoint env before coord room
       merchant := some (kind, flight)
-      cur ← cur.updateSeat slot (← moved.stockCharacter env)
+      let stocked ← if moved.nav.runState.isBlitz then Expedition.stockBlitz env moved else moved.stockCharacter env
+      cur ← cur.updateSeat slot stocked
     else
       let entered ← if pt.pointType == .ancient then ancient before cur.rooms
         else before.step env (.enterPoint coord room)

@@ -28,7 +28,8 @@ def sharedEvent (run : PartyRun) (env : EffectEnv)
     let next ← { s with eventEnemies := cur.eventEnemies, nav.runState.currentRoom := .event }.step env
       (.chooseEventOption winner selected)
     cur ← cur.updateSeat slot next
-    if let some enemies := next.eventEnemies then
+    if next.nav.runState.currentRoom == .monster then
+      let some enemies := next.eventEnemies | throw "event did not supply enemies"
       let some id := next.encounter | throw "event did not supply a combat ID"
       if cur.encounter.any (· != id.entry) then throw "event combat mismatch"
       cur := { cur with encounter := some id.entry, eventEnemies := some enemies }
@@ -44,6 +45,7 @@ def choose (run : PartyRun) (env : EffectEnv) (slot : Nat) (action : ExpeditionA
     let .event (.active id ..) := s.phase | throw "no active event"
     let some spec := env.eventSpec id | throw s!"unknown event: {id}"
     if spec.isShared then throw "shared event requires a ballot"
+  | .chooseGrant | .buyBlitz ..
   | .chooseAncientRelic .. | .chooseRelicCard .. | .chooseRelicBundle .. | .chooseRelicCards ..
   | .buyMerchantCard .. | .buyMerchantPotion .. | .buyMerchantRelic .. | .removeMerchantCard ..
   | .restHeal | .restSmith .. | .cancelSmith | .restLift | .restDig .. | .restCook .. | .restClone | .restKindle
@@ -56,6 +58,11 @@ def choose (run : PartyRun) (env : EffectEnv) (slot : Nat) (action : ExpeditionA
       throw "unresolved treasure chest"
   | _ => throw "not a personal room choice"
   let updated ← run.updateSeat slot (← s.step env action)
+  let updated := match run.nav.rules.removeAfterReplacement, updated.nav.rules.removeAfterReplacement with
+    | some id, none =>
+      { updated with seats := updated.seats.map fun seat =>
+          { seat with progress.personalRelicBag := seat.progress.personalRelicBag.map (·.removeRelic id) } }
+    | _, _ => updated
   let updated := if updated.nav.eventOnlyAct != run.nav.eventOnlyAct then
       let (players, m) := attachSpoilsMapToActMap updated.nav.runState.players updated.nav.actMap
         updated.nav.runState.currentActIndex
@@ -140,8 +147,8 @@ def mend (run : PartyRun) (env : EffectEnv) (slot target : Nat) : Except String 
   let (sync,id) := sync.reserveChoiceId owner.playerId
   let sync := sync.recordChoice owner.playerId id (.creature player.creatureId)
   let cur ← run.updateSeat slot (giver.spendRest env owner .mend)
-  let healed := recipient.healAtRest env player
-  return { cur with choiceSync := sync, seats := cur.seats.modify target fun t =>
-    { t with progress.currentHp := healed.currentHp, progress.maxHp := healed.maxHp } }
+  let healed ← (← cur.atSeat target).healAtRest env player
+  let next ← cur.updateSeat target healed
+  return { next with choiceSync := sync }
 
 end Sts2Model.Run.PartyRun

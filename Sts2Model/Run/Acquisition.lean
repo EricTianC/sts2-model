@@ -279,30 +279,47 @@ private def finishGeneratedMap (nav : RunNavigationState) (reg : RunRelicRegistr
     visited, currentCoord := ActMap.lastCoord m.startPoint visited
     runState.players := players, actMap := marked }
 
-/-- RunManager.GenerateMap (fresh maps, all epochs revealed). RunState.cs:576–603
-    visits all permanent decks before relics. The quest replacement has its own
-    RNG and skips StandardActMap's final geometric passes. -/
-def RunNavigationState.applyGeneratedMapHooks (nav : RunNavigationState)
-    (reg : RunRelicRegistry) (spec : StandardMapSpec) (moreElites : Bool) :
-    Except String (RunNavigationState × Option Rng) := do
+/-- RunState.cs:576–603 visits all permanent decks before relics, then modifiers.
+    Every matching quest creates the same map; only the last path relic survives. -/
+def RunNavigationState.mapReplacements (nav : RunNavigationState) (reg : RunRelicRegistry) :
+    Bool × Option (List MapPointType) := Id.run do
   let index := nav.runState.currentActIndex
-  let active := nav.runState.players.filter (·.isActiveForHooks)
-  let multi := nav.runState.players.length > 1
-  let mut m := nav.actMap
-  let mut questRng := none
-  -- Every matching card constructs the same map from the same independent seed.
-  if active.any (fun p => p.deck.any fun c => c.spoilsMapQuest.any (·.actIndex == index)) then
-    let raw ← StandardMap.generateHourglass nav.runState.rngSet.seed spec multi moreElites
-    let (typed, rng) := StandardMap.assignTypes raw false
-    let (pruned, rng) ← StandardMap.pruneAndRepair typed raw.quotas rng
-    m := pruned
-    questRng := some rng
+  let players := nav.runState.players
+  let quest := players.any fun p =>
+    p.isActiveForHooks && p.deck.any fun c => c.spoilsMapQuest.any (·.actIndex == index)
+  let mut route := none
   if nav.eventOnlyAct == some index then
-    for p in active do
+    let multi := players.length > 1
+    for p in players do
+      if !p.isActiveForHooks then continue
       for r in p.relics do
         if r.isMelted then continue
         if let .replacePath solo party := (reg r.modelId).pickup then
-          m := linearActMap (if multi then party else solo)
+          route := some (if multi then party else solo)
+  return (quest, route)
+
+/-- The quest replacement has its own RNG and skips StandardActMap's final
+    geometric passes. A count modifier only rebuilds it if no path relic won. -/
+def RunNavigationState.applyGeneratedMapHooks (nav : RunNavigationState)
+    (reg : RunRelicRegistry) (spec : StandardMapSpec) (moreElites : Bool)
+    (replacements : Bool × Option (List MapPointType) := nav.mapReplacements reg)
+    (overrideCounts : Option (ActMap → MapTypeOverride) := none) :
+    Except String (RunNavigationState × Option Rng) := do
+  let (quest, route) := replacements
+  let mut m := nav.actMap
+  let mut questRng := none
+  if quest then
+    let generate := fun counts => do
+      let raw ← StandardMap.generateHourglass nav.runState.rngSet.seed spec
+        (nav.runState.players.length > 1) moreElites counts
+      StandardMap.finishHourglass raw
+    let (base, rng) ← generate none
+    let (pruned, rng) ← match route, overrideCounts with
+      | none, some modify => generate (some (modify base))
+      | _, _ => pure (base, rng)
+    m := pruned
+    questRng := some rng
+  if let some path := route then m := linearActMap path
   return (← finishGeneratedMap { nav with actMap := m } reg, questRng)
 
 /-- Obtain a resolved run relic and apply its pickup program to the owning player's permanent deck,

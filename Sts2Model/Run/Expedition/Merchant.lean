@@ -23,7 +23,7 @@ protected def stockNative (env : EffectEnv) (s : Expedition) (pools : StandardMe
     { s with
       nav := nav
       personalRelicBag := some personal
-      merchantStock := some { native := some native, merchantPools := some pools } }
+      merchantStock := some { native := some native, merchantPools := some pools, removalUsed := p.extraDeckCopies > 0 } }
 
 protected def stockCharacter (s : Expedition) (env : EffectEnv) : Except String Expedition := do
   let some spec := s.nativeCharacterPools | throw "missing initialized native character pools"

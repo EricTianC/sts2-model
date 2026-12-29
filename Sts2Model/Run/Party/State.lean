@@ -39,7 +39,9 @@ structure PartyRun extends RunSession where
   actId : String
   remainingActs : List (String × ActRoomSet)
   previousRoom : Option RoomType := none
+  mapRng : Option Rng := none
   treasureRelics : List ModelId := []
+  extraTreasureRound : Bool := false
   encounter : Option String := none
   eventEnemies : Option (List Creature) := none
   deriving Repr, BEq

@@ -88,7 +88,7 @@ protected def applyEventEffect (env : EffectEnv) (s : Expedition) (rng : Rng)
       pure ({ s with currentHp := newHp }, rng, false)
   | .mimicRestSiteHeal => do
       let p ← s.singlePlayer
-      let next ← Expedition.offerRunRewards env (s.healAtRest env p)
+      let next ← Expedition.offerRunRewards env (← s.healAtRest env p true)
         (restSiteHealRewards env.runRelic p)
       pure (next, rng, false)
   | .dealDamage amount props => do
@@ -110,7 +110,7 @@ protected def applyEventEffect (env : EffectEnv) (s : Expedition) (rng : Rng)
       let (rolled, nextRew) ← match kind with
         | .colorlessDefaultOdds => do
             let (cards, _, next) ← rollStandardCombatCardsCount env.upgradeSpec pool.colorlessCards
-              s.nav.runState.currentActIndex .regularEncounter s.nav.rarityOdds rewRng 1 true
+              s.nav.runState.currentActIndex .regularEncounter s.nav.rarityOdds rewRng 1 true (rollUpgrade := false)
             pure (cards, next)
         | .classRareUniformNoUpgrade =>
             rollUniformCards pool.cards .rare 1 rewRng
@@ -120,7 +120,7 @@ protected def applyEventEffect (env : EffectEnv) (s : Expedition) (rng : Rng)
                 | throw s!"unknown reward card: {cand.modelId.entry}"
               return prefab.cardType == .power
             let (cards, _, next) ← rollStandardCombatCardsCount env.upgradeSpec filtered
-              s.nav.runState.currentActIndex .regularEncounter s.nav.rarityOdds rewRng 1 true
+              s.nav.runState.currentActIndex .regularEncounter s.nav.rarityOdds rewRng 1 true (rollUpgrade := false)
             pure (cards, next)
         | .classZeroCostDefaultOdds => do
             let filtered ← pool.cards.filterM fun cand => do
@@ -128,7 +128,7 @@ protected def applyEventEffect (env : EffectEnv) (s : Expedition) (rng : Rng)
                 | throw s!"unknown reward card: {cand.modelId.entry}"
               return prefab.energyCost.canonical == 0 && !prefab.energyCost.costsX
             let (cards, _, next) ← rollStandardCombatCardsCount env.upgradeSpec filtered
-              s.nav.runState.currentActIndex .regularEncounter s.nav.rarityOdds rewRng 1 true
+              s.nav.runState.currentActIndex .regularEncounter s.nav.rarityOdds rewRng 1 true (rollUpgrade := false)
             pure (cards, next)
       let cards ← rolled.mapM fun c => Expedition.materializeOfferedCard env p.playerId "event" c.candidate c.upgraded
       let result ← modifyRunCards env.runRelic env.upgradeSpec p (.reward false false false false) cards (some nextRew)
@@ -290,7 +290,7 @@ protected def applyEventEffect (env : EffectEnv) (s : Expedition) (rng : Rng)
       let (rolled, nextRew) ← match kind with
         | .classDefaultOdds => do
             let (cards, _, next) ← rollStandardCombatCardsCount env.upgradeSpec pool.cards
-              s.nav.runState.currentActIndex .regularEncounter s.nav.rarityOdds rewRng generatedCount true
+              s.nav.runState.currentActIndex .regularEncounter s.nav.rarityOdds rewRng generatedCount true (rollUpgrade := false)
             pure (cards, next)
         | .classCommonUniform =>
             rollUniformCards pool.cards .common generatedCount rewRng

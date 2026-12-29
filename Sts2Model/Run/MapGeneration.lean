@@ -25,12 +25,20 @@ structure MapQuotas where
   unknowns : Nat
   deriving Repr, DecidableEq
 
+/-- A supplied MapPointTypeCounts replaces the draws, not just their result.
+    Only initial assignment observes PointTypesThatIgnoreRules. -/
+structure MapTypeOverride where
+  quotas : MapQuotas
+  ignoreRules : List MapPointType := []
+  deriving Repr, DecidableEq
+
 /-- Result of GenerateMap, before AssignPointTypes. Even the external nodes are
     still unassigned. Keep the advanced local stream for the following passes. -/
 structure RawActMap where
   graph : ActMap
   quotas : MapQuotas
   rng : Rng
+  ignoreRules : List MapPointType := []
   deriving Repr, DecidableEq
 
 namespace StandardMap
@@ -121,12 +129,16 @@ private def hourglassStep (rows : Nat) (points : List MapPoint) (src : MapCoord)
   return (⟨col,row⟩,rng)
 
 private def generatePaths (rng : Rng) (spec : StandardMapSpec) (rows : Nat)
-    (moreElites doubleBoss : Bool)
+    (moreElites doubleBoss : Bool) (counts : Option MapTypeOverride)
     (step : List MapPoint → MapCoord → Rng → Except String (MapCoord × Rng)) :
     Except String RawActMap := do
-  if let .gaussian mean := spec.rests then
-    unless 6 ≤ mean && mean ≤ 7 do throw "rest mean outside [6,7]"
-  let (quotas, initial) := drawQuotas spec moreElites rng
+  let (quotas, ignoreRules, initial) ← match counts with
+    | some counts => pure (counts.quotas, counts.ignoreRules, rng)
+    | none => do
+      if let .gaussian mean := spec.rests then
+        unless 6 ≤ mean && mean ≤ 7 do throw "rest mean outside [6,7]"
+      let (q, next) := drawQuotas spec moreElites rng
+      pure (q, [], next)
   let mut rng := initial
   let mut points : List MapPoint := []
   let mut first := none
@@ -148,22 +160,28 @@ private def generatePaths (rng : Rng) (spec : StandardMapSpec) (rows : Nat)
   let grid := grid.map fun p => if p.coord.row == rows then { p with children := [boss] } else p
   let bosses := ⟨boss,.unassigned,second.toList⟩ :: second.toList.map (fun c => MapPoint.mk c .unassigned [])
   return ⟨{ mapLength := rows+1, bossPoint := boss, secondBossPoint := second,
-            points := start :: grid ++ bosses }, quotas, rng⟩
+            points := start :: grid ++ bosses }, quotas, rng, ignoreRules⟩
+
+def actMapRng (seed : UInt64) (actIndex : Nat) : Rng :=
+  Rng.ofSeed (seed + xxh64String s!"act_{actIndex + 1}_map")
 
 /-- StandardActMap.cs:91–105,115–239. The ancient and bosses are outside
     the grid. Their edges use a left-to-right scan, not path insertion order. -/
 def generateRaw (seed : UInt64) (actIndex : Nat) (spec : StandardMapSpec)
-    (multiplayer moreElites doubleBoss : Bool) : Except String RawActMap := do
-  let rng := Rng.ofSeed (seed + xxh64String s!"act_{actIndex + 1}_map")
-  generatePaths rng spec (spec.baseRooms - (if multiplayer then 1 else 0)) moreElites doubleBoss nextCoord
+    (multiplayer moreElites doubleBoss : Bool) (counts : Option MapTypeOverride := none) :
+    Except String RawActMap :=
+  generatePaths (actMapRng seed actIndex) spec (spec.baseRooms - (if multiplayer then 1 else 0))
+    moreElites doubleBoss counts nextCoord
 
 /-- At the treasure row the allowed radius is zero, so no stray node can
     require redirection (SpoilsActMap.cs:123–155). -/
 def generateHourglass (seed : UInt64) (spec : StandardMapSpec)
-    (multiplayer moreElites : Bool) : Except String RawActMap := do
+    (multiplayer moreElites : Bool) (counts : Option MapTypeOverride := none) :
+    Except String RawActMap := do
   let rows := spec.baseRooms - (if multiplayer then 1 else 0)
   unless rows ≥ 7 do throw "hourglass treasure row out of bounds"
-  generatePaths (Rng.ofSeed (seed + xxh64String "spoils_map")) spec rows moreElites false (hourglassStep rows)
+  generatePaths (Rng.ofSeed (seed + xxh64String "spoils_map")) spec rows moreElites false counts
+    (hourglassStep rows)
 
 end StandardMap
 end Sts2Model.Run

@@ -8,7 +8,8 @@ open Sts2Model.Core
 private def gridPoint (m : ActMap) (p : MapPoint) : Bool :=
   0 < p.coord.row && p.coord.row < m.mapLength
 
-private def modifiable (m : ActMap) (p : MapPoint) : Bool :=
+/-- CanBeModified excludes the external points and the three fixed rows. -/
+def modifiable (m : ActMap) (p : MapPoint) : Bool :=
   gridPoint m p && p.coord.row != 1 && p.coord.row != m.mapLength - 7 && p.coord.row != m.mapLength - 1
 
 private def parents (m : ActMap) (c : MapCoord) : List MapPoint :=
@@ -52,7 +53,7 @@ def assignTypes (raw : RawActMap) (replaceTreasure : Bool) : ActMap × Rng := Id
     rng := next
     for c in order do
       if queue.isEmpty then break
-      if let some kind := queue.find? (canPlace m c) then
+      if let some kind := queue.find? (fun k => raw.ignoreRules.contains k || canPlace m c k) then
         m := setType m c kind
         queue := queue.erase kind
   let points := m.points.map fun p =>
@@ -256,6 +257,11 @@ def postProcess (graph : ActMap) : ActMap :=
   let m := straighten (spread (center graph))
   let grid := (m.points.filter (gridPoint m)).mergeSort fun a b => coordLE a.coord b.coord
   { m with points := m.points.filter (·.coord.row == 0) ++ grid ++ m.points.filter (·.coord.row ≥ m.mapLength) }
+
+/-- SpoilsActMap.cs:92–105 skips the final geometric passes. -/
+def finishHourglass (raw : RawActMap) : Except String (ActMap × Rng) :=
+  let (assigned,rng) := assignTypes raw false
+  pruneAndRepair assigned raw.quotas rng
 
 /-- StandardActMap.cs:105–112. The only RNG advanced here is the one that
     was left by path generation. Geometry changes are deterministic. -/

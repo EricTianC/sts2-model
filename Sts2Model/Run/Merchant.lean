@@ -19,17 +19,11 @@ structure RolledMerchantCard where
   onSale : Bool := false
   deriving Repr, DecidableEq
 
--- Godot Mathf.RoundToInt(float) uses MathF.Round (midpoint to even).
-private def roundMerchantCost (value : Float32) : Nat :=
-  let whole := value.toUInt64
-  let fraction := value - whole.toFloat32
-  if 0.5 < fraction || (fraction == 0.5 && whole % 2 == 1) then whole.toNat + 1
-  else whole.toNat
 
 private def merchantPriceFromSample (base : Nat) (minimum maximum : Float32) (sample : Float) : Nat :=
   -- Rng.NextFloat(min, max) subtracts in single precision but scales and offsets the double sample.
   let multiplier := (sample * (maximum - minimum).toFloat + minimum.toFloat).toFloat32
-  roundMerchantCost (base.toUInt64.toFloat32 * multiplier)
+  roundRunCost (base.toUInt64.toFloat32 * multiplier)
 
 /-- Roll one price for a nonnegative native base and multiplier range. -/
 def merchantPrice (base : Nat) (minimum maximum : Float32) (rng : Rng) : Nat × Rng :=
@@ -44,7 +38,7 @@ private def cardBasePrice (rarity : CardRarity) (colorless : Bool) : Nat :=
     | .rare => 150
     | .uncommon => 75
     | _ => 50
-  if colorless then roundMerchantCost (base.toUInt64.toFloat32 * 1.15) else base
+  if colorless then roundRunCost (base.toUInt64.toFloat32 * 1.15) else base
 
 private structure MerchantColoredStock where
   attacks : RewardRarityStock := {}
@@ -204,7 +198,7 @@ private def rollRelicQuote (rules : Std.HashMap ModelId MerchantRelicRule)
   let (bag, chosen) := personal.pullFromBackMatching rarity fun mid =>
     !blacklist.contains mid && rules[mid]?.any (·.allowedInShop)
   let (id, base) ← match chosen with
-    | none => pure (ModelId.mkRelic "CIRCLET", 1)
+    | none => pure (fallbackRelic, 1)
     | some mid => do
       let some rule := rules[mid]? | throw "missing merchant relic eligibility or base price"
       pure (mid, rule.basePrice)
@@ -353,6 +347,11 @@ structure CharacterPoolSpec where
   potions        : List RewardPotionCandidate := []
   sharedRelics   : List NativeRelicRow := []
   classRelics    : List NativeRelicRow := []
+  blitzBannedCards : List String := []
+  classCardPools : List (ModelId × List RewardCardCandidate) := []
+  modifierClassCards : List (ModelId × List MerchantCardCandidate) := []
+  bannedRelics   : List ModelId := []
+  blitz          : Bool := false
   multiplayer    : Bool := false
   deriving Repr, DecidableEq
 
@@ -361,29 +360,50 @@ def CharacterPoolSpec.combatRewardPools (spec : CharacterPoolSpec) : StandardCom
   , potions := spec.potions
   , colorlessCards := spec.colorlessCards.map (·.candidate) }
 
-/-- `RelicModel.cs:441–451,478–486`, for standard and Dread runs. -/
+/-- `CharacterCards.cs:46–56`, `RunState.cs:600–604`: modifiers see the pool
+    union *after* relics. `prior` lists character pools already included in
+    `cards`; a colorless-only offer starts with no such pools. -/
+def CharacterPoolSpec.cardRewardPools (spec : CharacterPoolSpec) (prior : List ModelId)
+    (cards : List RewardCardCandidate) : List RewardCardCandidate :=
+  let extra := spec.modifierClassCards.flatMap fun (id, group) =>
+    if prior.contains id then [] else group.map (·.candidate)
+  if extra.isEmpty then cards else cards ++ extra
+
+/-- `RelicModel.cs:478–486`: the Elite in Blitz is zero-based point 3 of 6,
+    with two additional floors (Ancient and boss) in each act. -/
 private def CharacterPoolSpec.isLateInAct3 (spec : CharacterPoolSpec) (totalFloors : Nat) : Bool :=
-  totalFloors ≥ (if spec.multiplayer then 38 else 41)
+  totalFloors ≥ (if spec.blitz then (6 + 2) * 2 + 3 + 2 else if spec.multiplayer then 38 else 41)
+
+private def CharacterPoolSpec.pullBans (spec : CharacterPoolSpec) (totalFloors : Nat) :
+    Std.HashSet ModelId := Id.run do
+  let mut banned := Std.HashSet.ofList spec.bannedRelics
+  if spec.isLateInAct3 totalFloors then
+    for rows in [spec.sharedRelics, spec.classRelics] do
+      for row in rows do
+        if row.lateBanned then banned := banned.insert (ModelId.mkRelic row.id)
+  return banned
 
 /-- Apply the same run restrictions to reward pulls as to shop pulls. -/
 def CharacterPoolSpec.pruneRelicBag (spec : CharacterPoolSpec) (totalFloors : Nat)
-    (bag : RelicGrabBag) : RelicGrabBag := Id.run do
-  unless spec.isLateInAct3 totalFloors do return bag
-  let mut banned : Std.HashSet ModelId := ∅
-  for rows in [spec.sharedRelics, spec.classRelics] do
-    for row in rows do
-      if row.lateBanned then banned := banned.insert (ModelId.mkRelic row.id)
-  return bag.removeDisallowed banned
+    (bag : RelicGrabBag) : RelicGrabBag :=
+  bag.removeDisallowed (spec.pullBans totalFloors)
 
 def CharacterPoolSpec.merchantRelicRulesForFloor (spec : CharacterPoolSpec) (totalFloors : Nat) :
     List MerchantRelicRule :=
+  let banned := spec.pullBans totalFloors
   (spec.sharedRelics ++ spec.classRelics).filterMap fun row =>
     (nativeMerchantRelicPrice row.rarity).map fun price =>
-      ⟨ModelId.mkRelic row.id, price, !(row.lateBanned && spec.isLateInAct3 totalFloors), row.inShop⟩
+      let id := ModelId.mkRelic row.id
+      ⟨id, price, !banned.contains id, row.inShop⟩
 
 def CharacterPoolSpec.merchantPoolsForFloor (spec : CharacterPoolSpec) (totalFloors : Nat) :
     StandardMerchantPools :=
-  { colored := spec.coloredCards
+  -- CharacterCards.cs:35–44: the first foreign class makes all later
+  -- modifiers ineligible. Repeating the owner's pool vanishes in Except.
+  let colored := match spec.modifierClassCards.find? (·.1 != spec.characterId) with
+    | some (_, cards) => spec.coloredCards ++ cards
+    | none => spec.coloredCards
+  { colored
   , colorless := spec.colorlessCards
   , potions := spec.potions
   , relicRules := spec.merchantRelicRulesForFloor totalFloors }

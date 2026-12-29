@@ -480,6 +480,17 @@ def vanillaBehaviorRegistry (cs : CombatState) : BehaviorRegistry := fun mid =>
     match lookupPowerBehavior mid.entry with
     | some mk => mk cs
     | none => (lookupTemporaryPower mid.entry).getD HookBehavior.neutral
+  else if mid.category == ModelCategory.modifier.slug then
+    match mid.entry with
+    | "MURDEROUS" =>
+      { afterCombatRoomEntered := fun _ state => (state.allies ++ state.enemies).map fun c =>
+          .applyPowerById c.id (ModelId.mkPower "STRENGTH_POWER") 3 .buff true none
+        afterCreatureAddedToCombat := fun _ _ c =>
+          if c.side == .enemy then [.applyPower c.id (mkStrengthPower 3) (Dec.ofNat 3)] else [] }
+    | "TERMINAL" =>
+      { afterCombatRoomEntered := fun _ state => state.players.map fun p =>
+          .applyPowerById p.creatureId (ModelId.mkPower "PLATING_POWER") 5 .buff false none }
+    | _ => HookBehavior.neutral
   else if mid.category == ModelCategory.relic.slug then
     (lookupRelicBehavior mid.entry).elim HookBehavior.neutral (· cs)
   else if mid.category == ModelCategory.card.slug then

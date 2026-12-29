@@ -30,6 +30,13 @@ def byrdonisNestEvent : EventSpec :=
           , { optionId := "TAKE", effects := [.addCard "BYRDONIS_EGG"] } ]
       | _ => [] }
 
+private def lanternKeyLaunch (rs : RunState) : EventCombatLaunch :=
+  let hp := if rs.config.has .toughEnemies then 108 else 101
+  { encounterId := ModelId.mkEncounter "MYSTERIOUS_KNIGHT_EVENT_ENCOUNTER"
+  , members := [{ entry := "MYSTERIOUS_KNIGHT", minHp := hp, maxHp := hp }]
+  , extraSpecialCards := ["LANTERN_KEY"]
+  , shouldResume := false }
+
 /-- `TheLanternKey.cs:14–57` (Act 2 Hive shared combat event):
     Option 0 (`RETURN_THE_KEY`): `+100 Gold`;
     Option 1 (`KEEP_THE_KEY`) → Page `"KEEP_THE_KEY"` Option 0 (`FIGHT`): combat vs
@@ -38,6 +45,7 @@ def byrdonisNestEvent : EventSpec :=
 def theLanternKeyEvent : EventSpec :=
   { id := "THE_LANTERN_KEY"
   , isShared := true
+  , combatLayout := some lanternKeyLaunch
   , isAllowed := fun _ _ _ _ => true
   , options := fun page _ _ _ _ =>
       match page with
@@ -46,12 +54,7 @@ def theLanternKeyEvent : EventSpec :=
           , { optionId := "KEEP_THE_KEY", nextPage := fun _ => some "KEEP_THE_KEY" } ]
       | "KEEP_THE_KEY" =>
           [ { optionId := "FIGHT"
-            , enterCombat := some fun rs =>
-                let hp := if rs.config.has .toughEnemies then 108 else 101
-                { encounterId := ModelId.mkEncounter "MYSTERIOUS_KNIGHT_EVENT_ENCOUNTER"
-                , members := [{ entry := "MYSTERIOUS_KNIGHT", minHp := hp, maxHp := hp }]
-                , extraSpecialCards := ["LANTERN_KEY"]
-                , shouldResume := false } } ]
+            , enterCombat := some lanternKeyLaunch } ]
       | _ => [] }
 
 /-- `WarHistorianRepy.cs:14–133` (Shared event, `IsAllowed = false`; reached only via

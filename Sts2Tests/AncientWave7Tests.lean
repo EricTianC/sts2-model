@@ -134,7 +134,7 @@ private def boundaries : Except String Bool := do
   let settled ← v.step vanillaEffectEnv (.chooseAncientRelic 2)
   let left ← settled.step vanillaEffectEnv .leaveRoom
   return !(s.enterNativeAncient {}).isOk && !(visit s "UNKNOWN").isOk && !(visit s "NEOW").isOk &&
-    !(visit v "TANX").isOk && !(visit left "TANX").isOk && !(visit { s with nav.runState.gameMode := .blitz } "TANX").isOk &&
+    !(visit v "TANX").isOk && !(visit left "TANX").isOk && (visit { s with nav.runState.gameMode := .blitz } "TANX").isOk &&
     !(visit { s with nav.runState.modifiers := [⟨"MODIFIER", "CUSTOM"⟩] } "TANX").isOk &&
     !(visit { s with nav.runState.players := [ironclad, { ironclad with playerId := 2 }] } "TANX").isOk
 

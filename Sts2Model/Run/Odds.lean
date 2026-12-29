@@ -269,6 +269,11 @@ structure RelicGrabBag where
 
 namespace RelicGrabBag
 
+/-- RelicGrabBag.cs:345–356: the fallback list is not a live rarity deque. -/
+def contains (b : RelicGrabBag) (mid : ModelId) : Bool :=
+  b.common.contains mid || b.uncommon.contains mid || b.rare.contains mid ||
+  b.shop.contains mid || b.event.contains mid || b.ancient.contains mid
+
 def getDeque (b : RelicGrabBag) : RelicRarity → List ModelId
   | .common   => b.common
   | .uncommon => b.uncommon

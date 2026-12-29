@@ -64,14 +64,20 @@ private def escapeWithLoot : Bool := Id.run do
 
 private def escapeEmpty : Bool := Id.run do
   let .ok endState := mercVictory true true | return false
-  return endState.phase == .rewards && endState.nav.runState.gold == 99 && goldOffers endState == [9] &&
-    (endState.nav.rngsFor 1).rewards.any (·.counter == 11)
+  -- BlitzRunModel.cs:90–100,124–133. Draw three common cards before the potion;
+  -- RewardsSet displays the potion first. Neither escape nor victory gives gold.
+  let [.independent (.potion _) .pending, .independent (.rolledCards cards) .pending] := endState.rewards
+    | return false
+  return endState.phase == .rewards && endState.nav.runState.gold == 99 && (goldOffers endState).isEmpty &&
+    (endState.nav.rngsFor 1).rewards.any (·.counter == 5) &&
+    cards.length == 3 && cards.all (fun c => !c.upgraded && c.candidate.rarity == .common)
 
 private def recoverLoot : Bool := Id.run do
   let .ok endState := mercVictory false false | return false
   let some idx := endState.rewards.findIdx? (· == .independent (.gold 20)) | return false
   let .ok paid := endState.step vanillaEffectEnv (.claimGold idx) | return false
   return goldOffers endState == [18, 20] && endState.nav.runState.gold == 79 &&
+    (endState.nav.rngsFor 1).rewards.any (·.counter == 12) && paid.nav.playerRngs == endState.nav.playerRngs &&
     paid.nav.runState.gold == 99 && goldOffers paid == [18]
 
 private def soloQueues : Bool :=

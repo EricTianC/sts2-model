@@ -10,6 +10,8 @@ open Core Model Combat Hook Command
     (labelled Skip) is distinct from declining a reward permanently. -/
 inductive RoomAction where
   | ancient (index : Nat) (relic : ModelId)
+  | grant (entry : String)
+  | buyBlitz (entryId : Nat) (kind : BlitzMerchantEntryType)
   | map (coord : MapCoord)
   | event (index : Nat) (id page optionId : String) (shared : Bool)
   | eventExit (id page : String)
@@ -143,6 +145,9 @@ private def eventOptions (run : PartyRun) (env : EffectEnv) (s : Expedition) : E
 /-- MerchantInventory.cs:72–87,139–146: prices are live, but IDs include
     sold-out slots. LordsParasol.cs:88–146 suspends on a single free service. -/
 private def merchant (env : EffectEnv) (s : Expedition) : Except String (List RoomDecision) := do
+  if s.nav.runState.isBlitz then
+    let offers ← Expedition.blitzChoices env s
+    return offers.map (fun (i, e, deck) => ⟨.buyBlitz i e.kind, deck⟩) ++ [plain .leaveRoom]
   let p ← s.standardRoomPlayer env .shop
   let some stock := s.merchantStock | throw "missing merchant stock"
   let some inv := stock.native | throw "missing native merchant stock"
@@ -190,6 +195,7 @@ private def camp (run : PartyRun) (env : EffectEnv) (s : Expedition) : Except St
     if s.usedRestOptions.contains option then continue
     match option with
     | .smith =>
+      if s.nav.rules.midas then continue
       let ids := RoomSelection.matching p (canOfferCardUpgradeWith env.upgradeSpec)
       if !ids.isEmpty then actions := manual (.rest .smith) ids 1 true :: actions
     | .cook => actions := manual (.rest .cook) (RoomSelection.removable p) 2 true :: actions
@@ -207,7 +213,7 @@ private def camp (run : PartyRun) (env : EffectEnv) (s : Expedition) : Except St
 
 private def treasure (run : PartyRun) (env : EffectEnv) (s : Expedition) (p : Player) :
     Except String (List RoomDecision) := do
-  if !s.openedTreasureChest then return if run.allAt .room then [plain .openChest] else []
+  if !s.openedTreasureChest then return [plain .openChest]
   if run.treasureRelics.isEmpty then return [plain .leaveRoom]
   let mut actions := []
   if shouldGenerateTreasure env.runRelic p then
@@ -262,8 +268,12 @@ private def phaseOptions (run : PartyRun) (env : EffectEnv) (s : Expedition) (p 
     Except String (List RoomDecision) := do
   match s.phase with
   | .map =>
-    if !run.allAt .map then return []
+    -- MapSelectionSynchronizer.cs:100–120 accepts the local vote immediately.
+    -- resolveMapVote, not projection, waits for a complete ballot.
     return (← run.nav.travelable env.runRelic).map fun c => plain (.map c)
+  | .ancient (.grants ((id, _) :: _)) => return [plain (.grant id)]
+  | .ancient (.grants []) => throw "no pending starting grant"
+  | .ancient (.grid _ cards n ..) => return [grid cards.length n n]
   | .ancient (.choosing _ offers supported _) =>
     let mut actions := []
     for (mid, i) in offers.zipIdx do
@@ -296,7 +306,7 @@ private def phaseOptions (run : PartyRun) (env : EffectEnv) (s : Expedition) (p 
     | _ => return [plain .leaveRoom]
   | .combat => throw "combat belongs to the battle driver"
   | .rewards => rewardOptions env s p
-  | .nextAct => return if run.allAt .nextAct then [plain .advanceAct] else []
+  | .nextAct => return [plain .advanceAct]
   | .finalEvent => return if run.allAt .finalEvent then [plain .confirmVictory] else []
   | .terminal outcome => return [plain (.terminal outcome)]
 

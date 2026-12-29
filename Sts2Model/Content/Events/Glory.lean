@@ -238,7 +238,7 @@ def trialEvent : EventSpec :=
               [ { optionId := "GUILTY", effects := [.heal 10] }
               , { optionId := "INNOCENT", effects := [.addCard "REGRET", .gainGold 300] } ]
           | _ =>
-              [ { optionId := "GUILTY", effects := [.addCard "DOUBT", .offerRewards [.cards false, .cards false]] }
+              [ { optionId := "GUILTY", effects := [.addCard "DOUBT", .offerRewards [.defaultOddsCards, .defaultOddsCards]] }
               , { optionId := "INNOCENT", effects := [.addCard "DOUBT", .transformChosenCardsRandom 2] } ]
       | _ => [] }
 

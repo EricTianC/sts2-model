@@ -3,9 +3,8 @@
   share the same candidate pools and pickup path.
 -/
 import Sts2Model.Run.Expedition
-import Sts2Model.Content.Relics.Run
-import Sts2Model.Content.Characters.Verify
-import Sts2Model.Content.CombatPools
+import Sts2Model.Content.Registry
+import Sts2Model.Content.Modifiers.Pools
 
 namespace Sts2Model.Content
 
@@ -15,10 +14,32 @@ private def relicIds := List.map ModelId.mkRelic
 
 private abbrev ThreePools := List ModelId × List ModelId × List ModelId
 
-private def validThree (pools : ThreePools) (offers : List ModelId) : Bool :=
+/-- `AncientEventModel.cs:270–289`, `RelicModel.cs:441–451`. At the act start
+    no late exclusions apply. None of the later ancients' relics override
+    `IsAllowedInternal`; the non-relic locked option also survives. -/
+private def allowedOptions (blitz : Bool) (xs : List ModelId) : List ModelId :=
+  if blitz then xs.filter fun id => !blitzBannedRelics.contains id else xs
+
+/-- Pael can lose pool two; Tezcatara loses pool three. Compact before
+    sampling so an empty pool neither reserves a slot nor consumes RNG. -/
+private def allowedThree (blitz : Bool) (pools : ThreePools) : ThreePools :=
+  if !blitz then pools else
   let (xs, ys, zs) := pools
+  let xs := allowedOptions true xs
+  let ys := allowedOptions true ys
+  let zs := allowedOptions true zs
+  if ys.isEmpty then (xs, zs, []) else (xs, ys, zs)
+
+/-- `AncientEventModel.cs:317–347`: refill from the remaining occurrences
+    in original order, not a fresh draw from a randomly chosen pool. -/
+private def thirdPool (pools : ThreePools) (a b : ModelId) : List ModelId :=
+  let (xs, ys, zs) := pools
+  if zs.isEmpty then ((xs ++ ys).erase a).erase b else zs
+
+private def validThree (pools : ThreePools) (offers : List ModelId) : Bool :=
+  let (xs, ys, _) := pools
   match offers with
-  | [a, b, c] => xs.contains a && ys.contains b && zs.contains c
+  | [a, b, c] => xs.contains a && ys.contains b && (thirdPool pools a b).contains c
   | _ => false
 
 private def validShuffled (pool : List ModelId) (offers : List ModelId) : Bool :=
@@ -115,11 +136,22 @@ def neowAncient : AncientSpec :=
       "FISHING_ROD", "SCROLL_BOXES", "WINGED_BOOTS", "KALEIDOSCOPE", "NEOWS_SACRIFICE",
       "LARGE_CAPSULE", "NEOWS_BONES", "DOWSING_ROD"].map ModelId.mkRelic }
 
-/-- Darv.cs:174–205, one singleton set per eligible relic. -/
-private def darvPool (actIndex : Nat) : List ModelId :=
-  relicIds (["ASTROLABE", "BLACK_STAR", "CALLING_BELL", "EMPTY_CAGE", "PANDORAS_BOX",
-    "RUNIC_PYRAMID", "SNECKO_EYE"] ++ (if actIndex == 1 then ["ECTOPLASM", "SOZU"] else []) ++
-    ["PHILOSOPHERS_STONE", "VELVET_CHOKER"])
+/-- `Darv.cs:174–201`: a deck replacement excludes Pandora's singleton
+    before sampling, unlike a Blitz exclusion on the resulting options. -/
+private def darvPool (actIndex : Nat) (clearsDeck : Bool := false) : List ModelId :=
+  relicIds (["ASTROLABE", "BLACK_STAR", "CALLING_BELL", "EMPTY_CAGE"] ++
+    (if clearsDeck then [] else ["PANDORAS_BOX"]) ++ ["RUNIC_PYRAMID", "SNECKO_EYE"] ++
+    (if actIndex == 1 then ["ECTOPLASM", "SOZU"] else []) ++ ["PHILOSOPHERS_STONE", "VELVET_CHOKER"])
+
+theorem blitzDarvPools_sufficient :
+    (!blitzBannedRelics.contains (ModelId.mkRelic "DUSTY_TOME") &&
+      [1, 2].all fun act => [true, false].all fun clearsDeck =>
+        let pool := allowedOptions true (darvPool act clearsDeck)
+        pool.length ≥ 3 && pool.contains (ModelId.mkRelic "PANDORAS_BOX") == !clearsDeck) = true := by
+  decide
+
+private def clearsPlayerDeck (run : RunState) : Bool :=
+  run.modifiers.any deckReplacementModifiers.contains
 
 def validDarvOffers (actIndex : Nat) (_ : Player) (offers : List ModelId) : Bool :=
   match offers with
@@ -219,13 +251,23 @@ theorem ancientPickups_registered :
         (vanillaRunRelicRegistry mid).rarity == some .ancient) = true := by
   decide
 
-/-- AncientEventModel.cs:281–315. Every standard solo pool is nonempty,
-    including Orobas's locked option. Pool order and multiplicity matter. -/
-private def drawThree (pools : ThreePools) (rng : Rng) : Except String (List ModelId) := do
-  let (xs, ys, zs) := pools
+/-- A resolved display need not have been rolled from this seed, but it
+    must have been possible, including the position of a refill. -/
+private def laterSpec (run : RunState) (spec : AncientSpec) : AncientSpec :=
+  let excludeBox := spec.id == "DARV" && clearsPlayerDeck run
+  if !run.isBlitz && !excludeBox then spec else
+  { spec with validOffers := match spec.id with
+    | "PAEL" => fun p => validThree (allowedThree run.isBlitz (paelPools p))
+    | "TEZCATARA" => fun p => validThree (allowedThree run.isBlitz (tezcataraPools p))
+    | _ => fun p offers => spec.validOffers p offers && offers.all fun id =>
+        !(run.isBlitz && blitzBannedRelics.contains id) && !(excludeBox && id == ModelId.mkRelic "PANDORAS_BOX") }
+
+private def drawThree (blitz : Bool) (pools : ThreePools) (rng : Rng) : Except String (List ModelId) := do
+  let pools := allowedThree blitz pools
+  let (xs, ys, _) := pools
   let (some a, rng) := rng.nextItem xs | throw "empty first ancient pool"
   let (some b, rng) := rng.nextItem ys | throw "empty second ancient pool"
-  let (some c, _) := rng.nextItem zs | throw "empty third ancient pool"
+  let (some c, _) := rng.nextItem (thirdPool pools a b) | throw "empty third ancient pool"
   return [a, b, c]
 
 private def drawNeow (p : Player) (rng : Rng) (multi : Bool) : Except String (List ModelId) := do
@@ -239,36 +281,36 @@ private def drawNeow (p : Player) (rng : Rng) (multi : Bool) : Except String (Li
   let pool := neowBasePool p curse multi ++ extras.reverse
   return relicIds ((Rng.takeRandom pool 2 stream).1 ++ [curse])
 
-private def drawDarv (actIndex : Nat) (rng : Rng) : List ModelId :=
-  let pool := darvPool actIndex
-  -- NextItem on each singleton consumes one draw, even though its result is known.
+private def drawDarv (run : RunState) (rng : Rng) : List ModelId :=
+  let pool := darvPool run.currentActIndex (clearsPlayerDeck run)
+  -- Darv.cs:152–156: even Blitz-banned singletons advance the event stream.
   let ready := pool.foldl (fun r _ => (r.nextInt 1).2) rng
-  let (shuffled, next) := Rng.unstableShuffle pool ready
+  let (shuffled, next) := Rng.unstableShuffle (allowedOptions run.isBlitz pool) ready
   if next.nextBool.1 then shuffled.take 2 ++ [ModelId.mkRelic "DUSTY_TOME"]
   else shuffled.take 3
 
-private def drawOrobas (p : Player) (rng : Rng) : Except String (List ModelId × Option ModelId) := do
+private def drawOrobas (blitz : Bool) (p : Player) (rng : Rng) : Except String (List ModelId × Option ModelId) := do
   -- Orobas.cs:214–237 samples the character even when the gem wins.
   let others := (unlockedClassIds p).filter (· != p.characterId)
   let (character, rng) := rng.nextItem others
   let (roll, rng) := rng.nextFloatRange 0 1
   let extra := if roll < (0.3333333 : Float32) then "PRISMATIC_GEM" else "SEA_GLASS"
-  let offers ← drawThree (orobasPools p [extra]) rng
+  let offers ← drawThree blitz (orobasPools p [extra]) rng
   let payload := if offers.head? == some (ModelId.mkRelic "SEA_GLASS") then
     some (character.getD p.characterId) else none
   return (offers, payload)
 
-private def drawAncient (multi : Bool) (p : Player) (act : Nat) (id : String) (rng : Rng) :
+private def drawAncient (multi : Bool) (p : Player) (run : RunState) (id : String) (rng : Rng) :
     Except String (List ModelId × Option ModelId) := do
-  if id == "OROBAS" then return ← drawOrobas p rng
+  if id == "OROBAS" then return ← drawOrobas run.isBlitz p rng
   let offers ← match id with
     | "NEOW" => drawNeow p rng multi
-    | "DARV" => pure (drawDarv act rng)
-    | "PAEL" => drawThree (paelPools p) rng
-    | "TEZCATARA" => drawThree (tezcataraPools p) rng
-    | "VAKUU" => drawThree vakuuPools rng
-    | "TANX" => pure (Rng.takeRandom (tanxPool p) 3 rng).1
-    | "NONUPEIPE" => pure (Rng.takeRandom (nonupeipePool p) 3 rng).1
+    | "DARV" => pure (drawDarv run rng)
+    | "PAEL" => drawThree run.isBlitz (paelPools p) rng
+    | "TEZCATARA" => drawThree run.isBlitz (tezcataraPools p) rng
+    | "VAKUU" => drawThree run.isBlitz vakuuPools rng
+    | "TANX" => pure (Rng.takeRandom (allowedOptions run.isBlitz (tanxPool p)) 3 rng).1
+    | "NONUPEIPE" => pure (Rng.takeRandom (allowedOptions run.isBlitz (nonupeipePool p)) 3 rng).1
     | _ => throw s!"unknown ancient: {id}"
   return (offers, none)
 
@@ -289,8 +331,8 @@ def Sts2Model.Run.Expedition.enterResolvedAncient (s : Sts2Model.Run.Expedition)
   let spec := if id == "NEOW" && !s.companions.isEmpty then
       { spec with validOffers := Sts2Model.Content.validNeow true
                   supportedPickups := Sts2Model.Core.ModelId.mkRelic "MASSIVE_SCROLL" :: spec.supportedPickups }
-    else spec
-  s.enterAncient spec offers Sts2Model.Content.vanillaRunRelicRegistry seaGlassCharacter
+    else if spec.actIndex == 0 then spec else Sts2Model.Content.laterSpec s.nav.runState spec
+  s.enterAncient spec offers Sts2Model.Content.vanillaEffectEnv seaGlassCharacter
 
 /-- Draw the three display slots for the ancient already selected by `generateActRooms`.
     EventModel.cs:241 uses the native zero-based player slot. -/
@@ -300,13 +342,13 @@ def Sts2Model.Run.Expedition.enterNativeAncient (s : Sts2Model.Run.Expedition)
   let run := s.nav.runState
   let [p] := run.players | throw "expected one player"
   let rng := Sts2Model.Run.ActRoomSet.eventRng run.runSeed false s.playerSlot id
-  let (offers, character) ← Sts2Model.Content.drawAncient (!s.companions.isEmpty) p run.currentActIndex id rng
+  let (offers, character) ← Sts2Model.Content.drawAncient (!s.companions.isEmpty) p run id rng
   s.enterResolvedAncient id offers character
 
 def Sts2Model.Run.Expedition.enterPael (s : Sts2Model.Run.Expedition) (offers : List Sts2Model.Core.ModelId) :
     Except String Sts2Model.Run.Expedition :=
-  s.enterAncient Sts2Model.Content.paelAncient offers Sts2Model.Content.vanillaRunRelicRegistry
+  s.enterResolvedAncient "PAEL" offers
 
 def Sts2Model.Run.Expedition.enterNonupeipe (s : Sts2Model.Run.Expedition) (offers : List Sts2Model.Core.ModelId) :
     Except String Sts2Model.Run.Expedition :=
-  s.enterAncient Sts2Model.Content.nonupeipeAncient offers Sts2Model.Content.vanillaRunRelicRegistry
+  s.enterResolvedAncient "NONUPEIPE" offers

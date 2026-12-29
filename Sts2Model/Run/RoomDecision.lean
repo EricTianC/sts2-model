@@ -36,7 +36,7 @@ def ballotSelections (run : PartyRun) (env : EffectEnv) (actions : List RoomActi
       let view ← s.eventPage env
       RoomDecision.eventSelection env s view.rng (← view.unlocked winner).effects
   | .treasure _ =>
-    let (awards, _) ← run.treasureAwards (← actions.mapM treasureVote)
+    let ⟨awards, _, _⟩ ← run.treasureAwards (← actions.mapM treasureVote)
     let mut prompts := List.replicate actions.length none
     for (mid, recipient) in awards do
       let some slot := recipient | continue
@@ -123,6 +123,8 @@ private def dispatch (run : PartyRun) (env : EffectEnv) (hooks : RoomHooks) (slo
   let choose := run.choose env slot
   match action with
   | .ancient i _ => choose (.chooseAncientRelic i selection)
+  | .grant _ => choose .chooseGrant
+  | .buyBlitz index kind => choose (.buyBlitz index kind selection)
   | .map coord => hooks.travel run [coord]
   | .event i _ _ _ true => run.sharedEvent env [(i, selection)]
   | .event i _ _ _ false => choose (.chooseEventOption i selection)
@@ -138,7 +140,7 @@ private def dispatch (run : PartyRun) (env : EffectEnv) (hooks : RoomHooks) (slo
     run.buy env slot id selection
   | .rest option => rest run env slot option selection
   | .mend target => run.mend env slot target
-  | .openChest => run.openTreasure env
+  | .openChest => run.openTreasureAt env slot
   | .treasure i => run.resolveTreasure env [(i, selection)]
   | .tool tool => choose (.crystalSphereSetTool tool)
   | .click x y => choose (.crystalSphereClick x y)

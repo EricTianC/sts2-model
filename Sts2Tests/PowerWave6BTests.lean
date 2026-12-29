@@ -183,7 +183,8 @@ private def testRoyaltiesAndForbiddenGrimoire : Bool :=
   let exp0 : Expedition :=
     { currentHp := 70, maxHp := 70, actCount := 1, phase := .combat, battle := some (Driver.init cs0 {})
     , encounter := some ⟨"ENCOUNTER", "TEST"⟩
-    , nav := { actMap := actMap, currentCoord := ⟨0, 0⟩, runState := { players := [p1] } } }
+    , nav := { actMap := actMap, currentCoord := ⟨0, 0⟩, runState := { players := [p1] }
+               playerRngs := [(1, { rewards := some (Rng.ofSeed 6062) })] } }
   match exp0.step vanillaEffectEnv (.combatInput (.playCard 1 (some 200))) with
   | .error _ => false
   | .ok expWon =>
@@ -201,6 +202,7 @@ private def testRoyaltiesAndForbiddenGrimoire : Bool :=
               | .error _ => false
               | .ok expRem =>
                   let pFinal := expRem.nav.runState.players[0]!
+                  (expRem.nav.rngsFor 1).rewards == some ((Rng.ofSeed 6062).nextInt 1).2 &&
                   expRem.nav.runState.gold == 25 && pFinal.deck.map (·.instanceId) == [1]
       | _, _ => false
 

@@ -27,10 +27,13 @@ private def neow : Except String Bool := do
   let taken ← team.applyRoom env hooks 0 action (some [cid])
   let left ← taken.applyRoom env hooks 0 .leaveRoom
   let [after, teammate] := left.nav.runState.players | throw "missing players"
+  let some early := (← left.roomDecisions env 0).find? (fun d => match d.action with | .map _ => true | _ => false)
+    | throw "missing early vote"
   return !(bones.applyRoom env hooks 0 .proceedRewards).isOk && !(bones.applyRoom env hooks 0 (.skip 0)).isOk &&
     !(team.applyRoom env hooks 0 action).isOk && !(team.applyRoom env hooks 0 action (some [other.instanceId])).isOk &&
     after.deck == p.deck.filter (·.instanceId != cid) && teammate == q &&
-    !(← left.roomDecisions env 0).any (fun d => match d.action with | .map _ => true | _ => false)
+    !(left.applyRoom env hooks 0 early.action).isOk &&
+    !(left.applyBallot env hooks [(early.action, none), (early.action, none)]).isOk
 
 /-- Card IDs in a generated grid can coincide. Click order, not model ID or
     ascending slot order, determines the order of permanent additions. -/
@@ -143,14 +146,20 @@ private def stalePage : Except String Bool := do
 private def treasure : Except String Bool := do
   let r ← begin 4 ⟨.dread,10⟩
   let chest ← vote { r with nav.actMap := linearActMap [.treasure] } ⟨3,1⟩
-  let picking ← chest.applyRoom env hooks 0 .openChest
+  let first ← chest.applyRoom env hooks 2 .openChest
+  let others ← first.applyRoom env hooks 0 .openChest
+  let others ← others.applyRoom env hooks 3 .openChest
+  let picking ← others.applyRoom env hooks 1 .openChest
   let votes := [RoomAction.treasure (some 0), .treasure (some 0), .treasure none, .treasure none]
   let prompts ← picking.ballotSelections env votes
   let selections ← prompts.mapM fun d => d.mapM fun sel => sel.decode (List.range sel.minCount)
   let awarded ← picking.applyBallot env hooks (votes.zip selections)
   let [a,b,c,d] := awarded.nav.runState.players | throw "missing party"
   let gained := fun (p : Player) => p.relics.any (fun x => picking.treasureRelics.contains x.modelId)
-  return !(picking.applyRoom env hooks 0 .leaveRoom).isOk && !(picking.applyBallot env hooks [(.treasure none,none)]).isOk &&
+  return (← first.atSeat 2).openedTreasureChest && !(← first.atSeat 0).openedTreasureChest &&
+    (← first.atSeat 0).nav.runState.gold == (← chest.atSeat 0).nav.runState.gold &&
+    !(first.applyRoom env hooks 2 .openChest).isOk && !(others.ballotSelections env votes).isOk &&
+    !(picking.applyRoom env hooks 0 .leaveRoom).isOk && !(picking.applyBallot env hooks [(.treasure none,none)]).isOk &&
     awarded.treasureRelics.isEmpty && gained a && gained b && !gained c && !gained d &&
     awarded.nav.runState.rngSet.treasureRoomRelics.counter > picking.nav.runState.rngSet.treasureRoomRelics.counter
 

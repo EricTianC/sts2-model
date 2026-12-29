@@ -185,9 +185,13 @@ private def vakuu : Except String Bool := do
 private def boundaries : Except String Bool := do
   let base ← solo 2
   let v ← base.enterResolvedAncient "TANX" tanx
+  let blitz := { base with nav.runState.gameMode := .blitz }
+  let allowed ← blitz.enterResolvedAncient "TANX" tanx
+  let forbidden := relics ["SAI", "MEAT_CLEAVER", "TRI_BOOMERANG"]
   let left ← send (← send v (.chooseAncientRelic 0)) .leaveRoom
   return !(base.enterResolvedAncient "UNKNOWN" tanx).isOk && !((← solo 0).enterResolvedAncient "TANX" tanx).isOk &&
-    !(({ base with nav.runState.gameMode := .blitz } : Expedition).enterResolvedAncient "TANX" tanx).isOk &&
+    allowed.phase == v.phase && (base.enterResolvedAncient "TANX" forbidden).isOk &&
+    !(blitz.enterResolvedAncient "TANX" forbidden).isOk &&
     !(base.enterResolvedAncient "TANX" (tanx.take 2)).isOk && !(left.enterResolvedAncient "TANX" tanx).isOk
 
 def allAncientWave4ATests : List (String × Bool) :=

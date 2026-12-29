@@ -6,6 +6,9 @@ namespace Sts2Model.Run
 
 open Sts2Model.Core Sts2Model.Model
 
+/-- RelicFactory.FallbackRelic when an eligible bag is exhausted. -/
+def fallbackRelic : ModelId := ModelId.mkRelic "CIRCLET"
+
 -- ============================================================================
 -- Linked Reward Sets (`LinkedRewardSet.cs`)
 -- ============================================================================
@@ -155,11 +158,13 @@ private theorem rewardRarity_rare_wrap (stock : RewardRarityStock)
     Rarity pity updates from the roll, not the fallback rarity. -/
 def rollStandardCombatCardsCount (upgradeSpec : CardUpgradeLookup)
     (candidates : List RewardCardCandidate) (actIndex : Nat) (kind : CardRarityOddsType)
-    (odds : CardRarityOddsF32) (rng : Rng) (count : Nat) (baseOddsOnly : Bool := false) :
+    (odds : CardRarityOddsF32) (rng : Rng) (count : Nat) (baseOddsOnly : Bool := false)
+    (rollUpgrade : Bool := true) :
     Except String (List RolledRewardCard × CardRarityOddsF32 × Rng) := do
   unless actIndex < 3 do throw "standard combat card rewards require act index 0, 1, or 2"
-  unless kind == .regularEncounter || kind == .eliteEncounter || kind == .bossEncounter do
-    throw "standard combat card rewards require regular, elite, or boss odds"
+  unless kind == .regularEncounter || kind == .eliteEncounter || kind == .bossEncounter ||
+      (baseOddsOnly && (kind == .blitz || kind == .blitzNeow)) do
+    throw "unsupported rarity odds for card rewards"
   let mut stock ← makeCombatRewardStock candidates
   let mut cards := []
   let mut odds := odds
@@ -178,10 +183,14 @@ def rollStandardCombatCardsCount (upgradeSpec : CardUpgradeLookup)
     let index := selection.1
     have inBounds : index < bucket.size := Rng.nextInt_lt rarityRng nonempty
     let card := bucket[index]'inBounds
-    let (sample, nextRng) := CardRarityOddsF32.nextFloat selection.2
-    let some (maxUpgrade, _) := upgradeSpec card.modelId.entry |
-      throw s!"missing canonical reward upgrade cap: {card.modelId.entry}"
-    let upgraded := maxUpgrade > 0 && rollsCombatRewardUpgrade actIndex rarity sample odds.isScarcity
+    -- CardFactory.cs:99–103: Other controls pity, not the independent
+    -- NoUpgradeRoll flag on ForNonCombatWithDefaultOdds (CardCreationOptions.cs:118).
+    let (upgraded, nextRng) ← if rollUpgrade then do
+      let (sample, nextRng) := CardRarityOddsF32.nextFloat selection.2
+      let some (maxUpgrade, _) := upgradeSpec card.modelId.entry |
+        throw s!"missing canonical reward upgrade cap: {card.modelId.entry}"
+      pure (maxUpgrade > 0 && rollsCombatRewardUpgrade actIndex rarity sample odds.isScarcity, nextRng)
+    else pure (false, selection.2)
     cards := ⟨card, upgraded⟩ :: cards
     if i + 1 < count then
       -- The canonical ID is now absent from every bucket, including on rarity wrap.
@@ -311,10 +320,26 @@ where
       let (rest, finalRng) ← go remaining n next
       return (picked :: rest, finalRng)
 
+/-- Godot prices and RewardsSet.cs:228 use midpoint-to-even on nonnegative costs. -/
+def roundRunCost (value : Float32) : Nat :=
+  let whole := value.toUInt64
+  let fraction := value - whole.toFloat32
+  if 0.5 < fraction || (fraction == 0.5 && whole % 2 == 1) then whole.toNat + 1
+  else whole.toNat
+
+/-- EncounterModel.cs:382–385. Subtraction happens after the single-precision
+    division. Spawned enemies include the victims already detached on death. -/
+def escapeGoldRange (escaped kept : Nat) (poverty : Bool) : Nat × Nat :=
+  let share := 1 - escaped.toUInt64.toFloat32 / (escaped + kept).toUInt64.toFloat32
+  let low := roundRunCost ((if poverty then 7 else 10) * share)
+  let high := roundRunCost ((if poverty then 15 else 20) * share)
+  (low, high - low)
+
 /-- Monster-room gold proportions represented by the native encounter rules.
     RewardsSet.cs:225–230 omits the reward entirely at zero, before population. -/
 inductive MonsterGoldShare where
   | full | half | none
+  | divided (escaped kept : Nat) (fled : 0 < escaped) (remained : 0 < kept)
   deriving Repr, DecidableEq
 
 /-- `EncounterModel.cs:65–100` truncates Poverty's 75% before `RewardsSet.cs:228`
@@ -326,6 +351,28 @@ def rollMonsterGold (share : MonsterGoldShare) (rng : Rng) (poverty : Bool := fa
   | .full, true => let (n, r) := rng.nextInt 9; (some (7 + n), r)
   | .half, false => let (n, r) := rng.nextInt 6; (some (5 + n), r)
   | .full, false => let (n, r) := rng.nextInt 11; (some (10 + n), r)
+  | .divided escaped kept .., _ =>
+    let (low, spread) := escapeGoldRange escaped kept poverty
+    let (offset, next) := rng.nextInt (spread + 1)
+    (some (low + offset), next)
+
+/-- BigGameHunter.cs:54–85 changes the eligible pool and disables rarity
+    rolls, but each elite choice still receives its own upgrade sample. -/
+def rollEliteRares (upgradeSpec : CardUpgradeLookup) (pool : List RewardCardCandidate) (actIndex : Nat)
+    (odds : CardRarityOddsF32) (rng : Rng) (count : Nat) :
+    Except String (List RolledRewardCard × CardRarityOddsF32 × Rng) := do
+  let mut candidates := pool.filter (·.rarity == .rare)
+  let mut cards := []
+  let mut stream := rng
+  for _ in [:count] do
+    let (some pick, next) := stream.nextItem candidates | throw "missing rare elite choice"
+    let some (cap, _) := upgradeSpec pick.modelId.entry | throw s!"missing rare upgrade: {pick.modelId}"
+    let (sample, after) := CardRarityOddsF32.nextFloat next
+    let upgraded := cap > 0 && rollsCombatRewardUpgrade actIndex .rare sample odds.isScarcity
+    cards := RolledRewardCard.mk pick upgraded :: cards
+    candidates := candidates.filter (·.modelId != pick.modelId)
+    stream := after
+  return (cards.reverse, odds, stream)
 
 /-- `RewardsSet.WithRewardsFromRoom` rolls the drop first; population then happens in
     gold, potion, card order on the same player Rewards stream. Poverty applies
@@ -333,7 +380,8 @@ def rollMonsterGold (share : MonsterGoldShare) (rng : Rng) (poverty : Bool := fa
 def rollStandardCombatRewards (upgradeSpec : CardUpgradeLookup)
     (pool : StandardCombatRewardPools) (config : RunConfig) (actIndex : Nat)
     (room : RoomType) (potionOdds : PotionRewardOdds) (rarityOdds : CardRarityOddsF32) (rng : Rng)
-    (forcePotion : Bool := false) (share : MonsterGoldShare := .full) : Except String RolledCombatRewards := do
+    (forcePotion : Bool := false) (share : MonsterGoldShare := .full) (rareElite : Bool := false) :
+    Except String RolledCombatRewards := do
   unless actIndex < 3 &&
       (room == .monster || room == .elite || room == .boss) do
     throw "unmodeled standard combat reward context"
@@ -355,7 +403,9 @@ def rollStandardCombatRewards (upgradeSpec : CardUpgradeLookup)
     let (potion, next) ← rollPotionCandidate pool.potions afterGold
     pure (some potion.modelId, next)
   else pure (none, afterGold)
-  let (cards, rarityOdds, rewardsRng) ← rollStandardCombatCards upgradeSpec pool.cards actIndex kind rarityOdds afterPotion
+  let (cards, rarityOdds, rewardsRng) ← if rareElite && room == .elite then
+      rollEliteRares upgradeSpec pool.cards actIndex rarityOdds afterPotion 3
+    else rollStandardCombatCards upgradeSpec pool.cards actIndex kind rarityOdds afterPotion
   return { gold, potion, cards, potionOdds, rarityOdds, rewardsRng }
 
 theorem lastBoss_doesNotRollDefaults (upgradeSpec : CardUpgradeLookup)

@@ -612,10 +612,21 @@ theorem monsterGold_rng_consumption (share : MonsterGoldShare) (rng : Rng) :
 
 theorem monsterGold_bounds (share : MonsterGoldShare) (rng : Rng) (gold : Nat)
     (h : (rollMonsterGold share rng).1 = some gold) :
-    (share = .half ∧ 5 ≤ gold ∧ gold ≤ 10) ∨ (share = .full ∧ 10 ≤ gold ∧ gold ≤ 20) := by
+    (match share with
+    | .none => False
+    | .half => 5 ≤ gold ∧ gold ≤ 10
+    | .full => 10 ≤ gold ∧ gold ≤ 20
+    | .divided e k .. =>
+      let (low, spread) := escapeGoldRange e k false
+      low ≤ gold ∧ gold ≤ low + spread) := by
   have half := Rng.nextInt_lt rng (show 0 < 6 by decide)
   have full := Rng.nextInt_lt rng (show 0 < 11 by decide)
-  cases share <;> simp [rollMonsterGold] at h ⊢ <;> omega
+  cases share with
+  | divided e k _ _ =>
+    have limit := Rng.nextInt_lt rng (show 0 < (escapeGoldRange e k false).2 + 1 by omega)
+    simp [rollMonsterGold] at h ⊢
+    omega
+  | _ => simp [rollMonsterGold] at h ⊢ <;> omega
 
 /-- Neither a short deck nor a zero quota changes the one-child RNG contract. -/
 theorem stableUpgradeTargets_size_and_stream (cards : List CardInstance) (count : Nat) (rng : Rng) :

@@ -1,4 +1,5 @@
 import Sts2Model.Run.PartyCombat
+import Sts2Model.Run.PartyTreasure
 
 namespace Sts2Proofs
 
@@ -92,5 +93,31 @@ theorem party_session_commutes_with_update (r next : PartyRun) (s : Expedition) 
   split at ok <;> try contradiction
   cases ok
   simp_all [pure, Except.pure]
+
+/-- A personal chest opening never pays or completes another player's quest. -/
+theorem party_treasure_other_seat (r next : PartyRun) (env : Sts2Model.Combat.EffectEnv) (i j : Nat)
+    (hne : i ≠ j) (ok : r.openTreasureAt env i = .ok next) :
+    next.seats[j]? = r.seats[j]? ∧ next.nav.runState.players[j]? = r.nav.runState.players[j]? := by
+  unfold PartyRun.openTreasureAt at ok
+  cases hs : r.atSeat i with
+  | error _ => simp [hs, bind, Except.bind] at ok
+  | ok s =>
+    cases ho : s.step env .openTreasureChest with
+    | error _ => simp [hs, ho, bind, Except.bind] at ok
+    | ok opened =>
+      simp only [hs, ho, bind, Except.bind] at ok
+      exact party_other_seat_unchanged r next opened i j hne ok
+
+/-- A local vote in a mixed-phase party cannot consume a map draw or move. -/
+theorem party_map_vote_waits (r next : PartyRun) (reg : Sts2Model.Hook.RunRelicRegistry)
+    (votes : List MapCoord) (coord : MapCoord) (ok : r.resolveMapVote reg votes = .ok (coord, next)) :
+    r.allAt .map = true ∧ votes.length = r.seats.length := by
+  unfold PartyRun.resolveMapVote at ok
+  by_cases h : r.allAt .map = true
+  · refine ⟨h, ?_⟩
+    apply Classical.byContradiction
+    intro hn
+    simp [h, hn, bind, Except.bind, throw, MonadExcept.throw] at ok
+  · simp [h, bind, Except.bind, throw, MonadExcept.throw] at ok
 
 end Sts2Proofs

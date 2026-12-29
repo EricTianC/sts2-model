@@ -1,6 +1,7 @@
 /- Run state, map traversal, room entry and persistent quest markers. -/
 import Sts2Model.Run.Acquisition.Lifecycle
 import Sts2Model.Model.History
+import Sts2Model.Model.Modifier
 import Sts2Model.Run.Map
 import Sts2Model.Run.Odds
 import Sts2Model.Mechanics.Dread
@@ -28,6 +29,8 @@ def PlayerRunRngs.ofSeeded (seeded : PlayerRngSet) : PlayerRunRngs :=
     and visited coordinates on the current `ActMap`. -/
 structure RunNavigationState where
   runState     : RunState
+  rules        : RunRules := {}
+  counts       : PointCounts := {}
   actMap       : ActMap
   eventOnlyAct : Option Nat := none
   markedCombats : List (PlayerId × ModelId × List MapCoord) := []
@@ -160,7 +163,12 @@ def afterRunRoomEntered (runRelics : RunRelicRegistry) (room : RoomType) (player
 
 private def spendFreeTravel (beh : RunRelicBehavior) (r : RelicInstance) : RelicInstance :=
   match beh.freeTravelMaxUses with
-  | some maxUses => if r.counter < Int.ofNat maxUses then { r with counter := r.counter + 1 } else r
+  | some maxUses =>
+    if r.counter >= Int.ofNat maxUses then r else
+    let counter := r.counter + 1
+    -- WingedBoots.TimesUsed immediately updates IsUsedUp, before the next map choice.
+    let data := if counter == Int.ofNat maxUses then r.internalData.setBool InternalKey.relicUsedUp true else r.internalData
+    { r with counter, internalData := data }
   | none => r
 
 /-- Room-entry effects including conditional gold gain (`MawBank`) and free-travel charges (`WingedBoots`). -/
@@ -229,7 +237,8 @@ def RunNavigationState.travelable (nav : RunNavigationState) (reg : RunRelicRegi
     unless point.coord == m.startPoint do throw "unvisited map cursor is not at start"
     return [m.startPoint]
   unless nav.visited.getLast? == some nav.currentCoord do throw "map cursor disagrees with history"
-  if point.coord.row + 1 < m.mapLength && shouldAllowFreeTravel reg nav.runState.players then
+  if point.coord.row + 1 < m.mapLength &&
+      (nav.rules.freeTravel || shouldAllowFreeTravel reg nav.runState.players) then
     return ((m.points.filter (·.coord.row == point.coord.row + 1)).map (·.coord)).mergeSort
       (fun a b => a.col ≤ b.col)
   for dest in point.children do

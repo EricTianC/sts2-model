@@ -1,6 +1,7 @@
 import Sts2Model.Run.Rooms
 import Sts2Model.Run.CrystalSphere
 import Sts2Model.Combat.Driver
+import Sts2Model.Run.BlitzMerchant
 
 namespace Sts2Model.Run
 
@@ -14,6 +15,8 @@ inductive ExpeditionOutcome where
 inductive AncientRoomPhase where
   | choosing (ancientId : String) (offers : List ModelId) (supportedPickups : List ModelId)
       (payload : Option ModelId)
+  | grants (pending : List (String × StartingGrant))
+  | grid (grant : StartingGrant) (cards : List CardInstance) (count rounds : Nat) (pending : List (String × StartingGrant))
   | settled
   deriving Repr, DecidableEq
 
@@ -55,6 +58,7 @@ inductive ExpeditionOffer where
 inductive CardRewardRoll where
   | encounter (kind : CardRarityOddsType) (fromCombat : Bool)
   | other
+  | defaultOdds (colorless : Bool)
   | uniform (rarity : CardRarity)
   deriving Repr, DecidableEq
 
@@ -153,6 +157,8 @@ def ExpeditionCombatInput.apply (input : ExpeditionCombatInput) (d : Driver) (en
 inductive ExpeditionAction where
   | enterPoint (coord : MapCoord) (resolvedRoom : RoomType)
   | chooseAncientRelic (slot : Nat) (selectedCardIds : Option (List CardInstanceId) := none)
+  | chooseGrant
+  | buyBlitz (slot : Nat) (kind : BlitzMerchantEntryType) (cards : Option (List Nat))
   | chooseRelicCard (slot : Option Nat)
   | chooseRelicBundle (slot : Nat)
   | chooseRelicCards (slots : List Nat)
@@ -215,6 +221,7 @@ structure ExpeditionProgress where
   currentHp : Nat
   maxHp : Nat
   phase : ExpeditionPhase := .map
+  tutorial : TutorialTable := {}
   escapeGoldRule : Option EscapeGoldRule := none
   parentRooms : List RoomType := []
   battle : Option Driver := none
@@ -240,6 +247,8 @@ structure ExpeditionProgress where
   betweenBattles : PlayerChoiceSynchronizer := {}
   resumeMerchantSlot : Option Nat := none
   merchantStock : Option MerchantStock := none
+  blitzShop : Option BlitzShop := none
+  blitzHistory : List BlitzMerchantVisit := []
   /-- An already populated personal relic bag; `nav.grabBag` is the shared bag. -/
   personalRelicBag : Option RelicGrabBag := none
   shopRemovals : Nat := 0
@@ -279,7 +288,7 @@ protected def singlePlayer (s : Expedition) : Except String Player :=
 protected def checkStandardRun (s : Expedition) (allowDreadRoom := false) : Except String Unit := do
   let rs := s.nav.runState
   rs.config.validate
-  unless rs.modifiers.isEmpty && rs.runModels.isEmpty && rs.badges.isEmpty &&
+  unless rs.modifiers == s.nav.rules.selections.map (·.id) && rs.runModels.isEmpty && rs.badges.isEmpty &&
       (rs.dominion.isNone || (allowDreadRoom && rs.isDread)) do
     throw "unsupported run modifier for this room action"
 

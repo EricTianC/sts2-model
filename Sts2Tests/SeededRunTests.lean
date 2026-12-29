@@ -298,7 +298,8 @@ private def blitzStartup : Except String Bool :=
         let weak := spec.weakEncounters.map (·.id)
         act.rooms.normalEncounters.head?.any weak.contains && (act.rooms.normalEncounters.filter weak.contains).length == 1 &&
         act.rooms.normalEncounters.length == spec.baseNumberOfRooms - 1 && act.rooms.secondBoss.isNone) &&
-      !(r.generateMap 0).isOk && !r.begin.isOk
+      (← r.generateMap 0).nav.actMap == blitzActMap false &&
+      (← r.begin).allAt (.ancient (.grants [("BLITZ", .blitz)]))
 
 private def profileBoundary : Except String Bool := do
   let solo ← prepareSeededRun "TEST" (.standard 7) ["DEFECT"]

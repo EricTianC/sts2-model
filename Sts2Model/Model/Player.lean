@@ -109,6 +109,8 @@ structure Player where
   baseArrowSlots   : Nat := if characterId.entry == "FOOL" then 1 else 0
   gold             : Nat := 0
   unlockedEpochIds : Option (List String) := none
+  /-- Extra permanent copies per original, never per hook-produced clone. -/
+  extraDeckCopies : Nat := 0
   nonCombatGenerationRng : Option Rng := none
   combatState      : Option PlayerCombatState := none
   deriving Repr, DecidableEq, Inhabited

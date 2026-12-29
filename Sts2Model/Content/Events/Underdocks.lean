@@ -150,6 +150,19 @@ def endlessConveyorEvent : EventSpec :=
           , { optionId := "LEAVE" } ]
       | _ => [] }
 
+private def punchOffLaunch (rs : RunState) : EventCombatLaunch :=
+  let hp := if rs.config.has .toughEnemies then 60 else 55
+  let encRng := Rng.forEncounter rs.rngSet.seed rs.totalFloors "PUNCH_OFF_EVENT_ENCOUNTER"
+  let (red1, r1) := encRng.nextIntRange 2 10
+  let (red2, _) := r1.nextIntRange 2 10
+  { encounterId := ModelId.mkEncounter "PUNCH_OFF_EVENT_ENCOUNTER"
+  , members :=
+      [ { entry := "PUNCH_CONSTRUCT", minHp := hp, maxHp := hp, startingHpReduction := red1.toNat }
+      , { entry := "PUNCH_CONSTRUCT", minHp := hp, maxHp := hp, startingHpReduction := red2.toNat } ]
+  , openingMove := fun i => if i == 0 then some "FAST_PUNCH_MOVE" else none
+  , extraRunRewards := [.relic, .potion]
+  , shouldResume := false }
+
 /-- `PunchOff.cs:27–146` & `PunchOffEventEncounter.cs:7–26` (Shared combat event, floor ≥ 6):
     `CalculateVars` rolls `Gold = Rng.NextInt(91, 99)`.
     `NAB`: add `INJURY` curse and offer 1 `RelicReward`;
@@ -159,6 +172,7 @@ def endlessConveyorEvent : EventSpec :=
 def punchOffEvent : EventSpec :=
   { id := "PUNCH_OFF"
   , isShared := true
+  , combatLayout := some punchOffLaunch
   , isAllowed := fun rs _ _ _ => rs.totalFloors ≥ 6
   , calculateVars := fun _ _ _ rng =>
       let (g, rng') := rng.nextIntRange 91 99
@@ -170,18 +184,7 @@ def punchOffEvent : EventSpec :=
           , { optionId := "I_CAN_TAKE_THEM", nextPage := fun _ => some "I_CAN_TAKE_THEM" } ]
       | "I_CAN_TAKE_THEM" =>
           [ { optionId := "FIGHT"
-            , enterCombat := some fun rs =>
-                let hp := if rs.config.has .toughEnemies then 60 else 55
-                let encRng := Rng.forEncounter rs.rngSet.seed rs.totalFloors "PUNCH_OFF_EVENT_ENCOUNTER"
-                let (red1, r1) := encRng.nextIntRange 2 10
-                let (red2, _) := r1.nextIntRange 2 10
-                { encounterId := ModelId.mkEncounter "PUNCH_OFF_EVENT_ENCOUNTER"
-                , members :=
-                    [ { entry := "PUNCH_CONSTRUCT", minHp := hp, maxHp := hp, startingHpReduction := red1.toNat }
-                    , { entry := "PUNCH_CONSTRUCT", minHp := hp, maxHp := hp, startingHpReduction := red2.toNat } ]
-                , openingMove := fun i => if i == 0 then some "FAST_PUNCH_MOVE" else none
-                , extraRunRewards := [.relic, .potion]
-                , shouldResume := false } } ]
+            , enterCombat := some punchOffLaunch } ]
       | _ => [] }
 
 /-- `SpiralingWhirlpool.cs:18–61`: allowed iff every player has a `Spiral`-enchantable deck card.

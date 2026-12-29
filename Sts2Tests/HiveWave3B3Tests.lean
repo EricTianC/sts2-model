@@ -248,6 +248,24 @@ private def sloth : Bool := Id.run do
   return hand cs == some (3, 5) && hand played == some (0, 2) && power.amount == 3 &&
     power.internalData.getNatD InternalKey.slothCardsPlayed 0 == 3 && t.pendingCard.isNone
 
+/-- EncounterModel.cs:384: a sole escaped Hopper leaves no gold draw.
+    Verify ties-to-even independently on a split spawn after Poverty. -/
+private def hopperEscape : Bool := Id.run do
+  let .ok base := room .monster | return false
+  let .ok pools := ironcladPoolData.rewardPools {} | return false
+  let initial := { base with
+    standardRewardPools := some pools
+    nav.playerRngs := [(1, { rewards := some (Rng.ofSeed 0) })] }
+  let .ok opened := start initial "THIEVING_HOPPER_WEAK" | return false
+  let mut s := opened
+  for _ in [:5] do
+    if s.phase == .rewards then break
+    let .ok next := advance s | return false
+    s := next
+  let [.independent (.rolledCards cards) .pending] := s.rewards | return false
+  return s.phase == .rewards && cards.length == 3 && (s.nav.rngsFor 1).rewards.any (·.counter == 10) &&
+    escapeGoldRange 1 3 false == (8, 7) && escapeGoldRange 1 1 true == (4, 4)
+
 private def rejectInvalid : Bool := Id.run do
   let .ok base := room .monster | return false
   let id := "BOWLBUGS_WEAK"
@@ -269,6 +287,7 @@ def allHiveWave3B3Tests : List (String × Bool) :=
   , ("hive_segment_rotation_and_hp", segments)
   , ("hive_summon_niche_and_slots", summoned)
   , ("hive_dread_boss_entry", bosses)
+  , ("hive_hopper_escape_omits_gold", hopperEscape)
   , ("hive_knowledge_blocking_choice", curse)
   , ("hive_dominion_amnesia_hand_and_expiry", amnesia)
   , ("hive_dominion_sloth_plays", sloth)

@@ -8,17 +8,24 @@ open Sts2Model.Core Sts2Model.Model Sts2Model.Hook Sts2Model.Combat Sts2Model.Co
 namespace Expedition
 
 /-- Mend and Heal use the target's modifiers; only Heal offers extra rewards. -/
-def healAtRest (s : Expedition) (env : EffectEnv) (p : Player) : Expedition :=
-  let healed := restSiteHealWithRelics env.runRelic p s.currentHp s.maxHp
+def healAtRest (s : Expedition) (env : EffectEnv) (p : Player) (mimicked : Bool := false) :
+    Except String Expedition := do
+  let full := s.nav.rules.nightTerrors
+  let healed := if full && s.currentHp > 0 then s.maxHp
+    else restSiteHealWithRelics env.runRelic p s.currentHp s.maxHp
   let bonus := if !p.isActiveForHooks then 0 else p.relics.foldl (fun n r =>
     if r.isMelted then n else n + (env.runRelic r.modelId).afterRestHealMaxHp) 0
-  { s with currentHp := healed + bonus, maxHp := s.maxHp + bonus }
+  let next := { s with currentHp := healed + bonus, maxHp := s.maxHp + bonus }
+  if !full || mimicked then return next
+  return next.commitDeck (← loseRunMaxHp (some env.behaviorReg) next.nav.runState (next.deckState p)
+    (min 5 (next.maxHp - 1)))
 
 /-- Check before any RNG draw, selection or hook. Heal and Smith are always
     present; the other buttons are contributed by the current deck and relics. -/
 private def restOwner (env : EffectEnv) (s : Expedition) (option : RestSiteOptionKind) : Except String Player := do
   let p ← s.standardRoomPlayer env .restSite
   if s.usedRestSite then throw "rest site already used"
+  if option == .smith && s.nav.rules.midas then throw "smith option unavailable"
   if s.usedRestOptions.contains option then throw "rest site option already used"
   unless option == .heal || option == .smith || (availableRestSiteOptions env.runRelic p).contains option do
     throw s!"rest site option is not available: {repr option}"
@@ -30,7 +37,7 @@ protected def spendRest (s : Expedition) (env : EffectEnv) (p : Player) (option 
 
 protected def restHeal (env : EffectEnv) (s : Expedition) : Except String Expedition := do
   let p ← restOwner env s .heal
-  Expedition.offerRunRewards env ((s.healAtRest env p).spendRest env p .heal) (restSiteHealRewards env.runRelic p)
+  Expedition.offerRunRewards env ((← s.healAtRest env p).spendRest env p .heal) (restSiteHealRewards env.runRelic p)
 
 /-- SmithRestSiteOption.cs:35–51: a canceled, enabled choice spends no option. -/
 protected def restSmith (env : EffectEnv) (s : Expedition) (card : Option CardInstanceId) : Except String Expedition := do
