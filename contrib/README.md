@@ -1,9 +1,8 @@
-# `contrib/` — 归档外围工具与下游示例
+# Lean 下游示例
 
-本目录收录非核心主库的实验工具与下游参考示例，**不参与默认核心 Lake 构建与测试**（`Sts2Model`、`Sts2Proofs`、`Sts2Tests`、`sts2sim`）。
+从 [Mod 指南](../docs/modder_guide.md) 的三条命令开始。两个文件独立运行，不属于默认 Lake 构建或 `lake test`；主库不导入 `contrib/`。
 
-录制解析、战斗/单步差分、最小见证、批量扫描与时间线查看器已统一迁移至 [`tools/Sts2Replay/`](../tools/Sts2Replay/README.md)。
+- [ModTemplates.lean](examples/ModTemplates.lean)：给原版环境加能力、遗物和双资源攻击牌，检查支付、升级、拒绝与注册顺序。包含局部定理和可执行场景。
+- [ReplayAnalyzerExample.lean](examples/ReplayAnalyzerExample.lean)：估算易伤提前的收益，分叉重放，再按深度搜索出牌顺序。输出来自合成战斗，不是原版录制。
 
-| 目录 | 说明 |
-|---|---|
-| [`examples/`](examples/) | 原 `ModTemplates.lean`、`ReplayAnalyzerExample.lean` 模板与下游参考（早期接口归档） |
+按种子提交动作见[队伍重放](../docs/modder_guide.md#队伍重放)；处理录制文件、做差分或查看时间线见 [Sts2Replay](../tools/Sts2Replay/README.md)。

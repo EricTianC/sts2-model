@@ -1,361 +1,183 @@
 /-
-  STANDALONE DOWNSTREAM EXAMPLE (Non-Core Reference Project)
-  ==========================================================
-  This file demonstrates how a third-party Modder or replay-analysis tool can be built
-  independently ON TOP OF the public `Sts2Model.Replay.Timeline` & `Sts2Model.Sim.VanillaEffects`
-  APIs without embedding application-specific heuristics or solvers into the core STS2 model.
-
-  Included downstream utilities & example formal verification:
-  1. Post-mortem missed-Vulnerable causal query over `TimedCombatHistoryEntry` & `DamageAttribution`
-  2. Application-specific enemy/team HP diff wrapper built over core `seek` + `forkTimeline`
-  3. Bounded depth-limited co-op turn lethality search (`findLethalActionOrder`)
-  4. Pure-kernel witness theorem (`late_vulnerable_counterfactual_witness`) and CLI demo
+  Downstream replay analysis: estimate missed Vulnerable damage, replay an alternative
+  suffix and search a bounded set of plays. The fixture is synthetic, not a recording.
+  Reference: reference/sts2/MegaCrit.Sts2.Core.Multiplayer.Replay/CombatReplayEvent.cs
 -/
 import Sts2Model.Replay.Timeline
-import Sts2Model.Sim.VanillaEffects
-import Sts2Model.Proofs.ReplayTimeline
+import Sts2Model.Content.Registry
 
 namespace Sts2Model.Examples.ReplayAnalyzer
 
-open Sts2Model.Core
-open Sts2Model.Model
-open Sts2Model.Command
-open Sts2Model.Combat
-open Sts2Model.Multiplayer
-open Sts2Model.Sim
-open Sts2Model.Replay
-open Sts2Model.Proofs
+open Sts2Model.Core Sts2Model.Model Sts2Model.Combat Sts2Model.Content
+open Sts2Model.Multiplayer Sts2Model.Replay
 
--- ============================================================================
--- 1. Example Downstream Query: Missed-Vulnerable Causal Attribution
--- ============================================================================
-
+-- 1. A local estimate, not a replay. Multiplying pre-block damage again cannot
+-- model caps, redirected damage, disappearing targets or changed listeners.
 structure MissedVulnerableHit where
-  stepIdx              : Nat
-  dealerId             : Option CreatureId
-  cardModelId          : Option ModelId
-  actualDamage         : Nat
-  counterfactualDamage : Nat
-  missedDamage         : Nat
-  deriving Repr, DecidableEq, Inhabited
+  stepIdx : Nat
+  dealerId : Option CreatureId
+  cardModelId : Option ModelId
+  actualDamage : Nat
+  estimatedDamage : Nat
 
 structure MissedVulnerableReport where
-  round                : Nat
-  targetId             : CreatureId
-  vulnerableApplied    : Bool
-  targetRemainingHp    : Nat
+  targetRemainingHp : Nat
   hitsBeforeVulnerable : List MissedVulnerableHit
-  totalMissedDamage    : Nat
-  wouldCloseHpGap      : Bool
-  deriving Repr, DecidableEq, Inhabited
+  totalMissedDamage : Nat
+  wouldCloseHpGap : Bool
 
-def vulnerableMultiplier (paperPhrog : Bool) : Dec :=
-  if paperPhrog then Dec.ofScaled 175 2 else Dec.ofScaled 15 1
-
-/-- Compute counterfactual integer damage if `VULNERABLE_POWER` had already been active
-    during `attr` (preserving Strength, Weak, PaperPhrog, and Unpowered flags). -/
-def computeVulnerableCounterfactualDamage (attr : DamageAttribution) : Nat :=
-  let actual := attr.modifiedDamage.toNat
-  if !attr.props.isPoweredAttack || attr.targetVulnerable then
-    actual
-  else
-    let factor := vulnerableMultiplier attr.paperPhrog
-    (Dec.maxZero (Dec.mul attr.modifiedDamage factor)).toNat
-
-/-- Query generic `st.combatHistory : List TimedCombatHistoryEntry` and `st.attributions`
-    to find powered attacks on `targetId` in `round` that executed strictly before the
-    first `VULNERABLE_POWER` application step. -/
+/-- Scan a completed, chronological timeline for the first application this round.
+    The application step itself is excluded, including Bash's own hit. -/
 def analyzeMissedVulnerable (st : TimelineState) (round : Nat) (targetId : CreatureId) :
-    MissedVulnerableReport :=
-  let vulnSteps : List Nat :=
-    st.combatHistory.filterMap fun te =>
-      match te.entry with
-      | .powerReceived r _ mid tid _ amt =>
-          if r == round && mid == ModelId.mkPower "VULNERABLE_POWER" && tid == targetId && amt > 0 then
-            some te.stepIdx
-          else none
-      | _ => none
-  let firstVulnStep : Option Nat :=
-    vulnSteps.foldl (fun acc s =>
-      match acc with
-      | none   => some s
-      | some m => some (min m s)) none
-  let vulnApplied := firstVulnStep.isSome
-  let candidateAttrs :=
-    match firstVulnStep with
-    | none => []
-    | some vStep =>
-        st.attributions.filter fun (a : DamageAttribution) =>
-          a.round == round && a.targetId == targetId && a.props.isPoweredAttack &&
-          !a.targetVulnerable && a.stepIdx < vStep
-  let hits := candidateAttrs.filterMap fun (a : DamageAttribution) =>
-    let act := a.modifiedDamage.toNat
-    let cf := computeVulnerableCounterfactualDamage a
-    let diff := cf - act
-    if diff > 0 then
-      some { stepIdx := a.stepIdx
-           , dealerId := a.dealerId
-           , cardModelId := a.cardModelId
-           , actualDamage := act
-           , counterfactualDamage := cf
-           , missedDamage := diff }
-    else none
-  let totalMissed := hits.foldl (fun acc h => acc + h.missedDamage) 0
-  let remHp :=
-    match st.combat.bind (·.findCreature targetId) with
-    | some c => c.currentHp
-    | none   => 0
-  { round := round
-  , targetId := targetId
-  , vulnerableApplied := vulnApplied
-  , targetRemainingHp := remHp
-  , hitsBeforeVulnerable := hits
-  , totalMissedDamage := totalMissed
-  , wouldCloseHpGap := vulnApplied && remHp > 0 && totalMissed ≥ remHp }
+    Option MissedVulnerableReport := do
+  let target ← st.combat.bind (·.findCreature targetId)
+  let applied ← st.combatHistory.find? fun te =>
+    match te.entry with
+    | .powerReceived r _ mid tid _ amount =>
+        r == round && mid == ModelId.mkPower "VULNERABLE_POWER" && tid == targetId && amount > 0
+    | _ => false
+  let hits := st.attributions.filterMap fun a => do
+    guard (a.round == round && a.targetId == targetId && a.props.isPoweredAttack &&
+      !a.targetVulnerable && a.stepIdx < applied.stepIdx)
+    let factor := if a.paperPhrog then Dec.ofScaled 175 2 else Dec.ofScaled 15 1
+    let actual := a.modifiedDamage.toNat
+    let estimated := (Dec.mul a.modifiedDamage factor).toNat
+    guard (estimated > actual)
+    return (⟨a.stepIdx, a.dealerId, a.cardModelId, actual, estimated⟩ : MissedVulnerableHit)
+  let total := hits.foldl (fun acc h => acc + (h.estimatedDamage - h.actualDamage)) 0
+  return ⟨target.currentHp, hits, total, target.currentHp > 0 && total ≥ target.currentHp⟩
 
--- ============================================================================
--- 2. Application-Specific Outcome Projection Over Core `forkTimeline`
--- ============================================================================
+-- 2. Replay both suffixes. Never interpret a failed or paused step as an outcome.
+private def completedCombat (st : TimelineState) : Except String CombatState := do
+  if let some err := st.actionError then throw err
+  if let some err := st.cardChoiceError then throw err
+  unless st.pendingCards.isEmpty && st.pendingTurn.isNone do throw "unfinished choice"
+  let some cs := st.combat | throw "no combat to compare"
+  return cs
 
 structure CounterfactualDiff where
-  branchIdx          : Nat
-  origEnemyTotalHp   : Nat
-  altEnemyTotalHp    : Nat
-  enemyHpDelta       : Int
-  origAllEnemiesDead : Bool
-  altAllEnemiesDead  : Bool
-  origTeamTotalHp    : Nat
-  altTeamTotalHp     : Nat
-  origState          : TimelineState
-  altState           : TimelineState
-  deriving Repr, DecidableEq
+  origState : TimelineState
+  altState : TimelineState
+  origEnemyTotalHp : Nat
+  altEnemyTotalHp : Nat
+  origTeamTotalHp : Nat
+  altTeamTotalHp : Nat
 
-def totalHpOfList (cs : List Creature) : Nat :=
-  cs.foldl (fun acc c => acc + c.currentHp) 0
+def CounterfactualDiff.enemyHpDelta (d : CounterfactualDiff) : Int :=
+  (d.altEnemyTotalHp : Int) - d.origEnemyTotalHp
 
-def combatEnemiesTotalHp : Option CombatState → Nat
-  | none    => 0
-  | some cs => totalHpOfList cs.enemies
+private def totalHp (creatures : List Creature) : Nat :=
+  creatures.foldl (fun acc c => acc + c.currentHp) 0
 
-def combatAlliesTotalHp : Option CombatState → Nat
-  | none    => 0
-  | some cs => totalHpOfList cs.allies
-
-def combatAllEnemiesDead : Option CombatState → Bool
-  | none    => true
-  | some cs => cs.enemies.all (·.isDead)
-
-/-- Seek `archive` to `origEndIdx` and fork via core `forkTimeline` at `branchIdx`
-    with alternative suffix `altEvents`, projecting team/enemy HP totals. -/
+/-- `branchIdx` counts retained events, not the last retained `seqIdx`.
+    A zero enemy HP total is not by itself a victory verdict. -/
 def branchCounterfactual (env : EffectEnv) (archive : TimelineArchive)
-    (branchIdx : Nat) (origEndIdx : Nat) (altEvents : List TimelineEvent) :
-    CounterfactualDiff :=
-  let origState := seek env archive origEndIdx
+    (branchIdx : Nat) (altEvents : List TimelineEvent) : Except String CounterfactualDiff := do
+  let endIdx := archive.events.length
+  if branchIdx > endIdx then throw "branch point past end of archive"
+  let origState := seek env archive endIdx
+  let orig ← completedCombat origState
   let altState := forkTimeline env archive branchIdx altEvents
-  let origE := combatEnemiesTotalHp origState.combat
-  let altE := combatEnemiesTotalHp altState.combat
-  { branchIdx := branchIdx
-  , origEnemyTotalHp := origE
-  , altEnemyTotalHp := altE
-  , enemyHpDelta := (altE : Int) - (origE : Int)
-  , origAllEnemiesDead := combatAllEnemiesDead origState.combat
-  , altAllEnemiesDead := combatAllEnemiesDead altState.combat
-  , origTeamTotalHp := combatAlliesTotalHp origState.combat
-  , altTeamTotalHp := combatAlliesTotalHp altState.combat
-  , origState := origState
-  , altState := altState }
+  let alt ← completedCombat altState
+  return ⟨origState, altState, totalHp orig.enemies, totalHp alt.enemies,
+          totalHp orig.allies, totalHp alt.allies⟩
 
--- ============================================================================
--- 3. Example Downstream Solver: Bounded Co-op Turn Lethality Search
--- ============================================================================
-
+-- 3. A bounded search over preselected, fixed-target hand plays, not a strategy
+-- for arbitrary multiplayer inputs. Each candidate can be used at most once.
 structure CandidatePlay where
   playerId : PlayerId
-  cardId   : CardInstanceId
-  targetId : Option CreatureId := none
-  deriving Repr, DecidableEq, Inhabited
+  cardId : CardInstanceId
+  targetId : CreatureId
+  deriving BEq
 
-def allEnemiesDead (cs : CombatState) : Bool :=
-  cs.enemies.all (·.isDead)
-
-def removeNth {α : Type} (idx : Nat) : List α → List α
-  | [] => []
-  | x :: xs =>
-      match idx with
-      | 0     => xs
-      | n + 1 => x :: removeNth n xs
-
-def searchLethalFuel (fuel : Nat) (env : EffectEnv) (cs : CombatState)
-    (candidates : List CandidatePlay) (acc : List CandidatePlay) :
-    Option (List CandidatePlay × CombatState) :=
-  if allEnemiesDead cs then
-    some (acc, cs)
-  else
-    match fuel with
-    | 0 => none
-    | k + 1 =>
-        let rec tryIdx (idx : Nat) : List CandidatePlay → Option (List CandidatePlay × CombatState)
-          | [] => none
-          | cand :: rest =>
-              let r := execPlayCardHeadless env cs cand.playerId cand.cardId cand.targetId acc.length
-              let resOpt :=
-                if r.accepted && r.pending.isNone then
-                  let rem := removeNth idx candidates
-                  searchLethalFuel k env r.combat rem (acc ++ [cand])
-                else none
-              match resOpt with
-              | some sol => some sol
-              | none => tryIdx (idx + 1) rest
-        tryIdx 0 candidates
-
+/-- Declined plays are skipped. Missing behavior and interactive choices stop the
+    search rather than being counted as non-lethal branches. -/
 def findLethalActionOrder (env : EffectEnv) (cs : CombatState)
     (candidates : List CandidatePlay) (maxDepth : Nat := 6) :
-    Option (List CandidatePlay × CombatState) :=
-  searchLethalFuel maxDepth env cs candidates []
+    Except String (Option (List CandidatePlay × CombatState)) := do
+  let rec search (s : CombatState) (plays : List CandidatePlay) :
+      Nat → Except String (Option (List CandidatePlay × CombatState))
+    | 0 => pure none
+    | fuel + 1 => do
+      for candidate in plays, i in [:plays.length] do
+        let r := execPlayCardHeadless env s candidate.playerId candidate.cardId
+          (some candidate.targetId) (maxDepth - fuel - 1)
+        if let some err := r.error then throw err
+        if !r.accepted then continue
+        if r.pending.isSome then throw "search requires non-interactive plays"
+        match r.outcome with
+        | .victory => return some ([candidate], r.combat)
+        | .defeat => continue
+        | .ongoing =>
+          if let some (suffix, final) ← search r.combat (plays.eraseIdx i) fuel then
+            return some (candidate :: suffix, final)
+      return none
+  search cs candidates maxDepth
 
--- ============================================================================
--- 4. Self-Contained Verification Fixture, Kernel Witness Theorem & Demo
--- ============================================================================
-
-def bashCardWitness : CardInstance :=
-  { instanceId := 1001, modelId := ModelId.mkCard "BASH", ownerId := 1
-  , cardType := .attack, rarity := .basic, targetType := .anyEnemy
-  , energyCost := CardEnergyCost.mkCanonical 2 }
-
-def twinStrikeCardWitness : CardInstance :=
-  { instanceId := 2001, modelId := ModelId.mkCard "TWIN_STRIKE", ownerId := 2
-  , cardType := .attack, rarity := .common, targetType := .anyEnemy
-  , energyCost := CardEnergyCost.mkCanonical 1 }
-
-def strikePlusCardWitness : CardInstance :=
-  { instanceId := 2002, modelId := ModelId.mkCard "STRIKE_IRONCLAD", ownerId := 2
-  , cardType := .attack, rarity := .basic, targetType := .anyEnemy
-  , energyCost := CardEnergyCost.mkCanonical 1, upgradeLevel := 1 }
-
-def coopGuardianWitness : Creature :=
-  { id := 200, modelId := ModelId.mkMonster "COOP_GUARDIAN", side := .enemy
-  , currentHp := 34, maxHp := 34
-  , monster := some { modelId := ModelId.mkMonster "COOP_GUARDIAN", currentMoveId := "SLAM" } }
-
-def lateVulnInit : TimelineState :=
-  let cP1 : Creature :=
-    { id := 101, modelId := ModelId.mkCharacter "IRONCLAD", side := .player, playerId := some 1
-    , currentHp := 80, maxHp := 80 }
-  let cP2 : Creature :=
-    { id := 102, modelId := ModelId.mkCharacter "SILENT", side := .player, playerId := some 2
-    , currentHp := 70, maxHp := 70 }
-  let p1 : Player :=
-    { playerId := 1, creatureId := 101, characterId := ModelId.mkCharacter "IRONCLAD"
-    , combatState := some { energy := 3, piles := { hand := [bashCardWitness] } } }
-  let p2 : Player :=
-    { playerId := 2, creatureId := 102, characterId := ModelId.mkCharacter "SILENT"
-    , combatState := some { energy := 3, piles := { hand := [twinStrikeCardWitness, strikePlusCardWitness] } } }
+-- 4. Two players against one 34 HP target. Use the live card registry, including
+-- the upgrade program, instead of reconstructing card data from displayed costs.
+private def lateVulnInit : Except String TimelineState := do
+  let some bash := instantiateCard "BASH" 1 1001 | throw "missing Bash"
+  let some twin := instantiateCard "TWIN_STRIKE" 2 2001 | throw "missing Twin Strike"
+  let some strike := instantiateCard "STRIKE_IRONCLAD" 2 2002 | throw "missing Strike"
+  let upgraded ← vanillaUpgradeCard strike
+  let hero := ModelId.mkCharacter "IRONCLAD"
+  let target := ModelId.mkMonster "COOP_GUARDIAN"
   let cs : CombatState :=
-    { combatId := 1, roundNumber := 1, currentSide := .player, isInProgress := true
-    , allies := [cP1, cP2], enemies := [coopGuardianWitness], players := [p1, p2]
-    , rng := Rng.ofSeed 42 }
-  { combat := some cs
-  , queueSet := (ActionQueueSet.init [1, 2]).combatStarted
-  , choiceSync := PlayerChoiceSynchronizer.init [1, 2] }
+    { allies := [{ id := 101, modelId := hero, side := .player, playerId := some 1, currentHp := 80, maxHp := 80 },
+                 { id := 102, modelId := hero, side := .player, playerId := some 2, currentHp := 80, maxHp := 80 }]
+      enemies := [{ id := 200, modelId := target, side := .enemy, currentHp := 34, maxHp := 34
+                    monster := some { modelId := target, currentMoveId := "SLAM" } }]
+      players := [{ playerId := 1, creatureId := 101, characterId := hero
+                    combatState := some { energy := 3, piles := { hand := [bash] } } },
+                  { playerId := 2, creatureId := 102, characterId := hero
+                    combatState := some { energy := 3, piles := { hand := [twin, upgraded] } } }]
+      nextInstanceId := 2003, rng := Rng.ofSeed 42 }
+  return { combat := some cs, queueSet := (ActionQueueSet.init [1, 2]).combatStarted
+           choiceSync := PlayerChoiceSynchronizer.init [1, 2] }
 
-def mkPlayEv (seqIdx : Nat) (pid : PlayerId) (cid : CardInstanceId) (tid : CreatureId) : TimelineEvent :=
-  { seqIdx := seqIdx, actIndex := 0, floor := 1, roundNumber := 1, actorPlayerId := pid
-  , kind := .combat { eventType := .gameAction, playerId := some pid, payload := some (.playCard cid (some tid)) } }
+private def playEvents (plays : List CandidatePlay) : List TimelineEvent :=
+  plays.zipIdx.map fun (p, idx) =>
+    { seqIdx := idx, actorPlayerId := p.playerId
+      kind := .combat { eventType := .gameAction, playerId := some p.playerId
+                        payload := some (.playCard p.cardId (some p.targetId)) } }
 
-/-- Original sequence: P2 attacks BEFORE P1 Bash -> `5+5+9+8 = 27` dmg, Enemy 200 survives at 7 HP. -/
-def lateVulnOrigEvents : List TimelineEvent :=
-  [ mkPlayEv 0 2 2001 200
-  , mkPlayEv 1 2 2002 200
-  , mkPlayEv 2 1 1001 200 ]
+/-- Execute the fixture and fail on a broken expectation. These are runtime checks,
+    not a kernel proof of the solver or of parity with the game. -/
+def runLateVulnerableDemo : Except String String := do
+  let env := vanillaEffectEnv
+  let initial ← lateVulnInit
+  let cs ← completedCombat initial
+  let bash : CandidatePlay := ⟨1, 1001, 200⟩
+  let original := [⟨2, 2001, 200⟩, ⟨2, 2002, 200⟩, bash]
+  let archive := buildArchive env initial (playEvents original) 1 1
+  let diff ← branchCounterfactual env archive 0 (playEvents [bash, ⟨2, 2001, 200⟩, ⟨2, 2002, 200⟩])
+  let some report := analyzeMissedVulnerable diff.origState 1 200 | throw "missing Vulnerable application"
+  unless report.targetRemainingHp == 7 && report.hitsBeforeVulnerable.length == 3 &&
+      report.totalMissedDamage == 8 && report.wouldCloseHpGap do throw "unexpected hit estimate"
+  let alt ← completedCombat diff.altState
+  unless diff.origEnemyTotalHp == 7 && diff.altEnemyTotalHp == 0 && diff.enemyHpDelta == -7 &&
+      diff.origTeamTotalHp == diff.altTeamTotalHp && alt.deathSnapshots.any (·.id == 200) do
+    throw "unexpected branch result"
+  let other := switchViewer archive 2
+  unless seek env other original.length == diff.origState do throw "viewer changed shared state"
+  unless (← findLethalActionOrder env cs original 2).isNone do throw "unexpected two-card victory"
+  let some (winning, _) ← findLethalActionOrder env cs original 3 | throw "no winning order"
+  unless winning.head? == some bash && winning.length == 3 do throw "unexpected winning order"
+  let hits := report.hitsBeforeVulnerable.map fun hit =>
+    s!"step {hit.stepIdx}, {(hit.cardModelId.map (·.entry)).getD "?"}: {hit.actualDamage} -> {hit.estimatedDamage}"
+  let order := winning.map fun p => s!"P{p.playerId}:card#{p.cardId}"
+  return String.intercalate "\n"
+    [ formatTimelineSummary env other
+    , "Estimated pre-block hits with earlier Vulnerable:"
+    , String.intercalate "\n" hits
+    , s!"Estimated extra damage: {report.totalMissedDamage}"
+    , s!"Replayed enemy HP: {diff.origEnemyTotalHp} -> {diff.altEnemyTotalHp} (delta {diff.enemyHpDelta})"
+    , s!"Winning order: {String.intercalate " -> " order}" ]
 
-/-- Counterfactual sequence: P1 Bash FIRST -> `8 + floor(5*1.5)*2 + floor(9*1.5) = 35` dmg, Lethal! -/
-def lateVulnAltEvents : List TimelineEvent :=
-  [ mkPlayEv 0 1 1001 200
-  , mkPlayEv 1 2 2001 200
-  , mkPlayEv 2 2 2002 200 ]
-
-def lateVulnOrigArchiveNoKf : TimelineArchive :=
-  { initialState := lateVulnInit, events := lateVulnOrigEvents, keyframes := [] }
-
-/-- Example downstream theorem proved in pure Lean 4 kernel (`decide`):
-    switching play order to apply `BASH` first flips the outcome from 7 HP survivor to lethal. -/
-theorem late_vulnerable_counterfactual_witness :
-    let diff := branchCounterfactual vanillaEffectEnv lateVulnOrigArchiveNoKf 0 3 lateVulnAltEvents
-    let report := analyzeMissedVulnerable diff.origState 1 200
-    diff.origAllEnemiesDead = false ∧
-    diff.origEnemyTotalHp = 7 ∧
-    diff.altAllEnemiesDead = true ∧
-    diff.altEnemyTotalHp = 0 ∧
-    report.totalMissedDamage = 8 ∧
-    report.wouldCloseHpGap = true := by
-  decide
-
-def example_replay_01_late_vulnerable_attribution : Bool :=
-  let archive := buildArchive vanillaEffectEnv lateVulnInit lateVulnOrigEvents 1 1
-  let diff := branchCounterfactual vanillaEffectEnv archive 0 3 lateVulnAltEvents
-  let report := analyzeMissedVulnerable diff.origState 1 200
-  report.vulnerableApplied &&
-  report.targetRemainingHp == 7 &&
-  report.hitsBeforeVulnerable.length == 3 &&
-  report.totalMissedDamage == 8 &&
-  report.wouldCloseHpGap &&
-  !diff.origAllEnemiesDead &&
-  diff.origEnemyTotalHp == 7 &&
-  diff.altAllEnemiesDead &&
-  diff.altEnemyTotalHp == 0 &&
-  diff.enemyHpDelta == -7
-
-def example_replay_02_bounded_turn_solver : Bool :=
-  match lateVulnInit.combat with
-  | none => false
-  | some cs =>
-      let cands : List CandidatePlay :=
-        [ { playerId := 2, cardId := 2001, targetId := some 200 }
-        , { playerId := 2, cardId := 2002, targetId := some 200 }
-        , { playerId := 1, cardId := 1001, targetId := some 200 } ]
-      match findLethalActionOrder vanillaEffectEnv cs cands 4 with
-      | none => false
-      | some (seq, csFinal) =>
-          allEnemiesDead csFinal &&
-          (seq.head?.map (·.cardId) == some 1001) &&
-          seq.length == 3
-
-def allReplayAnalyzerExampleTests : List (String × Bool) :=
-  [ ("example_replay_01_late_vulnerable_attribution", example_replay_01_late_vulnerable_attribution)
-  , ("example_replay_02_bounded_turn_solver", example_replay_02_bounded_turn_solver) ]
-
-/-- Human-readable downstream CLI demo demonstrating core timeline reconstruction +
-    independent post-mortem analysis, What-If branching via `forkTimeline`, and turn solver. -/
-def runLateVulnerableDemo : String :=
-  let archive := buildArchive vanillaEffectEnv lateVulnInit lateVulnOrigEvents 1 1
-  let summaryP1 := formatTimelineSummary vanillaEffectEnv archive
-  let summaryP2 := formatTimelineSummary vanillaEffectEnv (switchViewer archive 2)
-  let diff := branchCounterfactual vanillaEffectEnv archive 0 3 lateVulnAltEvents
-  let report := analyzeMissedVulnerable diff.origState 1 200
-  let hitLines := report.hitsBeforeVulnerable.map fun h =>
-    s!"    - Step #{h.stepIdx} Card={h.cardModelId.map (·.entry) |>.getD "?"}: actual={h.actualDamage}, withVuln={h.counterfactualDamage}, missed={h.missedDamage}"
-  let solverLine :=
-    match lateVulnInit.combat.bind fun cs =>
-        findLethalActionOrder vanillaEffectEnv cs
-          [ { playerId := 2, cardId := 2001, targetId := some 200 }
-          , { playerId := 2, cardId := 2002, targetId := some 200 }
-          , { playerId := 1, cardId := 1001, targetId := some 200 } ] 4 with
-    | none => "  No lethal sequence found"
-    | some (seq, _) =>
-        let stepsStr := String.intercalate " -> " (seq.map fun s => s!"P{s.playerId}:card#{s.cardId}")
-        s!"  Lethal sequence found: {stepsStr}"
-  String.intercalate "\n"
-    [ "=== STS2 Headless Multiplayer Timeline Demo (Core Engine + Downstream Analyzer Example) ==="
-    , "[1] Timeline Reconstruction (Viewer = Player 1):"
-    , summaryP1
-    , "[2] Perspective Switch Verification (Viewer = Player 2, same shared checksums):"
-    , summaryP2
-    , s!"[3] [Downstream Example] Post-Mortem Causal Attribution (Round {report.round}, Target #{report.targetId}):"
-    , s!"  VulnerableApplied={report.vulnerableApplied}, RemainingHP={report.targetRemainingHp}, TotalMissedDamage={report.totalMissedDamage}, WouldCloseGap={report.wouldCloseHpGap}"
-    , String.intercalate "\n" hitLines
-    , "[4] [Downstream Example] Counterfactual Branching (What-If P1 Bash First via Core forkTimeline):"
-    , s!"  OrigEnemyHP={diff.origEnemyTotalHp} (Dead={diff.origAllEnemiesDead}) vs AltEnemyHP={diff.altEnemyTotalHp} (Dead={diff.altAllEnemiesDead}), Delta={diff.enemyHpDelta}"
-    , "[5] [Downstream Example] Bounded Turn Lethality Solver:"
-    , solverLine ]
+#eval show IO Unit from do
+  match runLateVulnerableDemo with
+  | .ok text => IO.println text
+  | .error err => throw (IO.userError err)
 
 end Sts2Model.Examples.ReplayAnalyzer
