@@ -641,7 +641,7 @@ Lean 的暂停态同时保存外层剩余程序和内层选择；例如 `Survivo
 
 ## 4. 黄金回归向量库与关键语义边界（`lake test`）
 
-当前 `lake test` 包含 885 项单元/见证和 881 条活跃语料：625 条原生 `v0.115.0` Micro、196 条自洽 `InternalContract`、60 条非引擎 `QUEUE_SET` 矩阵。下表按物理文件列出；历史 2,205 条只用 `--legacy` 单独运行。
+当前 `lake test` 包含 893 项单元/见证和 881 条活跃语料：625 条原生 `v0.115.0` Micro、196 条自洽 `InternalContract`、60 条非引擎 `QUEUE_SET` 矩阵。下表按物理文件列出；历史 2,205 条只用 `--legacy` 单独运行。
 
 | 回归域 | 黄金语料 | 族与向量数 | 覆盖要点 |
 |---|---|---|---|
@@ -874,9 +874,20 @@ Lean 的暂停态同时保存外层剩余程序和内层选择；例如 `Survivo
 - `Models.Monsters/FakeMerchantMonster.cs`、`Models.Encounters/FakeMerchantEventEncounter.cs`：在 [Content/Monsters/Generic.lean](../Sts2Model/Content/Monsters/Generic.lean) 新增 `FAKE_MERCHANT_MONSTER`（`165 / A8 175` HP，`SWIPE_MOVE` / `SPEW_COINS_MOVE` / `THROW_RELIC_MOVE` / `ENRAGE_MOVE` 含 3 回合冷却；[Content/Monsters/Verify.lean](../Sts2Model/Content/Monsters/Verify.lean) 经 `allMonsterDefs_length = 114` 与 `allMonsterDefs_nodup` 纯内核核证）。
 - `Models.Events/{CrystalSphere,FakeMerchant,RanwidTheElder,RelicTrader,SlipperyBridge,StoneOfAllTime,TheFutureOfPotions,WelcomeToWongos}.cs`：在 [Content/Events/SharedB.lean](../Sts2Model/Content/Events/SharedB.lean) 完整实现共享池最终 8 个事件（含 `CrystalSphere` 11×11 占卜、`FakeMerchant` 商店与投掷 `FOUL_POTION` 300 金币 + 地毯 + 剩余假遗物战、`RanwidTheElder`/`StoneOfAllTime`/`TheFutureOfPotions` 药水锁、`RelicTrader` 可交易筛选与三槽互换、`SlipperyBridge` 递增失血换牌循环、`WelcomeToWongos` 商店筛选与 2000 积分徽章）；[Content/Encounters/Overgrowth.lean](../Sts2Model/Content/Encounters/Overgrowth.lean) 经 `allSharedEvents_modeled` 纯内核核证全部 `19/19` 共享事件完备，[Content/Registry.lean](../Sts2Model/Content/Registry.lean) 经 `vanillaEventEntries_length = 62` 与 `vanillaEventEntries_nodup` 核证全部 **62/62（100%）** 原版普通与共享事件完备；见 [11 项端到端回归](../Sts2Tests/EventSharedWave5GTests.lean)。
 
+### 统一进阶与跨幕实录
+
+- `AscensionManager.cs:32–61`、`AscensionHelper.cs:68–80`、`NDreadScreen.cs:597`、`NDailyRunScreen.cs:462` → `Core.RunConfig`。`standard_poverty_without_scarcity` 区分 A3–A6 的金币与稀有度；`blitz_enemy_scaling` 证明 Blitz 不应用标准经济与双首领门槛。`generateActRooms_lengths` 与 `generateActRooms_doubleBoss_distinct` 同时覆盖启用及关闭发现顺序调整。
+- `RunManager.cs:529–540,911–930,967–1003`：存档时已经投票，但还未追加这一房间的历史。重开恢复会话同步器，不继承中断战斗的洗牌或奖励。`PlayCardAction.cs:85–89` 排队后再次判定；`PotionReward.cs:78–91` 满栏领取失败保留奖励。
+- `MerchantRoom.cs:47–65`：货架公布早于餐券回血。`WongosMysteryTicket.cs:72–111`：胜利计数与奖励发放分开，兑换后仍累加。`LetterOpener.cs:27–39,73–84,109–135`：激活动画期间显示阈值，实际技能计数继续递增。
+- `ActChangeSynchronizer.cs:88`、`RunManager.cs:1327–1334,1422–1452`：末幕终局事件增加幕内层数，不增加地图历史。`TheArchitectEventEncounter.cs`、`CombatState.cs:248`、`Creature.cs:378–390`：固定 9999 HP 仍消费一次 Niche，随后确认胜利，最后清场。
+
 ### Wave 9A：标准单人 A0 种子开局
 
 `SeedHelper.cs:36–43`、`StartRunLobby.cs:544–548,877`、`RunRngSet.cs:104–118`、`ActModel.cs:564–590` → `prepareSeededRun` 的输入规范化、哈希和首幕选择。`RunManager.cs:578–582,808–830`、`ActModel.cs:339–395` → 遗物袋、共享古神分配和三幕房间。`Sts2Proofs.sharedAncients_prefix` 与 `sharedAncients_nodup` 证明两幕连续取样且不重复分配。`SeededRunTests` 使用 `05MF1ERX5VEU` 的 FOOL 实机录制核对三幕队列、遗物袋摘要和 `UpFront` 状态，不以录制覆盖账户规则。
+
+`prepareRecordedRun` 接收 `run_started` 中的账号进度；[连续回放](../tools/Sts2Replay/README.md#单人连续回放) 由 `Player.cs:817–825` 和 `NetCombatCardDb.cs:33–47` 确定初始牌序与编号。`CardReward.cs:203–256` 和 `CardRewardAlternative.cs:57–63` 决定选牌与跳过的索引和选择编号。
+
+`EventSynchronizer.cs:295–343` 在执行选项前取选项；`RestSiteSynchronizer.cs:189–193` 在执行后报告成功；`TreasureRoomRelicSynchronizer.cs:272–283,400` 先通知获奖再实际拾取；`MerchantInventory.cs:72–87,139–146` 按槽位分配购买编号。`CardModel.cs:515–530,556–569` 与 `AscendersBane.cs:6–24` 规定进阶诅咒没有星费，见 `negativeStarCost_preserved_free` 与 `dreadAfterActEntered_bane`。
 
 ### Wave 9B-1：全解锁标准 A10 和恐惧 A10 开局
 

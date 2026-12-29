@@ -7,7 +7,7 @@
 | 层级 | 组件 | 外部依赖 |
 |---|---|---|
 | **Tier 0** | `Sts2Model`、`Sts2Proofs`、`lake build` | 纯 Lean `v4.36.0`（`Std`，零 `Mathlib`、零 `sorry`/`axiom`/`native_decide`） |
-| **Tier 1** | `Sts2Tests` 单元与见证（885 项） | 纯 Lean，离线确定性执行 |
+| **Tier 1** | `Sts2Tests` 单元与见证（893 项） | 纯 Lean，离线确定性执行 |
 | **Tier 2** | 离线语料重放（`InternalContract` 196 + `QUEUE_SET` 60 + **原生 `v0.115.0` `MicroProbe` 核证语料 `micro_v01150.tsv` 625 条** + `micro_v01150.provenance.json`）；只读 `Legacy v0.113.1`（2,205 条，经 `--legacy` 独立诊断）；`Sts2CoreExtractor` / `Sts2StateRecorderMod` / `Sts2VersionAudit` | 纯 Lean / 零第三方 NuGet `.NET 9` / Python 标准库 |
 | **Tier 3** | `tools/Sts2HeadlessOracle`（复用 MIT `YuuLuo/spirenet` `SpireHost` 的 `NullGodot` / `PatchLedger` / `Fidelity` / `Scheduling` / `NetworkGuard` / `HostSaveStore` / `VeteranProfile` 架构，内置 `MicroProbe --export-verified` 与 `--worker`）、`tools/Sts2Replay/headless.py` | 本机合法 `sts2.dll` + 真实 `GodotSharp.dll` 及同目录运行库（只读引用，零磁盘改写、零 `Mono.Cecil`、零手写 GodotStubs、零提交游戏 DLL） |
 | **Tier 4** | `tools/Sts2Replay/batch_oracle.py`（多进程常驻 Oracle+Lean 执行器、`sts2.scenario-spec.v1` 严格校验、零 LLM 结构化 Fuzzer、观测驱动语义覆盖度报告与分歧签名聚类） | 本机 Tier 3 + Python 标准库 |
@@ -38,5 +38,5 @@
   - **批量运行与 OMP DeepSeek 协作底座就绪**：交付 `tools/Sts2Replay/batch_oracle.py`（多进程常驻 Oracle+Lean 执行器 + 零 LLM 结构化 Fuzzer + 观测语义覆盖度 + 签名去重；18 场景 2-worker 冒烟 25.9 秒跑完、`0 ORACLE_ERROR`、当场捕获 6 簇真实模型分歧）与 `tools/Sts2Replay/omp_shards.py`（`--make-shards` / `--validate-specs` / `--triage-divergences`），`tools/Sts2Replay` 全部 `26/26` 单测通过。
 - **Phase B.5 / C / D / E / F（后续演进）**：
   - 消化 `batch_oracle.py` 与 OMP DeepSeek 批量探索发现的真实分歧簇（如首轮冒烟已捕获的 `INIT_MOVE`、MonsterAi RNG、`IMPALED_POWER` 等），并建立双端反例缩减晋升 `Regression Witnesses`。
-  - 多人（2–4 人）与 `Dread` 无头支持；在 `ReplayWorker.lean` 补 `Mechanics`/`Execution` 分层投影及 `mode="run"` `Seed-to-Seed` 局外差分。
+  - 多人（2–4 人）与 `Dread` 无头支持；在 `ReplayWorker.lean` 补 `Mechanics`/`Execution` 分层投影。`mode="run"` 已支持[单人首幕连续差分](../tools/Sts2Replay/README.md#单人连续回放)，跨幕与读档仍须单独验证。
   - 升级 `Sts2VersionAudit` 记录类主体 AST 哈希与 `--diff --json`，联动新旧原版 DLL 实现三方差分与靶向重验。

@@ -8,7 +8,9 @@
 
 ## 1. 工程结构与设计原则
 
-`Sts2Model.Content.prepareSeededRun "FJCF0ZF4J1M1" .dreadA10 ["SILENT", "FOOL", "IRONCLAD"]` 返回 `Except String SeededRun`。`.standardA10` 与 `.dreadA10` 均支持 1–4 个席位，`run.party` 顺序决定各自的命名随机流；输入假定全解锁、全部幕和首领已发现。只有 `.soloA0 ["FOOL"]` 这一类单人 A0 开局可继续用 `let s ← run.toExpedition map` 接入 `s.enterNativeAncient run.first.rooms`。不要再次初始化遗物袋。
+`Sts2Model.Content.prepareSeededRun "FJCF0ZF4J1M1" ⟨.dread, 10⟩ ["SILENT", "FOOL", "IRONCLAD"]` 返回 `Except String SeededRun`。`RunConfig.standard n`（0–10）和恐惧（固定 10）均支持 1–4 席，`run.party` 顺序决定各自的随机流。默认全解锁、已发现全部幕和首领；有账号记录时用 `prepareRecordedRun seed character epochs seen runs cfg`。只有标准单人局可用 `let s ← run.toExpedition map` 接外部地图，勿再次初始化遗物袋。
+
+机制写作 `rs.config.has .poverty` 或 `cs.config.has .toughEnemies`。Blitz A1–5 依次添加旅途劳顿、药水减槽、敌人生命、敌人伤害、进阶诅咒；种子入口仅支持生成队伍与队列。Daily 支持进阶判定，不推测每日修饰符。
 
 ```text
 sts2_ideal/
@@ -25,7 +27,7 @@ sts2_ideal/
 │   ├── Catalog/      # 静态目录 Relics (316) / Powers (304) / TemporaryPowers (22) 与 Verify.lean
 │   └── Content/      # Cards/ (717 CardDef)、Powers/、Relics/、Potions/、Monsters/、Characters/、Encounters/、Registry
 ├── Sts2Proofs/       # 10 个独立形式化证明模块（全项目零 sorry / zero axiom / zero native_decide）
-├── Sts2Tests/        # `lake test`：885 项单元/见证 + 881 条活跃语料，另有 2,205 条只读历史向量
+├── Sts2Tests/        # `lake test`：893 项单元/见证 + 881 条活跃语料，另有 2,205 条只读历史向量
 ├── Sts2Sim/          # 极简可执行 CLI (`lake exe sts2sim`)
 ├── scripts/          # `decompile_reference.py` 与原生存档只读审计测试 (`test_*_audit.py`)
 ├── tools/            # `Sts2VersionAudit/` (Roslyn 版本行为索引/diff) 与 `Sts2StateRecorderMod/`
@@ -157,7 +159,7 @@ Regent 风格的费星双资源攻击牌 `modStarStrikeCardId`（由 `mkModStarS
 
 `vanillaEffectEnv` 是唯一默认原版卡牌环境；`EffectEnv.cardEffect` 返回 `none` 表示没有程序，`some []` 才表示已确认的空行为。增加牌面时选择生成或手写，不为同一 ID 注册两份 `OnPlay`。缺行为的出牌不会扣费，回放停在首个出错事件。只做近似探索时，可显式传入 `exploratoryVanillaEffectEnv` 或使用 `--inspect FILE --approximate`；该选项不能和 `--verify` 同用。外部 Trace 仍是 `schemaVersion = 1`。
 
-从第三幕战斗中途恢复时，战斗快照的 `isDread` 控制 Queen 开场与 Test Subject 连击，和 `ascensionLevel` 独立。Test Subject 在第二形态用 `monsterEscalation` 表示已复活次数、`monsterMovesPerformed` 表示已用过的 Multi Claw 次数；前两形态还需写入 `monsterShouldDisappearFromDoom: false`。普通模式和默认会因 Doom 消失的怪物可分别省略 `isDread` 和 `monsterShouldDisappearFromDoom`。
+从第三幕战斗中途恢复时，战斗快照的 `gameMode: "Dread"` 控制 Queen 开场与 Test Subject 连击，同时要求 `ascensionLevel: 10`。Test Subject 在第二形态用 `monsterEscalation` 表示已复活次数、`monsterMovesPerformed` 表示已用过的 Multi Claw 次数；前两形态还需写入 `monsterShouldDisappearFromDoom: false`。普通模式和默认会因 Doom 消失的怪物可分别在 Trace 中省略 `gameMode` 和 `monsterShouldDisappearFromDoom`。
 
 逃跑怪物的动作使用 `.escapeActor`，由共享 `escapeCreature` 在清除能力与移出战斗前回收箭；没有出牌来源，也不派发死亡反应。v1 可选字段 `combat.escapedCreatures` 用普通实体记录保存已离场的活体；`findCreature`、战斗目标和钩子不包含它们。`--observe-combat` 可查看各步的逃跑名单，旧版 FNV 校验和不单独覆盖该字段。
 
@@ -450,7 +452,7 @@ let waiting ← battle.act vanillaEffectEnv 0 .endTurn
 let resumed ← waiting.act vanillaEffectEnv 0 .undoEndTurn
 ```
 
-这个例子要求至少还有一位队友未结束回合。若 `battle.pending` 中有 `(actionId, choice)`，用选择者所在席位提交 `.answerCardChoice choice.chooser choice.choiceId result`。动作号只用于调度。其他玩家可在自己的出牌阶段继续操作。胜负已定时执行 `battle.settle vanillaEffectEnv`。全灭直接终局；胜利后每席领取或跳过全部奖励并 `.leaveRewards`。最后一幕的两个首领之间仍用 `travelParty` 投票，最后一个首领之后用 `run.finishAct vanillaEffectEnv` 进入建筑师，再调用一次确认胜利。前两幕改用 `advancePartyAct`。
+这个例子要求至少还有一位队友未结束回合。若 `battle.pending` 中有 `(actionId, choice)`，用选择者所在席位提交 `.answerCardChoice choice.chooser choice.choiceId result`。动作号只用于调度。其他玩家可在自己的出牌阶段继续操作。胜负已定时执行 `battle.settle vanillaEffectEnv`。全灭直接终局；胜利后每席领取或跳过全部奖励并 `.leaveRewards`。A10 最后一幕的两个首领之间仍用 `travelParty` 投票，最后一个首领之后用 `run.finishAct vanillaEffectEnv enterArchitectEncounter` 进入建筑师，再调用一次确认胜利。前两幕改用 `advancePartyAct`。
 
 ### 队伍重放
 

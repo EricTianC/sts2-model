@@ -30,7 +30,9 @@ uv run python tools/Sts2Replay/differential.py <file> --combat 1 --witness --out
 uv run python tools/Sts2Replay/differential.py case.json --verify-witness
 ```
 
-Worker 协议为 `sts2.replay-input.v4`。步骤使用独立的 `stepId` 与可选 `checkpointSeq`，支持多人交互、Dread 局、已建模附魔/费用修饰、纯局外遗物、暂停与逆序恢复、`GenericHookGameAction` 选牌；缺少必要字段、未知模式（如 Blitz）或未知内容会显式报错或标记 `unsupported`。
+Worker 协议为 `sts2.replay-input.v4`。步骤使用独立的 `stepId` 与可选 `checkpointSeq`，支持多人交互、Dread 局、已建模附魔/费用修饰、纯局外遗物、暂停与逆序恢复、`GenericHookGameAction` 选牌；缺少必要字段、未知模式、未建模的每日修饰符或未知内容会显式报错或标记 `unsupported`。 单战与单步输入的 `gameMode` 取 `Standard`、`Dread`、`Blitz`、`Daily`，与 `ascensionLevel` 一同校验。
+
+从队列执行的出牌会再次判定是否可打。若原版取消，保留 `cancelled_play` 检查点；模拟器不接收取消结果。触发动画期间，先验证 HUD 显示阈值与 Normal 状态，再按实录私有计数对照逻辑余数和待触发状态，避免用一秒的动画持续时间推断出牌数量。
 
 手动或卡牌强制结束回合后，全员就绪的动作停在 `BeforeFlush` 之后。录像已排入 `ReadyToBeginEnemyTurnAction` 时，对拍此处的手牌、以太牌消耗及钩子结果；独立的 `advance_turn` 再执行弃牌、换边与下一回合。它不是玩家输入。旧录像应重新提取步骤，不直接复用 v2 请求。
 
@@ -55,6 +57,20 @@ Worker 协议为 `sts2.replay-input.v4`。步骤使用独立的 `stepId` 与可�
 开场以快照覆盖关键词/标签。遗物扫描：42 个无参 `[SavedProperty]` 类，另有条件保存的 JossPaper。还原 WasUsed、茶具蓄能、Wuppy 生命、ToyBox 累计战数、宝箱与攻击等计数；显示取模不代替存档总数。Byrdine、Byrdpip 和 Pael’s Legion 外观不参与判定。
 
 `combat_setup` 后按房间栈区分主房间与子房间，处理 Maw Bank 的购买标记和金币修正。胜利结算包括 Fishing Rod 的普通战计数与升级、Toy Box 的蜡制遗物融化、Wongo’s Mystery Ticket 的累计战数，以及 Pael’s Tooth 按存牌顺序用持有者的 Rewards 流抽取、升级、返牌。存牌摘要缺失或与显示数量不符时拒绝回放。原录制的 `SerializableCard` 摘要只有 ID、实例和升级等级，不能还原未记录的附魔或私有属性。终帧不预发奖励，LavaRock、SilkenTress 和奖券的奖励生成仍属于局外流程。
+
+## 单人连续回放
+
+```bash
+lake build sts2sim
+uv run python -m tools.Sts2Replay.differential <file.sts2rec> --mode run --out run.json
+uv run python -m tools.Sts2Replay.differential <new.sts2rec> --mode run --resume <saved.sts2rec> --out run.json
+```
+
+从 `v0.115.0` 新开单人局的 Neow 起算，到 `run_cleanup` 为止。标准 A0–A10 和恐惧 A10 使用同一配置入口。支持跨幕古神与建筑师终局、事件内奖励、取消锻造、药水栏满时领取失败。`match` 仅表示该路线的检查点一致，不覆盖未选分支。
+
+`--resume` 接同一局战斗中退出后重新进房的一份续录。保留退出前的动作和检查点，不结算中断战斗；重用投票后的进房起点，重置会话编号，重新推演同一战斗。存档快照只作对照，不回填状态。`combats` 统计战斗房间，`attempts` 还计入放弃的尝试。`seq` 为连续序号，`source_file`、`source_seq` 定位原记录。不能单独从存档起算。
+
+`inputs`（`sts2.run-input.v2`） 只含起始种子、角色、难度、账号进度、玩家动作及检查点位置。Lean 自行生成遭遇、洗牌顺序、事件、商店货架与价格、宝箱遗物和战后奖励，不从下一场快照恢复。`frames` 按录像顺序对照这些结果、战斗动作、永久牌组、生命、金币、遗物、药水及随机流。选项回调早于实际生效，事件结果在下一次选择或地图投票时对照。排查先看 `first_divergence.seq` 和 `differences`；后续推演失败仍保留已生成的帧。
 
 ## 单步差分
 

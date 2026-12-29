@@ -13,8 +13,9 @@
 
 Wave 9（9A–9C-3）及 `v0.115.0` 核心规则迁移（`718/718` 卡牌、`303/303` 能力、`316/316` 遗物、`874/874` 单元/见证、`881/881` 活跃语料全绿）已完成。当前按 [verification_roadmap.md](./verification_roadmap.md) 推进 **Phases A–F**：
 
-当前单元/见证共 885 项，含跨角色死亡保留、压制解除、盗牌奖励、快照恢复、锻剑后的动态格挡与空手补牌续体；上面的 874 项是迁移时的基线。
+当前单元/见证共 893 项，含跨角色死亡保留、压制解除、盗牌奖励、快照恢复、锻剑后的动态格挡、空手补牌续体与 A0/A5/A10 实录开局进度；上面的 874 项是迁移时的基线。
 追查死亡触发的费用差异时，检查原目标和转移目标的回执顺序，以及玩家监听何时停用。费用已经降到零时仍须比较每张牌的临时修正列表。
+- **单人连续差分**：[回放命令](../tools/Sts2Replay/README.md#单人连续回放)。`MJHXZR7MVPYZ`（故障机器人 A5）覆盖首幕首领败北、嵌套奖励与取消出牌。`UDAY7FP3EKAR`（静默猎手 A5）用新开局和一次续录覆盖读档重打、两次换幕、建筑师及胜利清场。检查点按实录顺序对照，不从存档回填。
 - **Phase A（已收敛）**：`lake test` 区分活跃语料（`InternalContract` 196 + `QUEUE_SET` 60 + 原生 `v0.115.0` `MicroProbe` 核证语料 `micro_v01150.tsv` 625）与只读 `Legacy v0.113.1`（2,205 条，经 `lake exe sts2test --legacy` 独立诊断，不篡改旧 TSV）。
 - **无头差分**：`AUDIT001` 覆盖六角色与四条选牌/败北场景。先按 [录制规格](../tools/Sts2Replay/README.md#单人-ui-校准) 校准真实单人 UI；3P 档案不能证明单人等价。批量工具仍可用于定点分诊，不把未审计的 `MATCH` 当真值。
 - **MonsterAi 差分定位**：开场输入需保留阵型；按[选招规则](./traceability.md#25-回合状态机与怪物-ai)检查普通玩家回合开始时的公布顺序。死亡后仍在场时，先区分该怪物行动前被击杀还是行动后被 Doom 处决，再核对下轮意图、实际移动和随机流。
@@ -38,7 +39,7 @@ Wave 9（9A–9C-3）及 `v0.115.0` 核心规则迁移（`718/718` 卡牌、`303
 | 9C-2 队伍战斗 | `startPartyCombat` 消费当前遭遇或共享事件生成的敌人。`PartyBattle.act` 按席位执行至战斗胜负，支持独立暂停与逆序恢复。 |
 | 9C-3 结算与终局 | `PartyBattle.settle` 写回战斗与逐席奖励，`PartyRun.choose` 处理商店与营火，`openTreasure` / `resolveTreasure` 结算共享宝箱。末幕第二首领后 `finishAct` 进入建筑师，再确认胜利。见[队伍重放](modder_guide.md#队伍重放)。 |
 
-**接手顺序**：先看 [任务卡与依赖](./collaboration.md#wave-9) 和 [未合并 PR](https://github.com/EricTianC/sts2-model/pulls)，按依赖认领第一张未完成卡。种子到终局主线走 `SeededRun.begin` / `PartyRun` / `PartyBattle`；`SeededRun.toExpedition` 与 `Expedition.initializeNativeRunPools` 保留 solo A0 的旧单人驱动边界，未走队伍入口的旧单人房间动作也保留原前提。`Mechanics/Dread.lean`、`Multiplayer/` 原语已通过队伍入口接入，后续扩展其余难度或模式时仍须按原版逐项替换守卫。下方 Tracks A–E 是历史和专题索引，不是当前优先级。
+**接手顺序**：先看 [任务卡与依赖](./collaboration.md#wave-9) 和 [未合并 PR](https://github.com/EricTianC/sts2-model/pulls)，按依赖认领第一张未完成卡。种子到终局主线走 `SeededRun.begin` / `PartyRun` / `PartyBattle`；`SeededRun.toExpedition` 只接标准单人，`Expedition.initializeNativeRunPools` 保留单人 A0 的手动初始化边界，未走队伍入口的旧单人房间动作也保留原前提。`Mechanics/Dread.lean`、`Multiplayer/` 原语已通过队伍入口接入，后续扩展其余难度或模式时仍须按原版逐项替换守卫。下方 Tracks A–E 是历史和专题索引，不是当前优先级。
 
 **远期 TODO（非主线）**：部分解锁、首局教程与发现进度；其余进阶组合、Blitz、每日挑战、自定义模式和修饰符；账号连胜与轮换选角、网络连接与断线恢复。更多实机样本、无头客户端与模型驱动的大规模对拍可后续扩展，不作为本轮接口约束或交付前置。
 
