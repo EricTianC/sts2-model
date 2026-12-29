@@ -350,9 +350,10 @@ def cardAtPlayFinish (cs : CombatState) (play : CardPlay) (source : CardInstance
   (((cs.findPlayer play.playerId).bind (·.combatState)).bind fun pcs =>
     pcs.piles.play.find? (·.instanceId == play.cardId)).getD source
 
-def recordCardPlayFinished (cs : CombatState) (play : CardPlay) (card : CardInstance) : CombatState :=
+def recordCardPlayFinished (cs : CombatState) (play : CardPlay) (card : CardInstance)
+    (wasEthereal : Bool) : CombatState :=
   cs.recordHistory (.cardPlayFinished cs.turnStamp { play with cardSnapshot := some card }
-    card.tags card.cardType (card.hasKeyword .ethereal))
+    card.tags card.cardType wasEthereal)
 
 def countBlockGainedFromCardPlaysThisTurn (cs : CombatState) (ownerPid : PlayerId)
     (excludePlayId : Option Nat) : Nat :=

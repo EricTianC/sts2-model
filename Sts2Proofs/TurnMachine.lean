@@ -2117,8 +2117,8 @@ theorem ripple_basin_accepts_known_own_attack :
       , enemies := [{ id := 3, side := .enemy, modelId := ModelId.mkMonster "DUMMY", currentHp := 20, maxHp := 20 }]
       , players := [{ player 1 with relics := [{ modelId := relic }] }, player 2]
       , historyComplete := false }
-    let team := cs.recordCardPlayFinished { cardId := 12, playerId := 2 } (attack 2)
-    let known := team.recordCardPlayFinished { cardId := 11, playerId := 1, isAutoPlay := true } (attack 1)
+    let team := cs.recordCardPlayFinished { cardId := 12, playerId := 2 } (attack 2) false
+    let known := team.recordCardPlayFinished { cardId := 11, playerId := 1, isAutoPlay := true } (attack 1) false
     rippleBasinTurnNeedsHistory team = true ∧ rippleBasinTurnNeedsHistory known = false ∧
     rippleBasinTurnNeedsHistory { known with roundNumber := 2 } = true := by
   simp only [rippleBasinTurnNeedsHistory, CombatState.finishedCardTypeThisTurn,

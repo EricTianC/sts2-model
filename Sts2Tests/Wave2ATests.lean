@@ -190,6 +190,34 @@ private def checkSelfScalingWave2A : Bool :=
     (findCreature rKp.combat 200).currentHp == 55 -- 71 - (10 + 6) = 55
   rampOk && clawOk && maulOk && persistOk && kpOk
 
+private def hexedPlayHistory : Bool := Id.run do
+  let hand := [mkCard! "SURVIVOR" 1 10, mkCard! "STRIKE_NECROBINDER" 1 11,
+               mkCard! "PULL_FROM_BELOW" 1 12, mkCard! "DEFEND_NECROBINDER" 1 13]
+  let base := mkState [mkPlayer 1 101 6 0 hand] [mkAlly 101 1] [mkEnemy 200 6, mkEnemy 201 80]
+  let hex := mkGenPower "HEX_POWER" .debuff .single .none false
+  let (active, some _) := applyPower base (vanillaBehaviorRegistry base) hex 101 (Dec.ofNat 2) (some 200)
+    | return false
+  let count := fun cs => HistoryCount.eval cs (some 1) .ownEtherealFinishes
+  let (sync, true) := playCard active (vanillaBehaviorRegistry active) 1 13 | return false
+  let waiting := execPlayCardHeadless vanillaEffectEnv active 1 10 none
+  let some choice := waiting.pending | return false
+  let .ok resumed := resumeCardPlay vanillaEffectEnv waiting.combat choice 0 [(1, choice.choiceId, .cards [13])] waiting.sync
+    | return false
+  -- Lethal Strike removes Hex before its own finish; Survivor's earlier snapshot survives.
+  let killed := execPlayCardHeadless vanillaEffectEnv resumed.combat 1 11 (some 200)
+  let pull := execPlayCardHeadless vanillaEffectEnv killed.combat 1 12 (some 201)
+  let generated := finishGeneratedCard vanillaBehaviorRegistry pull.combat (mkCard! "BANSHEES_CRY" 1 14)
+    (some 1) .hand .bottom
+  let some cry := (playerPiles generated).findCard 14 | return false
+  let finishes := fun (r : HeadlessCardResult) => r.history.filterMap fun
+    | .cardPlayFinished _ _ play ethereal => some (play.cardId, ethereal)
+    | _ => none
+  return count sync == 1 && count waiting.combat == 0 && (finishes waiting).isEmpty &&
+    finishes resumed == [(10, true)] && count resumed.combat == 1 &&
+    finishes killed == [(11, false)] && !(findCreature killed.combat 101).hasPower (ModelId.mkPower "HEX_POWER") &&
+    pull.accepted && count pull.combat == 1 && (findCreature pull.combat 201).currentHp == 75 &&
+    cardCost generated cry == 7
+
 private def checkReactiveHooksWave2A : Bool :=
   -- 1. STOMP: beforeCardPlayed discount for turn, afterCardEnteredCombat on non-clone, expires after turn
   let strike1 := mkCard! "STRIKE_IRONCLAD" 1 10
@@ -225,7 +253,7 @@ private def checkReactiveHooksWave2A : Bool :=
   let rEth := execPlayCardHeadless vanillaEffectEnv csBc 1 11 (some 200)
   let bcDisc := ((playerPiles rEth.combat).hand.find? (·.instanceId == 10)).getD bc
   let rBcPlay := execPlayCardHeadless vanillaEffectEnv rEth.combat 1 10 none
-  let bcOk := rEth.accepted && rBcPlay.accepted &&
+  let bcOk := hexedPlayHistory && rEth.accepted && rBcPlay.accepted &&
     cardCost rEth.combat bcDisc == 5 &&
     (playerState rBcPlay.combat).energy == 0 &&
     (findCreature rBcPlay.combat 200).currentHp == 41 && -- 80 - 6 - 33 = 41

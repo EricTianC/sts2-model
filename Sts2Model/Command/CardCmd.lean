@@ -902,6 +902,14 @@ def dispatchAfterCardPlayed (cs : CombatState) (reg : BehaviorRegistry) (card : 
   return runSnapshotHooks (snapshotCombatListeners ordinary modSubscribers) ordinary fun acc ref =>
     runAfterCardPlayedLateListener acc reg ref card play modSubscribers
 
+/-- CardPlayFinishedEntry.cs:45 freezes effective keywords after enchantment resolution.
+    Return the same observation for the external event, without changing local keywords. -/
+def finishCardSegment (cs : CombatState) (reg : BehaviorRegistry) (play : CardPlay)
+    (source : CardInstance) (subs : List (ModId × ModelId) := []) : CombatState × Bool :=
+  let card := cs.cardAtPlayFinish play source
+  let wasEthereal := cardHasKeywordInCombat cs reg card .ethereal subs
+  (cs.recordCardPlayFinished play card wasEthereal, wasEthereal)
+
 private def playSegments (reg : BehaviorRegistry) (actor : CreatureId) (source : CardInstance)
     (effectFn : CombatState → CardPlay → CombatState) (subs : List (ModId × ModelId)) :
     Nat → CombatState → CardPlay → Except String CombatState
@@ -915,7 +923,7 @@ private def playSegments (reg : BehaviorRegistry) (actor : CreatureId) (source :
       let played := after.cardAtPlayFinish startedPlay card
       let (enchanted, _) := runCardEnchantmentOnPlay after reg played startedPlay subs
       if (enchanted.findCreature actor).any Creature.isDead then return enchanted
-      let finished := enchanted.recordCardPlayFinished startedPlay played
+      let (finished, _) := finishCardSegment enchanted reg startedPlay played subs
       let observed ← dispatchAfterCardPlayed finished reg played startedPlay subs
       playSegments reg actor source effectFn subs n observed { play with playIndex := play.playIndex + 1 }
 

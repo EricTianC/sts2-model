@@ -648,11 +648,28 @@ theorem sample_combat_card_isolates_rngs (state : CombatState) (card : CardInsta
   exact ⟨rfl, rfl, rfl⟩
 
 theorem ownFinishedThisTurn_ignores_other_player (cs : CombatState) (player : PlayerId)
-    (play : CardPlay) (card : CardInstance) (kind : Option CardType) (h : player ≠ play.playerId) :
-    HistoryCount.eval (cs.recordCardPlayFinished play card) (some player) (.ownFinishedThisTurn kind) =
+    (play : CardPlay) (card : CardInstance) (wasEthereal : Bool) (kind : Option CardType)
+    (h : player ≠ play.playerId) :
+    HistoryCount.eval (cs.recordCardPlayFinished play card wasEthereal) (some player) (.ownFinishedThisTurn kind) =
       HistoryCount.eval cs (some player) (.ownFinishedThisTurn kind) := by
   simp [HistoryCount.eval, CombatState.recordCardPlayFinished, CombatState.recordHistory, h,
     CombatState.matchesTurnStamp, CombatState.findPlayer]
+
+/-- The owner's history increments exactly when the completion event says Ethereal. -/
+theorem etherealFinishes_agree_with_event (cs : CombatState) (reg : BehaviorRegistry)
+    (play : CardPlay) (source : CardInstance) (subs : List (ModId × ModelId)) :
+    let (next, wasEthereal) := finishCardSegment cs reg play source subs
+    HistoryCount.eval next (some play.playerId) .ownEtherealFinishes =
+      HistoryCount.eval cs (some play.playerId) .ownEtherealFinishes + (if wasEthereal then 1 else 0) := by
+  cases h : cardHasKeywordInCombat cs reg (cs.cardAtPlayFinish play source) .ethereal subs <;>
+    simp [finishCardSegment, HistoryCount.eval, CombatState.recordCardPlayFinished, CombatState.recordHistory, h]
+
+theorem etherealFinishes_ignore_other_player (cs : CombatState) (reg : BehaviorRegistry)
+    (play : CardPlay) (source : CardInstance) (subs : List (ModId × ModelId))
+    (player : PlayerId) (other : player ≠ play.playerId) :
+    HistoryCount.eval (finishCardSegment cs reg play source subs).1 (some player) .ownEtherealFinishes =
+      HistoryCount.eval cs (some player) .ownEtherealFinishes := by
+  simp [finishCardSegment, HistoryCount.eval, CombatState.recordCardPlayFinished, CombatState.recordHistory, other]
 
 theorem ostyAttackCount_ignores_other_attacker (cs : CombatState) (pid : PlayerId)
     (osty : Creature) (attacker : CreatureId) (turn : CombatTurnStamp)

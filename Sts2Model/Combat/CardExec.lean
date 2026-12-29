@@ -277,8 +277,8 @@ private def beginAfterPlay (env : EffectEnv) (stepIdx : Nat) (r : HeadlessCardRe
                              attributions := r.attributions ++ enchAttrs }
     if (finishDeadOwnerEffect enchanted play.playerId).isSome then (resolved, .afterPlay play played [])
     else
-      let cs := enchanted.recordCardPlayFinished play played
-      let done := CombatHistoryEntryEx.cardPlayFinished cs.roundNumber cs.currentSide play (played.hasKeyword .ethereal)
+      let (cs, wasEthereal) := finishCardSegment enchanted (env.behaviorReg enchanted) play played
+      let done := CombatHistoryEntryEx.cardPlayFinished cs.roundNumber cs.currentSide play wasEthereal
       let listeners := if cs.isInProgress then snapshotCombatListeners cs else []
       ({ resolved with combat := cs, history := resolved.history ++ [done] }, .afterPlay play played listeners)
 
