@@ -1,0 +1,200 @@
+"""Offline corruption checks for continuous native evidence, without starting either engine."""
+
+from copy import deepcopy
+import hashlib
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+from tools.Sts2Replay import campaign_store, recording, run_evidence, run_views
+from tools.Sts2Replay.test_oracle_audit import _trace
+
+
+def _events() -> list[dict]:
+    # Reuse the native RNG, ledger and health fixtures. The continuous stream
+    # starts before Launch; a stopped decision is *not* a completed game.
+    battle = _trace(natural=True)
+    meta = battle[0]['version_metadata']
+    meta.update(oracle_version='test', game_errors_logged=0, unobserved_task_exceptions=0)
+    ledger = meta['patch_ledger']
+    observer = 'observer-OnEnded-1-RecordRunEnded'
+    meta['applied_harmony_patches'].append(observer)
+    ledger['entries'].append(dict(id=observer, target='RunManager::OnEnded', kind='postfix', category='Instrumentation'))
+    ledger['total'] += 1
+    ledger['by_category']['Instrumentation'] += 1
+    ledger['hash'] = hashlib.sha256(''.join('{id}|{target}|{kind}|{category}\n'.format(**e)
+                                            for e in ledger['entries']).encode()).hexdigest()
+    snapshot = battle[0]['state_snapshot']
+    snapshot.update(is_run_in_progress=True, is_combat_ending=False, is_combat_starting=False,
+                    action_queues=dict(is_empty=True, executor_is_running=False, currently_running_action=None))
+    run = snapshot['run_state']
+    run.update(run_state_mode='full', current_act_index=0, total_floor=0, act_floor=0, current_map_coord=None,
+               visited_map_coords=[], room_stack=[], room_cursors={}, current_map_point_type=None,
+               modifiers=[], is_custom_game=False)
+    run['run_rng_set']['seed_u64'] = '100'
+    player, = run['players']
+    player.update(relics=[], master_deck=[], player_odds_set={'card_rarity_odds': {'f32_bits': 0},
+                                                             'potion_reward_odds': {'f32_bits': 0}})
+    session = battle[0]['session_id']
+    rows = []
+
+    def emit(kind, **extra):
+        rows.append(dict(schema='sts2_ideal.recorder.v2', session_id=session, seq=len(rows) + 1,
+                         combat_index=0, combat_step_idx=0, event_kind=kind, state_snapshot=deepcopy(snapshot), **extra))
+
+    emit('run_initialized_new', version_metadata=meta)
+    emit('run_started', payload={'players': [dict(player_net_id='1', unlocked_epoch_ids=['NEOW_EPOCH'],
+                                                  encounters_seen=[], number_of_runs=10)]})
+    coord = {'row': 0, 'col': 3}
+    run.update(total_floor=1, act_floor=1, visited_map_coords=[coord], current_map_coord=coord,
+               current_map_point_type='Ancient', room_stack=[dict(room_class='EventRoom', room_type='Event',
+                                                                  model_id='EVENT.NEOW')])
+    emit('event_began', payload={'event_id': 'EVENT.NEOW'})
+    emit('room_entered')
+    emit('act_entered')
+    config = dict(mode='natural_run', continuous=True, seed='AUDIT', character='IRONCLAD', game_mode='Standard', ascension=0)
+    audit = dict(version=2, mode='natural_run', health=battle[-1]['oracle_audit']['health'], healthy=True,
+                 reward_depth=0, rewards_complete=True, pending_choice_id=None, pending_operations=0)
+    progress = dict(game_mode='Standard', ascension=0, act=0, act_id='OVERGROWTH', floor=1, act_floor=1,
+                    current=coord, dominion=None, hp=player['current_hp'], reloads=0, room_id='NEOW',
+                    has_run_ended=False, is_game_over=False, terminal=None, proof=None, is_victory_room=False,
+                    has_run_save=True, can_reload_room=True)
+    obs = dict(continuous=True, session_id=session, capture_id='a' * 32, state_origin='natural', combat_index=0,
+               recorded_events=len(rows) + 1, run_progress=progress, oracle_audit=audit, pending_choice=None,
+               in_combat=False, combat_ended=False, reward_set_id=None, rewards=[], room_view=None,
+               run_ended=False, event_id='NEOW', ancient_offers=['SCROLL_BOXES'], encounter=None,
+               room_type='EventRoom', room_kind='Event')
+    choose = dict(kind='choose_event_option', index=0)
+    emit('run_decision', oracle_audit=audit, payload=dict(action=None, config=config, observation=deepcopy(obs),
+                                                         legal_actions={'actions': [choose]}))
+    emit('event_option_chosen', payload=dict(chosen_option_index=0, event_id='EVENT.NEOW', player_net_id='1'))
+    obs['recorded_events'] = len(rows) + 1
+    vote = dict(kind='select_map_node', col=1, row=1, point_type='Monster')
+    emit('run_decision', oracle_audit=deepcopy(audit), payload=dict(action=choose.copy(), observation=obs,
+                                                                   legal_actions={'actions': [vote]}))
+    return rows
+
+
+class RunEvidenceTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name) / 'prefix.sts2rec'
+        self.rows = _events()
+        self.write_trace()
+        frames = []
+        for step, row in enumerate((self.rows[5], self.rows[7])):
+            payload = row['payload']
+            obs = dict(payload['observation'], state_snapshot=row['state_snapshot'])
+            view = run_views.observed(obs, payload['legal_actions'])
+            frames.append(dict(step=step, seq=row['seq'], action=deepcopy(payload['action']), observed=view,
+                               predicted=deepcopy(view), differences=[]))
+        config = {k: v for k, v in self.rows[5]['payload']['config'].items() if k not in ('mode', 'continuous')}
+        verifier = dict(schema='sts2.verifier-identity.v1', executable='/unavailable/archived/worker',
+                        executable_sha256='1' * 64, protocol_sha256='2' * 64, differential_sha256='3' * 64,
+                        processing_sha256=dict.fromkeys(run_evidence._SOURCES, '4' * 64),
+                        replay_input_schema='sts2.replay-input.v1', step_input_schema='sts2.step-input.v1',
+                        differential_schema='sts2.differential.v2', witness_schema='sts2.witness.v2')
+        self.report = dict(schema='sts2.run-differential.v1', id='prefix', config=config, capture_id=obs['capture_id'],
+                           policy='scripted', policy_seed=0, status='TRUNCATED', outcome=None, error=None,
+                           actions=[deepcopy(frames[-1]['action'])], frames=frames, first_divergence=None,
+                           oracle=campaign_store._extract_oracle_identity(self.rows[0]['version_metadata']),
+                           verifier=verifier, audit=dict(trusted=True, issues=[]), trace_path=str(self.path),
+                           trace_sha256=campaign_store.digest(self.path))
+
+    def write_trace(self):
+        with self.path.open('wb') as stream:
+            recording.write_v2_stream(((json.dumps(row, separators=(',', ':')) + '\n').encode() for row in self.rows), stream)
+
+    def check(self, problem=None):
+        issues = run_evidence.validate(self.report, self.path, historical=True)
+        if problem:
+            self.assertIn(problem, ' '.join(issues))
+        else:
+            self.assertEqual(issues, [])
+
+    def repack(self):
+        self.write_trace()
+        self.report['trace_sha256'] = campaign_store.digest(self.path)
+
+    def test_archived_prefix_cannot_be_promoted_or_shortened(self):
+        self.check()
+        self.report.update(status='MATCH', outcome='victory')
+        self.check('outcome')
+        self.report.update(status='TRUNCATED', outcome=None, actions=[], frames=self.report['frames'][:1])
+        self.check('unreported native events')
+
+    def test_rehashed_trace_still_requires_runtime_and_healthy_per_decision_counters(self):
+        self.rows[0]['version_metadata']['runtime']['assembly_sha256'] = 'b' * 64
+        self.repack()
+        self.check('oracle identity')
+        self.rows[0]['version_metadata']['runtime']['assembly_sha256'] = self.report['oracle']['assembly_sha256']
+        for value in (self.rows[-1], self.rows[-1]['payload']['observation']):
+            value['oracle_audit']['health']['game_errors_logged'] = 1
+        self.repack()
+        self.check('game_errors_logged')
+
+    def test_illegal_command_even_if_report_and_recording_agree(self):
+        self.rows[-1]['payload']['action']['index'] = self.rows[-2]['payload']['chosen_option_index'] = 1
+        self.report['frames'][-1]['action']['index'] = self.report['actions'][0]['index'] = 1
+        self.repack()
+        self.check('illegal')
+
+    def test_native_view_and_first_difference_remain_type_sensitive(self):
+        tail = self.report['frames'][-1]
+        tail['predicted']['act'] = False
+        delta = dict(path='act', observed=0, predicted=False)
+        tail['differences'] = [delta]
+        first = run_views.first(1, [delta])
+        self.report.update(status='DIVERGED', first_divergence=first)
+        self.check()
+        self.report['first_divergence']['category'] = 'legality'
+        self.check('first divergence')
+        tail['observed']['act'] = False
+        self.check('observed mismatch: act')
+
+    def test_terminal_labels_do_not_replace_the_native_callback(self):
+        obs = self.rows[-1]['payload']['observation']
+        obs['run_ended'] = True
+        obs['run_progress'].update(terminal='defeat', has_run_ended=True, is_game_over=True)
+        self.repack()
+        self.check('run_ended callback')
+
+    def test_decision_after_onended_requires_save_and_queue_cleanup(self):
+        tail = self.rows[-1]
+        snap = tail['state_snapshot']
+        snap['run_state']['players'][0]['current_hp'] = 0
+        self.rows.insert(-1, dict(tail, event_kind='run_ended', payload={'is_victory': False}))
+        tail['seq'] += 1
+        obs = tail['payload']['observation']
+        tail['payload']['legal_actions']['actions'].clear()
+        obs.update(recorded_events=tail['seq'], run_ended=True)
+        proof = dict(win=False, was_abandoned=False, killed_by_event='NEOW', killed_by_encounter=None,
+                     save_deleted=True, combat_stopped=True, healthy=True, health=tail['oracle_audit']['health'])
+        obs['run_progress'].update(hp=0, terminal='defeat', has_run_ended=True, is_game_over=True,
+                                   has_run_save=False, can_reload_room=False, proof=proof)
+        view = run_views.observed(dict(obs, state_snapshot=snap), tail['payload']['legal_actions'])
+        self.report['frames'][-1].update(seq=tail['seq'], observed=view, predicted=deepcopy(view))
+        self.report.update(status='MATCH', outcome='defeat')
+        self.repack()
+        self.check()
+        self.rows[-2]['state_snapshot'] = deepcopy(snap)
+        self.rows[-2]['state_snapshot']['run_state']['total_floor'] += 1
+        self.repack()
+        self.check('moved after OnEnded')
+        self.rows[-2]['state_snapshot'] = snap
+        proof['save_deleted'] = False
+        self.repack()
+        self.check('termination proof')
+        proof['save_deleted'] = True
+        snap['action_queues']['is_empty'] = False
+        self.repack()
+        self.check('unfinished native operations')
+
+    def test_missing_or_malformed_data_returns_diagnostics(self):
+        self.path.write_bytes(self.path.read_bytes()[:-1])
+        self.report['trace_sha256'] = campaign_store.digest(self.path)
+        self.assertTrue(run_evidence.validate(self.report, self.path, historical=True))
+        for malformed in (None, [], {}, dict(self.report, actions=False), dict(self.report, verifier=None)):
+            self.assertTrue(run_evidence.validate(malformed, self.path, historical=True))
