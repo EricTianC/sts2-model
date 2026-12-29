@@ -1,75 +1,40 @@
-import Sts2Model
+import Sts2Tests.Fixtures.EventFixture
 
 namespace Sts2Tests.EventQuestWave5ATests
 
 open Sts2Model.Core Sts2Model.Model Sts2Model.Hook Sts2Model.Command Sts2Model.Combat Sts2Model.Run Sts2Model.Content
-
-private def step (s : Expedition) (a : ExpeditionAction) := s.step vanillaEffectEnv a
-
-private def mkRelic (id : String) : RelicInstance :=
-  let mid := ModelId.mkRelic id
-  let beh := vanillaRunRelicRegistry mid
-  { modelId := mid, rarity := beh.rarity.getD .event, counter := beh.initialCounter }
+open Sts2Tests.EventFixture (step player enterEvent hero atUnknown relicsFor)
 
 private def sampleBag : RelicGrabBag :=
   { common := ["ANCHOR", "BAG_OF_MARBLES", "LANTERN"].map ModelId.mkRelic
   , uncommon := ["GREMLIN_HORN", "MERCURY_HOURGLASS"].map ModelId.mkRelic
   , rare := ["CALIPERS", "CAPTAINS_WHEEL"].map ModelId.mkRelic }
 
-private def baseMap : ActMap :=
-  { startPoint := ⟨3, 0⟩, bossPoint := ⟨3, 5⟩, mapLength := 5
-    points :=
-      [ ⟨⟨3, 0⟩, .ancient, [⟨3, 1⟩]⟩
-      , ⟨⟨3, 1⟩, .unknown, [⟨3, 2⟩]⟩
-      , ⟨⟨3, 2⟩, .treasure, [⟨3, 3⟩]⟩
-      , ⟨⟨3, 3⟩, .restSite, [⟨3, 4⟩]⟩
-      , ⟨⟨3, 4⟩, .monster, [⟨3, 5⟩]⟩
-      , ⟨⟨3, 5⟩, .boss, []⟩ ] }
+private def baseMap := linearActMap [.unknown, .treasure, .restSite, .monster]
 
 private def startBase (act : Nat) (ids : List String) (items : List String := [])
     (hp : Nat := 75) (maxHp : Nat := 80) (asc : Nat := 0)
     (charId : ModelId := silentCharacterId) : Except String Expedition := do
-  let deck ← ids.zipIdx.mapM fun (id, i) => (instantiateCard id 1 (i + 1)).elim (.error s!"missing {id}") .ok
-  let p : Player :=
-    { playerId := 1, creatureId := 101, characterId := charId, deck
-    , relics := items.map mkRelic, potions := [none, none, none] }
-  let streams : PlayerRunRngs :=
-    { rewards := some (Rng.ofSeed 67), transformations := some (Rng.ofSeed 813)
-    , nonCombatGeneration := some (Rng.ofSeed 3), shops := some (Rng.ofSeed 9) }
-  let pools ← silentRewardPools {}
-  return { currentHp := hp, maxHp := maxHp, actCount := 3
-           standardRewardPools := if asc == 0 then some pools else none
-           personalRelicBag := some sampleBag
-           nav := { actMap := baseMap, currentCoord := ⟨3, 0⟩, visited := [⟨3, 0⟩]
-                    grabBag := sampleBag, playerRngs := [(1, streams)]
-                    runState := { currentActIndex := act, ascensionLevel := asc, players := [p]
-                                  gold := 100, runSeed := 43, rngSet := RunRngSet.fromNativeSeed 43 } } }
-
-private def player (s : Expedition) : Except String Player := do
-  let [p] := s.nav.runState.players | throw "missing player"
-  return p
-
-private def enterEventPoint (s : Expedition) (eventId : String) : Except String Expedition := do
-  let r ← step s (.enterPoint ⟨3, 1⟩ .event)
-  step r (.enterEvent eventId)
+  atUnknown ids { hero with characterId := charId, relics := ← relicsFor items }
+    { currentActIndex := act, ascensionLevel := asc, gold := 100, runSeed := 43 } hp maxHp sampleBag baseMap false
 
 /-- 1. `BYRDONIS_NEST` + `BYRDONIS_EGG` + `.restHatch`:
     `EAT` grants +7 MaxHp; `TAKE` adds `BYRDONIS_EGG`, blocks re-entry via `HasEventPet`,
     deduplicates `.hatch` across 2 eggs, and `.restHatch` obtains `BYRDPIP` transforming all eggs to `BYRD_SWOOP`. -/
 private def byrdonisNestAndHatchTest : Except String Bool := do
   let s0 ← startBase 0 (List.replicate 5 "STRIKE_SILENT")
-  let evEat ← enterEventPoint s0 "BYRDONIS_NEST"
+  let evEat ← enterEvent s0 "BYRDONIS_NEST"
   let ate ← step evEat (.chooseEventOption 0)
   let leftEat ← step ate .leaveRoom
-  let evTake ← enterEventPoint s0 "BYRDONIS_NEST"
+  let evTake ← enterEvent s0 "BYRDONIS_NEST"
   let took ← step evTake (.chooseEventOption 1)
   let afterTake ← step took .leaveRoom
   let pTook ← player afterTake
   -- Re-entering `BYRDONIS_NEST` with `BYRDONIS_EGG` (or any pet relic) must be rejected.
   let sReenter := { afterTake with nav.visited := [⟨3, 0⟩], phase := .map }
-  let rejectedWithEgg := !(enterEventPoint sReenter "BYRDONIS_NEST").isOk
+  let rejectedWithEgg := !(enterEvent sReenter "BYRDONIS_NEST").isOk
   let sWithWuppy ← startBase 0 (List.replicate 5 "STRIKE_SILENT") ["WUPPY"]
-  let rejectedWithPet := !(enterEventPoint sWithWuppy "BYRDONIS_NEST").isOk
+  let rejectedWithPet := !(enterEvent sWithWuppy "BYRDONIS_NEST").isOk
   -- Add a second `BYRDONIS_EGG` to verify `.hatch` is deduplicated and transforms both.
   let some egg2 := instantiateCard "BYRDONIS_EGG" 1 500 | throw "missing egg2"
   let twoEggState := { afterTake with nav.runState.players := [{ pTook with deck := pTook.deck ++ [egg2] }] }
@@ -102,7 +67,7 @@ private def byrdonisEggCardSemanticsTest : Bool :=
 /-- 3. `THE_LANTERN_KEY` Option 0 (`RETURN_THE_KEY`): grants 100 gold (respecting gold hooks) and settles. -/
 private def lanternKeyReturnGoldTest : Except String Bool := do
   let s0 ← startBase 1 (List.replicate 5 "STRIKE_SILENT") ["BOWLER_HAT"]
-  let ev ← enterEventPoint s0 "THE_LANTERN_KEY"
+  let ev ← enterEvent s0 "THE_LANTERN_KEY"
   let returned ← step ev (.chooseEventOption 0)
   let left ← step returned .leaveRoom
   return returned.nav.runState.gold == 225 &&
@@ -114,7 +79,7 @@ private def lanternKeyReturnGoldTest : Except String Bool := do
     and returns straight to `.map` (`shouldResume := false`). -/
 private def lanternKeyFightMysteriousKnightTest : Except String Bool := do
   let s0 ← startBase 1 (List.replicate 5 "STRIKE_SILENT")
-  let ev ← enterEventPoint s0 "THE_LANTERN_KEY"
+  let ev ← enterEvent s0 "THE_LANTERN_KEY"
   let page2 ← step ev (.chooseEventOption 1)
   let cannotLeaveEarly := !(step page2 .leaveRoom).isOk
   let inCombat ← step page2 (.chooseEventOption 0)
@@ -126,7 +91,7 @@ private def lanternKeyFightMysteriousKnightTest : Except String Bool := do
     knight.getPowerAmount (ModelId.mkPower "PLATING_POWER") == 6 && knight.block == 6
   -- Verify A8 HP scaling (`ToughEnemies = 8`: 108 HP).
   let sA8 ← startBase 1 (List.replicate 5 "STRIKE_SILENT") [] 75 80 8
-  let inCombatA8 ← step (← step (← enterEventPoint sA8 "THE_LANTERN_KEY") (.chooseEventOption 1)) (.chooseEventOption 0)
+  let inCombatA8 ← step (← step (← enterEvent sA8 "THE_LANTERN_KEY") (.chooseEventOption 1)) (.chooseEventOption 0)
   let a8Hp := (inCombatA8.combat.bind (·.enemies.head?)).map (·.maxHp)
   -- Plating absorbs the first Strike; the second kills the 1 HP knight.
   let weakKnight := { inCombat with battle := inCombat.battle.map fun (d : Sts2Model.Combat.Driver) => { d with combat := (cs.updateCreature knight.id fun c => { c with currentHp := 1 }) } }
@@ -161,7 +126,7 @@ private def lanternKeyAct3OverrideTest : Except String Bool := do
   let act2Excl := sAct2.nav.unknownExclusions vanillaRunRelicRegistry
   let rooms : ActRoomSet := { events := ["THE_LANTERN_KEY", "BYRDONIS_NEST"] }
   let (pulledAct2, _, _) := rooms.pullNextEvent sAct2.nav.runState sAct2.currentHp sAct2.maxHp vanillaEventRegistry
-  let repyBlockedAct2 := !(enterEventPoint sAct2 "WAR_HISTORIAN_REPY").isOk
+  let repyBlockedAct2 := !(enterEvent sAct2 "WAR_HISTORIAN_REPY").isOk
   let sAct3 ← startBase 2 (["LANTERN_KEY"] ++ List.replicate 4 "STRIKE_SILENT")
   let act3Excl := sAct3.nav.unknownExclusions vanillaRunRelicRegistry
   let monsterRejectedAct3 := !(step sAct3 (.enterPoint ⟨3, 1⟩ .monster)).isOk
@@ -181,12 +146,12 @@ private def lanternKeyAct3OverrideTest : Except String Bool := do
 private def warHistorianRepySingleKeyTest : Except String Bool := do
   let s0 ← startBase 2 (["LANTERN_KEY"] ++ List.replicate 4 "STRIKE_SILENT")
   -- Branch A: UNLOCK_CAGE
-  let evA ← enterEventPoint s0 "WAR_HISTORIAN_REPY"
+  let evA ← enterEvent s0 "WAR_HISTORIAN_REPY"
   let caged ← step evA (.chooseEventOption 0)
   let pA ← player caged
   let leftA ← step caged .leaveRoom
   -- Branch B: UNLOCK_CHEST
-  let evB ← enterEventPoint s0 "WAR_HISTORIAN_REPY"
+  let evB ← enterEvent s0 "WAR_HISTORIAN_REPY"
   let chested ← step evB (.chooseEventOption 1)
   let potionCount := chested.rewards.countP fun r => match r with | .independent (.potion _) _ => true | _ => false
   let relicCount := chested.rewards.countP fun r => match r with | .independent (.relic _) _ => true | _ => false
@@ -210,7 +175,7 @@ private def warHistorianRepySingleKeyTest : Except String Bool := do
 private def warHistorianRepyDoubleKeyTest : Except String Bool := do
   let s0 ← startBase 2 (["LANTERN_KEY", "LANTERN_KEY"] ++ List.replicate 3 "STRIKE_SILENT")
   -- Order A: Cage first -> SECOND_CHEST -> Chest rewards -> settled
-  let evA ← enterEventPoint s0 "WAR_HISTORIAN_REPY"
+  let evA ← enterEvent s0 "WAR_HISTORIAN_REPY"
   let afterCage ← step evA (.chooseEventOption 0)
   let midPageA := match afterCage.phase with | .event (.active "WAR_HISTORIAN_REPY" "SECOND_CHEST" _) => true | _ => false
   let keysLeftA := (← player afterCage).deck.countP (·.modelId == ModelId.mkCard "LANTERN_KEY")
@@ -219,7 +184,7 @@ private def warHistorianRepyDoubleKeyTest : Except String Bool := do
   for i in [:skA.rewards.length] do skA ← step skA (.skipReward i)
   let doneA ← step skA .leaveRewards
   -- Order B: Chest first -> Rewards -> resumes SECOND_CAGE -> Cage -> settled
-  let evB ← enterEventPoint s0 "WAR_HISTORIAN_REPY"
+  let evB ← enterEvent s0 "WAR_HISTORIAN_REPY"
   let afterChestB ← step evB (.chooseEventOption 1)
   let mut skB := afterChestB
   for i in [:skB.rewards.length] do skB ← step skB (.skipReward i)
@@ -245,16 +210,16 @@ private def theLegendsWereTrueTest : Except String Bool := do
   let sAct2 ← startBase 1 (List.replicate 5 "STRIKE_SILENT")
   let sLowHp ← startBase 0 (List.replicate 5 "STRIKE_SILENT") [] 9 80
   let sEmptyDeck ← startBase 0 []
-  let gatesOk := !(enterEventPoint sAct2 "THE_LEGENDS_WERE_TRUE").isOk &&
-    !(enterEventPoint sLowHp "THE_LEGENDS_WERE_TRUE").isOk &&
-    !(enterEventPoint sEmptyDeck "THE_LEGENDS_WERE_TRUE").isOk
+  let gatesOk := !(enterEvent sAct2 "THE_LEGENDS_WERE_TRUE").isOk &&
+    !(enterEvent sLowHp "THE_LEGENDS_WERE_TRUE").isOk &&
+    !(enterEvent sEmptyDeck "THE_LEGENDS_WERE_TRUE").isOk
   let s0 ← startBase 0 (List.replicate 5 "STRIKE_SILENT") ["TUNGSTEN_ROD"] 50 80
   -- Branch A: NAB_THE_MAP
-  let evA ← enterEventPoint s0 "THE_LEGENDS_WERE_TRUE"
+  let evA ← enterEvent s0 "THE_LEGENDS_WERE_TRUE"
   let nabbed ← step evA (.chooseEventOption 0)
   let hasSpoils := (← player nabbed).deck.any (·.modelId == ModelId.mkCard "SPOILS_MAP")
   -- Branch B: SLOWLY_FIND_AN_EXIT
-  let evB ← enterEventPoint s0 "THE_LEGENDS_WERE_TRUE"
+  let evB ← enterEvent s0 "THE_LEGENDS_WERE_TRUE"
   let rngBefore := ((evB.nav.rngsFor 1).rewards.map (·.counter)).getD 99
   let exited ← step evB (.chooseEventOption 1)
   let rngAfter := ((exited.nav.rngsFor 1).rewards.map (·.counter)).getD 99

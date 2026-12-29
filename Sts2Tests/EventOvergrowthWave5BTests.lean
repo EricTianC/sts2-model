@@ -1,55 +1,16 @@
-import Sts2Model
+import Sts2Tests.Fixtures.EventFixture
+import Sts2Model.Content.Encounters.Overgrowth
 
 namespace Sts2Tests.EventOvergrowthWave5BTests
 
 open Sts2Model.Core Sts2Model.Model Sts2Model.Hook Sts2Model.Command Sts2Model.Combat Sts2Model.Run Sts2Model.Content
-
-private def step (s : Expedition) (a : ExpeditionAction) := s.step vanillaEffectEnv a
-
-private def mkRelic (id : String) : RelicInstance :=
-  let mid := ModelId.mkRelic id
-  let beh := vanillaRunRelicRegistry mid
-  { modelId := mid, rarity := beh.rarity.getD .event, counter := beh.initialCounter }
-
-private def sampleBag : RelicGrabBag :=
-  { common := ["ANCHOR", "BAG_OF_MARBLES", "LANTERN"].map ModelId.mkRelic
-  , uncommon := ["GREMLIN_HORN", "MERCURY_HOURGLASS"].map ModelId.mkRelic
-  , rare := ["WHITE_BEAST_STATUE", "CAPTAINS_WHEEL"].map ModelId.mkRelic }
-
-private def baseMap : ActMap :=
-  { startPoint := ⟨3, 0⟩, bossPoint := ⟨3, 3⟩, mapLength := 3
-    points :=
-      [ ⟨⟨3, 0⟩, .ancient, [⟨3, 1⟩]⟩
-      , ⟨⟨3, 1⟩, .unknown, [⟨3, 2⟩]⟩
-      , ⟨⟨3, 2⟩, .monster, [⟨3, 3⟩]⟩
-      , ⟨⟨3, 3⟩, .boss, []⟩ ] }
+open Sts2Tests.EventFixture (step player enterEvent hero atUnknown sampleBag relicsFor)
 
 private def startRun (ids : List String) (items : List String := [])
     (hp : Nat := 70) (maxHp : Nat := 80) (gold : Nat := 150) (asc : Nat := 0)
     (bag : RelicGrabBag := sampleBag) : Except String Expedition := do
-  let deck ← ids.zipIdx.mapM fun (id, i) => (instantiateCard id 1 (i + 1)).elim (.error s!"missing {id}") .ok
-  let p : Player :=
-    { playerId := 1, creatureId := 101, characterId := silentCharacterId, deck
-    , relics := items.map mkRelic, potions := [none, none, none] }
-  let streams : PlayerRunRngs :=
-    { rewards := some (Rng.ofSeed 67), transformations := some (Rng.ofSeed 813)
-    , nonCombatGeneration := some (Rng.ofSeed 3), shops := some (Rng.ofSeed 9) }
-  let pools ← silentRewardPools {}
-  return { currentHp := hp, maxHp := maxHp, actCount := 3
-           standardRewardPools := if asc == 0 then some pools else none
-           personalRelicBag := some bag
-           nav := { actMap := baseMap, currentCoord := ⟨3, 0⟩, visited := [⟨3, 0⟩]
-                    grabBag := bag, playerRngs := [(1, streams)]
-                    runState := { currentActIndex := 0, ascensionLevel := asc, players := [p]
-                                  gold := gold, runSeed := 43, rngSet := RunRngSet.fromNativeSeed 43 } } }
-
-private def player (s : Expedition) : Except String Player := do
-  let [p] := s.nav.runState.players | throw "missing player"
-  return p
-
-private def enterEvent (s : Expedition) (eventId : String) : Except String Expedition := do
-  let r ← step s (.enterPoint ⟨3, 1⟩ .event)
-  step r (.enterEvent eventId)
+  atUnknown ids { hero with relics := ← relicsFor items } { ascensionLevel := asc, gold, runSeed := 43 }
+    hp maxHp bag (colorless := false)
 
 /-- 1. `AROMA_OF_CHAOS`: `LET_GO` transforms 1 card via Event `Rng` (without consuming player
     `Transformations` RNG), and `MAINTAIN_CONTROL` upgrades 1 chosen card. -/

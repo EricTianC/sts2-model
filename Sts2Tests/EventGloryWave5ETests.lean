@@ -1,53 +1,16 @@
-import Sts2Model
+import Sts2Tests.Fixtures.EventFixture
+import Sts2Model.Content.Encounters.Glory
 
 namespace Sts2Tests.EventGloryWave5ETests
 
 open Sts2Model.Core Sts2Model.Model Sts2Model.Hook Sts2Model.Command Sts2Model.Combat Sts2Model.Run Sts2Model.Content
-
-private def step (s : Expedition) (a : ExpeditionAction) := s.step vanillaEffectEnv a
-
-private def sampleBag : RelicGrabBag :=
-  { common := ["ANCHOR", "BAG_OF_MARBLES", "LANTERN"].map ModelId.mkRelic
-  , uncommon := ["GREMLIN_HORN", "MERCURY_HOURGLASS"].map ModelId.mkRelic
-  , rare := ["WHITE_BEAST_STATUE", "CAPTAINS_WHEEL"].map ModelId.mkRelic }
-
-private def baseMap : ActMap :=
-  { startPoint := ⟨3, 0⟩, bossPoint := ⟨3, 3⟩, mapLength := 3
-    points :=
-      [ ⟨⟨3, 0⟩, .ancient, [⟨3, 1⟩]⟩
-      , ⟨⟨3, 1⟩, .unknown, [⟨3, 2⟩]⟩
-      , ⟨⟨3, 2⟩, .monster, [⟨3, 3⟩]⟩
-      , ⟨⟨3, 3⟩, .boss, []⟩ ] }
+open Sts2Tests.EventFixture (step player enterEvent hero atUnknown)
 
 private def startRun (ids : List String) (hp : Nat := 60) (maxHp : Nat := 80) (gold : Nat := 200)
     (seed : UInt64 := 77) (ancient : Option ModelId := none) :
     Except String Expedition := do
-  let deck ← ids.zipIdx.mapM fun (id, i) => (instantiateCard id 1 (i + 1)).elim (.error s!"missing {id}") .ok
-  let p : Player :=
-    { playerId := 1, creatureId := 101, characterId := silentCharacterId, deck
-    , relics := [], potions := [none, none, none] }
-  let streams : PlayerRunRngs :=
-    { rewards := some (Rng.ofSeed 67), transformations := some (Rng.ofSeed 813)
-    , nonCombatGeneration := some (Rng.ofSeed 3), shops := some (Rng.ofSeed 9) }
-  let basePools ← silentRewardPools {}
-  let pools : StandardCombatRewardPools := { basePools with colorlessCards := (colorlessShopCards {}).map (·.candidate) }
-  return { currentHp := hp, maxHp := maxHp, actCount := 3
-           standardRewardPools := some pools
-           personalRelicBag := some sampleBag
-           nav := { actMap := baseMap, currentCoord := ⟨3, 0⟩, visited := [⟨3, 0⟩]
-                    grabBag := sampleBag, playerRngs := [(1, streams)]
-                    runState := { currentActIndex := 2, totalFloors := 35, ascensionLevel := 0
-                                  players := [p], gold := gold, runSeed := seed
-                                  currentActAncient := ancient
-                                  rngSet := RunRngSet.fromNativeSeed seed } } }
-
-private def player (s : Expedition) : Except String Player := do
-  let [p] := s.nav.runState.players | throw "missing player"
-  return p
-
-private def enterEvent (s : Expedition) (eventId : String) : Except String Expedition := do
-  let r ← step s (.enterPoint ⟨3, 1⟩ .event)
-  step r (.enterEvent eventId)
+  atUnknown ids hero { currentActIndex := 2, totalFloors := 35, gold, runSeed := seed,
+                       currentActAncient := ancient } hp maxHp
 
 private def killDummy (s : Expedition) : Except String Expedition := do
   let some cs := s.combat | throw "missing dummy combat"

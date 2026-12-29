@@ -1,23 +1,15 @@
-import Sts2Model
+import Sts2Tests.Fixtures.EventFixture
+import Sts2Model.Content.Encounters.StandardMaps
 
 namespace Sts2Tests.EventSharedWave5GTests
 
 open Sts2Model.Core Sts2Model.Model Sts2Model.Hook Sts2Model.Command Sts2Model.Combat Sts2Model.Run Sts2Model.Content
-
-private def step (s : Expedition) (a : ExpeditionAction) := s.step vanillaEffectEnv a
+open Sts2Tests.EventFixture (step player enterEvent hero atUnknown)
 
 private def sampleBag : RelicGrabBag :=
   { common := ["ANCHOR", "BAG_OF_MARBLES", "LANTERN", "VAJRA"].map ModelId.mkRelic
   , uncommon := ["GREMLIN_HORN", "MERCURY_HOURGLASS", "BLUE_CANDLE"].map ModelId.mkRelic
   , rare := ["OLD_COIN", "WHITE_BEAST_STATUE", "CAPTAINS_WHEEL"].map ModelId.mkRelic }
-
-private def baseMap : ActMap :=
-  { startPoint := ⟨3, 0⟩, bossPoint := ⟨3, 3⟩, mapLength := 3
-    points :=
-      [ ⟨⟨3, 0⟩, .ancient, [⟨3, 1⟩]⟩
-      , ⟨⟨3, 1⟩, .unknown, [⟨3, 2⟩]⟩
-      , ⟨⟨3, 2⟩, .monster, [⟨3, 3⟩]⟩
-      , ⟨⟨3, 3⟩, .boss, []⟩ ] }
 
 private def mkRelic (entry : String) (rarity : RelicRarity) : RelicInstance :=
   { modelId := ModelId.mkRelic entry, rarity }
@@ -27,31 +19,8 @@ private def startRun (ids : List String) (actIdx : Nat := 1) (hp : Nat := 60) (m
     (potions : List (Option PotionInstance) := [none, none, none])
     (floors : Nat := 18) (seed : UInt64 := 99) (wongoPoints : Nat := 0) :
     Except String Expedition := do
-  let deck ← ids.zipIdx.mapM fun (id, i) => (instantiateCard id 1 (i + 1)).elim (.error s!"missing {id}") .ok
-  let p : Player :=
-    { playerId := 1, creatureId := 101, characterId := silentCharacterId, deck, relics, potions }
-  let streams : PlayerRunRngs :=
-    { rewards := some (Rng.ofSeed 67), transformations := some (Rng.ofSeed 813)
-    , nonCombatGeneration := some (Rng.ofSeed 3), shops := some (Rng.ofSeed 9) }
-  let basePools ← silentRewardPools {}
-  let pools : StandardCombatRewardPools := { basePools with colorlessCards := (colorlessShopCards {}).map (·.candidate) }
-  return { currentHp := hp, maxHp := maxHp, actCount := 3
-           standardRewardPools := some pools
-           personalRelicBag := some sampleBag
-           nav := { actMap := baseMap, currentCoord := ⟨3, 0⟩, visited := [⟨3, 0⟩]
-                    grabBag := sampleBag, playerRngs := [(1, streams)]
-                    runState := { currentActIndex := actIdx, totalFloors := floors, ascensionLevel := 0
-                                  players := [p], gold := gold, runSeed := seed
-                                  wongoPoints
-                                  rngSet := RunRngSet.fromNativeSeed seed } } }
-
-private def player (s : Expedition) : Except String Player := do
-  let [p] := s.nav.runState.players | throw "missing player"
-  return p
-
-private def enterEvent (s : Expedition) (eventId : String) : Except String Expedition := do
-  let r ← step s (.enterPoint ⟨3, 1⟩ .event)
-  step r (.enterEvent eventId)
+  atUnknown ids { hero with relics, potions }
+    { currentActIndex := actIdx, totalFloors := floors, gold, runSeed := seed, wongoPoints } hp maxHp sampleBag
 
 /-- 1. `CRYSTAL_SPHERE`: Act > 0 & `gold ≥ 100` gate; `UNCOVER_FUTURE` (rolled cost + 3 divinations);
     `PAYMENT_PLAN` (`DEBT` + 6 divinations); clearing a Curse item adds `DOUBT` immediately and clearing

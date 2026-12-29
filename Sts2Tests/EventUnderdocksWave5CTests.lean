@@ -1,57 +1,16 @@
-import Sts2Model
+import Sts2Tests.Fixtures.EventFixture
+import Sts2Model.Content.Encounters.Underdocks
 
 namespace Sts2Tests.EventUnderdocksWave5CTests
 
 open Sts2Model.Core Sts2Model.Model Sts2Model.Hook Sts2Model.Command Sts2Model.Combat Sts2Model.Run Sts2Model.Content
-
-private def step (s : Expedition) (a : ExpeditionAction) := s.step vanillaEffectEnv a
-
-private def mkRelic (id : String) : RelicInstance :=
-  let mid := ModelId.mkRelic id
-  let beh := vanillaRunRelicRegistry mid
-  { modelId := mid, rarity := beh.rarity.getD .event, counter := beh.initialCounter }
-
-private def sampleBag : RelicGrabBag :=
-  { common := ["ANCHOR", "BAG_OF_MARBLES", "LANTERN"].map ModelId.mkRelic
-  , uncommon := ["GREMLIN_HORN", "MERCURY_HOURGLASS"].map ModelId.mkRelic
-  , rare := ["WHITE_BEAST_STATUE", "CAPTAINS_WHEEL"].map ModelId.mkRelic }
-
-private def baseMap : ActMap :=
-  { startPoint := ⟨3, 0⟩, bossPoint := ⟨3, 3⟩, mapLength := 3
-    points :=
-      [ ⟨⟨3, 0⟩, .ancient, [⟨3, 1⟩]⟩
-      , ⟨⟨3, 1⟩, .unknown, [⟨3, 2⟩]⟩
-      , ⟨⟨3, 2⟩, .monster, [⟨3, 3⟩]⟩
-      , ⟨⟨3, 3⟩, .boss, []⟩ ] }
+open Sts2Tests.EventFixture (step player enterEvent hero atUnknown relicsFor)
 
 private def startRun (ids : List String) (items : List String := [])
     (hp : Nat := 70) (maxHp : Nat := 80) (gold : Nat := 150) (floors : Nat := 6) (asc : Nat := 0) :
     Except String Expedition := do
-  let deck ← ids.zipIdx.mapM fun (id, i) => (instantiateCard id 1 (i + 1)).elim (.error s!"missing {id}") .ok
-  let p : Player :=
-    { playerId := 1, creatureId := 101, characterId := silentCharacterId, deck
-    , relics := items.map mkRelic, potions := [none, none, none] }
-  let streams : PlayerRunRngs :=
-    { rewards := some (Rng.ofSeed 67), transformations := some (Rng.ofSeed 813)
-    , nonCombatGeneration := some (Rng.ofSeed 3), shops := some (Rng.ofSeed 9) }
-  let basePools ← silentRewardPools {}
-  let pools : StandardCombatRewardPools := { basePools with colorlessCards := (colorlessShopCards {}).map (·.candidate) }
-  return { currentHp := hp, maxHp := maxHp, actCount := 3
-           standardRewardPools := if asc == 0 then some pools else none
-           personalRelicBag := some sampleBag
-           nav := { actMap := baseMap, currentCoord := ⟨3, 0⟩, visited := [⟨3, 0⟩]
-                    grabBag := sampleBag, playerRngs := [(1, streams)]
-                    runState := { currentActIndex := 0, totalFloors := floors, ascensionLevel := asc
-                                  players := [p], gold := gold, runSeed := 43
-                                  rngSet := RunRngSet.fromNativeSeed 43 } } }
-
-private def player (s : Expedition) : Except String Player := do
-  let [p] := s.nav.runState.players | throw "missing player"
-  return p
-
-private def enterEvent (s : Expedition) (eventId : String) : Except String Expedition := do
-  let r ← step s (.enterPoint ⟨3, 1⟩ .event)
-  step r (.enterEvent eventId)
+  atUnknown ids { hero with relics := ← relicsFor items }
+    { totalFloors := floors, ascensionLevel := asc, gold, runSeed := 43 } hp maxHp
 
 /-- 1. `ABYSSAL_BATHS`: `ABSTAIN` heals 10; `IMMERSE` + repeatable `LINGER` grants +2 MaxHp and
     escalating unblockable unpowered damage (`3, 4, 5, ...`), then `EXIT_BATHS` settles. -/
