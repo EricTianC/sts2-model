@@ -28,13 +28,13 @@ def ready (cs : CombatState) (pid : PlayerId) : Bool :=
 def waitingFor (cs : CombatState) (p : Player) : Bool :=
   cs.takesPlayerTurn p.playerId && (cs.findCreature p.creatureId).any Creature.isAlive && !ready cs p.playerId
 
+/-- CardModel.cs:1954–1978 and NTargetManager.cs:399–403,509–536: only
+    AnyEnemy and AnyAlly prompt for a creature. A self card has no picker. -/
 def legalTarget (cs : CombatState) (p : Player) (kind : TargetType) (target : Option CreatureId) : Bool :=
   let living := target.bind cs.findCreature |>.filter Creature.isAlive
   match kind with
   | .anyEnemy => living.any fun c => c.side == .enemy && c.isHittableFlag
   | .anyAlly => living.any fun c => c.isPlayer && c.id != p.creatureId
-  | .anyPlayer => living.any Creature.isPlayer
-  | .osty => living.any fun c => c.petOwnerId == some p.playerId
   | .self => target.isNone || target == some p.creatureId
   | _ => target.isNone
 
@@ -150,9 +150,10 @@ def checkInput (s : Driver) : Except String Unit := do
   if s.awaitingFlush then throw "expected advance_turn before next input"
   unless s.outcome == .ongoing && s.combat.isInProgress do throw "combat is over"
 
-/-- Queue and execute one externally supplied player action. -/
-def step (s : Driver) (env : EffectEnv) (pid : PlayerId) (payload : ReplayActionPayload)
-    (queued : Bool := false) : Except String Driver := do
+/-- ActionQueueSet.cs:195–235. Check the player and queue at the input
+    boundary without beginning execution or committing the new action ID. -/
+def prepareAction (s : Driver) (pid : PlayerId) (payload : ReplayActionPayload) :
+    Except String (Player × PlayerCombatState × ActionQueueSet × QueuedAction) := do
   s.checkInput
   let cs := s.combat
   let some p := cs.findPlayer pid | throw s!"unknown player {pid}"
@@ -167,6 +168,14 @@ def step (s : Driver) (env : EffectEnv) (pid : PlayerId) (payload : ReplayAction
     | throw "action rejected"
   let (qs, some action) := qs.getReadyAction | throw "queue is paused"
   unless action.actionId == id do throw "earlier action must execute first"
+  return (p, pcs, qs, action)
+
+/-- Queue and execute one externally supplied player action. -/
+def step (s : Driver) (env : EffectEnv) (pid : PlayerId) (payload : ReplayActionPayload)
+    (queued : Bool := false) : Except String Driver := do
+  let (p, pcs, qs, action) ← s.prepareAction pid payload
+  let cs := s.combat
+  let id := action.actionId
   let base := { s with queues := qs.beginExecuting id }
   let r ← match action.payload with
     | .playCard id target =>
@@ -203,6 +212,14 @@ def step (s : Driver) (env : EffectEnv) (pid : PlayerId) (payload : ReplayAction
   let next ← base.finishAction (some id) r
   next.maybeEndPlayerPhase env
 
+/-- The original owner can be paused while another seat chooses. Only a
+    resume that reaches the front of the shared queue can consume an answer. -/
+def prepareResume (s : Driver) (old : Nat) : Except String (ActionQueueSet × QueuedAction) := do
+  let (qs, id) := s.queues.resumeAction old
+  let (qs, some action) := qs.getReadyAction | throw "no action to resume"
+  unless action.actionId == id do throw "resumption out of order"
+  return (qs, action)
+
 /-- HookPlayerChoiceContext.cs:178–227. A queued automatic pick resumes without
     a network answer. Only a real answer may be added to the choice log. -/
 private def resumeChoice (s : Driver) (env : EffectEnv) (pid : PlayerId)
@@ -212,9 +229,8 @@ private def resumeChoice (s : Driver) (env : EffectEnv) (pid : PlayerId)
     | some answer => x.2.accepts s.combat pid choiceId answer
     | none => x.2.automatic && x.2.chooser == pid && x.2.choiceId == choiceId)
     | throw s!"invalid choice {choiceId} for player {pid}"
-  let (qs, id) := s.queues.resumeAction old
-  let (qs, some action) := qs.getReadyAction | throw "no action to resume"
-  unless action.actionId == id do throw "resumption out of order"
+  let (qs, action) ← s.prepareResume old
+  let id := action.actionId
   let phase := ((s.combat.findPlayer action.ownerId).bind (·.combatState)).map (·.phase)
   let autoPhase := phase == some .autoPrePlay || phase == some .autoPostPlay
   let sync := result.elim s.sync (s.sync.recordChoice pid choiceId)

@@ -1002,6 +1002,16 @@ private def runCardTasks (env : EffectEnv) (actionOwner : PlayerId) (stepIdx : N
     HeadlessCardResult :=
   runCardTasksCore env actionOwner stepIdx deferAutomatic false fuel tasks r
 
+/-- CardModel.cs:1916–1946, PlayCardAction.cs:85–89. Check the card once,
+    before choosing among legal targets. A rule veto cancels a queued play;
+    missing history or an unmodeled program is an execution error instead. -/
+def preflightCardPlay (env : EffectEnv) (cs : CombatState) (pid : PlayerId)
+    (card : CardInstance) : Except String (Option CardPlaySpec) := do
+  if cardSeriesNeedsHistory cs card || (!cs.historyComplete && Mechanics.melodyCostNeedsHistory card) then
+    throw s!"missing combat history for card: {card.modelId.entry}"
+  unless (Sts2Model.Command.canPlay cs (env.behaviorReg cs) pid card).1 do return none
+  return some (← resolveCardPlaySpec env cs pid card)
+
 /-- Begin paying and resolving a play. A pending choice leaves the same card in Play.
     Native queue callers defer even automatic choices to the recorded resume slot. -/
 def execPlayCardHeadless (env : EffectEnv) (cs : CombatState) (pid : PlayerId)
@@ -1019,15 +1029,13 @@ def execPlayCardHeadless (env : EffectEnv) (cs : CombatState) (pid : PlayerId)
           match pcs.piles.hand.find? (·.instanceId == cid) with
           | none => rejected
           | some card =>
-              if cardSeriesNeedsHistory cs card || (!cs.historyComplete && Mechanics.melodyCostNeedsHistory card) then
-                { rejected with error := some s!"missing combat history for card: {card.modelId.entry}" }
-              else
-                let (ok, _) := Sts2Model.Command.canPlay cs reg pid card .none []
-                if !ok || ((reg card.modelId).cardTargetType cs card == .anyAlly &&
-                    (livingAllyPlayer cs pid targetId).isNone) then rejected
-                else match resolveCardPlaySpec env cs pid card with
-                | .error e => { rejected with error := some e }
-                | .ok spec =>
+              match preflightCardPlay env cs pid card with
+              | .error e => { rejected with error := some e }
+              | .ok none => rejected
+              | .ok (some spec) =>
+                if (reg card.modelId).cardTargetType cs card == .anyAlly &&
+                    (livingAllyPlayer cs pid targetId).isNone then rejected
+                else
                   let (csSpent, eSpent, sSpent) := spendResources cs reg pid card
                   let play : CardPlay :=
                     { cardId := cid, playerId := pid, targetId, energySpent := eSpent, starsSpent := sSpent }
