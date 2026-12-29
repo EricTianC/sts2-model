@@ -199,10 +199,12 @@ def bansheesCryBehavior : HookBehavior :=
               | _ => false
             if num > 0 then [.modifyCardEnergyCost pid cid ⟨-(2 * (num : Int)), .relative, .endOfCombat, false⟩] else []
       | _ => []
-    afterCardPlayed := fun ctx _ card play =>
+    -- BansheesCry.cs:57–67 reads Card.Keywords again when this listener runs.
+    afterCardPlayedRequiresKeyword := some .ethereal
+    afterCardPlayed := fun ctx _ card _ =>
       match ctx.ref with
       | .card pid cid _ =>
-          if play.playerId == pid && card.hasKeyword .ethereal then
+          if card.ownerId == pid then
             [.modifyCardEnergyCost pid cid ⟨-2, .relative, .endOfCombat, false⟩]
           else []
       | _ => [] }

@@ -79,6 +79,24 @@ theorem snapshot_cons_skips_dead (r : ListenerRef) (rest : List ListenerRef) (cs
     runSnapshotHooks (r :: rest) cs step = runSnapshotHooks rest cs step := by
   simp [runSnapshotHooks, hDead]
 
+/-- Banshee's Cry discounts exactly once for its owner's currently Ethereal card,
+    regardless of how many local or global sources grant the keyword. -/
+theorem bansheesCry_live_discount (cs : CombatState) (reg : BehaviorRegistry)
+    (ctx : ListenerCtx) (card : CardInstance) (play : CardPlay) (subs : List (ModId × ModelId))
+    (pid : PlayerId) (cid : CardInstanceId) (mid : ModelId) (listener : ctx.ref = .card pid cid mid)
+    (owner : card.ownerId = pid) :
+    afterCardPlayedEffects cs reg bansheesCryBehavior ctx card play subs =
+      if cardHasKeywordInCombat cs reg card .ethereal subs then
+        [.modifyCardEnergyCost pid cid ⟨-2, .relative, .endOfCombat, false⟩] else [] := by
+  simp [afterCardPlayedEffects, bansheesCryBehavior, listener, owner]
+
+theorem bansheesCry_ignores_teammate (cs : CombatState) (reg : BehaviorRegistry)
+    (ctx : ListenerCtx) (card : CardInstance) (play : CardPlay) (subs : List (ModId × ModelId))
+    (pid : PlayerId) (cid : CardInstanceId) (mid : ModelId) (listener : ctx.ref = .card pid cid mid)
+    (other : card.ownerId ≠ pid) :
+    afterCardPlayedEffects cs reg bansheesCryBehavior ctx card play subs = [] := by
+  simp [afterCardPlayedEffects, bansheesCryBehavior, listener, other]
+
 -- ============================================================================
 -- ModHelper Pool Freezing & Deterministic Ordinal Subscriber Order
 -- ============================================================================

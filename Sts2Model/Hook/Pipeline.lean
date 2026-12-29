@@ -409,6 +409,15 @@ def cardHasKeywordInCombat (cs : CombatState) (reg : BehaviorRegistry) (card : C
     (snapshotCombatListeners cs modSubscribers).any fun ref =>
       ((reg ref.modelId).tryModifyKeywordsInCombat (resolveListenerCtx cs ref) cs card).contains kw
 
+/-- Hook.cs:329–337 invokes each observer in order. Earlier observers may have
+    changed the global keywords since CardPlayFinishedEntry was recorded. -/
+def afterCardPlayedEffects (cs : CombatState) (reg : BehaviorRegistry) (hook : HookBehavior)
+    (ctx : ListenerCtx) (card : CardInstance) (play : CardPlay) (subs : List (ModId × ModelId) := []) :
+    List HookEffect :=
+  if hook.afterCardPlayedRequiresKeyword.all (fun kw => cardHasKeywordInCombat cs reg card kw subs) then
+    hook.afterCardPlayed ctx cs card play
+  else []
+
 def shouldOwnerDeathTriggerFatal (cs : CombatState) (reg : BehaviorRegistry) (target : Creature) : Bool :=
   target.powers.all fun p =>
     (reg p.modelId).shouldOwnerDeathTriggerFatal (resolveListenerCtx cs (.power target.id p.instanceId p.modelId)) cs

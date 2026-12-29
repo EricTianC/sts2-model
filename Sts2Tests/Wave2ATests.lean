@@ -192,10 +192,13 @@ private def checkSelfScalingWave2A : Bool :=
 
 private def hexedPlayHistory : Bool := Id.run do
   let hand := [mkCard! "SURVIVOR" 1 10, mkCard! "STRIKE_NECROBINDER" 1 11,
-               mkCard! "PULL_FROM_BELOW" 1 12, mkCard! "DEFEND_NECROBINDER" 1 13]
-  let base := mkState [mkPlayer 1 101 6 0 hand] [mkAlly 101 1] [mkEnemy 200 6, mkEnemy 201 80]
+               mkCard! "PULL_FROM_BELOW" 1 12, mkCard! "DEFEND_NECROBINDER" 1 13, mkCard! "BANSHEES_CRY" 1 15]
+  let teammate := mkPlayer 2 102 6 0 [mkCard! "BANSHEES_CRY" 2 16]
+  let base := mkState [mkPlayer 1 101 6 0 hand, teammate] [mkAlly 101 1, mkAlly 102 2]
+    [mkEnemy 200 6, mkEnemy 201 80]
+  let cost := fun cs pid cid => ((playerPiles cs pid).findCard cid).map (cardCost cs)
   let hex := mkGenPower "HEX_POWER" .debuff .single .none false
-  let (active, some _) := applyPower base (vanillaBehaviorRegistry base) hex 101 (Dec.ofNat 2) (some 200)
+  let (active, some applied) := applyPower base (vanillaBehaviorRegistry base) hex 101 (Dec.ofNat 2) (some 200)
     | return false
   let count := fun cs => HistoryCount.eval cs (some 1) .ownEtherealFinishes
   let (sync, true) := playCard active (vanillaBehaviorRegistry active) 1 13 | return false
@@ -203,6 +206,14 @@ private def hexedPlayHistory : Bool := Id.run do
   let some choice := waiting.pending | return false
   let .ok resumed := resumeCardPlay vanillaEffectEnv waiting.combat choice 0 [(1, choice.choiceId, .cards [13])] waiting.sync
     | return false
+  -- Isolate the gap between recording a finished play and notifying Banshee's Cry.
+  let some source := (playerPiles waiting.combat).play.find? (·.instanceId == 10) | return false
+  let play : CardPlay := { cardId := 10, playerId := 1 }
+  let (recorded, true) := finishCardSegment waiting.combat (vanillaBehaviorRegistry waiting.combat) play source
+    | return false
+  let cleared := removePowerCommand recorded (vanillaBehaviorRegistry recorded) 101 (·.instanceId == applied.instanceId)
+  let .ok observed := dispatchAfterCardPlayed cleared (vanillaBehaviorRegistry cleared) source play | return false
+  let late := finishGeneratedCard vanillaBehaviorRegistry observed (mkCard! "BANSHEES_CRY" 1 17) (some 1) .hand .bottom
   -- Lethal Strike removes Hex before its own finish; Survivor's earlier snapshot survives.
   let killed := execPlayCardHeadless vanillaEffectEnv resumed.combat 1 11 (some 200)
   let pull := execPlayCardHeadless vanillaEffectEnv killed.combat 1 12 (some 201)
@@ -213,6 +224,9 @@ private def hexedPlayHistory : Bool := Id.run do
     | .cardPlayFinished _ _ play ethereal => some (play.cardId, ethereal)
     | _ => none
   return count sync == 1 && count waiting.combat == 0 && (finishes waiting).isEmpty &&
+    cost sync 1 15 == some 7 && cost waiting.combat 1 15 == some 9 &&
+    cost resumed.combat 1 15 == some 7 && cost resumed.combat 2 16 == some 9 &&
+    cost late 1 15 == some 9 && cost late 1 17 == some 7 && cost killed.combat 1 15 == some 7 &&
     finishes resumed == [(10, true)] && count resumed.combat == 1 &&
     finishes killed == [(11, false)] && !(findCreature killed.combat 101).hasPower (ModelId.mkPower "HEX_POWER") &&
     pull.accepted && count pull.combat == 1 && (findCreature pull.combat 201).currentHp == 75 &&

@@ -347,6 +347,8 @@ Fool 的 v1 快照以 `arrows` 保存每位玩家的槽状态。`IMPALED_POWER` 
 
 `Finisher` 和 `Lunar Blast` 只数持有者本回合完成的相应类别；`FTL` 在攻击后读取本回合已完成的个人出牌数，不计自身或队友；`Rhythm Strike` 和 `Harmonic Shield` 数不同旋律。`Pull from Below` 与 `Tear Asunder` 读取整场战斗的虚无出牌和穿过格挡的实际受伤；`Helix Drill` 排除自身本次实际支付，`Radiate` 只累加本回合获得的星星，不扣已花掉的星星。v1 快照缺历史时也拒绝这些牌。
 
+`Banshee's Cry` 每次只为自己的虚无出牌减 2 费。已在场的牌在轮到它响应 `AfterCardPlayed` 时检查实时关键词；新入场的非克隆牌按出牌完成时记录的虚无次数减费。如果 Hex 在这两个时点之间解除，前者不减费，后者仍计入这次出牌。
+
 `Gang Up` 和 `Beat Into Shape` 按实际伤害接收者、攻击者、动力属性和回合戳找命中；完全格挡仍计数。`Beat Into Shape` 按原版从账面扣除本次命令的结果数。`Rend` 数非临时减益实例，不数其层数；`Dominate` 施加易伤后才读取目标实有层数，因此 Artifact 可以拦下新增量但不抹掉旧层。
 
 v1 初始战斗中的 Osty 必须声明 `petOwnerId`（玩家 ID，不是生物 ID）；Sic ’Em 能力必须声明 `applierId`（施加者的生物 ID）。导入时不会猜测归属。`Rattle` 和 `Fetch` 仅在持有者有活着的 Osty 时读取历史；快照缺历史时该分支拒绝，无活着的宠物仍可打牌并正常跳过效果。

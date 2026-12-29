@@ -877,7 +877,7 @@ def runAfterCardPlayedListener (cs : CombatState) (reg : BehaviorRegistry) (ref 
   let hook := reg ref.modelId
   let ctx := resolveListenerCtx cs ref
   let card := cs.cardAtPlayFinish play source
-  let ordinary := executeHookEffects cs reg (hook.afterCardPlayed ctx cs card play) subs
+  let ordinary := executeHookEffects cs reg (afterCardPlayedEffects cs reg hook ctx card play subs) subs
   let next := executeCardPileHookSteps ordinary reg (hook.afterCardPlayedPile ctx cs card play) subs
   if !hook.afterCardPlayedUpgrade ctx card || next.isEnding || isCombatEnding next reg subs then
     return next

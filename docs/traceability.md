@@ -66,6 +66,8 @@
 
 原版 `CombatHistoryEntry.HappenedThisTurn` 校验轮次、阵营与记录时各玩家的个人回合号。完成出牌、耗能和星星变更复用同一个回合印记。`CardPlayFinishedEntry.WasEthereal` 在效果完成时捕获；`Pull from Below` 不限当前回合。`Tear Asunder` 按实际接收者和正的 `UnblockedDamage` 计次；`Helix Drill` 扣除本次尚未完成的同一实例支付；`Radiate` 求本回合正的星星变更之和。`ownFinishedThisTurn_ignores_other_player` 核验队友出牌不会计入，`TRACE_JSON` 固定向量要求缺历史在第一步明确拒绝。
 
+`BansheesCry.cs:42–68` 区分入场时的 `WasEthereal` 历史与普通 `AfterCardPlayed` 中的 `Card.Keywords`。后者按 `Hook.cs:329–337` 逐个监听者执行，包含 `HexPower.cs:26–36` 在当时提供的虚无。`bansheesCry_live_discount`、`bansheesCry_ignores_teammate` 核验单次减费和所有者隔离。
+
 Osty 牌保留牌来源，但攻击者和力量等战斗属性来自活着的 Osty。`Protector` 读生命上限，`Unleash` 读当前生命，`Squeeze` 数五个战斗牌堆中除本牌实例外带 `OstyAttack` 的牌。`Rattle` 数本回合该 Osty 发出的攻击命令而非命中数；`ostyAttackCount_ignores_other_attacker` 验证其他攻击者不影响它。`Bone Shards` 先造成伤害再为牌主格挡并献祭；献祭保留可原位复活的宠物实例和 `DieForYouPower`。`Fetch` 只在该实例本回合首次完成前抽牌；`Snap` 即使没有活着的 Osty，仍可按手牌选择给尚无 Retain 的实例加上关键词。
 
 `Flatten` 在持有者的 Osty 完成攻击时把该实例设为本回合零费；新进入战斗的实例检查同一攻击历史。`Right Hand Hand` 在持有者打出实际支付至少 2 能量的牌后，从弃牌堆回手，即使 Osty 缺席。`Sic ’Em` 的标记按施加者堆叠，只在其 Osty 对实际接收标记的生物造成命中时触发（含完全阻止与致死结果），并在标记持有者所属一侧结束回合时移除。Osty 被反伤杀死后，可由已发起攻击的给伤回调原位复活。

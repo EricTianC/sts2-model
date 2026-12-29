@@ -448,6 +448,8 @@ structure HookBehavior where
   afterModifyingCardPlayCount : ListenerCtx → CardInstance → List HookEffect := fun _ _ => []
   captureBeforeCardPlayed : ListenerCtx → CombatState → CardInstance → Option Int := fun _ _ _ => none
   beforeCardPlayed : ListenerCtx → CombatState → CardInstance → CardPlay → List HookEffect := fun _ _ _ _ => []
+  /-- Gate ordinary AfterCardPlayed effects on the played card's live keywords, not its history. -/
+  afterCardPlayedRequiresKeyword : Option CardKeyword := none
   afterCardPlayed : ListenerCtx → CombatState → CardInstance → CardPlay → List HookEffect := fun _ _ _ _ => []
   afterCardPlayedPile : ListenerCtx → CombatState → CardInstance → CardPlay → List CardPileHookStep :=
     fun _ _ _ _ => []
