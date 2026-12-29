@@ -164,9 +164,13 @@ import Sts2Model.Run.RoomDecision.Domain
 import Sts2Model.Run.RoomDecision
 import Sts2Model.Run.Decision
 import Sts2Model.Content.Encounters.Decisions
-
-namespace Sts2Model
-
-def projectVersion : String := "0.1.0"
-
-end Sts2Model
+import Sts2Model.Model.Modifier
+import Sts2Model.Content.Modifiers.Catalog
+import Sts2Model.Content.Modifiers.Daily
+import Sts2Model.Run.BlitzMerchant
+import Sts2Model.Run.CombatSearch
+import Sts2Model.Content.Modifiers.Pools
+import Sts2Model.Content.Encounters.ModeMaps
+import Sts2Model.Content.Encounters.Tutorial
+import Sts2Model.Run.Expedition.StartingGrants
+import Sts2Model.Run.Expedition.BlitzMerchant

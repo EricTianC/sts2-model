@@ -13,3 +13,9 @@ import Sts2Proofs.PartySettlement
 import Sts2Proofs.CombatDecision
 import Sts2Proofs.RoomDecision
 import Sts2Proofs.Decision
+import Sts2Proofs.Daily
+import Sts2Proofs.CombatSearch
+import Sts2Proofs.EventSettlement
+import Sts2Proofs.ModePools
+import Sts2Proofs.ModeMaps
+import Sts2Proofs.BlitzMerchant

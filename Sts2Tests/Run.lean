@@ -44,6 +44,14 @@ import Sts2Tests.RunDecisionTests
 import Sts2Tests.CombatDecisionTests
 import Sts2Tests.RoomDecisionTests
 import Sts2Tests.DecisionTests
+import Sts2Tests.DailyTests
+import Sts2Tests.CombatSearchTests
+import Sts2Tests.ModePoolTests
+import Sts2Tests.ModeMapTests
+import Sts2Tests.BlitzMerchantTests
+import Sts2Tests.TutorialTests
+import Sts2Tests.AncientModeTests
+import Sts2Tests.RunModeTests
 
 namespace Sts2Tests.RunDomain
 
@@ -96,7 +104,15 @@ def unitTests : List (String × Bool) :=
     Sts2Tests.RunDecisionTests.allRunDecisionTests ++
     Sts2Tests.CombatDecisionTests.allCombatDecisionTests ++
     Sts2Tests.RoomDecisionTests.allRoomDecisionTests ++
-    Sts2Tests.DecisionTests.allDecisionTests
+    Sts2Tests.DecisionTests.allDecisionTests ++
+    Sts2Tests.DailyTests.allDailyTests ++
+    Sts2Tests.CombatSearchTests.allCombatSearchTests ++
+    Sts2Tests.ModePoolTests.allModePoolTests ++
+    Sts2Tests.ModeMapTests.allModeMapTests ++
+    Sts2Tests.BlitzMerchantTests.allBlitzMerchantTests ++
+    Sts2Tests.TutorialTests.allTutorialTests ++
+    Sts2Tests.AncientModeTests.allAncientModeTests ++
+    Sts2Tests.RunModeTests.allRunModeTests
 
 def corpus : Sts2Tests.Corpus.CorpusSpec := Sts2Tests.Corpus.runCorpus
 

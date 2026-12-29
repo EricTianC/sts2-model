@@ -80,3 +80,11 @@ import Sts2Tests.RunDecisionTests
 import Sts2Tests.CombatDecisionTests
 import Sts2Tests.RoomDecisionTests
 import Sts2Tests.DecisionTests
+import Sts2Tests.DailyTests
+import Sts2Tests.CombatSearchTests
+import Sts2Tests.ModePoolTests
+import Sts2Tests.ModeMapTests
+import Sts2Tests.BlitzMerchantTests
+import Sts2Tests.TutorialTests
+import Sts2Tests.AncientModeTests
+import Sts2Tests.RunModeTests
