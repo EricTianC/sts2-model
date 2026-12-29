@@ -13,13 +13,18 @@ from typing import Callable, TextIO
 from uuid import uuid4
 
 if __package__:
-    from . import campaign_store, headless, replay_compare, replay_worker, run_decisions
+    from . import (campaign_store, headless, replay_compare, replay_worker, run_decisions,
+                   run_differential, run_evidence, run_policy, run_views)
 else:
     import campaign_store
     import headless
     import replay_compare
     import replay_worker
     import run_decisions
+    import run_differential
+    import run_evidence
+    import run_policy
+    import run_views
 
 SCHEMA = "sts2.party-differential.v1"
 TERMINAL = ("victory", "defeat")
@@ -180,7 +185,7 @@ def _player(p: dict, actions: list[dict]) -> dict:
     panel = p["room_view"]
     result["stock"] = None
     if panel and not panel["left"] and "entries" in panel and p["reward_set_id"] is None:
-        result["stock"] = [{k: e[k] for k in ("entry_id", "entry", "cost")} for e in panel["entries"] if e["stocked"]]
+        result.update(run_views.shop_view(panel))
     vote = None
     if panel and panel["kind"] == "Treasure" and panel["opened"] and not panel["completed"] and panel["voted"]:
         vote = {"index": panel["index"]}
@@ -193,8 +198,8 @@ def observed(response: dict, count: int) -> tuple[dict, list[tuple[int, dict, di
     """Return independent native observables and a one-to-one command binding."""
     o = response["observation"]
     _peers(o, count)
-    result = {k: o[k] for k in ("phase", "seed", "seed_hash", "game_mode", "ascension", "act", "acts", "floor",
-                                "act_floor", "current", "room", "room_id", "dominion", "map", "rng")}
+    result = {k: o[k] for k in ("phase", "seed", "seed_hash", "game_mode", "ascension", "is_custom", "modifiers",
+                                "act", "acts", "floor", "act_floor", "current", "room", "room_id", "dominion", "map", "rng")}
     result["sync"] = {k: o["sync"][k] for k in ("map_rng", "map_generation", "map_selection", "event_selection",
                                                   "next_action_id", "next_hook_id")}
     combat = o["combat"]
@@ -225,8 +230,11 @@ def _choose(view: dict, bindings: list[tuple[int, dict, dict]], policy: str, und
         if kind == "choose_event_option":
             if p["event"] is not None and p["event"]["vote"] is not None:
                 return 13, seat
-            return 1, raw.get("entry") not in ("GOLDEN_PEARL", "LEAD_PAPERWEIGHT", "POMANDER", "SCROLL_BOX",
-                                                "ARCANE_SCROLL", "PRESERVED_FOG", "MASSIVE_SCROLL")
+            event = p["event"]
+            risky = event is not None and run_policy.risky_event_option(event["entry"], event["options"][a["index"]])
+            preferred = raw.get("entry") in ("GOLDEN_PEARL", "LEAD_PAPERWEIGHT", "POMANDER", "SCROLL_BOX",
+                                             "ARCANE_SCROLL", "PRESERVED_FOG", "MASSIVE_SCROLL")
+            return 1, risky, not preferred
         if kind == "undo_end_turn" and undo:
             return 2, seat
         if kind == "play_card" and policy != "pass":
@@ -243,6 +251,10 @@ def _choose(view: dict, bindings: list[tuple[int, dict, dict]], policy: str, und
             return 8, seat
         if kind == "take_treasure":
             return 9 if p["treasure_vote"] is None else 13, a["index"] != 0
+        if kind == "buy" and raw["category"] == "Blitz" and policy != "pass":
+            item = next(i for i in p["stock"] if i["entry_id"] == a["entry_id"])
+            if not item["is_cursed"]:
+                return 9, a["entry_id"]
         if kind in ("leave_room", "advance_act", "confirm_victory"):
             return 10, seat
         if kind == "select_map_node":
@@ -290,8 +302,7 @@ def _predict(run: Callable, config: dict, action: dict | None) -> dict:
 def play(client, run: Callable, config: dict, *, limit: int, policy: str = "attack",
          script: list[dict] | None = None, trace: TextIO | None = None) -> dict:
     """A prefix or a one-sided outcome is never a verified run outcome."""
-    if set(config) != {"characters", "seed", "ascension", "game_mode"} or not 2 <= len(config["characters"]) <= 4:
-        raise ValueError("expected a seed, mode, ascension and 2–4 ordered characters")
+    seats = run_evidence.validate_config(config, party=True)
     if limit < 0 or policy not in ("attack", "pass"):
         raise ValueError("invalid step budget or policy")
     report = {"schema": SCHEMA, "id": uuid4().hex, "config": config, "policy": "script" if script is not None else policy,
@@ -316,7 +327,7 @@ def play(client, run: Callable, config: dict, *, limit: int, policy: str = "atta
             report["last"] = {k: o[k] for k in ("phase", "act", "floor", "room", "room_id")}
             if o["phase"] == "unsupported":
                 raise ValueError("native party has no supported decision")
-            view, bindings = observed(response, len(config["characters"]))
+            view, bindings = observed(response, seats)
             if step == 0 and view["phase"] in TERMINAL:
                 raise Untrusted("reset returned a terminal snapshot")
             receipt = o["sync"]["mend_target_bridge"]
@@ -382,10 +393,9 @@ def play(client, run: Callable, config: dict, *, limit: int, policy: str = "atta
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--seed", required=True)
-    parser.add_argument("--characters", nargs="+", type=str.upper, choices=headless.ALL_CHARACTERS, required=True)
-    parser.add_argument("--game-mode", choices=("Standard", "Dread"), default="Standard")
-    parser.add_argument("--ascension", type=int, choices=range(11))
+    run_differential.lobby_options(parser)
+    parser.add_argument("--characters", nargs="+", type=str.upper, choices=headless.ALL_CHARACTERS)
+    parser.add_argument("--player-count", type=int, choices=range(2, 5), help="number of Daily lobby seats")
     parser.add_argument("--max-steps", type=int, default=5000)
     parser.add_argument("--oracle-dll", type=Path, help="optional isolated native build")
     parser.add_argument("--native-log", type=Path)
@@ -395,10 +405,12 @@ def main() -> int:
     source.add_argument("--policy", choices=("attack", "pass"), default="attack")
     source.add_argument("--script", type=Path, help="JSON list of actions with seat, or a previous report")
     args = parser.parse_args()
-    if not 2 <= len(args.characters) <= 4 or args.max_steps < 0:
-        parser.error("need 2–4 characters and a nonnegative step budget")
-    ascension = args.ascension if args.ascension is not None else (10 if args.game_mode == "Dread" else 0)
-    config = dict(seed=args.seed, characters=args.characters, game_mode=args.game_mode, ascension=ascension)
+    if args.max_steps < 0:
+        parser.error("need a nonnegative step budget")
+    try:
+        config = run_differential.lobby_input(args, party=True)
+    except ValueError as exc:
+        parser.error(str(exc))
     script = None
     if args.script:
         script = campaign_store.read_json(args.script)

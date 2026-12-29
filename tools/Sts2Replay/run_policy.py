@@ -387,6 +387,16 @@ def _rest_heal(view: dict) -> bool:
     return 100 * view.get("current_hp", 1) <= (85 if danger else 70) * view.get("max_hp", 1)
 
 
+def risky_event_option(event: str | None, label: str) -> bool:
+    """Visible actions that can cause escalating harm or force a curse."""
+    return (label in {"SOLO_QUEST", "DOUBLE_DOWN", "DECIPHER", "DECIPHER_1", "RESIST", "REACH_INTO_THE_FLESH",
+                      "HELP_IMMEDIATELY", "BE_CAUTIOUS", "IMMERSE", "LINGER", "CLIMB", "REJECTION", "DRINK_WATERS",
+                      "BEAT_UP", "DIVE_INTO_WATER", "SLOWLY_FIND_AN_EXIT", "HUG", "TAKE_SOME_TIME", "EXAMINE"}
+            or label.startswith(("HOLD_ON_", "REACH_DEEPER_"))
+            or (event, label) in {("LOST_WISP", "CLAIM"), ("ROOM_FULL_OF_CHEESE", "SEARCH"), ("BRAIN_LEECH", "RIP"),
+                                  ("STONE_OF_ALL_TIME", "PUSH"), ("THIS_OR_THAT", "PLAIN")})
+
+
 def _event(option: dict, view: dict, hurt: bool) -> int:
     if option.get("is_proceed"):
         return 100
@@ -409,16 +419,7 @@ def _event(option: dict, view: dict, hurt: bool) -> int:
         return 80
     if relic in {"FRAGRANT_MUSHROOM", "SERE_TALON", "PRESERVED_FOG", "WHISPERING_EARRING"}:
         return 10
-    # Damage, escalating max HP loss, forced curses or outright death. For
-    # Tablet of Truth in particular, repeated DECIPHER eventually kills.
-    if label in {"SOLO_QUEST", "DOUBLE_DOWN", "DECIPHER", "DECIPHER_1", "RESIST", "REACH_INTO_THE_FLESH",
-                 "HELP_IMMEDIATELY", "BE_CAUTIOUS", "IMMERSE", "LINGER", "CLIMB", "REJECTION", "DRINK_WATERS",
-                 "BEAT_UP", "DIVE_INTO_WATER", "SLOWLY_FIND_AN_EXIT", "HUG", "TAKE_SOME_TIME", "EXAMINE"}:
-        return 10
-    if label.startswith(("HOLD_ON_", "REACH_DEEPER_")):
-        return 10
-    if (event, label) in {("LOST_WISP", "CLAIM"), ("ROOM_FULL_OF_CHEESE", "SEARCH"), ("BRAIN_LEECH", "RIP"),
-                          ("STONE_OF_ALL_TIME", "PUSH"), ("THIS_OR_THAT", "PLAIN")}:
+    if risky_event_option(event, label):
         return 10
     if (event, label) in {("DENSE_VEGETATION", "TRUDGE_ON"), ("TRASH_HEAP", "DIVE_IN"),
                           ("ROUND_TEA_PARTY", "PICK_FIGHT"), ("UNREST_SITE", "KILL")}:

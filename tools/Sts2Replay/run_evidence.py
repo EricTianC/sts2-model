@@ -69,11 +69,12 @@ def _historical_identity(identity: dict) -> None:
         _require(re.fullmatch('[0-9a-f]{64}', digest), 'invalid archived verifier digest')
 
 
-def validate_config(config: dict) -> None:
-    """One source of truth for the allowed reset payload. Daily has no override surface."""
+def validate_config(config: dict, *, party: bool = False) -> int:
+    """Validate a complete reset for the selected protocol; return the seat count."""
     _require(isinstance(config, dict), 'invalid natural run configuration')
     mode = config.get('game_mode')
     if 'ui_unlock_state' in config:
+        _require(not party, 'solo profile cannot stand in for party accounts')
         ui = config['ui_unlock_state']
         required = {'number_of_runs', 'wongo_points', 'unlocked_epochs', 'encounters_seen'}
         _require(isinstance(ui, dict) and required <= ui.keys() <= required | {'discovered_acts'}
@@ -87,14 +88,27 @@ def validate_config(config: dict) -> None:
             _require('discovered_acts' in ui and not any(ui.values()), 'new account already has progress')
     keys = config.keys() - {'ui_unlock_state'}
     if mode == 'Daily':
-        _require(keys == {'game_mode', 'daily_date'} and isinstance(config['daily_date'], str)
-                 and date.fromisoformat(config['daily_date']).isoformat() == config['daily_date'],
-                 'expected Daily with only a YYYY-MM-DD date')
-        return
+        seats = config.get('player_count') if party else 1
+        expected = {'game_mode', 'daily_date'} | ({'player_count'} if party else set())
+        _require(keys == expected and isinstance(config['daily_date'], str)
+                 and date.fromisoformat(config['daily_date']).isoformat() == config['daily_date']
+                 and (not party or type(seats) is int and 2 <= seats <= 4),
+                 'expected Daily date and, for a party, only the player count')
+        return seats
     custom = config.get('is_custom', False)
-    required = {'seed', 'character', 'ascension', 'game_mode'}
+    if party:
+        roster = config.get('characters')
+        _require(isinstance(roster, list) and 2 <= len(roster) <= 4 and all(map(oracle_audit._text, roster)),
+                 'expected 2–4 ordered characters')
+        _require(('is_custom' not in config and 'modifiers' not in config)
+                 or (custom is True and 'modifiers' in config), 'incomplete custom lobby')
+        seats = len(roster)
+    else:
+        _require(oracle_audit._text(config.get('character')), 'expected a character')
+        seats = 1
+    required = {'seed', 'characters' if party else 'character', 'ascension', 'game_mode'}
     _require(required <= keys <= required | {'is_custom', 'modifiers'} and type(custom) is bool
-             and oracle_audit._text(config['seed']) and oracle_audit._text(config['character'])
+             and oracle_audit._text(config['seed'])
              and mode in ('Standard', 'Dread', 'Blitz') and oracle_audit._nat(config['ascension'])
              and config['ascension'] <= (5 if mode == 'Blitz' else 10)
              and (mode != 'Dread' or config['ascension'] == 10), 'invalid natural run configuration')
@@ -109,6 +123,7 @@ def validate_config(config: dict) -> None:
             key = row['id'], row.get('character')
             _require(key not in found, 'duplicate modifier')
             found.add(key)
+    return seats
 
 
 def _modifier_key(row: dict) -> tuple:

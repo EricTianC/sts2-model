@@ -207,20 +207,53 @@ def summary(report: dict) -> dict:
             "steps": len(report["actions"]), **{k: last.get(k) for k in ("act", "floor", "phase", "combat_index")}}
 
 
+def lobby_options(parser: argparse.ArgumentParser):
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--seed")
+    source.add_argument("--daily-date", help="server date (YYYY-MM-DD); rolls the entire Daily lobby")
+    parser.add_argument("--ascension", type=int)
+    parser.add_argument("--game-mode", choices=("Standard", "Dread", "Blitz"))
+    parser.add_argument("--custom", action="store_true", help="use the custom lobby even with no modifiers")
+    parser.add_argument("--modifier", action="append", default=[], metavar="ID[:CHARACTER]")
+    return source
+
+
+def lobby_input(args: argparse.Namespace, *, party: bool = False) -> dict:
+    """Translate user defaults once. Neither engine fills in missing wire fields."""
+    if args.daily_date is not None:
+        if args.ascension is not None or args.game_mode or args.custom or args.modifier or (
+                args.characters if party else args.character):
+            raise ValueError("Daily determines characters, ascension and modifiers")
+        config = {"game_mode": "Daily", "daily_date": args.daily_date}
+        if party:
+            config["player_count"] = args.player_count
+    else:
+        mode = args.game_mode or "Standard"
+        level = args.ascension if args.ascension is not None else (10 if mode == "Dread" else 0)
+        if party:
+            if args.player_count is not None:
+                raise ValueError("--player-count requires --daily-date")
+            config = dict(seed=args.seed, characters=args.characters, game_mode=mode, ascension=level)
+        else:
+            config = seeded(args.seed, args.character or "IRONCLAD", level, mode)
+        if args.custom or args.modifier:
+            mods = []
+            for entry in args.modifier:
+                key, sep, char = entry.upper().partition(":")
+                mods.append({"id": key, **({"character": char} if sep else {})})
+            config.update(is_custom=True, modifiers=mods)
+    run_evidence.validate_config(config, party=party)
+    return config
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    src = ap.add_mutually_exclusive_group(required=True)
-    src.add_argument("--seed")
-    src.add_argument("--daily-date", help="server date (YYYY-MM-DD); determines the entire Daily lobby")
+    src = lobby_options(ap)
     src.add_argument("--recording", type=Path)
     src.add_argument("--replay", type=Path, help="re-execute only the recorded config and concrete actions")
     ap.add_argument("--resume", type=Path, help="continuation of a UI recording")
     ap.add_argument("--character")
-    ap.add_argument("--ascension", type=int)
-    ap.add_argument("--game-mode", choices=("Standard", "Dread", "Blitz"))
     ap.add_argument("--profile", type=Path, help="explicit account unlocks and discovered acts (JSON)")
-    ap.add_argument("--custom", action="store_true", help="use the custom lobby even with no modifiers")
-    ap.add_argument("--modifier", action="append", default=[], metavar="ID[:CHARACTER]")
     ap.add_argument("--policy", choices=tuple(p for p in run_policy.POLICIES if p != "scripted"), default="survival")
     ap.add_argument("--max-nodes", type=int, default=1000, help="search submissions per battle")
     ap.add_argument("--max-depth", type=int, default=80, help="search command depth per battle")
@@ -232,8 +265,9 @@ def main() -> int:
     args = ap.parse_args()
     if args.resume and not args.recording:
         ap.error("--resume requires --recording")
-    if not args.seed and (args.character or args.ascension is not None or args.game_mode or args.custom or args.modifier):
-        ap.error("only --seed accepts character, ascension, game mode or modifiers")
+    if (args.recording or args.replay) and (args.character or args.ascension is not None or args.game_mode
+                                           or args.custom or args.modifier):
+        ap.error("recorded inputs already include the original lobby")
     if args.profile and (args.recording or args.replay):
         ap.error("recorded inputs already include the original profile")
     if args.recording:
@@ -241,19 +275,11 @@ def main() -> int:
     elif args.replay:
         original = json.loads(args.replay.read_bytes())
         config, script = original["config"], original["actions"]
-    elif args.daily_date:
-        config, script = {"game_mode": "Daily", "daily_date": args.daily_date}, None
     else:
-        mode = args.game_mode or "Standard"
-        level = args.ascension if args.ascension is not None else (10 if mode == "Dread" else 0)
-        config = seeded(args.seed, args.character or "IRONCLAD", level, mode)
-        if args.custom or args.modifier:
-            mods = []
-            for entry in args.modifier:
-                key, sep, char = entry.upper().partition(":")
-                mods.append({"id": key, **({"character": char} if sep else {})})
-            config.update(is_custom=True, modifiers=mods)
-        script = None
+        try:
+            config, script = lobby_input(args), None
+        except ValueError as exc:
+            ap.error(str(exc))
     if args.profile:
         config["ui_unlock_state"] = json.loads(args.profile.read_bytes())
     coverage = json.loads(args.coverage.read_bytes()) if args.coverage else None

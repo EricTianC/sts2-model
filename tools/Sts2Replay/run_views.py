@@ -41,6 +41,26 @@ def _phase(observation: dict, actions: list[dict]) -> str:
     raise ValueError("native session stopped outside a decision boundary")
 
 
+def shop_view(panel: dict) -> dict:
+    """Visible stock and, for Blitz, the seat's remaining free services."""
+    quotes = []
+    result = {"stock": quotes}
+    if "choices_remaining" in panel:
+        result["choices_remaining"] = panel["choices_remaining"]
+    for entry in panel["entries"]:
+        if not entry["stocked"]:
+            continue
+        fields = ("entry_id", "entry", "cost")
+        if "choices_remaining" in panel:
+            fields += ("is_cursed",)
+            if entry["entry"] == "CardEnchant":
+                fields += ("enchantment", "amount")
+            if entry["entry"] == "PrismaticCardReward":
+                fields += ("character",)
+        quotes.append({k: entry[k] for k in fields})
+    return result
+
+
 def observed(observation: dict, legal_actions: dict) -> dict:
     source = observation["state_snapshot"]
     progress = observation["run_progress"]
@@ -78,21 +98,7 @@ def observed(observation: dict, legal_actions: dict) -> dict:
             item, = (a for a in legal_actions["actions"] if a["kind"] == "choose_event_option")
             result["grant"] = item["text_key"]
     elif phase == "shop":
-        quotes = []
-        for entry in observation["room_view"]["entries"]:
-            if not entry["stocked"]:
-                continue
-            fields = ("entry_id", "entry", "cost")
-            if "choices_remaining" in observation["room_view"]:
-                fields += ("is_cursed",)
-                if entry["entry"] == "CardEnchant":
-                    fields += ("enchantment", "amount")
-                if entry["entry"] == "PrismaticCardReward":
-                    fields += ("character",)
-            quotes.append({k: entry[k] for k in fields})
-        result["stock"] = quotes
-        if "choices_remaining" in observation["room_view"]:
-            result["choices_remaining"] = observation["room_view"]["choices_remaining"]
+        result.update(shop_view(observation["room_view"]))
     elif phase == "treasure":
         panel = observation["room_view"]
         result["treasure"] = [] if panel["completed"] else [r["entry"] for r in panel["relics"]]
