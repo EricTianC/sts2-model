@@ -88,7 +88,7 @@ private def crystalSphereTest : Except String Bool := do
   return gatesOk && goldOk && doubtAdded && finishedRewardsOk && ppOk
 
 /-- 2. `FAKE_MERCHANT` shopping: `actIdx ≥ 1` & (`gold ≥ 100` or `FOUL_POTION`) gate;
-    shuffles 6 of 9 fake relics, allows repeatable `BUY_<i>` (`50g`), then `LEAVE`. -/
+    shuffles 6 of 9 fake relics, quotes all slots on entry, allows repeatable `BUY_<i>`, then `LEAVE`. -/
 private def fakeMerchantShopTest : Except String Bool := do
   let sAct1 ← startRun ["STRIKE_SILENT"] 0 60 80 200
   let sPoor ← startRun ["STRIKE_SILENT"] 1 60 80 50
@@ -98,10 +98,11 @@ private def fakeMerchantShopTest : Except String Bool := do
   let afterBuy1 ← step ev (.chooseEventOption 0)
   let afterBuy2 ← step afterBuy1 (.chooseEventOption 0)
   let p2 ← player afterBuy2
-  -- Now gold = 20 < 50: remaining buy options are locked; LEAVE is at index 4 (4 remaining slots).
+  -- MerchantRelicEntry.CalcCost, Shops seed 9: round(42.53875), round(46.27234).
   let buy3Locked := !(step afterBuy2 (.chooseEventOption 0)).isOk
   let left ← step afterBuy2 (.chooseEventOption 4)
-  return gatesOk && afterBuy2.nav.runState.gold == 20 && p2.relics.length == 2 &&
+  return gatesOk && (ev.nav.rngsFor 1).shops.map (·.counter) == some 6 &&
+    afterBuy1.nav.runState.gold == 77 && afterBuy2.nav.runState.gold == 31 && p2.relics.length == 2 &&
     buy3Locked && left.phase == .event (.settled "FAKE_MERCHANT")
 
 /-- 3. `FAKE_MERCHANT` Foul Potion combat: throwing `FOUL_POTION` discards it, launches

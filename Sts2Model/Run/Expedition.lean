@@ -2078,7 +2078,7 @@ private def completeCrystalSphere (env : EffectEnv) (s : Expedition) (game : Cry
       resumeEvent := some (.settled eventId) }
 
 private def enterEventRoom (env : EffectEnv) (s : Expedition) (eventId : String) : Except String Expedition := do
-  let _ ← s.standardRoomPlayer env .event
+  let p ← s.standardRoomPlayer env .event
   let some spec := env.eventSpec eventId | throw s!"unknown event: {eventId}"
   let forced := ActRoomSet.isForcedEventForAct s.eventContext.players s.nav.runState.currentActIndex (ModelId.mkEvent spec.id)
   let hasRelics := (s.personalRelicBag.getD s.nav.grabBag).hasAvailableRelics
@@ -2092,6 +2092,7 @@ private def enterEventRoom (env : EffectEnv) (s : Expedition) (eventId : String)
     | none => spec.calculateVars s.eventContext s.currentHp s.maxHp rng0
   let mut vars := vars0
   let mut curRng := rng1
+  let mut nav := s.nav
   let mut sharedBag := s.nav.grabBag
   let mut personalBag := s.personalRelicBag
   for act in spec.initActions do
@@ -2109,9 +2110,19 @@ private def enterEventRoom (env : EffectEnv) (s : Expedition) (eventId : String)
         sharedBag := shared1
         personalBag := personal1
         vars := vars.set key (.str mid.entry)
+    | .rollShopRelicPrices count base keyPrefix =>
+        -- MerchantRelicEntry.cs:30–52: constructing each slot prices it immediately.
+        let streams := nav.rngsFor p.playerId
+        let some shops := streams.shops | throw "missing player Shops RNG"
+        let mut rng := shops
+        for i in [:count] do
+          let (price, next) := merchantPrice base 0.85 1.15 rng
+          vars := vars.set s!"{keyPrefix}{i}" (.nat price)
+          rng := next
+        nav := nav.setPlayerRngs p.playerId { streams with shops := some rng }
   pure { s with
-    nav.grabBag := sharedBag, personalRelicBag := personalBag
-    nav.runState := s.nav.runState.addVisitedEvent (ModelId.mkEvent spec.id)
+    nav := { nav with grabBag := sharedBag, runState := nav.runState.addVisitedEvent (ModelId.mkEvent spec.id) }
+    personalRelicBag := personalBag
     phase := .event (.active spec.id "INITIAL" curRng vars) }
 
 private def launchEventCombat (env : EffectEnv) (s : Expedition) (spec : EventSpec)

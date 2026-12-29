@@ -41,7 +41,8 @@ private def fakeMerchantInventoryPool : List String :=
 
 /-- `FakeMerchant.cs:21–171` & `FakeMerchantEventEncounter.cs:7–29`: solo-only shared combat event in Acts 2+
     requiring `gold ≥ 100` or holding `FOUL_POTION`.
-    Shuffles 6 of 9 fake relics (`UnstableShuffle`, base `relicCost = 50` gold each); throwing `FOUL_POTION`
+    Shuffles 6 of 9 fake relics, then rolls each base-50 price with the player's Shops RNG.
+    `MerchantEntry.cs:21–31` applies price hooks only in actual shops. Throwing `FOUL_POTION`
     launches `FAKE_MERCHANT_EVENT_ENCOUNTER` (`FAKE_MERCHANT_MONSTER`, slot `"merchant"`, `300` fixed gold,
     `FAKE_MERCHANTS_RUG` + all remaining stocked fake relics as extra rewards, `shouldResume := false`). -/
 def fakeMerchantEvent : EventSpec :=
@@ -58,19 +59,19 @@ def fakeMerchantEvent : EventSpec :=
       let vars := picked.zipIdx.foldl (fun acc (entry, i) =>
         (acc.set s!"slot{i}" (.str entry)).set s!"stocked{i}" (.bool true)) InternalData.empty
       (vars, rng')
+  , initActions := [.rollShopRelicPrices 6 50 "price"]
   , options := fun page rs _ _ vars =>
       match page with
       | "INITIAL" =>
-          let buyOpts : List EventOptionSpec := (List.range 6).filterMap fun i =>
-            if !vars.getBoolD s!"stocked{i}" false then none
-            else (vars.getStr? s!"slot{i}").map fun entry =>
-              if rs.gold ≥ 50 then
-                { optionId := s!"BUY_{i}"
-                , effects := [.loseGold 50, .obtainRelic (ModelId.mkRelic entry)]
-                , postVars := fun _ _ _ v r => (v.set s!"stocked{i}" (.bool false), r)
-                , nextPage := fun _ => some "INITIAL" }
-              else
-                { optionId := s!"BUY_{i}_LOCKED", isLocked := true }
+          let buyOpts : List EventOptionSpec := (List.range 6).filterMap fun i => do
+            guard (vars.getBoolD s!"stocked{i}" false)
+            let entry ← vars.getStr? s!"slot{i}"
+            let price ← vars.getNat? s!"price{i}"
+            if rs.gold < price then return { optionId := s!"BUY_{i}_LOCKED", isLocked := true }
+            return { optionId := s!"BUY_{i}"
+                   , effects := [.loseGold price, .obtainRelic (ModelId.mkRelic entry)]
+                   , postVars := fun _ _ _ v r => (v.set s!"stocked{i}" (.bool false), r)
+                   , nextPage := fun _ => some "INITIAL" }
           let foulOpt : List EventOptionSpec :=
             match rs.players with
             | p :: _ =>

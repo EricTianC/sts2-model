@@ -338,11 +338,12 @@ inductive EventGeneratedGridKind where
   | classCommonUniform
   deriving Repr, DecidableEq
 
-/-- Declarative bag-pull actions run during event initialization right after `CalculateVars`
-    (`RelicTrader.cs:58–74`, `WelcomeToWongos.cs:91`). -/
+/-- Relic inventory setup during event initialization (`RelicTrader.cs:58–74`,
+    `WelcomeToWongos.cs:90`, `FakeMerchant.cs:113–125`). -/
 inductive EventInitAction where
   | pullRelicsFromFront (count : Nat) (keyPrefix : String)
   | pullShopRelicOfRarity (rarity : RelicRarity) (key : String)
+  | rollShopRelicPrices (count base : Nat) (keyPrefix : String)
   deriving Repr, DecidableEq
 
 /-- Atomic effect executed when a player selects an event option (`EventModel.cs`).
@@ -444,7 +445,7 @@ structure EventSpec where
   calculateVars : RunState → Nat → Nat → Rng → InternalData × Rng := fun _ _ _ rng => (InternalData.empty, rng)
   /-- Optional extended `CalculateVars` receiving `(unlockedClasses, isRelicTradable)`. -/
   calculateVarsWithEnv : Option ((Player → List ModelId) → (RelicInstance → Bool) → RunState → Nat → Nat → Rng → InternalData × Rng) := none
-  /-- Declarative relic-bag initialization pulls executed right after `calculateVars`. -/
+  /-- Inventory setup executed once on entry, before offering any options. -/
   initActions   : List EventInitAction := []
   /-- Options for `(page, runState, currentHp, maxHp, vars)`. -/
   options       : String → RunState → Nat → Nat → InternalData → List EventOptionSpec
