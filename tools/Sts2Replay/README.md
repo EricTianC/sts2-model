@@ -151,7 +151,7 @@ uv run python -m tools.Sts2Replay.omp_shards --triage-divergences .agent_works/o
 
 内置生成器按角色分别轮换策略和自然遭遇的地图。带拾取钩子的构造场景保留 `prefer_entries`，让原版洗牌，避免约束已经变形或移除的牌。手写的 `draw_order` 仍是硬约束。拾取奖励会建立地图历史，战斗使用与房型匹配的原生坐标。
 单人生成器不请求仅允许多人的 Massive Scroll，也不把它算作已覆盖。Archaic Tooth 必须有可变形的起始牌；缺少时生成器用对应角色的起始牌替换一张填充牌，不修改显式请求。
-内置生成器不会给 Sozu 安排入战前新领的药水；有 Fragrant Mushroom 时，低血量档为 16，拾取扣 15 后仍可入战。手写请求不改血量、不删药水，实际拾取致死会在入战前报错。构造 Dusty Tome 时，无头宿主按 Darv 的流程调用原版 `SetupForPlayer`，由角色的 Rewards 随机流选牌，拾取时加入升级牌。`--diff-smoke` 检查致死边界及重置后的血量和牌组。
+内置生成器不会给 Sozu 安排入战前新领的药水。随机初始血量至少比拾取伤害总和多 1：Fragrant Mushroom 扣 15，Precarious Shears 扣 16，两者同场时最低 32。手写请求不改血量、不删药水，实际拾取致死会在入战前报错。构造 Dusty Tome 时，无头宿主按 Darv 的流程调用原版 `SetupForPlayer`，由角色的 Rewards 随机流选牌，拾取时加入升级牌。`--diff-smoke` 检查致死边界及重置后的血量和牌组。
 
 回放区分需要暂停动作的 `answer` 和在敌方动作内完成的阻塞选择。后者放在同一 `advance_turn` 的 `choices`，按玩家和预留编号消费。必选项的跳过、错误编号和剩余输入都不是成功回放。
 

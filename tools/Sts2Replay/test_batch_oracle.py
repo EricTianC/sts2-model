@@ -258,6 +258,21 @@ class BatchOracleAndOmpShardsTests(unittest.TestCase):
         self.assertEqual(min(mushroom_hp), 16)
         self.assertTrue(any(s.get("hp") == 12 for s in specs))
 
+    def test_shears_and_mushroom_pickup_damage_stacks_in_either_order(self) -> None:
+        shears, mushroom = "PRECARIOUS_SHEARS", "FRAGRANT_MUSHROOM"
+        specs = batch_oracle.generate_fuzz_specs(
+            self.catalog, natural_ratio=0, count=512, fuzz_seed=42,
+            coverage_report={"uncovered": {"relics_present": [shears, mushroom]}},
+        )
+        for relics, floor in [([shears], 17), ([mushroom, shears], 32), ([shears, mushroom], 32)]:
+            with self.subTest(relics=relics):
+                rolls = [s["hp"] for s in specs if s.get("relics") == relics and "hp" in s]
+                self.assertEqual(min(rolls), floor)
+        manual = {**next(s for s in specs if s.get("relics") == [shears]), "hp": 16, "max_hp": 80}
+        ok, errors, normalized = batch_oracle.validate_scenario_spec(manual, self.catalog)
+        self.assertTrue(ok, errors)
+        self.assertEqual(normalized["hp"], 16)
+
     def test_structured_fuzzer_determinism_and_validity(self) -> None:
         s1 = batch_oracle.generate_fuzz_specs(self.catalog, count=18, fuzz_seed=42)
         s2 = batch_oracle.generate_fuzz_specs(self.catalog, count=18, fuzz_seed=42)

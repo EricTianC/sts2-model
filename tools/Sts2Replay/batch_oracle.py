@@ -36,6 +36,8 @@ VALID_ACT1 = ("OVERGROWTH", "UNDERDOCKS")
 BUILTIN_POLICIES = ("basic_combat", "seeded_random")
 _FUZZ_EXPLORE_STEPS = 12
 _FINISH_PLAYS_PER_TURN = 3
+# HP paid by AfterObtained, before the constructed combat starts.
+_PICKUP_DAMAGE = {"FRAGRANT_MUSHROOM": 15, "PRECARIOUS_SHEARS": 16}
 BOUNDARY_FLAGS: tuple[str, ...] = (
     "hand_full_10",
     "deck_reshuffled",
@@ -1925,9 +1927,9 @@ def generate_fuzz_specs(
             spec["potions"] = potions
         if rng.random() < 0.2:
             spec["max_hp"] = 80
-            # FragrantMushroom.AfterObtained deals 15 HP before combat.
-            low_hp = 16 if "FRAGRANT_MUSHROOM" in relics else 12
-            spec["hp"] = rng.choice([low_hp, 25, 80])
+            # Both the low and middle rolls can be lethal with two pickups.
+            damage = sum(_PICKUP_DAMAGE.get(relic, 0) for relic in relics)
+            spec["hp"] = max(rng.choice([12, 25, 80]), damage + 1)
         specs.append(spec)
 
     return specs
