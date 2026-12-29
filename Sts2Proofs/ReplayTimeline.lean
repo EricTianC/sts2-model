@@ -638,6 +638,28 @@ theorem replay_card_wire_preserves_glam_latch :
       some 4 := by
   decide
 
+private def agedCurse (id age : Nat) : CardInstance :=
+  { instanceId := id, modelId := ModelId.mkCard "GUILTY", ownerId := 1, cardType := .curse
+  , rarity := .curse, targetType := .none, energyCost := CardEnergyCost.mkCanonical (-1)
+  , keywords := [.unplayable], internalData := InternalData.empty.setNatNonZero InternalKey.guiltyCombats age }
+
+set_option maxRecDepth 4096 in
+/-- All reachable ages before the fifth combat retain the same remaining duration. -/
+theorem guilty_wire_preserves_lifetime :
+    ∀ i : Fin 5, ((decodeCard (encodeCard (agedCurse 2 i.val))).toOption.map fun c =>
+      5 - c.internalData.getNatD InternalKey.guiltyCombats) = some (5 - i.val) := by
+  decide
+
+set_option maxRecDepth 4096 in
+/-- The dynamic base value, not discard chronology or instance ID, breaks this tie.
+    Sorting the two copies must give identical inputs to any child shuffle stream. -/
+theorem guilty_shuffle_independent_of_discard_order (rng : Rng) :
+    stableShuffleCards [agedCurse 2 0, agedCurse 10 2] rng =
+      stableShuffleCards [agedCurse 10 2, agedCurse 2 0] rng := by
+  unfold stableShuffleCards
+  apply congrArg (fun cards => Rng.unstableShuffle cards rng)
+  decide +kernel
+
 /-- Selection samples do not advance targeting or the independent cost RNG. -/
 theorem sample_combat_card_isolates_rngs (state : CombatState) (card : CardInstance) (rng : Rng) :
     let state := { state with combatCardSelectionRng := some rng }

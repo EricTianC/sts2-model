@@ -336,8 +336,21 @@ def combatVanillaTests : List (String × Bool) :=
     shuffleRng := some shuffle
     players := [{ p16 with combatState := some { pcs16 with piles := { discard } } }] }
   let basic := (drawCardBasicOne seed16 (vanillaBehaviorRegistry seed16) 1 []).1
+  -- Native MREN29BVUAD5, floor 7: one older Guilty among two fresh copies.
+  let curse := fun n age =>
+    { (mkStrike n) with
+      modelId := ModelId.mkCard "GUILTY"
+      internalData := InternalData.empty.setNatNonZero InternalKey.guiltyCombats age }
+  let regCard := fun n entry => { mkStrike n with modelId := ModelId.mkCard entry }
+  let strike := fun n => regCard n "STRIKE_SILENT"
+  let defend := fun n => regCard n "DEFEND_SILENT"
+  let used := [strike 5, strike 0, curse 2 0, strike 3, regCard 4 "SURVIVOR", strike 6, defend 7,
+    regCard 8 "NEUTRALIZE", defend 9, curse 10 2, strike 11, curse 12 0, defend 13, regCard 14 "BOUNCING_FLASK"]
+  let (aged, afterAge) := shuffleDiscardIntoDraw { discard := used } { counter := 10, state :=
+    ⟨10133885958875247095, 1640181183630148472, 14029929959141238648, 9659674320500545599⟩ } true
   let t16 := ("16_draw_reshuffle_and_hand_limit_10",
     recycled.draw.map (·.instanceId) == [5, 1, 0] && next == shuffle.nextULong.2 &&
+    aged.draw.map (·.instanceId) == [8, 3, 4, 11, 7, 0, 5, 9, 13, 12, 10, 6, 14, 2] && afterAge.counter == 11 &&
     basic.shuffleRng == some next && basic.rng == seed16.rng &&
     ((basic.findPlayer 1).bind (·.combatState)).any (fun st =>
       st.piles.hand.map (·.instanceId) == [5] && st.piles.draw.map (·.instanceId) == [1, 0]) &&

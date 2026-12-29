@@ -15,6 +15,25 @@ from .replay_fixtures import (
 
 
 class CombatReplayTest(WorkerTestCase):
+    def test_reshuffle_keeps_the_older_guilty_ahead_in_the_native_sort(self):
+        snap = make_snapshot(players=[{"draw": ["GUILTY"] * 3}])
+        copies = snap["combat_state"]["players"][0]["piles"]["Draw"]
+        steps = [{"stepId": 1, "kind": "begin"}, {"stepId": 2, "kind": "end_turn", "player": 1},
+                 {"stepId": 3, "kind": "advance_turn", "observe": True, "checkpointSeq": 10}]
+
+        def draw(ages):
+            for card, age in zip(copies, ages, strict=True):
+                card["saved_properties"] = {"ints": {"CombatsSeen": age}}
+            result = self.call_worker(request_from_snapshot(snap, steps))
+            state = replay_compare.states(result)[10]
+            return [i for i, _, _ in state["players"]["1"]["piles"]["Hand"]]
+
+        order = draw([0, 2, 1])
+        self.assertCountEqual(order, [0, 1, 2])
+        self.assertEqual(draw([2, 0, 1]), [[1, 0, 2][i] for i in order])
+        with self.assertRaisesRegex(ValueError, "CombatsSeen"):
+            draw([False, 2, 1])
+
     def test_mad_science_restores_skill_and_rider_from_the_recording(self):
         fields = {"tinkerTimeType": "Skill", "tinkerTimeRider": "Energized"}
         snap = make_snapshot(players=[{"draw": ["MAD_SCIENCE", "STRIKE_SILENT"], "card_over": {

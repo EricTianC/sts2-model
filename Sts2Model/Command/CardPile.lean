@@ -77,7 +77,12 @@ private def cardLt (a b : CardInstance) : Bool :=
   if ord != .eq then ord == .lt
   else if a.baseReplayCount != b.baseReplayCount then a.baseReplayCount < b.baseReplayCount
   else if !decide (Dec.eqVal a.baseBlock b.baseBlock) then a.baseBlock < b.baseBlock
-  else a.baseDamage < b.baseDamage
+  else
+    -- Guilty.cs:26–35: BaseValue for "Combats" is 5 minus the number
+    -- already seen. It follows "Block" and precedes "Damage" in ordinal order.
+    let seenA := a.internalData.getNatD InternalKey.guiltyCombats
+    let seenB := b.internalData.getNatD InternalKey.guiltyCombats
+    if seenA != seenB then seenA > seenB else a.baseDamage < b.baseDamage
 
 def stableShuffleCards (cards : List CardInstance) (rng : Rng) : List CardInstance × Rng :=
   Rng.unstableShuffle (nativeSort cardLt cards) rng

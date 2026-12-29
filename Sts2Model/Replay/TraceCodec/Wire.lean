@@ -369,6 +369,7 @@ structure WireCard where
   baseBlock    : Int := 0
   unknownPointQuest : Option WireUnknownPointQuest := none
   florescenceExhausted : Option Nat := none
+  guiltyCombats : Option Nat := none
   gainsBlock   : Bool := false
   singleTurnSly : Bool := false
   keywords     : List String := []
@@ -392,6 +393,7 @@ instance : ToJson WireCard where
     , ("gainsBlock", toJson c.gainsBlock) ] ++
     (c.unknownPointQuest.toList.map fun quest => ("unknownPointQuest", toJson quest)) ++
     (c.florescenceExhausted.toList.map fun count => ("florescenceExhausted", toJson count)) ++
+    (c.guiltyCombats.toList.map fun count => ("guiltyCombats", toJson count)) ++
     (if c.deckVersionKnown || c.deckVersionId.isSome then [("deckVersionId", toJson c.deckVersionId)] else []) ++
     (c.canonicalCost.toList.map fun cost => ("canonicalCost", toJson cost)) ++
     (if c.energyCostModifiers.isEmpty then [] else [("energyCostModifiers", toJson c.energyCostModifiers)]) ++
@@ -427,6 +429,7 @@ instance : FromJson WireCard where
     let bb ← getFieldD j "baseBlock" 0
     let unknownPointQuest ← getFieldOpt j "unknownPointQuest"
     let florescenceExhausted ← getFieldOpt j "florescenceExhausted"
+    let guiltyCombats ← getFieldOpt j "guiltyCombats"
     let gb ← getFieldD j "gainsBlock" false
     let singleTurnSly ← getFieldD j "singleTurnSly" false
     let baseReplayCount ← getFieldD j "baseReplayCount" 0
@@ -445,7 +448,7 @@ instance : FromJson WireCard where
         , canonicalCost := canonical, energyCostModifiers := energyModifiers, temporaryStarCosts := starModifiers
         , starCost := sc, starCostX := sx, upgradeLevel := upg, baseDamage := bd, baseBlock := bb, gainsBlock := gb
         , baseReplayCount, extraReplayThisTurn, enchantment
-        , unknownPointQuest, florescenceExhausted, singleTurnSly, keywords := kw, tags }
+        , unknownPointQuest, florescenceExhausted, guiltyCombats, singleTurnSly, keywords := kw, tags }
 
 structure WirePower where
   instanceId    : Nat := 0

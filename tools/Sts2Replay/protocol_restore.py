@@ -25,6 +25,11 @@ def _wire_card(card: Record, owner: int, instance: int, deck_ids: dict[int, int]
         "modelEntry": name,
         "upgradeLevel": int(card.get("current_upgrade_level", 0)),
     }
+    if name == "GUILTY":
+        seen = (card.get("saved_properties") or {}).get("ints", {}).get("CombatsSeen")
+        if type(seen) is not int or seen < 0:
+            raise ValueError("missing or invalid GUILTY CombatsSeen")
+        out["guiltyCombats"] = seen
     if name == "MAD_SCIENCE":
         out["tinkerTimeRider"] = protocol.tinker_rider(card)
         out["cardType"] = card["type"].lower()

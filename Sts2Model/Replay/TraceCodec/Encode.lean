@@ -124,6 +124,7 @@ def encodeCard (c : CardInstance) : WireCard :=
   , unknownPointQuest := c.unknownPointQuest.map fun q =>
       ⟨q.visits, q.reward, q.finalBlacklist.map encodeRoomType, c.internalData.getNatD InternalKey.questRoomsEntered⟩
   , florescenceExhausted := c.internalData.getNat? InternalKey.florescenceExhausted
+  , guiltyCombats := c.internalData.getNat? InternalKey.guiltyCombats
   , gainsBlock := c.gainsBlock
   , singleTurnSly := c.singleTurnSly
   , keywords := c.keywords.filterMap fun kw => (cardKeywordNames.find? (·.2 == kw)).map (·.1)

@@ -58,7 +58,8 @@ private def materializeCardJson (j : Json) : Except String CardInstance := do
   let deckVersionId := if has "deckVersionId" then w.deckVersionId else base.deckVersionId
   let enchantment := if has "enchantment" || has "replayEnchantment" then wc.enchantment else base.enchantment
   let unknownPointQuest := if has "unknownPointQuest" then wc.unknownPointQuest else base.unknownPointQuest
-  let internalData := if has "florescenceExhausted" || has "unknownPointQuest" then wc.internalData else base.internalData
+  let internalData := if has "florescenceExhausted" || has "unknownPointQuest" || has "guiltyCombats" then
+      wc.internalData else base.internalData
   let card := { base with
     energyCost, baseStarCost, hasStarCostX, temporaryStarCosts
     baseReplayCount, extraReplayThisTurn, singleTurnSly, keywords, tags
