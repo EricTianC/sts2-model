@@ -36,6 +36,26 @@ private def prohibitedPotion : Except String Bool := do
     result.nav == r.nav && !(result.choose env 0 (.skipReward 0)).isOk &&
     !(result.selectReward env 0 0 none).isOk
 
+/-- UDAY7FP3EKAR: Toxic Egg is taken while the elite's card grid is open.
+    Do not re-run old relics, re-roll the grid or change a fixed reward. -/
+private def relicRefresh : Except String Bool := do
+  let egg := ExpeditionOffer.relic (ModelId.mkRelic "TOXIC_EGG")
+  let run ← withReward egg fun p => { p with relics := [{ modelId := ModelId.mkRelic "SILVER_CRUCIBLE" }] }
+  let s ← run.atSeat 0
+  let some attack := env.cardFactory "LEADING_STRIKE" 1 4000 | throw "missing attack"
+  let some skill := env.cardFactory "BACKFLIP" 1 4001 | throw "missing skill"
+  let fixed := ExpeditionReward.independent (.cards [skill] true true)
+  let rolled := ExpeditionReward.rerollable (.cards [attack, skill]) (.encounter .eliteEncounter true) 2
+  let ready ← run.updateSeat 0 { s with rewards := s.rewards ++ [fixed, rolled] }
+  let taken ← ready.selectReward env 0 0 none
+  let after ← taken.atSeat 0
+  let [_, untouched, .rerollable (.cards [a, b] ..) (.encounter .eliteEncounter true) 2] := after.rewards
+    | throw "reward source or position changed"
+  let owner ← after.singlePlayer
+  return untouched == fixed && a == attack && b.modelId == skill.modelId && b.upgradeLevel == 1 &&
+    owner.relics.head? == (← s.singlePlayer).relics.head? && taken.nav.playerRngs == run.nav.playerRngs &&
+    taken.nav.runState.rngSet == run.nav.runState.rngSet && after.nav.rarityOdds == s.nav.rarityOdds
+
 /-- The index immediately after a card grid is Skip. A replay may not use a
     future choice ID, skip twice, or reserve an ID on a non-grid reward. -/
 private def cardGrid : Except String Bool := do
@@ -128,6 +148,7 @@ def allRunDecisionTests : List (String × Bool) :=
   [ ("run_reward_full_inventory_then_retry", fullInventory)
   , ("run_reward_prohibited_potion_consumed", prohibitedPotion)
   , ("run_card_grid_skip_and_choice_ids", cardGrid)
+  , ("run_live_card_grid_notified_on_pickup", relicRefresh)
   , ("run_shop_before_enter_hooks", stockBeforeHooks)
   , ("run_smith_cancel_then_upgrade", cancelSmith)
   , ("run_event_custom_exit", exitEvent)

@@ -7,6 +7,16 @@ open Sts2Model.Core Sts2Model.Model Sts2Model.Hook Sts2Model.Combat Sts2Model.Co
 
 namespace Expedition
 
+private def mapPending {σ : Type} (rows : List ExpeditionReward)
+    (update : ExpeditionOffer → StateT σ (Except String) ExpeditionOffer) :
+    StateT σ (Except String) (List ExpeditionReward) :=
+  rows.mapM fun r => do
+    if r.status != .pending then return r
+    match r with
+    | .independent offer status => return .independent (← update offer) status
+    | .rerollable offer source count => return .rerollable (← update offer) source count
+    | .linked offers status => return .linked (← offers.mapM update) status
+
 protected def populateCardRewards (runRelics : RunRelicRegistry) (upgradeSpec : CardUpgradeLookup)
     (p : Player) (rewards : List ExpeditionReward) (rng : Option Rng) :
     Except String (List ExpeditionReward × (List RelicInstance × Option Rng)) :=
@@ -17,12 +27,7 @@ protected def populateCardRewards (runRelics : RunRelicRegistry) (upgradeSpec : 
           (.reward noHookUpgrades true noModifyHooks) candidates stream
         return (.cards result.cards noHookUpgrades noModifyHooks, (result.relics, result.rewardsRng))
     | .gold _ | .potion _ | .relic _ | .waxRelic _ | .rolledCards _ | .cardRemoval => pure offer
-  let work : StateT (List RelicInstance × Option Rng) (Except String) (List ExpeditionReward) :=
-    rewards.mapM fun r => match r with
-      | .independent offer status => return .independent (← populate offer) status
-      | .rerollable offer source count => return .rerollable (← populate offer) source count
-      | .linked offers status => return .linked (← offers.mapM populate) status
-  work.run (p.relics, rng)
+  (mapPending rewards populate).run (p.relics, rng)
 
 protected def validateStandardRewards (env : EffectEnv) (s : Expedition) (p : Player) (e : ExpeditionEncounter) :
     Except String Unit := do
@@ -149,6 +154,38 @@ protected def materializeOfferedCard (env : EffectEnv) (owner : PlayerId) (sourc
   unless (env.cardEffect card).any (!·.isOpaque) do
     throw s!"unmodeled {source} card behavior: {mid.entry}"
   return card
+
+/-- CardReward.cs:116–122,174–188. A rolled reward subscribes to
+    RelicObtained. Only the new relic sees cards already on screen, including
+    any suspended outer reward sets, in subscription order. The roll itself
+    (cards, rarity odds and upgrade samples) is never repeated. -/
+protected def notifyCardRewards (s : Expedition) (env : EffectEnv) (index : Nat) : Except String Expedition := do
+  if s.rewards.isEmpty && s.suspendedRewards.isEmpty then return s
+  let owner ← s.singlePlayer
+  let some relic := owner.relics[index]? | throw "missing acquired relic"
+  let streams := s.nav.rngsFor owner.playerId
+  let update : ExpeditionOffer → StateT (RelicInstance × Option Rng) (Except String) ExpeditionOffer :=
+    fun offer => fun (listener, stream) => do
+      let (cards, noUpgrades) ← match offer with
+        | .cards cards noUpgrades false => pure (cards, noUpgrades)
+        | .rolledCards rolled => do
+          let cards ← rolled.mapM fun c => Expedition.materializeOfferedCard env owner.playerId "reward" c.candidate c.upgraded
+          pure (cards, false)
+        | _ => return (offer, listener, stream)
+      let result ← modifyRunCards env.runRelic env.upgradeSpec { owner with relics := [listener] }
+        (.reward noUpgrades true false (Expedition.isCombatRoom s.nav.runState.currentRoom)) cards stream
+      let [updated] := result.relics | throw "reward listener changed identity"
+      return (.cards result.cards noUpgrades, updated, result.rewardsRng)
+  let mut cursor := (relic, streams.rewards)
+  let mut outer := []
+  for (rows, curse) in s.suspendedRewards.reverse do
+    let (updated, next) ← (mapPending rows update).run cursor
+    outer := (updated, curse) :: outer
+    cursor := next
+  let (rows, listener, stream) ← (mapPending s.rewards update).run cursor
+  let owner := { owner with relics := owner.relics.set index listener }
+  let nav := s.nav.setPlayerRngs owner.playerId { streams with rewards := stream }
+  return { s with nav := { nav with runState.players := [owner] }, rewards := rows, suspendedRewards := outer }
 
 /-- CardFactory.cs:105–109 runs reward modifiers on each batch before the next
     reward is populated, including the first roll when an Egg is still live. -/

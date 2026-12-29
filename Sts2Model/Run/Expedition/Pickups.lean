@@ -238,6 +238,7 @@ private def acquireRelic (env : EffectEnv) (s : Expedition) (pid : PlayerId) (mi
       nextInstanceId := nextCardId
       personalRelicBag := personalAfter }
   if nextHp == 0 && s.currentHp > 0 then return { base with phase := .terminal .defeat, rewards := [] }
+  if behavior.cardModifier != .none then return ← base.notifyCardRewards env pBefore.relics.length
   return base
 
 protected def drawRelic (s : Expedition) (pid : PlayerId) : Except String (ModelId × Expedition) := do
