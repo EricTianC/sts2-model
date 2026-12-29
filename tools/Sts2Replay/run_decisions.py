@@ -44,7 +44,8 @@ def resolve(actions: list[Record], spec: Record) -> Record:
     if params.keys() - {"kind", "choice_id"}:
         raise ValueError("a choice response cannot redefine its domain")
     selected = spec.get("option_indices")
-    if not isinstance(selected, list) or not action["min_select"] <= len(selected) <= action["max_select"]:
+    if not isinstance(selected, list) or not (action["min_select"] <= len(selected) <= action["max_select"]
+                                              or (not selected and action.get("cancelable") is True)):
         raise ValueError("invalid selection count")
     if any(_nat(i, "option index") >= len(action["options"]) for i in selected) or len(set(selected)) != len(selected):
         raise ValueError("invalid or duplicate option index")
@@ -74,8 +75,11 @@ def _choice(choice: Record) -> Record:
     maximum = _nat(choice["max_select"], "max_select")
     if minimum > min(len(options), maximum):
         raise ValueError("unsatisfiable native selection")
-    return {"kind": "answer_choice", "choice_id": _nat(choice["choice_id"], "choice_id"),
-            "min_select": minimum, "max_select": min(len(options), maximum), "options": options}
+    result = {"kind": "answer_choice", "choice_id": _nat(choice["choice_id"], "choice_id"),
+              "min_select": minimum, "max_select": min(len(options), maximum), "options": options}
+    if minimum and choice.get("cancelable") is True:
+        result["cancelable"] = True
+    return result
 
 
 def native_domains(actions: list[Record]) -> list[Record]:

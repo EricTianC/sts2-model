@@ -41,7 +41,10 @@ def _claims(offers: dict) -> Iterator[dict]:
         if claim.get("choice") is not None:
             action.update(card_index=claim["index"], expected_choice=claim["choice"])
         yield action
-    yield {"kind": "proceed_rewards"}
+    # NRewardsScreen closes a nonterminal offer on its last successful
+    # selection. Only the combat screen then waits for an explicit Proceed.
+    if "steps" in offers:
+        yield {"kind": "proceed_rewards"}
 
 
 def _answer(step: dict) -> dict:

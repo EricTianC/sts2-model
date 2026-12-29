@@ -36,6 +36,16 @@ class DecisionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             run_script.bind(view, dict(spec, choice_id=4, option_indices=[2]))
 
+    def test_cancel_does_not_lower_the_minimum_for_a_confirmed_selection(self):
+        choice = {"choice_id": 2, "min_select": 2, "max_select": 2, "cancelable": True,
+                  "options": [{"option_index": i, "deck_index": i, "entry": "BASH", "upgrade_level": 0,
+                               "combat_card_index": None} for i in range(3)]}
+        domain = run_decisions.native_domains([{"kind": "answer_choice", "choice": choice}])
+        cancel = {"kind": "answer_choice", "choice_id": 2, "option_indices": []}
+        self.assertEqual(run_decisions.resolve(domain, cancel), cancel)
+        with self.assertRaises(ValueError):
+            run_decisions.resolve(domain, dict(cancel, option_indices=[1]))
+
     def test_restart_replays_only_player_actions_and_retains_skip(self):
         request = decisions()
         first = request["rooms"][0]
