@@ -68,37 +68,30 @@ internal sealed partial class HeadlessSession
         return true;
     }
 
-    private bool TryStepRunRoom(string kind, JsonObject req)
+    // The caller owns the wait: solo can pump locally, but a party room exit
+    // may need packets from every other seat before the task can complete.
+    private Task? RunRoomAction(string kind, JsonObject req)
     {
-        if (_roomPanel is not { Left: false } panel || HasPendingRunChoice) return false;
-        switch (kind)
+        if (_roomPanel is not { Left: false } panel || HasPendingRunChoice) return null;
+        return kind switch
         {
-            case "buy" when panel is MerchantPanel shop:
-                RunSync(shop.Buy(req));
-                break;
-            case "rest" when panel is RestSitePanel camp:
-                RunSync(camp.Choose(req));
-                break;
-            case "open_chest" when panel is TreasurePanel chest:
-                RunSync(chest.Open());
-                break;
-            case "take_treasure" when panel is TreasurePanel treasure:
-                RunSync(treasure.Pick(req));
-                break;
-            case "leave_room" when panel.CanLeave:
-                // Proceed opens the map. Only the subsequent map vote actually
-                // exits the room, including native history and synchronizer cleanup.
-                if (panel is TreasurePanel)
-                    RunSync(RunManager.Instance.ProceedFromTerminalRewardsScreenAsync());
-                else
-                    RunManager.Instance.Proceed();
-                panel.Left = true;
-                break;
-            default:
-                return false;
-        }
-        PumpToQuiescence();
-        return true;
+            "buy" when panel is MerchantPanel shop => shop.Buy(req),
+            "rest" when panel is RestSitePanel camp => camp.Choose(req),
+            "open_chest" when panel is TreasurePanel chest => chest.Open(),
+            "take_treasure" when panel is TreasurePanel treasure => treasure.Pick(req),
+            "leave_room" when panel.CanLeave => LeaveRoom(panel),
+            _ => null
+        };
+    }
+
+    private static async Task LeaveRoom(RoomPanel panel)
+    {
+        // Proceed opens the map, or votes for the next linear node in Blitz.
+        if (panel.Room is TreasureRoom)
+            await RunManager.Instance.ProceedFromTerminalRewardsScreenAsync();
+        else
+            RunManager.Instance.Proceed();
+        panel.Left = true;
     }
 
     private sealed class RestSitePanel(RestSiteRoom camp, Player owner) : RoomPanel(camp, owner)

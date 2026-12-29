@@ -720,8 +720,13 @@ internal sealed partial class HeadlessSession : IDisposable
         {
             HeadlessSession? s = _active;
             if (s == null) return;
-            s._lastReservedChoiceId = __result;
-            if (HeadlessCardSelector.CurrentEntry.Value is { } entry) entry.ReservedId ??= __result;
+            // The same synchronizer also reserves IDs for remote players.
+            // Their pending drafts must not overwrite a paused local selector.
+            if (ReferenceEquals(player, s._player))
+            {
+                s._lastReservedChoiceId = __result;
+                if (HeadlessCardSelector.CurrentEntry.Value is { } entry) entry.ReservedId ??= __result;
+            }
             if (s._recordingEnabled)
             {
                 s.RecordEvent("player_choice_reserved", new JsonObject
@@ -1459,19 +1464,20 @@ internal sealed partial class HeadlessSession : IDisposable
                 StepSelectMapNode(req);
                 break;
             case "claim_reward" when _continuous:
-                StepClaimReward(req);
+                RunSync(ClaimReward(req));
+                PumpToQuiescence();
                 break;
             case "proceed_rewards":
-                if (_continuous) StepProceedRewards();
-                else
-                {
-                    RunSync(RunManager.Instance.ProceedFromTerminalRewardsScreenAsync());
-                    PumpToQuiescence();
-                }
+                RunSync(_continuous ? ProceedRewards() : RunManager.Instance.ProceedFromTerminalRewardsScreenAsync());
+                PumpToQuiescence();
                 break;
             default:
-                if (_continuous && (TryStepRunTravel(kind, req) || TryStepRunRoom(kind, req))) break;
-                throw new ArgumentException($"Unsupported step kind: '{kind}'.");
+                if (_continuous && TryStepRunTravel(kind, req)) break;
+                if (!_continuous || RunRoomAction(kind, req) is not { } roomAction)
+                    throw new ArgumentException($"Unsupported step kind: '{kind}'.");
+                RunSync(roomAction);
+                PumpToQuiescence();
+                break;
         }
 
         JsonObject response = DecisionResponse(new JsonObject { ["ok"] = true, ["action"] = kind }, req);

@@ -163,7 +163,7 @@ internal sealed partial class HeadlessSession
             actions.Add(new JsonObject { ["kind"] = "proceed_rewards", ["set_id"] = set.Id });
     }
 
-    private void StepProceedRewards()
+    private Task ProceedRewards()
     {
         RewardScreen screen = _runRewards.Peek();
         var sync = RunManager.Instance.RewardsSetSynchronizer;
@@ -174,11 +174,11 @@ internal sealed partial class HeadlessSession
         }
         _runRewards.Pop();
         screen.Closed.SetResult();
-        if (screen.Terminal && !AtActExit) RunSync(RunManager.Instance.ProceedFromTerminalRewardsScreenAsync());
-        PumpToQuiescence();
+        return screen.Terminal && !AtActExit
+            ? RunManager.Instance.ProceedFromTerminalRewardsScreenAsync() : Task.CompletedTask;
     }
 
-    private void StepClaimReward(JsonObject req)
+    private Task ClaimReward(JsonObject req)
     {
         int index = req["reward_index"]?.GetValue<int>() ?? throw new ArgumentException("Missing reward_index.");
         int? cardIndex = req["card_index"]?.GetValue<int>();
@@ -195,9 +195,9 @@ internal sealed partial class HeadlessSession
                     == PostAlternateCardRewardAction.DoNothing)
                 StartSynchronousSelection(() => ActivateReward(screen, cards));
             else
-                RunSync(ActivateReward(screen, reward));
+                return ActivateReward(screen, reward);
         }
-        PumpToQuiescence();
+        return Task.CompletedTask;
     }
 
     private async Task ActivateReward(RewardScreen screen, Reward reward)

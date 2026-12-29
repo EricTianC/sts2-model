@@ -2,8 +2,13 @@ using System.Text.Json.Nodes;
 using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Commands;
 using MegaCrit.Sts2.Core.Entities.Cards;
+using MegaCrit.Sts2.Core.Events;
 using MegaCrit.Sts2.Core.GameActions;
 using MegaCrit.Sts2.Core.Map;
+using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Models.Events;
+using MegaCrit.Sts2.Core.Models.Modifiers;
+using MegaCrit.Sts2.Core.Rewards;
 using MegaCrit.Sts2.Core.Runs;
 using static Sts2StateRecorder.ReflectionAccessor;
 
@@ -135,11 +140,16 @@ internal sealed partial class HeadlessSession
         switch (req["kind"]!.GetValue<string>())
         {
             case "select_map_node":
-                manager.MapSelectionSynchronizer.OnLocalPlayerVotedFor(new MapCoord
+                if (_runState.GameMode == GameMode.Blitz) manager.Proceed();
+                else manager.MapSelectionSynchronizer.OnLocalPlayerVotedFor(new MapCoord
                     { col = req["col"]!.GetValue<int>(), row = req["row"]!.GetValue<int>() });
                 break;
             case "choose_event_option":
-                manager.EventSynchronizer.ChooseLocalOption(req["index"]!.GetValue<int>());
+                int index = req["index"]!.GetValue<int>();
+                if (manager.EventSynchronizer.GetLocalEvent() is Neow neow &&
+                    neow.CurrentOptions[index].TextKey == ModelDb.GetId<Draft>().Entry)
+                    StartSynchronousSelection(() => ChoosePartyDraft(neow.CurrentOptions[index], index));
+                else manager.EventSynchronizer.ChooseLocalOption(index);
                 break;
             case "play_card":
                 manager.ActionQueueSynchronizer.RequestEnqueue(PreparePlayCard(req));
@@ -163,11 +173,11 @@ internal sealed partial class HeadlessSession
                 AnswerPartyChoice(req["option_indices"]!.AsArray());
                 break;
             case "claim_reward":
-                StepClaimReward(req);
+                _suspendedOperations.Add(ClaimReward(req));
                 _events.Clear();
                 break;
             case "proceed_rewards":
-                StepProceedRewards();
+                _suspendedOperations.Add(ProceedRewards());
                 _events.Clear();
                 break;
             case "open_chest" when _roomPanel is PartyTreasure chest:
@@ -175,10 +185,6 @@ internal sealed partial class HeadlessSession
                 break;
             case "take_treasure" when _roomPanel is PartyTreasure:
                 manager.TreasureRoomRelicSynchronizer.PickRelicLocally(req["index"]?.GetValue<int>());
-                break;
-            case "leave_room" when _roomPanel is PartyTreasure treasure:
-                _suspendedOperations.Add(manager.ProceedFromTerminalRewardsScreenAsync());
-                treasure.Left = true;
                 break;
             case "confirm_victory":
                 _suspendedOperations.Add(ConfirmArchitect());
@@ -190,10 +196,30 @@ internal sealed partial class HeadlessSession
                 StartMend(camp, req);
                 break;
             case "rest" or "buy" or "leave_room":
-                if (!TryStepRunRoom(req["kind"]!.GetValue<string>(), req)) throw new InvalidOperationException("Inactive party room.");
+                _suspendedOperations.Add(RunRoomAction(req["kind"]!.GetValue<string>(), req)
+                    ?? throw new InvalidOperationException("Inactive party room."));
                 break;
             default: throw new NotSupportedException("Unsupported party action.");
         }
+    }
+
+    // EventSynchronizer:249–272 sends the chosen option *after* starting it.
+    // Yield at the UI's BeforeChosen hook so the synchronous test selector
+    // cannot hold that packet until all ten Draft picks have been made.
+    private async Task ChoosePartyDraft(EventOption option, int index)
+    {
+        static async Task PresentDraft(EventOption _) => await Task.Yield();
+        var manager = RunManager.Instance;
+        var events = manager.EventSynchronizer;
+        var stack = manager.CardSelectorStack;
+        using var scope = stack.PushSelector(_player!, stack.LocalSelector!);
+        option.BeforeChosen += PresentDraft;
+        try { events.ChooseLocalOption(index); }
+        finally { option.BeforeChosen -= PresentDraft; }
+        // Await only this option, not remote drafts still waiting for input.
+        var chosen = ((List<Task>)GetMember(events, "_pendingOptionTasks")!)[^1];
+        HeadlessBootstrap.SyncCtx.Pump();
+        await chosen;
     }
 
     // CardSelectCmd's local test selector replaces the UI, including its send.
@@ -207,6 +233,14 @@ internal sealed partial class HeadlessSession
             return;
         }
         var pending = (PendingCardChoice)_pendingChoice!;
+        if (pending.Source == nameof(CardReward))
+        {
+            // Draft uses CardReward.OnSelect, which sends the reserved index
+            // itself. CardSelectCmd's test selector below does not.
+            _pendingChoice = null;
+            ResumeSynchronousSelection(indices.Single()!.GetValue<int>());
+            return;
+        }
         var positions = indices.Select(i => i!.GetValue<int>()).ToList();
         var selected = positions.Select(i => pending.Options[i]).ToList();
         if (pending.ChoiceId is { } id)

@@ -141,6 +141,12 @@ internal sealed partial class HeadlessSession
         return view;
     }
 
+    private static JsonObject PartySettings(RunState run) => new()
+    {
+        ["seed"] = run.Rng.StringSeed, ["game_mode"] = run.GameMode.ToString(), ["ascension"] = run.AscensionLevel,
+        ["is_custom"] = run.IsCustomGame, ["modifiers"] = RunModifiers(run)
+    };
+
     private JsonObject PartyResponse(JsonObject[] frames)
     {
         var run = _runState!;
@@ -155,6 +161,8 @@ internal sealed partial class HeadlessSession
         for (int i = 0; i < frames.Length; i++)
         {
             var frame = frames[i];
+            if (!JsonNode.DeepEquals(frame["settings"], frames[0]["settings"]))
+                throw new InvalidOperationException($"Native peers disagree on run settings at seat {i}.");
             if (!JsonNode.DeepEquals(frame["checksum"], frames[0]["checksum"]))
                 throw new InvalidOperationException($"Party combat checksum mismatch at seat {i}.");
             if (frame["checksum"] is { } value) checksums.Add(value.GetValue<uint>());
@@ -184,32 +192,37 @@ internal sealed partial class HeadlessSession
             players.Any(p => p!["event"]?["finished"]?.GetValue<bool>() == false) ? "event" :
             actions.Any(a => a!["kind"]!.GetValue<string>() == "select_map_node") ? "map" :
             "room";
-        var obs = new JsonObject
+        var obs = frames[0]["settings"]!.AsObject();
+        frames[0].Remove("settings");
+        obs["phase"] = phase;
+        obs["seed_hash"] = run.Rng.Seed;
+        obs["act"] = run.CurrentActIndex;
+        obs["acts"] = new JsonArray(run.Acts.Select(a => JsonValue.Create(a.Id.Entry)).ToArray());
+        obs["floor"] = run.TotalFloor;
+        obs["act_floor"] = run.ActFloor;
+        obs["current"] = run.CurrentMapCoord is { } coord ? Coordinate(coord) : null;
+        obs["room_id"] = run.CurrentRoom?.ModelId?.Entry;
+        obs["dominion"] = run.Dominion?.Id.Entry;
+        obs["room"] = run.CurrentRoom?.RoomType.ToString();
+        obs["map"] = PartyMap(run.Map);
+        obs["rng"] = PartyCounters<RunRngType>(run.Rng.GetRng);
+        obs["players"] = players;
+        obs["combat"] = null;
+        obs["sync"] = new JsonObject
         {
-            ["phase"] = phase, ["seed"] = run.Rng.StringSeed, ["seed_hash"] = run.Rng.Seed,
-            ["game_mode"] = run.GameMode.ToString(), ["ascension"] = run.AscensionLevel,
-            ["act"] = run.CurrentActIndex, ["acts"] = new JsonArray(run.Acts.Select(a => JsonValue.Create(a.Id.Entry)).ToArray()),
-            ["floor"] = run.TotalFloor, ["act_floor"] = run.ActFloor,
-            ["current"] = run.CurrentMapCoord is { } coord ? Coordinate(coord) : null,
-            ["room_id"] = run.CurrentRoom?.ModelId?.Entry, ["dominion"] = run.Dominion?.Id.Entry,
-            ["room"] = run.CurrentRoom?.RoomType.ToString(), ["map"] = PartyMap(run.Map),
-            ["rng"] = PartyCounters<RunRngType>(run.Rng.GetRng), ["players"] = players, ["combat"] = null,
-            ["sync"] = new JsonObject
-            {
-                ["net_type"] = manager.NetService.Type.ToString(), ["lobby_changes"] = _partyLobby!.Changes,
-                ["combat_sync_enabled"] = !manager.CombatStateSynchronizer.IsDisabled,
-                ["connected_peers"] = host.Service.ConnectedPeers.Count,
-                ["mend_target_bridge"] = _lastMendReceipt?.DeepClone(),
-                ["net_ids"] = new JsonArray(manager.RunLobby!.PlayerIds.Select(id => JsonValue.Create(id)).ToArray()),
-                ["packets_sent"] = host.PacketsSent, ["packets_received"] = host.PacketsReceived,
-                ["map_generation"] = manager.MapSelectionSynchronizer.MapGenerationCount,
-                ["checksums"] = checksums,
-                ["map_rng"] = (GetMember(run.Map, "_rng") as Rng)?.ToSerializable().counter,
-                ["map_selection"] = ((Rng)GetMember(manager.MapSelectionSynchronizer, "_multiplayerMapPointSelection")!).ToSerializable().counter,
-                ["event_selection"] = ((Rng)GetMember(manager.EventSynchronizer, "_multiplayerOptionSelectionRng")!).ToSerializable().counter,
-                ["next_action_id"] = manager.ActionQueueSet.NextActionId, ["next_hook_id"] = manager.ActionQueueSynchronizer.NextHookId,
-                ["combat_state"] = manager.ActionQueueSynchronizer.CombatState.ToString(), ["health"] = health
-            }
+            ["net_type"] = manager.NetService.Type.ToString(), ["lobby_changes"] = _partyLobby!.Changes,
+            ["combat_sync_enabled"] = !manager.CombatStateSynchronizer.IsDisabled,
+            ["connected_peers"] = host.Service.ConnectedPeers.Count,
+            ["mend_target_bridge"] = _lastMendReceipt?.DeepClone(),
+            ["net_ids"] = new JsonArray(manager.RunLobby!.PlayerIds.Select(id => JsonValue.Create(id)).ToArray()),
+            ["packets_sent"] = host.PacketsSent, ["packets_received"] = host.PacketsReceived,
+            ["map_generation"] = manager.MapSelectionSynchronizer.MapGenerationCount,
+            ["checksums"] = checksums,
+            ["map_rng"] = (GetMember(run.Map, "_rng") as Rng)?.ToSerializable().counter,
+            ["map_selection"] = ((Rng)GetMember(manager.MapSelectionSynchronizer, "_multiplayerMapPointSelection")!).ToSerializable().counter,
+            ["event_selection"] = ((Rng)GetMember(manager.EventSynchronizer, "_multiplayerOptionSelectionRng")!).ToSerializable().counter,
+            ["next_action_id"] = manager.ActionQueueSet.NextActionId, ["next_hook_id"] = manager.ActionQueueSynchronizer.NextHookId,
+            ["combat_state"] = manager.ActionQueueSynchronizer.CombatState.ToString(), ["health"] = health
         };
         if (combat.IsInProgress && combat.DebugOnlyGetState() is { } state)
             obs["combat"] = new JsonObject { ["round"] = state.RoundNumber, ["side"] = state.CurrentSide.ToString(),

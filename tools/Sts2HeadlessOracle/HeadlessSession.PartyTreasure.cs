@@ -19,7 +19,8 @@ internal sealed partial class HeadlessSession
         private int? _gold;
         private bool _opened;
         private List<RelicPickingResult>? _awards;
-        internal override bool CanLeave => _awards != null;
+        private bool _finished;
+        internal override bool CanLeave => _finished;
 
         internal async Task Open()
         {
@@ -33,8 +34,10 @@ internal sealed partial class HeadlessSession
 
         private void ReceiveAwards(List<RelicPickingResult> results, bool finished)
         {
-            if (!finished) throw new NotSupportedException("Unexpected multi-round treasure in Standard/Dread.");
-            _sync.RelicsAwarded -= ReceiveAwards;
+            // TreasureRoomRelicSynchronizer:286–300,397–400. Blitz removes
+            // winners and reopens voting against the remaining list once.
+            _finished = finished;
+            if (finished) _sync.RelicsAwarded -= ReceiveAwards;
             _awards = results;
             foreach (var result in results)
             {

@@ -42,22 +42,12 @@ internal sealed partial class HeadlessSession
             || req["game_mode"]?.GetValue<string>() is not (null or "Standard")))
             throw new ArgumentException("Game mode selection requires continuous natural_run.");
         GameMode mode = RequestedMode(req);
-        bool custom = req["is_custom"]?.GetValue<bool>() ?? false;
-        // NSingleplayerSubmenu.RefreshButtons and NCustomRunScreen.UpdateGameModeDropdownOptionsAndVisibility.
-        if ((custom && !unlocks.IsEpochRevealed<CustomAndSeedsEpoch>()) ||
-            (mode == GameMode.Blitz && !unlocks.IsEpochRevealed<BlitzEpoch>()) ||
-            (mode == GameMode.Dread && !unlocks.IsEpochRevealed<DreadEpoch>()) ||
-            (mode == GameMode.Daily && !unlocks.IsEpochRevealed<DailyRunEpoch>()))
-            throw new ArgumentException("The requested game mode is locked for this profile.");
-        if ((custom || mode != GameMode.Standard) && !unlocks.IsEpochRevealed<NeowEpoch>())
-            throw new ArgumentException("Advanced modes require the Neow timeline unlock.");
-        if (!custom && req.ContainsKey("modifiers"))
-            throw new ArgumentException("Only a custom game accepts modifiers.");
+        bool custom = ValidateMode(req, mode, unlocks);
         if (mode == GameMode.Daily)
         {
             if (custom || req.ContainsKey("character") || req.ContainsKey("seed") || req.ContainsKey("ascension"))
                 throw new ArgumentException("Daily derives character, seed, ascension and modifiers from daily_date.");
-            return DailyLaunch(req["daily_date"]?.GetValue<string>());
+            return DailyLaunch(DailyDate(req));
         }
         if (req.ContainsKey("daily_date")) throw new ArgumentException("daily_date is for Daily only.");
         CharacterModel character = ResolveCharacter((req["character"]?.GetValue<string>() ?? "IRONCLAD").Trim());
@@ -76,6 +66,23 @@ internal sealed partial class HeadlessSession
             ascension, custom ? CustomModifiers(req) : []);
     }
 
+    // NSingleplayerSubmenu / NMultiplayerHostSubmenu.RefreshButtons and
+    // NCustomRunScreen.UpdateGameModeDropdownOptionsAndVisibility.
+    private static bool ValidateMode(JsonObject req, GameMode mode, UnlockState unlocks)
+    {
+        bool custom = req["is_custom"]?.GetValue<bool>() ?? false;
+        if ((custom && !unlocks.IsEpochRevealed<CustomAndSeedsEpoch>()) ||
+            (mode == GameMode.Blitz && !unlocks.IsEpochRevealed<BlitzEpoch>()) ||
+            (mode == GameMode.Dread && !unlocks.IsEpochRevealed<DreadEpoch>()) ||
+            (mode == GameMode.Daily && !unlocks.IsEpochRevealed<DailyRunEpoch>()))
+            throw new ArgumentException("The requested game mode is locked for this profile.");
+        if ((custom || mode != GameMode.Standard) && !unlocks.IsEpochRevealed<NeowEpoch>())
+            throw new ArgumentException("Advanced modes require the Neow timeline unlock.");
+        if (!custom && req.ContainsKey("modifiers"))
+            throw new ArgumentException("Only a custom game accepts modifiers.");
+        return custom;
+    }
+
     // StartRunLobby.IsAscensionEpochRevealed. Dread is fixed at 10; Blitz has
     // one shared maximum, not a character-specific epoch.
     private static bool HasAscensionEpoch(CharacterModel character, UnlockState unlocks) => character switch
@@ -89,22 +96,31 @@ internal sealed partial class HeadlessSession
         _ => throw new ArgumentException($"Unknown character {character.Id}.")
     };
 
-    private static RunLaunch DailyLaunch(string? date)
+    private static DateTimeOffset DailyDate(JsonObject req)
     {
-        if (!DateTimeOffset.TryParseExact(date, "yyyy-MM-dd", CultureInfo.InvariantCulture,
+        if (!DateTimeOffset.TryParseExact(req["daily_date"]?.GetValue<string>(), "yyyy-MM-dd", CultureInfo.InvariantCulture,
                 DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var day))
             throw new ArgumentException("Daily requires daily_date in YYYY-MM-DD format.");
+        return day;
+    }
 
+    private static (CharacterModel Character, int Level, ulong ModifierSeed) DailyRoll(DateTimeOffset day, int slot)
+    {
+        var root = new Rng(StringHelper.GetDeterministicHashCode(DailyRunUtility.GetDailySeedDate(day)));
+        var characters = new Rng(root.NextUnsignedLong());
+        var levels = new Rng(root.NextUnsignedLong());
+        var pool = ModelDb.AllCharacters;
+        for (int i = 0; i < slot; i++) characters.NextItem(pool);
+        return (characters.NextItem(pool)!, levels.NextInt(0, 11), root.NextUnsignedLong());
+    }
+
+    private static RunLaunch DailyLaunch(DateTimeOffset day)
+    {
         // NDailyRunScreen.SetupLobbyParams: independent streams from the date,
         // not from the player-count-dependent run seed. PlayerConnected rolls
         // with the initial Ironclad; SetupLobbyForHostOrSingleplayer rolls again
         // with the chosen character, updating non-equivalent modifiers only.
-        var root = new Rng(StringHelper.GetDeterministicHashCode(DailyRunUtility.GetDailySeedDate(day)));
-        var characters = new Rng(root.NextUnsignedLong());
-        var levels = new Rng(root.NextUnsignedLong());
-        ulong modifierSeed = root.NextUnsignedLong();
-        CharacterModel character = characters.NextItem(ModelDb.AllCharacters)!;
-        int level = levels.NextInt(0, 11);
+        var (character, level, modifierSeed) = DailyRoll(day, 0);
         var original = ModelDb.Character<Ironclad>();
         var modifiers = ModifierModel.Pick2Good1Bad(new Rng(modifierSeed), [original]);
         if (character != original)

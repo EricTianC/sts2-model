@@ -85,6 +85,14 @@ internal sealed partial class HeadlessSession
         private bool _closed;
         internal long PacketsReceived;
         internal long PacketsSent;
+        internal JsonObject Exchange(PartyPeer peer, JsonObject request)
+        {
+            var frame = peer.Exchange(request);
+            JsonArray packets = frame["packets"]!.AsArray();
+            PacketsReceived += packets.Count;
+            Deliver(Service, peer.Id, packets);
+            return frame;
+        }
         public override ulong NetId => 1;
         public override bool IsConnected => Peers.Count != 0;
         public override IEnumerable<ulong> ConnectedPeerIds => Peers.Select(p => p.Id);
@@ -149,8 +157,8 @@ internal sealed partial class HeadlessSession
             while (Console.In.ReadLine() is { } line)
             {
                 var req = JsonNode.Parse(line)!.AsObject();
-                if (req["character"] is { } character)
-                    PrepareClientLobby(service, character.GetValue<string>());
+                if (req.TryGetPropertyValue("character", out var character))
+                    PrepareClientLobby(service, character?.GetValue<string>());
                 // Start the native ten-second handshake timer with the first
                 // host packet, not while the other processes are booting.
                 var packets = req["packets"]!.AsArray();

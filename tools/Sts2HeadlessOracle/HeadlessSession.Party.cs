@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text.Json.Nodes;
 using MegaCrit.Sts2.Core.Combat;
+using MegaCrit.Sts2.Core.Daily;
 using MegaCrit.Sts2.Core.Entities.Ascension;
 using MegaCrit.Sts2.Core.Entities.Multiplayer;
 using MegaCrit.Sts2.Core.GameActions.Multiplayer;
@@ -10,6 +11,7 @@ using MegaCrit.Sts2.Core.Multiplayer.Game;
 using MegaCrit.Sts2.Core.Multiplayer.Game.Lobby;
 using MegaCrit.Sts2.Core.Multiplayer.Messages.Lobby;
 using MegaCrit.Sts2.Core.Multiplayer.Serialization;
+using MegaCrit.Sts2.Core.Random;
 using MegaCrit.Sts2.Core.Rooms;
 using MegaCrit.Sts2.Core.Runs;
 using static Sts2StateRecorder.ReflectionAccessor;
@@ -29,22 +31,51 @@ internal sealed partial class HeadlessSession
         internal StartRunLobby? Lobby;
         internal RunState? State;
         internal int Changes;
-        public void PlayerConnected(StartRunLobbyPlayer player) => Changes++;
+        public void PlayerConnected(StartRunLobbyPlayer player)
+        {
+            Changes++;
+            if (Lobby!.GameMode == GameMode.Daily) SetUpDaily();
+        }
         public void PlayerChanged(StartRunLobbyPlayer player) => Changes++;
         public void AscensionChanged() => Changes++;
-        public void SeedChanged() => Changes++;
+        public void SeedChanged()
+        {
+            Changes++;
+            if (Lobby!.GameMode == GameMode.Daily && Lobby.NetService.Type == NetGameType.Client) SetUpDaily();
+        }
         public void MaxAscensionChanged() => Changes++;
-        public void ModifiersChanged() => throw new NotSupportedException("Party modifiers are not supported.");
-        public void GameModeChanged() => throw new InvalidOperationException("Unexpected game mode change.");
+        public void ModifiersChanged() => Changes++;
+        public void GameModeChanged() => Changes++;
         public void RemotePlayerDisconnected(StartRunLobbyPlayer player) => throw new InvalidOperationException($"Lost seat {player.slotId}.");
         public void LocalPlayerDisconnected(NetErrorInfo info) => throw new InvalidOperationException($"Local disconnect: {info}.");
+
+        // NDailyRunScreen:442–483,550–583. Joining seats are still Ironclad
+        // when the host rolls exclusions. PlayerChanged does not reroll them.
+        internal void SetUpDaily()
+        {
+            var lobby = Lobby!;
+            bool host = lobby.NetService.Type == NetGameType.Host;
+            var day = !host && DailyRunUtility.TryGetDailySeedDate(lobby.Seed, out var date)
+                ? date : lobby.DailyTime!.Value.serverTime;
+            var (character, level, modifierSeed) = DailyRoll(day, lobby.LocalPlayer.slotId);
+            if (host)
+            {
+                string seed = DailyRunUtility.GetDailySeed(day, lobby.Players.Count);
+                var modifiers = ModifierModel.Pick2Good1Bad(new Rng(modifierSeed), lobby.Players.Select(p => p.character));
+                if (lobby.Seed != seed) lobby.SetSeed(seed);
+                if (lobby.Ascension != level) lobby.SyncAscensionChange(level);
+                if (modifiers.Any(m => !lobby.Modifiers.Any(m.IsEquivalent))) lobby.SetModifiers(modifiers);
+            }
+            if (lobby.LocalPlayer.character != character) lobby.SetLocalCharacter(character);
+        }
 
         // StartRunLobby.BeginRunLocally:544–581 supplies the canonical seed and
         // multiplayer acts. NGame.StartNewMultiplayerRun:1172–1183 consumes them.
         public void BeginRun(string seed, List<ActModel> acts, IReadOnlyList<ModifierModel> modifiers)
         {
             var lobby = Lobby!;
-            if (lobby.Players.Count is < 2 or > 4 || modifiers.Count != 0 || lobby.IsCustom ||
+            if (lobby.Players.Count is < 2 or > 4 ||
+                modifiers.Count != lobby.Modifiers.Count || modifiers.Where((m, i) => !m.IsEquivalent(lobby.Modifiers[i])).Any() ||
                 lobby.Players.Where((p, i) => !p.isReady || p.slotId != i || p.id != (ulong)i + 1).Any())
                 throw new InvalidOperationException("Unexpected native lobby configuration.");
             State = RunState.CreateForNewRun(lobby.GeneratePlayers(seed), acts.Select(a => a.ToMutable()).ToList(),
@@ -73,7 +104,7 @@ internal sealed partial class HeadlessSession
 
     private void PartyCombatWon(CombatRoom room) => _wonRoom = room;
 
-    private void PrepareClientLobby(NetClientGameService client, string character)
+    private void PrepareClientLobby(NetClientGameService client, string? character)
     {
         var listener = _partyLobby!;
         client.RegisterMessageHandler<InitialGameInfoMessage>((message, _) =>
@@ -89,50 +120,90 @@ internal sealed partial class HeadlessSession
         });
         client.RegisterMessageHandler<ClientLobbyJoinResponseMessage>((message, _) =>
         {
-            var lobby = listener.Lobby = new StartRunLobby(message.gameMode, message.isCustom, client, listener, 4);
+            var lobby = listener.Lobby = message.gameMode == GameMode.Daily
+                ? new StartRunLobby(message.gameMode, false, client, listener, message.dailyTime!.Value, -1)
+                : new StartRunLobby(message.gameMode, message.isCustom, client, listener, -1);
             lobby.InitializeFromMessage(message);
-            lobby.SetLocalCharacter(ResolveCharacter(character));
+            if (lobby.GameMode == GameMode.Daily) listener.SetUpDaily();
+            else lobby.SetLocalCharacter(ResolveCharacter(character!));
             lobby.SetReady(true);
         });
     }
 
-    private sealed record PartyConfig(GameMode Mode, int Ascension, string Seed, CharacterModel[] Roster);
+    private abstract record PartyConfig(int Count);
+    private sealed record DailyParty(DateTimeOffset Day, int PlayerCount) : PartyConfig(PlayerCount);
+    private sealed record SeededParty(GameMode Mode, int Ascension, string Seed, CharacterModel[] Roster,
+        IReadOnlyList<ModifierModel>? Modifiers) : PartyConfig(Roster.Length);
 
     private static PartyConfig ParseParty(JsonObject req)
     {
-        if (req.Any(p => p.Key is not ("cmd" or "id" or "characters" or "seed" or "game_mode" or "ascension")) ||
-            req["characters"] is not JsonArray { Count: >= 2 and <= 4 } characters ||
-            req["seed"]?.GetValue<string>() is not { } seed || string.IsNullOrWhiteSpace(seed))
-            throw new ArgumentException("party_reset requires a seed and two to four characters.");
         GameMode mode = RequestedMode(req);
-        if (mode == GameMode.Daily) throw new ArgumentException("Daily derives its roster from the lobby date.");
+        var unlocks = VeteranProfile.CreateUnlockState();
+        bool custom = ValidateMode(req, mode, unlocks);
+        if (mode == GameMode.Daily)
+        {
+            if (req.Any(p => p.Key is not ("cmd" or "id" or "game_mode" or "daily_date" or "player_count")) ||
+                req["player_count"]?.GetValue<int>() is not int count || count is < 2 or > 4)
+                throw new ArgumentException("Daily requires only daily_date and player_count (2–4).");
+            return new DailyParty(DailyDate(req), count);
+        }
+        if (req.Any(p => p.Key is not ("cmd" or "id" or "characters" or "seed" or "game_mode" or "ascension" or "is_custom" or "modifiers")) ||
+            req["game_mode"] == null || req["ascension"] == null ||
+            req["characters"] is not JsonArray { Count: >= 2 and <= 4 } characters ||
+            req["seed"]?.GetValue<string>() is not { } seed || string.IsNullOrWhiteSpace(seed) ||
+            (req.ContainsKey("is_custom") && !custom) || (custom && req["modifiers"] is not JsonArray))
+            throw new ArgumentException("Expected game_mode, ascension, seed, two to four characters and, for custom games, is_custom:true and a modifiers array.");
         int ascension = RequestedAscension(req, mode);
-        var roster = characters.Select(c => ResolveCharacter(c?.GetValue<string>() ?? throw new ArgumentException("Missing character."))).ToArray();
-        return new PartyConfig(mode, ascension, seed, roster);
+        var roster = new CharacterModel[characters.Count];
+        for (int i = 0; i < roster.Length; i++)
+        {
+            string id = characters[i]?.GetValue<string>() ?? throw new ArgumentException("Missing character.");
+            var character = ResolveCharacter(id);
+            if (character.Id.Entry != id || !unlocks.Characters.Contains(character))
+                throw new ArgumentException($"Expected an unlocked uppercase character ID, got '{id}'.");
+            roster[i] = character;
+        }
+        return new SeededParty(mode, ascension, seed, roster, custom ? CustomModifiers(req) : null);
     }
 
     private void StartParty(PartyConfig config)
     {
-        var (mode, ascension, seed, roster) = config;
         TeardownCurrentRun();
         _events.Clear();
         PreparePartyEngine();
         var service = new NetHostGameService(PeerVersionInfo.LocalDefault());
         var host = _partyHost = new PartyHost(service);
-        if (service.StartTestHost(host, roster.Length - 1).GetAwaiter().GetResult() is { } failure)
+        if (service.StartTestHost(host, config.Count - 1).GetAwaiter().GetResult() is { } failure)
             throw new InvalidOperationException($"Failed to start test host: {failure}.");
         var listener = _partyLobby!;
-        var lobby = listener.Lobby = new StartRunLobby(mode, false, service, listener, roster.Length);
+        var seeded = config as SeededParty;
+        var lobby = listener.Lobby = config is DailyParty daily
+            ? new StartRunLobby(GameMode.Daily, false, service, listener,
+                new TimeServerResult { serverTime = daily.Day, localReceivedTime = DateTimeOffset.UtcNow }, config.Count)
+            : new StartRunLobby(seeded!.Modifiers == null ? seeded.Mode : GameMode.Standard,
+                seeded.Modifiers != null, service, listener, config.Count);
         lobby.AddLocalHostPlayer(VeteranProfile.CreateUnlockState(), AscensionManager.maxAscensionAllowed,
             AscensionManager.maxAscensionAllowedBlitz);
-        lobby.SetLocalCharacter(roster[0]);
-        lobby.SyncAscensionChange(ascension);
-        lobby.SetSeed(seed);
-        // Complete engine startup before starting the host handshake timers. The
-        // transport delivers requests in seat order, not process startup order.
+        if (seeded == null) listener.SetUpDaily();
+        else lobby.SetLocalCharacter(seeded.Roster[0]);
+        // Complete engine startup before the handshake timers. Admit one seat
+        // at a time so the previous character change precedes the next join.
         foreach (PartyPeer peer in host.Peers)
-            peer.Exchange(new JsonObject { ["character"] = roster[(int)peer.Id - 1].Id.Entry });
-        foreach (PartyPeer peer in host.Peers) service.OnPeerConnected(peer.Id);
+            peer.Exchange(new JsonObject { ["character"] = seeded?.Roster[(int)peer.Id - 1].Id.Entry });
+        foreach (PartyPeer peer in host.Peers)
+        {
+            service.OnPeerConnected(peer.Id);
+            while (peer.Outbox.Count != 0) host.Exchange(peer, new JsonObject());
+            if (!lobby.Players.Any(p => p.id == peer.Id && p.isReady))
+                throw new InvalidOperationException($"Seat {peer.Id} failed to join the lobby.");
+        }
+        if (seeded != null)
+        {
+            if (lobby.GameMode != seeded.Mode) lobby.SetGameMode(seeded.Mode);
+            lobby.SyncAscensionChange(seeded.Ascension);
+            lobby.SetSeed(seeded.Seed);
+            if (seeded.Modifiers != null) lobby.SetModifiers(seeded.Modifiers);
+        }
         lobby.SetReady(true);
     }
 
@@ -143,7 +214,7 @@ internal sealed partial class HeadlessSession
         var manager = RunManager.Instance;
         _runState = run;
         _player = run.GetPlayer(lobby.NetService.NetId) ?? throw new InvalidOperationException("Missing local player.");
-        manager.SetUpNewMultiplayer(run, lobby, shouldSave: false);
+        manager.SetUpNewMultiplayer(run, lobby, shouldSave: false, dailyTime: lobby.DailyTime?.serverTime);
         SetUpRunSelectors();
         using var loading = new NetLoadingHandle(manager.NetService);
         await manager.FinalizeStartingRelics();
@@ -188,6 +259,7 @@ internal sealed partial class HeadlessSession
                 result["checksum"] = manager.ChecksumTracker.GenerateChecksum(NetFullCombatState.FromRun(_runState, null));
             result["won"] = manager.HasRunEnded && manager.History is { Win: true, WasAbandoned: false };
             if (_mendReceipt != null) result["mend"] = _mendReceipt.DeepClone();
+            result["settings"] = PartySettings(_runState);
             result["view"] = PartySeatView();
             result["actions"] = PartyLocalActions();
             result["health"] = _audit.CaptureHealth();
@@ -211,10 +283,7 @@ internal sealed partial class HeadlessSession
                 int seat = (int)peer.Id - 1;
                 var request = new JsonObject { ["inspect"] = inspect };
                 if (seat == actor) request["action"] = action;
-                var frame = frames[seat] = peer.Exchange(request);
-                JsonArray packets = frame["packets"]!.AsArray();
-                host.PacketsReceived += packets.Count;
-                Deliver(host.Service, peer.Id, packets);
+                frames[seat] = host.Exchange(peer, request);
             }
             actor = null;
             frames[0] = PartyPulse(inspect);
