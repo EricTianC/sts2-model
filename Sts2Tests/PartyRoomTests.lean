@@ -1,16 +1,11 @@
-import Sts2Model
+import Sts2Tests.Fixtures.RunFixture
 
 namespace Sts2Tests.PartyRoomTests
 
 open Sts2Model.Core Sts2Model.Model Sts2Model.Run Sts2Model.Content
+open Sts2Tests.RunFixture (env start seed team)
 
 private def a := "05MF1ERX5VEU"
-private def b := "FJCF0ZF4J1M1"
-private def team := ["SILENT","FOOL","IRONCLAD","DEFECT"]
-private def env := vanillaEffectEnv
-
-private def start (seed : String) (n : Nat) (mode : RunConfig) : Except String PartyRun := do
-  (← prepareSeededRun seed mode (team.take n)).begin
 
 private def offers (s : PartyRun) (i : Nat) : Except String (List String) := do
   let .ancient (.choosing "NEOW" xs _ _) := (← s.atSeat i).phase | throw "missing Neow"
@@ -31,7 +26,7 @@ private def firstVisit (mode : RunConfig) (n : Nat) : Except String Bool := do
     (travelParty s (List.replicate n ⟨3,1⟩)).toOption.isNone
 
 private def chosen : Except String PartyRun := do
-  let s ← start b 2 ⟨.dread,10⟩
+  let s ← start seed 2 ⟨.dread,10⟩
   let s ← s.choose env 1 (.chooseAncientRelic 0)
   let s ← s.choose env 1 .leaveRoom
   let s ← s.choose env 0 (.chooseAncientRelic 0)
@@ -109,7 +104,7 @@ private def laterAct (s : PartyRun) : Except String PartyRun := do
   advancePartyAct { s with seats, nav.runState.dominion := none }
 
 private def transition (profile : RunConfig) : Except String Bool := do
-  let s ← start b 4 profile
+  let s ← start seed 4 profile
   let second ← laterAct s
   let third ← laterAct second
   let some boss := third.rooms.secondBoss | throw "missing double boss"

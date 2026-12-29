@@ -1,26 +1,10 @@
-import Sts2Model
+import Sts2Tests.Fixtures.RunFixture
+import Sts2Model.Run.PartyTreasure
 
 namespace Sts2Tests.PartySettlementTests
 
 open Sts2Model.Core Sts2Model.Model Sts2Model.Run Sts2Model.Content Sts2Model.Combat
-
-private def env := vanillaEffectEnv
-private def seed := "FJCF0ZF4J1M1"
-private def team := ["SILENT", "FOOL", "IRONCLAD", "DEFECT"]
-
-private def begin (n : Nat) (profile : RunConfig) : Except String PartyRun := do
-  let mut run ← (← prepareSeededRun seed profile (team.take n)).begin
-  for slot in [:n] do
-    run ← run.choose env slot (.chooseAncientRelic (if n == 1 then 1 else 0))
-    run ← run.choose env slot .leaveRoom
-  return run
-
-private def vote (r : PartyRun) (c : MapCoord) := travelParty r (List.replicate r.seats.length c)
-
-private def first (n : Nat) (profile : RunConfig) : Except String PartyBattle := do
-  let r ← begin n profile
-  let c :: _ ← r.nav.travelable env.runRelic | throw "missing first room"
-  startPartyCombat (← vote r c)
+open Sts2Tests.RunFixture (env begin vote first)
 
 -- Actual starter decks, encounters and combat actions from the seed. No state edits.
 private def loss (n : Nat) (profile : RunConfig) : Except String Bool := do

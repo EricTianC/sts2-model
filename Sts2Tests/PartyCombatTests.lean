@@ -1,23 +1,10 @@
-import Sts2Model
+import Sts2Tests.Fixtures.RunFixture
 
 namespace Sts2Tests.PartyCombatTests
 
 open Sts2Model.Core Sts2Model.Model Sts2Model.Run Sts2Model.Content Sts2Model.Combat
 open Sts2Model.Hook Sts2Model.Command
-
-private def env := vanillaEffectEnv
-
-private def room (n : Nat) (mode : RunConfig) : Except String PartyRun := do
-  let r ← prepareSeededRun "FJCF0ZF4J1M1" mode (["SILENT","FOOL","IRONCLAD","DEFECT"].take n)
-  let mut s ← r.begin
-  for i in [:n] do
-    s ← s.choose env i (.chooseAncientRelic (if i == 0 && n == 1 then 1 else 0))
-    s ← s.choose env i .leaveRoom
-  let c :: _ ← s.nav.travelable vanillaRunRelicRegistry | throw "missing fork"
-  travelParty s (List.replicate n c)
-
-private def first (n : Nat) (mode : RunConfig) : Except String PartyBattle := do
-  startPartyCombat (← room n mode)
+open Sts2Tests.RunFixture (env room first)
 
 private def hand (b : PartyBattle) (slot : Nat) : Except String (List CardInstance) := do
   let some pcs := b.combat.players[slot]?.bind (·.combatState) | throw "missing player"
