@@ -55,10 +55,12 @@ def _row(report: dict) -> dict:
         for frame in report['frames']:
             if frame['predicted'] is None or frame['differences']:
                 break
+            action = frame['action']
+            if action is None:  # The initial observation has no submitted decision.
+                continue
             view = frame['observed']
             phases[view['phase']] += 1
-            action = frame['action']
-            if (action and action['kind'] == 'select_map_node' and action['point_type'] == 'Boss'
+            if (action['kind'] == 'select_map_node' and action['point_type'] == 'Boss'
                     and view['act'] == 2 and view['phase'] == 'combat'):
                 bosses.append(view['encounter'])
     return dict(row, matched_phases=dict(phases), final_bosses=bosses)

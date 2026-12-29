@@ -25,6 +25,29 @@ class NaturalBatchTests(unittest.TestCase):
                     run_batch._pin(target, {**weights, 'rooms': {'Elite': value}})
             run_batch._pin(target, dict(reversed(weights.items())))
 
+    def test_decision_counts_start_after_reset_and_stop_before_a_failed_action(self):
+        choice = {'kind': 'choose_event_option', 'index': 0}
+        enter = {'kind': 'select_map_node', 'point_type': 'Monster'}
+        frames = []
+        report = dict(id='opening', audit={'trusted': True}, status='TRUNCATED', policy='survival',
+                      config={'character': 'REGENT', 'ascension': 4}, actions=[], frames=frames,
+                      outcome=None, error=None, first_divergence=None)
+
+        def observe(phase, action, *, supported=True):
+            if action is not None:
+                report['actions'].append(action)
+            view = {'phase': phase, 'act': 0}
+            frames.append(dict(action=action, observed=view, predicted=view if supported else None, differences=[]))
+            return run_batch._totals([run_batch._row(report)])
+
+        self.assertEqual(observe('ancient', None)['matched_decisions'], 0)
+        self.assertEqual(observe('map', choice)['matched_decisions'], 1)
+        report.update(status='UNSUPPORTED', error='unknown encounter')
+        prefix = observe('combat', enter, supported=False)
+        self.assertEqual(prefix['matched_decisions'], 1)
+        self.assertEqual(prefix['matched_phases'], {'map': 1})
+        self.assertEqual(prefix['terminal'], {})
+
     def test_failing_final_frame_cannot_claim_a_second_boss_or_win(self):
         rows = []
         for index, status in enumerate(run_batch.run_differential.STATUSES):
