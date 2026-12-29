@@ -3,6 +3,7 @@ using System.Reflection;
 using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
 using HarmonyLib;
+using MegaCrit.Sts2.Core.Audio.Debug;
 using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Commands;
 using MegaCrit.Sts2.Core.Entities.Actions;
@@ -149,6 +150,12 @@ internal static class FidelityAndSchedulingPatches
                 $"{t.Name}.BeforeDeath dereferences null NAudioManager.Instance headlessly (audio/animation only).");
         }
 
+        PatchLedger.Transpiler("jungle-maze-debug-audio",
+            AccessTools.AsyncMoveNext(AccessTools.DeclaredMethod(typeof(JungleMazeAdventure), "SafetyInNumbers")),
+            PatchLedger.M(typeof(FidelityAndSchedulingPatches), nameof(RemoveOneShotAudio)),
+            PatchCategory.Plumbing,
+            "Remove only the discarded NDebugAudioManager.Play invocation; leave the native wait, gold and event resolution intact.");
+
         PatchLedger.Finalizer("soul-nexus-after-death",
             AccessTools.DeclaredMethod(typeof(SoulNexus), "AfterDeath", new[] { typeof(Creature) }),
             PatchLedger.M(typeof(FidelityAndSchedulingPatches), nameof(SwallowNullReference)),
@@ -210,6 +217,12 @@ internal static class FidelityAndSchedulingPatches
             PatchLedger.M(typeof(FidelityAndSchedulingPatches), nameof(AfterActionFinishedPrefix)),
             PatchCategory.Fidelity,
             "Retain the running action while gathering a choice, as in the interactive executor.");
+
+        PatchLedger.Postfix("fidelity-queued-play-cancellation",
+            AccessTools.DeclaredMethod(typeof(GameAction), nameof(GameAction.Execute)),
+            PatchLedger.M(typeof(HeadlessSession), nameof(HeadlessSession.ObserveQueuedCancellation)),
+            PatchCategory.Fidelity,
+            "GameAction.cs:141–158: record the post-completion diagnostic for a natively canceled queued play, as the interactive executor does.");
 
         // CreatureCmd.Kill: ensure RunManager.OnEnded(false) runs on natural player loss while skipping UI.
         MethodInfo kill = AccessTools.Method(typeof(CreatureCmd), nameof(CreatureCmd.Kill),
@@ -351,6 +364,24 @@ internal static class FidelityAndSchedulingPatches
 
     public static Exception? SwallowNullReference(Exception? __exception) =>
         __exception is NullReferenceException ? null : __exception;
+
+    // JungleMazeAdventure.cs:94 calls a scene singleton without a null check.
+    // Do not skip the option, intercept GainGold or catch its exceptions.
+    public static IEnumerable<CodeInstruction> RemoveOneShotAudio(IEnumerable<CodeInstruction> instructions)
+    {
+        MethodInfo play = AccessTools.Method(typeof(NDebugAudioManager), nameof(NDebugAudioManager.Play),
+            [typeof(string), typeof(float), typeof(PitchVariance)]);
+        var code = instructions.ToList();
+        int i = Enumerable.Range(0, code.Count).Single(i => code[i].Calls(play));
+        if (code[i + 1].opcode != OpCodes.Pop)
+            throw new InvalidOperationException("Unexpected use of debug audio handle.");
+        // Discard the receiver and three arguments instead of calling Play and
+        // discarding its result. Keep labels and exception boundaries in place.
+        code[i].opcode = OpCodes.Pop;
+        code[i].operand = null;
+        code.InsertRange(i + 1, [new CodeInstruction(OpCodes.Pop), new CodeInstruction(OpCodes.Pop)]);
+        return code;
+    }
 
     public static IEnumerable<CodeInstruction> BoulderTranspiler(IEnumerable<CodeInstruction> instructions)
     {

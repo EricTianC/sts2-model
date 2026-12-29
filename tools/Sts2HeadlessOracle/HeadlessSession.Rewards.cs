@@ -1,0 +1,310 @@
+using System.Text.Json.Nodes;
+using MegaCrit.Sts2.Core.Entities.CardRewardAlternatives;
+using MegaCrit.Sts2.Core.Entities.Cards;
+using MegaCrit.Sts2.Core.Entities.Rewards;
+using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Rewards;
+using MegaCrit.Sts2.Core.Rooms;
+using MegaCrit.Sts2.Core.Runs;
+using MegaCrit.Sts2.Core.TestSupport;
+using Sts2StateRecorder;
+using static Sts2StateRecorder.ReflectionAccessor;
+
+namespace Sts2HeadlessOracle;
+
+internal sealed partial class HeadlessSession
+{
+    // RewardsSet.Offer awaits the selector as well as the synchronizer. The
+    // latter pops on the last claim (or immediately for an empty set), but
+    // NRewardsScreen.UpdateScreenState keeps a terminal Proceed button alive.
+    private sealed class RewardScreen(RewardsSet set)
+    {
+        internal readonly RewardsSet Set = set;
+        internal readonly TaskCompletionSource Closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal bool Terminal => Set.Room is CombatRoom;
+        internal int? ActiveIndex;
+        internal int? CardIndex;
+        internal IDisposable? CardSelector;
+    }
+
+    private readonly Stack<RewardScreen> _runRewards = new();
+    private CombatRoom? _wonRoom;
+    private Func<RewardsSet, Task>? _previousRewardSelector;
+    private bool HasOpenRunRewards => _runRewards.Count != 0;
+    private bool HasPendingRunChoice => _pendingChoice != null || HasOpenRunRewards;
+    private bool CanInterruptRewards => !HasOpenRunRewards || (_runRewards.Count == 1
+        && _runRewards.Peek() is { Terminal: true, ActiveIndex: null });
+    private bool WaitingForRunInput => _pendingChoice != null || _reroll != null
+        || (_runRewards.TryPeek(out var screen) && screen.ActiveIndex == null);
+
+    private void SetUpRunSelectors()
+    {
+        _selectorScope = RunManager.Instance.CardSelectorStack.UseLocalSelector(new HeadlessCardSelector(this));
+        if (!_continuous) return;
+        _previousRewardSelector = RewardsSet.testSelector;
+        RewardsSet.testSelector = OpenRunRewards;
+    }
+
+    private Task OpenRunRewards(RewardsSet set)
+    {
+        if (!ReferenceEquals(set.Player, _player)) throw new InvalidOperationException("Foreign reward set.");
+        if (set.Room is not CombatRoom && set.AllRewardsSuccessfullySelected) return Task.CompletedTask;
+        var screen = new RewardScreen(set);
+        _runRewards.Push(screen);
+        return screen.Closed.Task;
+    }
+
+    private void ResetRunRewards()
+    {
+        _wonRoom = null;
+        if (_reroll != null) FinishReroll(null);
+        _pendingChoice?.Completion.TrySetCanceled();
+        _pendingChoice = null;
+        while (_queuedChoices.TryDequeue(out var choice)) choice.Completion.TrySetCanceled();
+        while (_runRewards.TryPop(out var screen)) screen.Closed.TrySetCanceled();
+        HeadlessBootstrap.SyncCtx.Pump();
+        while (_suspendedOperations.Count > 0)
+        {
+            Task operation = _suspendedOperations[^1];
+            _suspendedOperations.RemoveAt(_suspendedOperations.Count - 1);
+            try { RunSync(operation); }
+            catch (OperationCanceledException) when (operation.IsCanceled) { }
+        }
+        if (RewardsSet.testSelector == OpenRunRewards) RewardsSet.testSelector = _previousRewardSelector;
+        _previousRewardSelector = null;
+        _selectorScope?.Dispose();
+        _selectorScope = null;
+        _lastReservedChoiceId = null;
+        _choiceEvidence = null;
+    }
+
+    private void DrainCompletedOperations()
+    {
+        // An event, a relic pickup in its offer and a child selection can all
+        // be suspended at once. Surface child failures even with a parent open.
+        for (int i = _suspendedOperations.Count - 1; i >= 0; i--)
+        {
+            Task operation = _suspendedOperations[i];
+            if (!operation.IsCompleted) continue;
+            _suspendedOperations.RemoveAt(i);
+            RunSync(operation);
+        }
+    }
+
+    private static string? RewardEntry(Reward reward) => reward switch
+    {
+        PotionReward p => p.Potion?.Id.Entry,
+        RelicReward r => r.Relic?.Id.Entry,
+        SpecialCardReward c => ((CardModel)GetMember(c, "_card")!).Id.Entry,
+        _ => null
+    };
+
+    private JsonArray RunRewardView()
+    {
+        var view = new JsonArray();
+        if (!_runRewards.TryPeek(out var screen)) return view;
+        foreach (Reward reward in screen.Set.Rewards)
+        {
+            JsonObject row = RunDecisionExtractor.Reward(reward);
+            row["kind"] = reward.GetType().Name;
+            row["reward_index"] = view.Count;
+            row["set_id"] = screen.Set.Id;
+            row["pending"] = !reward.SuccessfullySelected;
+            row["active"] = screen.ActiveIndex == view.Count;
+            if (RewardEntry(reward) is { } entry) row["entry"] = entry;
+            if (reward is CardReward cards && !reward.SuccessfullySelected)
+            {
+                var alternatives = new JsonArray();
+                int offset = row["cards"]!.AsArray().Count;
+                foreach (var alt in CardRewardAlternative.Generate(cards))
+                    alternatives.Add(new JsonObject { ["card_index"] = offset++, ["alternative"] = alt.OptionId });
+                row["alternatives"] = alternatives;
+            }
+            view.Add(row);
+        }
+        return view;
+    }
+
+    private void AddRunRewardActions(JsonArray actions)
+    {
+        RewardScreen screen = _runRewards.Peek();
+        RewardsSet set = screen.Set;
+        for (int index = 0; index < set.Rewards.Count; index++)
+        {
+            Reward reward = set.Rewards[index];
+            if (reward.SuccessfullySelected || (screen.ActiveIndex.HasValue && screen.ActiveIndex != index)) continue;
+            // PotionReward.OnSelect returns false on TooFull. The button then
+            // re-enables so the player may free a slot and retry (NRewardButton).
+            if (reward is LinkedRewardSet)
+                throw new NotSupportedException("Linked reward selections are not supported by the native reward synchronizer.");
+            if (reward is CardReward cards)
+            {
+                int pos = 0;
+                foreach (CardModel card in cards.Cards) Add(pos++, card.Id.Entry, null);
+                foreach (var alt in CardRewardAlternative.Generate(cards)) Add(pos++, null, alt.OptionId);
+            }
+            else Add(null, RewardEntry(reward), null);
+
+            void Add(int? cardIndex, string? entry, string? alternative)
+            {
+                var action = new JsonObject
+                {
+                    ["kind"] = "claim_reward", ["set_id"] = set.Id, ["reward_index"] = index,
+                    ["reward_kind"] = reward.GetType().Name, ["reward_instance_id"] = InstanceIdOf(reward)
+                };
+                if (cardIndex.HasValue) action["card_index"] = cardIndex.Value;
+                if (entry != null) action["entry"] = entry;
+                if (alternative != null) action["alternative"] = alternative;
+                if (reward is GoldReward gold) action["amount"] = gold.Amount;
+                actions.Add(action);
+            }
+        }
+        if (!screen.ActiveIndex.HasValue && (!set.DisallowSkipping || set.AllRewardsSuccessfullySelected))
+            actions.Add(new JsonObject { ["kind"] = "proceed_rewards", ["set_id"] = set.Id });
+    }
+
+    private void StepProceedRewards()
+    {
+        RewardScreen screen = _runRewards.Peek();
+        var sync = RunManager.Instance.RewardsSetSynchronizer;
+        if (!sync.IsRewardsSetCompleted(screen.Set))
+        {
+            RecordEvent("rewards_set_skipped", RunDecisionExtractor.RewardSet(screen.Set), includeFullState: true);
+            sync.SkipLocalRewardsSet();
+        }
+        _runRewards.Pop();
+        screen.Closed.SetResult();
+        if (screen.Terminal && !AtActExit) RunSync(RunManager.Instance.ProceedFromTerminalRewardsScreenAsync());
+        PumpToQuiescence();
+    }
+
+    private void StepClaimReward(JsonObject req)
+    {
+        int index = req["reward_index"]?.GetValue<int>() ?? throw new ArgumentException("Missing reward_index.");
+        int? cardIndex = req["card_index"]?.GetValue<int>();
+        RewardScreen screen = _runRewards.Peek();
+        Reward reward = screen.Set.Rewards[index];
+        if (_reroll != null)
+            FinishReroll(cardIndex!.Value);
+        else
+        {
+            screen.ActiveIndex = index;
+            screen.CardIndex = cardIndex;
+            if (reward is CardReward cards && cards.CanReroll && cardIndex >= cards.Cards.Count()
+                && CardRewardAlternative.Generate(cards)[cardIndex.Value - cards.Cards.Count()].AfterSelected
+                    == PostAlternateCardRewardAction.DoNothing)
+                StartReroll(screen, cards);
+            else
+                RunSync(ActivateReward(screen, reward));
+        }
+        PumpToQuiescence();
+    }
+
+    private async Task ActivateReward(RewardScreen screen, Reward reward)
+    {
+        var sync = RunManager.Instance.RewardsSetSynchronizer;
+        JsonObject Evidence() => new()
+        {
+            ["player_net_id"] = NetIdOf(reward.Player), ["set_id"] = screen.Set.Id,
+            ["set_instance_id"] = InstanceIdOf(screen.Set), ["reward_index"] = screen.ActiveIndex,
+            ["reward_states"] = RunDecisionExtractor.RewardStates(sync), ["reward"] = RunDecisionExtractor.Reward(reward)
+        };
+        RecordEvent("reward_selected", Evidence(), includeFullState: true);
+        if (reward is CardReward)
+        {
+            var selectors = RunManager.Instance.CardSelectorStack;
+            screen.CardSelector = selectors.PushSelector(reward.Player, selectors.LocalSelector!);
+        }
+        try
+        {
+            bool success = await sync.SelectLocalReward(reward);
+            JsonObject result = Evidence();
+            result["success"] = success;
+            RecordEvent("reward_resolved", result, includeFullState: true);
+        }
+        finally
+        {
+            screen.CardSelector?.Dispose();
+            screen.ActiveIndex = null;
+        }
+        while (_runRewards.TryPeek(out var top) && !top.Terminal && sync.IsRewardsSetCompleted(top.Set))
+            _runRewards.Pop().Closed.SetResult();
+    }
+
+    internal CardRewardSelection SelectRunCard(IReadOnlyList<CardCreationResult> options,
+        IReadOnlyList<CardRewardAlternative> alternatives)
+    {
+        RewardScreen screen = _runRewards.Peek();
+        int index;
+        if (screen.CardIndex is int first)
+        {
+            index = first;
+            screen.CardIndex = null;
+        }
+        else
+        {
+            var pending = _reroll ?? throw new InvalidOperationException("Unexpected additional card selection.");
+            var payload = RunDecisionExtractor.Reward(screen.Set.Rewards[screen.ActiveIndex!.Value]);
+            payload["player_net_id"] = NetIdOf(screen.Set.Player);
+            RecordEvent("card_reward_rerolled", payload, includeFullState: true);
+            pending.Paused.SetResult();
+            try { index = pending.Answer.Task.GetAwaiter().GetResult(); }
+            finally { HeadlessBootstrap.SyncCtx.BindToCurrentThread(); }
+        }
+        RecordRewardOffer(options.Count, alternatives.Count, index);
+        var alt = index >= options.Count ? alternatives[index - options.Count] : null;
+        // Leave the player-level override before card acquisition/alternative
+        // callbacks: nested CardSelectCmd must reserve its own native choice ID.
+        if (alt?.AfterSelected != PostAlternateCardRewardAction.DoNothing)
+        {
+            screen.CardSelector!.Dispose();
+            screen.CardSelector = null;
+        }
+        return new CardRewardSelection { card = alt == null ? options[index].Card : null, alternative = alt };
+    }
+
+    // CardReward.OnSelect (lines 202–299) calls the synchronous test selector
+    // again *inside the same invocation* after Driftwood. For this one call
+    // park its stack on a dedicated thread. Only one thread owns the pump at
+    // a time; no game task runs on the protocol thread during either handoff.
+    private sealed class RerollSelection
+    {
+        internal readonly TaskCompletionSource Paused = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal readonly TaskCompletionSource<int> Answer = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal required Task<Task> Invocation;
+    }
+
+    private RerollSelection? _reroll;
+
+    private void StartReroll(RewardScreen screen, CardReward reward)
+    {
+        var ctx = HeadlessBootstrap.SyncCtx;
+        var pending = new RerollSelection { Invocation = new Task<Task>(() =>
+        {
+            ctx.BindToCurrentThread();
+            SynchronizationContext.SetSynchronizationContext(ctx);
+            return ActivateReward(screen, reward);
+        }, TaskCreationOptions.LongRunning) };
+        _reroll = pending;
+        pending.Invocation.Start(TaskScheduler.Default);
+        Task.WhenAny(pending.Paused.Task, pending.Invocation).GetAwaiter().GetResult();
+        ctx.BindToCurrentThread();
+        if (!pending.Paused.Task.IsCompleted)
+        {
+            _reroll = null;
+            RunSync(pending.Invocation.GetAwaiter().GetResult());
+        }
+    }
+
+    private void FinishReroll(int? answer)
+    {
+        RerollSelection pending = _reroll!;
+        _reroll = null;
+        if (answer.HasValue) pending.Answer.SetResult(answer.Value);
+        else pending.Answer.SetCanceled();
+        Task result = pending.Invocation.GetAwaiter().GetResult();
+        HeadlessBootstrap.SyncCtx.BindToCurrentThread();
+        if (answer.HasValue) RunSync(result);
+        else _suspendedOperations.Add(result);
+    }
+}
