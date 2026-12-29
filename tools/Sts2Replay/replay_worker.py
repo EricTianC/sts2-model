@@ -13,6 +13,7 @@ from typing import Any
 
 Record = dict[str, Any]
 ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_TIMEOUT_SEC = 30.0
 
 
 def executable_path() -> Path:
@@ -23,7 +24,7 @@ def executable_path() -> Path:
 
 
 @contextmanager
-def driver(timeout_sec: float | None = 30.0):
+def driver(timeout_sec: float | None = DEFAULT_TIMEOUT_SEC):
     """Persistent prebuilt `sts2sim --worker` process with bounded pipe reads/writes."""
     executable = executable_path()
     try:

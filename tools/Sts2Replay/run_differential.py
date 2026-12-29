@@ -6,6 +6,7 @@ import argparse
 from collections.abc import Callable, Iterable
 from contextlib import contextmanager
 import json
+import math
 from pathlib import Path
 import random
 from uuid import uuid4
@@ -191,8 +192,8 @@ class Runner:
 
 
 @contextmanager
-def runner(*, stderr: Path | None = None):
-    with headless.HeadlessOracleClient(stderr_path=stderr) as client, replay_worker.driver() as run:
+def runner(*, stderr: Path | None = None, worker_timeout: float = replay_worker.DEFAULT_TIMEOUT_SEC):
+    with headless.HeadlessOracleClient(stderr_path=stderr) as client, replay_worker.driver(worker_timeout) as run:
         yield Runner(client, run)
 
 
@@ -257,12 +258,16 @@ def main() -> int:
     ap.add_argument("--policy", choices=tuple(p for p in run_policy.POLICIES if p != "scripted"), default="survival")
     ap.add_argument("--max-nodes", type=int, default=1000, help="search submissions per battle")
     ap.add_argument("--max-depth", type=int, default=80, help="search command depth per battle")
+    ap.add_argument("--worker-timeout", type=float, default=replay_worker.DEFAULT_TIMEOUT_SEC,
+                    help="seconds per Lean request including combat search (default: %(default)s)")
     ap.add_argument("--policy-seed", type=int, default=0)
     ap.add_argument("--coverage", type=Path, help="priorities produced by run_coverage.priorities")
     ap.add_argument("--limit", type=int, default=2500)
     ap.add_argument("--out-dir", type=Path, required=True)
     ap.add_argument("--id", default=uuid4().hex)
     args = ap.parse_args()
+    if not math.isfinite(args.worker_timeout) or args.worker_timeout <= 0:
+        ap.error("--worker-timeout must be finite and positive")
     if args.resume and not args.recording:
         ap.error("--resume requires --recording")
     if (args.recording or args.replay) and (args.character or args.ascension is not None or args.game_mode
@@ -283,7 +288,7 @@ def main() -> int:
     if args.profile:
         config["ui_unlock_state"] = json.loads(args.profile.read_bytes())
     coverage = json.loads(args.coverage.read_bytes()) if args.coverage else None
-    with runner() as session:
+    with runner(worker_timeout=args.worker_timeout) as session:
         report = session.play(config, args.out_dir, run_id=args.id, policy="scripted" if script is not None else args.policy,
                               policy_seed=args.policy_seed, limit=args.limit, recording=bool(args.recording),
                               script=script, coverage=coverage, max_nodes=args.max_nodes, max_depth=args.max_depth)

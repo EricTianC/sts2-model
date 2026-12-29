@@ -115,6 +115,7 @@ play --id auto-boss --seed CLAW0025 --character DEFECT --ascension 10 \
 - `--recording FILE [--resume FILE]` 把 UI 实录翻译成玩家命令，在全新的无头宿主和 Lean 工作进程中同步执行。只要离线检查点，改用[单人连续回放](#单人连续回放)。`--replay REPORT` 只复用建局输入和命令，不信任原报告的结论。
 - 自动策略有 `survival`、`random_legal`、`coverage_guided`、`adversarial`、`search`。`--policy-seed` 与游戏种子独立；`--limit` 限制整局命令数。生存策略只读取可见信息，如卡面费用、公开地图和修饰符，不预知问号房间。
 - `search` 在单人战斗入口用模型状态规划，不是盲打。每场战斗的 `--max-nodes` 由所有分支和加宽搜索共享，`--max-depth` 限制单条路径的动作数。只有从原始战斗状态重放至胜利才执行该方案。局外和未求解战斗改用生存策略。检查 `search.fights` 中每场的状态和证书；整局 `MATCH` 不等于每场都找到了胜线。
+- `--worker-timeout` 限制单次 Lean 请求的秒数，默认 30。高节点预算下，一次整场求解可能比普通动作慢得多；例如 `--max-nodes 8000 --max-depth 160 --worker-timeout 150`。超时仍记为 `UNTRUSTED`，不等于耗尽节点预算；保留旧报告，用新 ID 重新采集。
 - 每一步比较可操作集合、房间状态、牌与实例、资源、进度和随机流。挂起的交易先比较预留编号与可选项，完成后再比结算结果。看 `first_divergence`、对应 `frames[step]` 和 `audit.issues`；前缀一致不算整局成功。状态与覆盖口径见[证据分级](../../docs/verification_roadmap.md)。
 - 选择套包时 `option_indices` 指整个包，不是包内牌的位置。水晶球分 `sphere_tool` 与 `sphere_click` 两种动作，点过的中心不能再点。差分会核对隐藏物件，但自动策略只看格子、工具和次数，不读物件位置。
 
