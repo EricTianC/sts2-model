@@ -15,9 +15,8 @@ from pathlib import Path
 from typing import Any
 
 if __package__:
-    from . import differential, oracle_audit, protocol, recording
+    from . import oracle_audit, protocol, recording
 else:
-    import differential
     import oracle_audit
     import protocol
     import recording
@@ -61,7 +60,7 @@ def _rows(path: Path, combats: int | None = None) -> Iterator[Record]:
         row = json.loads(line, parse_float=Decimal)
         if seq == 1:
             session, schema = row["session_id"], row["schema"]
-            if not isinstance(session, str) or not session or schema not in differential.SUPPORTED_SCHEMAS:
+            if not isinstance(session, str) or not session or schema not in protocol.SUPPORTED_SCHEMAS:
                 raise ValueError("invalid recorder session or schema")
         if (_nat(row["seq"], "seq") != seq or row["session_id"] != session or row["schema"] != schema
                 or (seq != 1 and "version_metadata" in row)):
