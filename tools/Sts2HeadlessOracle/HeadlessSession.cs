@@ -88,7 +88,7 @@ internal sealed class PendingCardChoice : PendingChoice
             {
                 try { combatIdx = NetCombatCard.FromModel(c).CombatCardIndex; } catch { }
             }
-            opts.Add(new JsonObject
+            var option = new JsonObject
             {
                 ["option_index"] = i,
                 ["entry"] = c.Id.Entry,
@@ -98,7 +98,21 @@ internal sealed class PendingCardChoice : PendingChoice
                 ["combat_card_index"] = combatIdx,
                 ["deck_index"] = c.IsMutable && c.Pile?.Type == PileType.Deck ? NetDeckCard.FromModel(c).DeckIndex : null,
                 ["pile"] = c.Pile?.Type.ToString()
-            });
+            };
+            // The draft shows the card face, not just the choice's network identity.
+            if (Source is nameof(CardSelectCmd.FromSimpleGridForRewards) or nameof(CardReward)
+                or nameof(CardSelectCmd.FromChooseACardScreen))
+            {
+                option["type"] = c.Type.ToString();
+                option["rarity"] = c.Rarity.ToString();
+                option["gains_block"] = c.GainsBlock;
+                option["energy_cost"] = new JsonObject
+                {
+                    ["base"] = c.EnergyCost.GetWithModifiers(CostModifiers.None), ["costs_x"] = c.EnergyCost.CostsX
+                };
+                option["star_cost"] = new JsonObject { ["current"] = c.CurrentStarCost, ["costs_x"] = c.HasStarCostX };
+            }
+            opts.Add(option);
         }
         return opts;
     }

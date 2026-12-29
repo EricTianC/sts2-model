@@ -44,7 +44,7 @@ def _preview(item: dict, name: str) -> int | None:
 
 
 def _card(card: dict) -> dict:
-    info = _fields(card, "entry", "type", "rarity", "combat_card_index", "current_upgrade_level", "upgrade",
+    info = _fields(card, "entry", "type", "rarity", "combat_card_index", "current_upgrade_level", "upgrade", "upgrade_level",
                    "gains_block", "base_replay_count", "extra_replay_this_turn", "exhaust_on_next_play")
     info["energy_cost"] = _fields(card.get("energy_cost") or {}, "amount_to_spend", "costs_x", "base")
     info["star_cost"] = _fields(card.get("star_cost") or {}, "current", "costs_x")
@@ -85,7 +85,8 @@ def visible(observation: dict) -> dict:
     view["potions"] = [dict(_fields(p, "slot_index", "entry"), Damage=_preview(p, "Damage"), Block=_preview(p, "Block"))
                        for p in player.get("potion_slots", []) if p.get("has_potion")]
     view["belt_full"] = "potion_slots" in player and len(view["potions"]) == len(player["potion_slots"])
-    view["choice"] = _fields(observation.get("pending_choice") or {}, "source")
+    pending = observation.get("pending_choice") or {}
+    view["choice"] = _fields(pending, "source")
     if (sphere := observation.get("crystal_sphere")) is not None:
         # The audit sees all item positions; the player sees only cleared cells.
         view["crystal_sphere"] = dict(_fields(sphere, "width", "height", "remaining", "tool"),
@@ -93,9 +94,13 @@ def visible(observation: dict) -> dict:
     view["event_options"] = [_fields(o, "index", "is_proceed", "entry", "text_key", "relic_id")
                              for o in observation.get("event_options") or []]
     if not view.get("in_combat", bool(combat)):
-        view["deck"] = [_fields(c, "entry", "current_upgrade_level", "type", "gains_block")
+        view["deck"] = [dict(_fields(c, "entry", "current_upgrade_level", "type", "gains_block"),
+                             energy_cost=_fields(c.get("energy_cost") or {}, "base", "costs_x"))
                         for c in player.get("master_deck", [])]
+        if pending.get("source") in _DRAFT_SOURCES and "options" in pending:
+            view["choice"]["cards"] = [_card(c) for c in pending["options"]]
         progress = observation.get("run_progress") or {}
+        view["modifiers"] = [m["id"] for m in progress.get("modifiers", [])]
         view["current"] = _fields(progress.get("current") or {}, "col", "row")
         view["map"] = [dict(_fields(p, "col", "row", "point_type"),
                             children=[_fields(c, "col", "row") for c in p["children"]])
@@ -208,6 +213,8 @@ _CURSES = _REMOVABLE | {"ASCENDERS_BANE", "BAD_LUCK", "CURSE_OF_THE_BELL", "ENTH
 # Grid and shop entries carry names, not descriptions. These are mechanics
 # shared by cards, not a table of per-card scores. Each pair links a source
 # to an effect that multiplies it (see the respective Card/Power models).
+_DRAFT_SOURCES = {"CardReward", "FromSimpleGridForRewards", "FromChooseACardScreen"}
+_ZERO_PAYOFFS = {"ALL_FOR_ONE", "SCRAPE"}
 _SHIVS = {"BLADE_DANCE", "CLOAK_AND_DAGGER", "INFINITE_BLADES", "HIDDEN_DAGGERS", "LEADING_STRIKE", "STORM_OF_STEEL"}
 _MULTI = {"SWORD_BOOMERANG", "TWIN_STRIKE", "WHIRLWIND", "DAGGER_SPRAY", "RIP_AND_TEAR", "CELESTIAL_MIGHT", "TWIN_SHOT"}
 _FROST = {"GLACIER", "COOLHEADED", "COLD_SNAP", "CHILL", "ICE_LANCE", "RAINBOW"}
@@ -250,12 +257,28 @@ class _Deck:
     """Marginal value in the current deck, in heuristic points, not game rules."""
 
     def __init__(self, cards: list[dict]):
-        self.names = Counter(c["entry"] for c in cards)
-        self.size = len(cards)
-        self.attacks = sum(map(_attack, cards))
-        self.guards = sum(map(_guard, cards))
+        self.names = Counter()
+        self.size = self.attacks = self.guards = self.free_attacks = 0
+        for card in cards:
+            self.add(card)
+
+    def add(self, card: dict) -> None:
+        self.names[card["entry"]] += 1
+        self.size += 1
+        self.guards += _guard(card)
+        if _attack(card):
+            self.attacks += 1
+            energy = card.get("energy_cost") or {}
+            if energy.get("base") == 0 and not energy.get("costs_x"):
+                self.free_attacks += 1
 
     def fit(self, name: str) -> int:
+        # Scrape and All for One both distinguish zero from X. Aim for
+        # enough repeatable attacks to turn a draw/return into real damage.
+        if name in _ZERO_PAYOFFS:
+            return 5 if self.free_attacks >= 2 and 5 * self.free_attacks >= self.size else -6
+        if name == "CLAW":
+            return 2 + 2 * self.names[name]  # each play buffs every copy
         for sources, effects in _SYNERGIES:
             if name in effects and not self.names.keys().isdisjoint(sources):
                 return 4
@@ -283,8 +306,9 @@ class _Deck:
             score += 2
         if name in _MULTI or name in _SHIVS or name in _FROST or name in _FORGE:
             score += 2
-        if name in {"BACKFLIP", "SHRUG_IT_OFF", "LEG_SWEEP", "DEFY", "TRICK_SHOT", "DEATHBRINGER", "SCOURGE"}:
-            score += 3  # draw or Weak in addition to attack/defense
+        if name in {"BACKFLIP", "SHRUG_IT_OFF", "LEG_SWEEP", "DEFY", "TRICK_SHOT", "DEATHBRINGER", "SCOURGE",
+                    "BEAM_CELL", "GO_FOR_THE_EYES", "HOLOGRAM"}:
+            score += 3  # draw, retrieval or a debuff in addition to attack/defense
         if card.get("upgrade") or card.get("upgrade_level") or card.get("current_upgrade_level"):
             score += 2
         if card.get("rarity") == "Rare":
@@ -335,8 +359,14 @@ def _deck_choice(action: dict, view: dict, deck: _Deck) -> dict:
         indices = sorted(range(len(options)), key=lambda i: key(options[i]), reverse=True)
         # A cancelable service goes back to the same enabled button on cancel.
         return _answer(action, indices[:min(high, max(1, low))])
-    if source not in ("CardReward", "FromSimpleGridForRewards", "FromChooseACardScreen"):
+    if source not in _DRAFT_SOURCES:
         return _choose_cards(action, view, {}, False)
+    if "cards" in view["choice"]:
+        faces = view["choice"]["cards"]
+        if len(faces) != len(options) or any(
+                (a["entry"], a["upgrade_level"]) != (b["entry"], b["upgrade"]) for a, b in zip(faces, options)):
+            raise PolicyError("draft faces disagree with the ordered legal options")
+        options = faces
     # Draft: one mandatory card. Sealed Deck: score again after each pick,
     # so a ten-card grid can build a balanced deck rather than ten payoffs.
     picked = []
@@ -348,10 +378,7 @@ def _deck_choice(action: dict, view: dict, deck: _Deck) -> dict:
             break
         picked.append(best)
         remaining.remove(best)
-        deck.names[card["entry"]] += 1
-        deck.size += 1
-        deck.attacks += _attack(card)
-        deck.guards += _guard(card)
+        deck.add(card)
     return _answer(action, picked)
 
 
@@ -363,6 +390,9 @@ def _route(exits: list[dict], view: dict, hurt: bool) -> dict:
     values = {"Ancient": 0, "Boss": 0, "Unknown": 1, "Treasure": 22, "RestSite": 32 if hurt else 15,
               "Shop": 18 if gold >= 150 else 9 if gold >= 75 else 0,
               "Monster": -10 if hurt else -3, "Elite": -48 if hurt else -30}
+    # Vintage.cs: a normal combat trades the usual card offer for a relic.
+    if "VINTAGE" in view["modifiers"] and not hurt:
+        values["Monster"] = 12
     # Price in one shopping opportunity with current funds, not a fresh
     # purse at every shop. Replan after each actual purchase, fight or heal.
     suffix = {}

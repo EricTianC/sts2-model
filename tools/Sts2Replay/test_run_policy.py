@@ -323,6 +323,28 @@ class RunPolicyTest(unittest.TestCase):
         self.assertEqual({domain["options"][i]["entry"] for i in result["option_indices"]},
                          {"ACCURACY", "BLADE_DANCE", "BACKFLIP"})
 
+    def test_sealed_draw_payoff_uses_visible_base_cost_not_x_or_pile_order(self):
+        obs = expedition()
+        cards = [dict(entry=name, type="Attack", upgrade_level=0, energy_cost={"base": cost, "costs_x": False})
+                 for name, cost in (("CLAW", 0), ("BEAM_CELL", 0), ("SCRAPE", 1), ("RIP_AND_TEAR", 1))]
+        obs["pending_choice"] = {"source": "FromSimpleGridForRewards", "options": cards}
+        domain = grid(*(c["entry"] for c in cards), count=3)
+        self.assertEqual(set(self.decide([domain], obs)["option_indices"]), {0, 1, 2})
+        cards[1]["energy_cost"]["costs_x"] = True
+        self.assertEqual(set(self.decide([domain], obs)["option_indices"]), {0, 1, 3})
+        cards.reverse()
+        with self.assertRaises(PolicyError):
+            self.decide([domain], obs)
+
+    def test_vintage_changes_healthy_route_without_revealing_unknown_rooms(self):
+        obs = expedition()
+        fight = {"kind": "select_map_node", "row": 1, "col": 2, "point_type": "Monster"}
+        unknown = dict(fight, col=0, point_type="Unknown")
+        self.assertEqual(self.decide([fight, unknown], obs), unknown)
+        obs["run_progress"] = {"modifiers": [{"id": "VINTAGE"}]}
+        self.assertEqual(self.decide([fight, unknown], obs), fight)
+        obs["state_snapshot"]["run_state"]["players"][0]["current_hp"] = 3
+        self.assertEqual(self.decide([fight, unknown], obs), unknown)
     def test_passes_dilution_after_claiming_gold_but_can_still_take_scaling(self):
         obs = expedition(*(["STRIKE_DEFECT", "DEFEND_DEFECT", "COLD_SNAP"] * 7))
         reward = {"reward_index": 3, "kind": "CardReward", "cards": [{"entry": "REGRET", "type": "Curse"},
