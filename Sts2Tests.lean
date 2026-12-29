@@ -73,3 +73,7 @@ import Sts2Tests.SeededNavigationTests
 import Sts2Tests.PartyRoomTests
 import Sts2Tests.PartyCombatTests
 import Sts2Tests.PartySettlementTests
+import Sts2Tests.Fixtures.BattleFixture
+import Sts2Tests.Fixtures.EventFixture
+import Sts2Tests.Fixtures.RunFixture
+import Sts2Tests.RunDecisionTests
