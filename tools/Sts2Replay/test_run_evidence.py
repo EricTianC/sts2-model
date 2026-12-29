@@ -7,7 +7,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from tools.Sts2Replay import campaign_store, recording, run_evidence, run_views
+from tools.Sts2Replay import campaign_store, recording, run_campaign, run_evidence, run_views
 from tools.Sts2Replay.test_oracle_audit import _trace
 
 
@@ -192,6 +192,27 @@ class RunEvidenceTests(unittest.TestCase):
         frame['observed']['floor'] -= 1
         self.report['actions'][0]['index'] += 1
         self.assertIn('submitted command', ' '.join(run_evidence.inspect_archive(self.report, self.path, newer)))
+
+    def test_recheck_compares_current_view_of_original_trace_not_stale_counter(self):
+        old = deepcopy(self.report)
+        old['verifier']['protocol_sha256'] = 'b' * 64
+        old['status'] = 'DIVERGED'
+        frame = old['frames'][-1]
+        frame['observed']['state'] = {'old_counter': 0}
+        frame['predicted']['state'] = {'old_counter': 1}
+        frame['differences'] = [dict(path='state.old_counter', observed=0, predicted=1)]
+        old['first_divergence'] = run_views.first(frame['step'], frame['differences'])
+        root = self.path.parent / 'archive'
+        campaign_store.init_campaign(root, offline_identity=old['oracle'])
+        archive = run_campaign._Archive(root, self.report['verifier'])
+        archive.store_trace(old, self.path.parent)
+        archive.validate(old, historical=True)
+        self.path.unlink()  # Never follow a path inside the old report.
+        fresh = dict(self.report, id='fresh', capture_id='d' * 32, trace_sha256='5' * 64)
+        self.assertEqual(run_campaign._verdict(archive, old, fresh), 'PREFIX_VERIFIED')
+        fresh['frames'][-1]['observed']['state']['player']['hp'] -= 1
+        self.assertEqual(run_campaign._verdict(archive, old, fresh), 'NATIVE_CHANGED')
+        self.assertEqual(frame['observed']['state'], {'old_counter': 0})
 
     def test_archived_prefix_cannot_be_promoted_or_shortened(self):
         self.check()

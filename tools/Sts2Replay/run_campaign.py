@@ -25,10 +25,11 @@ from typing import Any, Iterator
 from uuid import uuid4
 
 if __package__:
-    from . import campaign_store, run_decisions, run_reduction
+    from . import campaign_store, run_decisions, run_evidence, run_reduction
 else:
     import campaign_store
     import run_decisions
+    import run_evidence
     import run_reduction
 
 Record = dict[str, Any]
@@ -186,10 +187,6 @@ class _Archive:
     def validate(self, report: Record, *, historical: bool = False) -> None:
         trace = self.trace(report)
         if _trusted(report):
-            if __package__:
-                from . import run_evidence
-            else:
-                import run_evidence
             if trace is None:
                 raise ValueError("missing trusted native trace")
             issues = (run_evidence.inspect_archive(report, trace, self.verifier) if historical
@@ -198,6 +195,15 @@ class _Archive:
                 raise ValueError(f"invalid native evidence: {issues}")
         elif trace is not None and campaign_store.digest(trace) != report["trace_sha256"]:
             raise ValueError("corrupt quarantined trace")
+
+    def observations(self, report: Record) -> Iterator[Record]:
+        # Compare both recordings in one vocabulary, without editing historical
+        # frames or accepting them as current Lean predictions.
+        if run_evidence.projection_changed(report["verifier"], self.verifier):
+            yield from run_evidence.reproject(self.trace(report))
+        else:
+            for frame in report["frames"]:
+                yield frame["observed"]
 
     def store_trace(self, report: Record, source_dir: Path | None) -> None:
         trace = self.trace(report)
@@ -248,17 +254,9 @@ def _locked(root: Path) -> Iterator[_Archive]:
     fd = os.open(root, os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
-        yield _Archive(root, _verifier())
+        yield _Archive(root, run_evidence.verifier_identity())
     finally:
         os.close(fd)
-
-
-def _verifier() -> Record:
-    if __package__:
-        from . import run_evidence
-    else:
-        import run_evidence
-    return run_evidence.verifier_identity()
 
 
 def _trusted(report: Record) -> bool:
@@ -312,7 +310,7 @@ def ingest_batch(root: Path, report: Record, *, source_dir: Path) -> Record | No
     return coverage
 
 
-def _verdict(original: Record, replay: Record) -> str:
+def _verdict(archive: _Archive, original: Record, replay: Record) -> str:
     if not _trusted(replay):
         return "QUARANTINED"
     if any(replay[k] == original[k] for k in ("id", "capture_id", "trace_sha256")):
@@ -321,8 +319,13 @@ def _verdict(original: Record, replay: Record) -> str:
             or _encode(replay["actions"]) != _encode(original["actions"][:len(replay["actions"])])):
         raise ValueError("recheck changed the pinned oracle, configuration or script")
     old, new = original["frames"], replay["frames"]
-    if any(_encode(a["observed"]) != _encode(b["observed"]) for a, b in zip(old, new)):
-        return "NATIVE_CHANGED"
+    matched = 0
+    for a, b in zip(archive.observations(original), archive.observations(replay)):
+        if _encode(a) != _encode(b):
+            return "NATIVE_CHANGED"
+        matched += 1
+    if matched != min(len(old), len(new)):
+        raise ValueError("missing archived native decisions")
     same_end = len(old) == len(new) and len(replay["actions"]) == len(original["actions"])
     if replay["status"] == "DIVERGED":
         if (same_end and original["status"] == "DIVERGED" and _signature(original) == _signature(replay)
@@ -370,7 +373,7 @@ def _check(archive: _Archive, original: Record) -> tuple[Record, Record]:
         if replay["id"] != check_id or replay["verifier"] != archive.verifier:
             raise ValueError("stale recheck identity")
         digest = archive.admit(replay, Path(tmp))
-        detail = {**_detail(replay, digest), "original_id": original["id"], "verdict": _verdict(original, replay)}
+        detail = {**_detail(replay, digest), "original_id": original["id"], "verdict": _verdict(archive, original, replay)}
     entry["checks"].append(digest)
     entry["pending"] = False
     archive.commit()
@@ -390,18 +393,19 @@ def recheck(root: Path, run_id: str | None = None) -> Record:
         return {"results": results, "verdicts": dict(Counter(r["verdict"] for r in results))}
 
 
-def _eligible(original: Record, checked: Record, verifier: Record) -> str:
+def _eligible(archive: _Archive, original: Record, checked: Record, verifier: Record) -> str:
     if original["status"] not in ("MATCH", "DIVERGED") or checked["verifier"] != verifier:
         raise ValueError("promotion requires a current independent recheck of a match or divergence")
-    verdict = _verdict(original, checked)
+    verdict = _verdict(archive, original, checked)
     if verdict not in ("MATCH", "REPRODUCED", "PREFIX_VERIFIED"):
         raise ValueError(f"ineligible recheck: {verdict}")
     return verdict
 
 
-def _witness(entry: Record, original: Record, first: Record, second: Record, verifier: Record) -> Record:
-    verdict = _eligible(original, first, verifier)
-    if (_eligible(original, second, verifier) != verdict
+def _witness(archive: _Archive, entry: Record, original: Record, first: Record, second: Record,
+             verifier: Record) -> Record:
+    verdict = _eligible(archive, original, first, verifier)
+    if (_eligible(archive, original, second, verifier) != verdict
             or any(first[k] == second[k] for k in ("id", "capture_id", "trace_sha256"))
             or first["outcome"] != second["outcome"]
             or any(_encode(a[k]) != _encode(b[k]) for a, b in zip(first["frames"], second["frames"], strict=True)
@@ -424,9 +428,9 @@ def promote(root: Path, run_id: str) -> Record:
         if entry["pending"] or not entry["checks"]:
             raise ValueError("a completed recheck is required before promotion")
         first = archive.load(entry["checks"][-1])
-        _eligible(original, first, archive.verifier)
+        _eligible(archive, original, first, archive.verifier)
         second, detail = _check(archive, original)
-        witness = _witness(entry, original, first, second, archive.verifier)
+        witness = _witness(archive, entry, original, first, second, archive.verifier)
         digest = archive.put("witnesses", witness)
         entry["promotions"][detail["report_sha256"]] = digest
         archive.commit()
@@ -451,12 +455,12 @@ def _latest(archive: _Archive, original: Record, row: Record) -> tuple[Record | 
         digest = entry["checks"][-1]
         current = archive.load(digest, archived=True)
         row["check"] = _detail(current, digest)
-        row["verdict"] = _verdict(original, current)
+        row["verdict"] = _verdict(archive, original, current)
         witness_digest = entry["promotions"].get(digest)
         if witness_digest:
             witness = archive.get("witnesses", witness_digest)
             first = archive.load(entry["checks"][-2], archived=True)
-            expected = _witness(entry, original, first, current, current["verifier"])
+            expected = _witness(archive, entry, original, first, current, current["verifier"])
             if _encode(witness) != _encode(expected):
                 raise ValueError("invalid promotion evidence")
             if current["verifier"] == archive.verifier:

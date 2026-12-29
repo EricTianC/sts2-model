@@ -9,14 +9,19 @@ from pathlib import Path
 from tools.Sts2Replay import campaign_store, run_campaign as campaign
 
 
-class WholeRunArchiveTests(unittest.TestCase):
+def _verifier(build: int) -> dict:
+    return {"build": build, "protocol_sha256": "a" * 64,
+            "processing_sha256": dict.fromkeys(("run_views.py", "run_projection.py", "protocol_projection.py"), "c" * 64)}
+
+
+class _ArchiveCase(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name) / "campaign"
         self.source = Path(tmp.name) / "source"
         self.source.mkdir()
-        self.verifier = {"executable_sha256": "a" * 64}
+        self.verifier = _verifier(2)
         identity = {"game_version": "v0.115.0", "assembly_sha256": "b" * 64, "patch_ledger_hash": "c" * 64}
         self.meta = campaign_store.init_campaign(self.root, offline_identity=identity)
         self.archive = campaign._Archive(self.root, self.verifier)
@@ -24,6 +29,8 @@ class WholeRunArchiveTests(unittest.TestCase):
                         "verifier": self.verifier, "oracle": None, "audit": {"trusted": False},
                         "trace_path": None, "trace_sha256": None, "error": "oracle unavailable"}
 
+
+class WholeRunArchiveTests(_ArchiveCase):
     def test_failed_attempts_survive_restart_without_polluting_battle_totals(self):
         self.archive.ingest(self.failure, self.source)
         self.assertTrue(self.archive.ingest(self.failure, self.source)["already_ingested"])
@@ -111,38 +118,38 @@ def _attempt(name: str, *, mismatch: bool) -> dict:
     frame = {"step": 0, "action": None, "observed": observed, "predicted": predicted,
              "differences": [delta] if mismatch else []}
     return {"id": name, "capture_id": f"capture-{name}", "trace_sha256": campaign._sha(name.encode()),
-            "verifier": {"build": 2}, "oracle": {"game_version": "v0.115.0"}, "audit": {"trusted": True},
+            "verifier": _verifier(2), "oracle": {"game_version": "v0.115.0"}, "audit": {"trusted": True},
             "status": "DIVERGED" if mismatch else "TRUNCATED", "outcome": None,
             "config": {"character": "SILENT", "seed": "S", "game_mode": "Standard", "ascension": 0},
             "actions": [], "frames": [frame],
             "first_divergence": {"step": 0, "category": "value", **delta} if mismatch else None}
 
 
-class RecheckVerdictTests(unittest.TestCase):
+class RecheckVerdictTests(_ArchiveCase):
     def test_fixed_prefix_is_not_a_whole_run_or_a_license_to_promote_raw_truncations(self):
-        old = {**_attempt("old", mismatch=True), "verifier": {"build": 1}}
+        old = {**_attempt("old", mismatch=True), "verifier": _verifier(1)}
         first = _attempt("first", mismatch=False)
         next_run = _attempt("second", mismatch=False)
-        witness = campaign._witness({"original": "old", "checks": ["first", "second"]}, old, first,
+        witness = campaign._witness(self.archive, {"original": "old", "checks": ["first", "second"]}, old, first,
                                     next_run, first["verifier"])
         self.assertEqual((witness["verdict"], witness["status"]), ("PREFIX_VERIFIED", "TRUNCATED"))
         with self.assertRaises(ValueError):
-            campaign._eligible(first, next_run, first["verifier"])
+            campaign._eligible(self.archive, first, next_run, first["verifier"])
         next_run["frames"][0]["predicted"] = None
-        self.assertEqual(campaign._verdict(old, next_run), "INCOMPLETE")
+        self.assertEqual(campaign._verdict(self.archive, old, next_run), "INCOMPLETE")
 
     def test_root_cluster_does_not_certify_changed_native_state_or_a_recycled_capture(self):
         old, first, second = [_attempt(k, mismatch=True) for k in ("a", "b", "c")]
         entry = {"original": "a", "checks": ["b", "c"]}
         verifier = old["verifier"]
-        self.assertEqual(campaign._witness(entry, old, first, second, verifier)["verdict"], "REPRODUCED")
+        self.assertEqual(campaign._witness(self.archive, entry, old, first, second, verifier)["verdict"], "REPRODUCED")
         for key in ("id", "capture_id", "trace_sha256"):
             with self.subTest(key=key), self.assertRaises(ValueError):
-                campaign._witness(entry, old, first, {**second, key: first[key]}, verifier)
+                campaign._witness(self.archive, entry, old, first, {**second, key: first[key]}, verifier)
         with self.assertRaises(ValueError):
-            campaign._witness(entry, old, first, second, {"build": 3})
+            campaign._witness(self.archive, entry, old, first, second, {"build": 3})
         second["frames"][0]["observed"]["floor"] = 1
         self.assertEqual(campaign._signature(first), campaign._signature(second))
-        self.assertEqual(campaign._verdict(old, second), "NATIVE_CHANGED")
+        self.assertEqual(campaign._verdict(self.archive, old, second), "NATIVE_CHANGED")
         with self.assertRaises(ValueError):
-            campaign._witness(entry, old, first, second, verifier)
+            campaign._witness(self.archive, entry, old, first, second, verifier)

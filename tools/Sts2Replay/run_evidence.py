@@ -625,19 +625,34 @@ def _reexecute(report: dict, roots: dict[int, dict]) -> None:
                 _equal(fight['certificate'], check_fight(run, fight['actions']), f'battle certificate at step {step}')
 
 
+def projection_changed(previous: dict, current: dict) -> bool:
+    if previous == current:
+        return False
+    source = previous['processing_sha256']
+    local = current.get('processing_sha256', {})
+    return (current.get('protocol_sha256') != previous['protocol_sha256'] or
+            any(not local.get(key) or source.get(key) != local[key]
+                for key in ('run_views.py', 'run_projection.py', 'protocol_projection.py')))
+
+
+def reproject(path: Path):
+    """Stream current views from an already inspected, content-addressed native trace."""
+    for line in recording.recording_lines(path):
+        row = json.loads(line)
+        if row['event_kind'] == 'run_decision':
+            payload = row['payload']
+            obs = payload['observation']
+            obs['state_snapshot'] = row['state_snapshot']
+            yield run_views.observed(obs, payload['legal_actions'])
+
+
 def _check(report: dict, path: Path, *, live: bool, historical: bool,
            archive_verifier: dict | None = None) -> list[str]:
     trace = None
     try:
         _header(report, path, live=live, historical=historical)
         trace = _Trace(report)
-        sealed_inputs = False
-        if archive_verifier is not None and archive_verifier != report['verifier']:
-            source = report['verifier']['processing_sha256']
-            local = archive_verifier.get('processing_sha256', {})
-            sealed_inputs = (archive_verifier.get('protocol_sha256') != report['verifier']['protocol_sha256'] or
-                             any(not local.get(key) or source.get(key) != local[key]
-                                 for key in ('run_views.py', 'run_projection.py', 'protocol_projection.py')))
+        sealed_inputs = archive_verifier is not None and projection_changed(report['verifier'], archive_verifier)
         _frames(trace, path, sealed_inputs=sealed_inputs)
         roots = _fight_roots(report)
         if not (live or historical):
