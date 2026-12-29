@@ -155,6 +155,13 @@ def verify_witness(case: Record, run) -> Record:
     return {"seq": case["seq"], "reproduced": reproduced, "differences": delta}
 
 
+def checkpoint_witness(request: Record, combat_index: int, metadata: Record, seq: int,
+                       observed: Record, difference: Record) -> Record:
+    """Package the given input, without changing the commands that produced the checkpoint."""
+    return {"schema": WITNESS_SCHEMA, "combat_index": combat_index, "version_metadata": metadata,
+            "seq": seq, "observed": observed, "difference": difference, "request": request}
+
+
 def witness_with_worker(path: Path, combat_index: int, run) -> Record:
     report, request = analyze_with_worker(path, combat_index, run)
     first = report["first_divergence"]
@@ -162,12 +169,15 @@ def witness_with_worker(path: Path, combat_index: int, run) -> Record:
         raise ValueError(report["error"] or "no divergent checkpoint")
     steps = request["steps"]
     cutoff = next(i for i, step in enumerate(steps) if first["seq"] in combat_steps.checkpoint_seqs(step))
-    steps = [dict(step) for step in steps[:cutoff + 1]]
-    if steps[-1].get("checkpointSeq") == first["seq"]:
-        steps[-1].pop("afterTurnSeq", None)
-    case = {"schema": WITNESS_SCHEMA, "source_file": path.name, "combat_index": combat_index,
-            "version_metadata": report["version_metadata"], "seq": first["seq"], "observed": first["observed"],
-            "difference": first["differences"][0], "request": {**request, "steps": steps}}
+    steps = steps[:cutoff + 1]
+    if steps[-1].get("checkpointSeq") == first["seq"] and "afterTurnSeq" in steps[-1]:
+        steps[-1] = dict(steps[-1])
+        del steps[-1]["afterTurnSeq"]
+    case = checkpoint_witness({**request, "steps": steps}, combat_index, report["version_metadata"],
+                              first["seq"], first["observed"], first["differences"][0])
+    case["source_file"] = path.name
+    # A historical recording is immutable. This command minimizes only the
+    # model input, never a certified two-sided run (see run_reduction).
     i = 1
     while i < len(steps) - 1:
         trial = steps[:i] + steps[i + 1:]
@@ -268,7 +278,7 @@ def main() -> int:
     parser.add_argument("--max-combats-per-file", type=int, default=3)
     parser.add_argument("--out", type=Path, help="new JSON file (default: stdout)")
     group = parser.add_mutually_exclusive_group()
-    group.add_argument("--witness", action="store_true", help="minimize the first divergence")
+    group.add_argument("--witness", action="store_true", help="minimize model input against a recorded checkpoint")
     group.add_argument("--verify-witness", action="store_true", help="replay an exported witness without the recording")
     args = parser.parse_args()
     if args.resume and args.mode != "run":

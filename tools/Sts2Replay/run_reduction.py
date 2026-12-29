@@ -219,36 +219,33 @@ def _combat_case(report: Record) -> Record:
     trace = Path(report["trace_path"])
     request, context = differential.prepare(trace, index)
     checkpoints = context["checkpoints"]
+    if not checkpoints:
+        raise ValueError("standalone combat has no checkpoints")
     seq = next(reversed(checkpoints))
     expected = dict(frame["differences"][0])
     expected["path"] = expected["path"].removeprefix("state.")
     if _json(checkpoints[seq]["observed"]) != _json(frame["observed"]["state"]):
         raise ValueError("last isolated checkpoint is not the divergent native decision")
 
+    # Reduction already re-executed both engines. The standalone request must
+    # retain that exact prefix: replay it once and compare every checkpoint.
     with replay_worker.driver() as run:
-        def pinned(candidate):
-            # The legacy witness reducer compares to a frozen observation; do
-            # not let it delete commands that weren't deleted on the native end.
-            if len(candidate["steps"]) != len(request["steps"]) or _json(candidate) != _json(request):
-                raise ValueError("unverified standalone deletion")
-            response = run(candidate)
-            states = replay_compare.states(response)
-            if response.get("error") or list(states) != list(checkpoints):
-                raise ValueError("incomplete standalone checkpoint sequence")
-            for at, state in states.items():
-                if at != seq and replay_compare.compare_frame(checkpoints[at], state):
-                    raise ValueError("earlier divergence in standalone combat")
-            if _json(states[seq]) != _json(frame["predicted"]["state"]):
-                raise ValueError("different standalone model transition")
-            return response
-
-        case = differential.witness_with_worker(trace, index, pinned)
-    if case["seq"] != seq or _json(case["difference"]) != _json(expected):
+        response = run(request)
+    if response.get("error"):
+        raise ValueError(response["error"])
+    states = replay_compare.states(response)
+    if list(states) != list(checkpoints):
+        raise ValueError("incomplete standalone checkpoint sequence")
+    for at, state in states.items():
+        if at != seq and replay_compare.compare_frame(checkpoints[at], state):
+            raise ValueError("earlier divergence in standalone combat")
+    if _json(states[seq]) != _json(frame["predicted"]["state"]):
+        raise ValueError("different standalone model transition")
+    delta = replay_compare.compare_frame(checkpoints[seq], states[seq])
+    if not delta or _json(delta[0]) != _json(expected):
         raise ValueError("different first standalone field")
-    # Each replay exports its own uniquely named recording. The standalone
-    # input, observations and verifier do not depend on that path.
-    case.pop("source_file", None)
-    return case
+    return differential.checkpoint_witness(request, index, context["version_metadata"], seq,
+                                           checkpoints[seq]["observed"], delta[0])
 
 
 def _rooted(report: Record, reason: str) -> Record:

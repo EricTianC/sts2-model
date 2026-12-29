@@ -178,6 +178,11 @@ class RunReductionTest(unittest.TestCase):
         case = isolated["case"]
         self.assertEqual(case["request"]["steps"], steps)
         self.assertTrue(differential.verify_witness(case, worker)["reproduced"])
+        final = output["frames"].pop()
+        missing = run_reduction.reduce(source, self.out, budget=0)["isolation"]
+        self.assertEqual(missing["status"], "UNSUPPORTED")
+        self.assertIn("incomplete standalone", missing["reason"])
+        output["frames"].append(final)
         output["frames"][0]["state"] = {**output["frames"][0]["state"], "round_number": 2}
         unsupported = run_reduction.reduce(source, self.out, budget=0)["isolation"]
         self.assertEqual(unsupported["status"], "UNSUPPORTED")
