@@ -187,6 +187,7 @@ private def relicState (cs : CombatState) (p : Player) (hero : Creature) (turn :
     | "IRON_CLUB" => display == 3
     | "NUNCHAKU" | "PEN_NIB" | "TUNING_FORK" => display == 9
     | "JOSS_PAPER" => n == 4
+    | "BYRDPIP" => n ≥ 6  -- Byrdpip.UpdateDisplay: armed until evolved, even between combats.
     | _ => outcome != .victory && match name with
       | "KUNAI" | "KUSARIGAMA" | "SHURIKEN" | "ORNAMENTAL_FAN" | "LETTER_OPENER" => display == 2
       | "BRILLIANT_SCARF" => n == 5

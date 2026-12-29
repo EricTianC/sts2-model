@@ -54,6 +54,17 @@ class RelicReplayTest(WorkerTestCase):
         self.assertEqual(win["outcome"], "victory")
         self.assertEqual([r["status"] for r in win["players"]["1"]["relics"]], ["Active"] * 3 + ["Normal"] * 3)
 
+    def test_byrdpip_arms_on_the_sixth_swoop_and_survives_victory(self):
+        snap = make_snapshot(players=[{"draw": ["BYRD_SWOOP", "STRIKE_SILENT"], "relics": ["BYRDPIP"]}])
+        snap["run_state"]["players"][0]["relics"][0]["saved_properties"] = {"ints": {"SwoopsPlayed": 5}}
+        snap["combat_state"]["creatures"][1]["current_hp"] = 1
+        steps = [{"stepId": 1, "kind": "begin"},
+                 {"stepId": 2, "kind": "play_card", "player": 1, "card": 0, "entry": "BYRD_SWOOP", "target": 1}]
+        frames = replay_compare.states(self.call_worker(request_from_snapshot(snap, steps)))
+        self.assertEqual(frames[2]["outcome"], "victory")
+        relics = [frames[i]["players"]["1"]["relics"][0] for i in (1, 2)]
+        self.assertEqual([(r["display_amount"], r["status"]) for r in relics], [(5, "Normal"), (6, "Active")])
+
     def test_skill_and_exhaust_counters_arm_independently(self):
         snap = make_snapshot(players=[{"draw": ["DEFEND_SILENT"] * 3 + ["SHIV"] * 2,
                                       "relics": ["LETTER_OPENER", "TUNING_FORK", "JOSS_PAPER"]}])
