@@ -48,7 +48,10 @@ private def finishAction (s : Driver) (id : Option Nat) (r : HeadlessCardResult)
     Except String Driver := do
   if let some err := r.error then throw err
   if let some err := r.combat.deathEffectError then throw err
-  unless r.stream.isEmpty do throw "unconsumed combat choices"
+  if let (pid, cid, _) :: _ := r.stream then
+    if let some p := r.pending then
+      throw s!"invalid player choice {cid} for {pid}: expected {p.choiceId} for {p.chooser}"
+    throw "unconsumed combat choices"
   let mut qs := s.queues
   let mut pending := s.pending
   if let some choice := r.pending then
