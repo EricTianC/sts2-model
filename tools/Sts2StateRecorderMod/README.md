@@ -128,5 +128,5 @@ C# 测试工程零第三方 NuGet，覆盖 CRC-32、`FRM2` 帧头、双基准 `r
 dotnet build tools/Sts2StateRecorderMod/Sts2StateRecorderMod.csproj -c Release --nologo
 dotnet build tools/Sts2StateRecorderMod.Tests/Sts2StateRecorderMod.Tests.csproj -c Release --nologo
 dotnet run --no-build -c Release --project tools/Sts2StateRecorderMod.Tests/Sts2StateRecorderMod.Tests.csproj
-uv run python -m unittest tools.Sts2Replay.test_replay
+uv run python -m unittest discover -s tools/Sts2Replay -t . -p 'test_replay*.py'
 ```

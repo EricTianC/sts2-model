@@ -8,6 +8,14 @@
 lake build sts2sim
 ```
 
+Python 回归从仓库根目录运行：
+
+```bash
+uv run python -m unittest discover -s tools/Sts2Replay -t .
+```
+
+`replay_worker.driver` 复用一个已构建的进程。`combat_steps` 翻译录制动作，`protocol_restore` 与 `protocol_projection` 负责快照和投影，`replay_step` 构造单步，`replay_compare` 比较结果。`differential` 负责报告、见证和 CLI；`run_replay` / `run_projection` 对应连续整局。验证器身份保留 `protocol_sha256` 和 `differential_sha256` 的原有含义，另用 `processing_sha256` 记录各处理模块。
+
 ## 时间线查看器
 
 ```bash
@@ -71,6 +79,8 @@ uv run python -m tools.Sts2Replay.differential <new.sts2rec> --mode run --resume
 `--resume` 接同一局战斗中退出后重新进房的一份续录。保留退出前的动作和检查点，不结算中断战斗；重用投票后的进房起点，重置会话编号，重新推演同一战斗。存档快照只作对照，不回填状态。`combats` 统计战斗房间，`attempts` 还计入放弃的尝试。`seq` 为连续序号，`source_file`、`source_seq` 定位原记录。不能单独从存档起算。
 
 `inputs`（`sts2.run-input.v2`） 只含起始种子、角色、难度、账号进度、玩家动作及检查点位置。Lean 自行生成遭遇、洗牌顺序、事件、商店货架与价格、宝箱遗物和战后奖励，不从下一场快照恢复。`frames` 按录像顺序对照这些结果、战斗动作、永久牌组、生命、金币、遗物、药水及随机流。选项回调早于实际生效，事件结果在下一次选择或地图投票时对照。排查先看 `first_divergence.seq` 和 `differences`；后续推演失败仍保留已生成的帧。
+
+商店检查点是库存生成后、进房遗物触发前的状态。满栏药水可以稍后重试；因遗物禁止入栏时，奖励已结清。取消锻造仍占用选择编号。以上结果由 Lean 模型决定，录制只提交选择和观察时点。
 
 ## 单步差分
 
@@ -174,6 +184,8 @@ uv run python -m tools.Sts2Replay.omp_shards --triage-divergences .agent_works/o
 用 `nav_steps`、`finish_steps`、`stop_reason` 和汇总 `stop_reason_counts` 分析产出。`terminal` 表示有原生结算事件且无待选项，不代表 Lean 一致；`missing_terminal` 表示已离开可操作状态但缺结算，`max_steps` / `pending_choice` 表示截断。旧数据缺失标记为 `unknown`。对拍是否完整仍看 `MATCH`。
 
 ## 持久化长程 Fuzzing 档案库与可编程插件（`campaign.py` + `plugin_loader.py`）
+
+`scenario_spec`、`scenario_fuzz`、`scenario_policy`、`scenario_execution` 分管规格、生成、续玩与执行。批次以 `batch_worker` 为子进程入口，`batch_coverage`、`batch_evidence`、`batch_report` 分别处理覆盖、证据和报告。持久化工作由 `campaign_store`、`campaign_ingest`、`campaign_generators`、`campaign_tasks` 和 `campaign_recheck` 处理；CLI 仍从 `batch_oracle` 和 `campaign` 启动。
 
 用于跨多轮、跨会话（含 OMP 方式 1 + DeepSeek 夜间长跑）持续积累实机验证资产，并将目录锁定到 `game_version + assembly_sha256 + patch_ledger_hash`：
 
