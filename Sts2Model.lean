@@ -142,6 +142,22 @@ import Sts2Model.Command.CardPile
 import Sts2Model.Content.Encounters.Slots
 import Sts2Model.Core.NativeSort
 import Sts2Model.Combat.Driver
+import Sts2Model.Run.Acquisition.Lifecycle
+import Sts2Model.Run.Acquisition.Navigation
+import Sts2Model.Run.Acquisition.Cards
+import Sts2Model.Run.Acquisition.DeckEffects
+import Sts2Model.Run.Expedition.State
+import Sts2Model.Run.Expedition.Navigation
+import Sts2Model.Run.Expedition.Rewards
+import Sts2Model.Run.Expedition.Battle
+import Sts2Model.Run.Expedition.Pickups
+import Sts2Model.Run.Expedition.Merchant
+import Sts2Model.Run.Expedition.RestSite
+import Sts2Model.Run.Expedition.EventEffects
+import Sts2Model.Run.Expedition.Events
+import Sts2Model.Run.Expedition.Claims
+import Sts2Model.Run.Party.State
+import Sts2Model.Run.Party.Choices
 
 namespace Sts2Model
 

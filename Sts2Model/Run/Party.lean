@@ -1,63 +1,8 @@
-import Sts2Model.Run.Expedition
+import Sts2Model.Run.Party.Choices
 
-namespace Sts2Model.Run
+namespace Sts2Model.Run.PartyRun
 
 open Core Model Combat Hook Mechanics
-
-/-- Personal room state is indexed by native seat, not by network ID. -/
-structure PartySeat where
-  progress : ExpeditionProgress
-  rarityOdds : CardRarityOddsF32 := {}
-  potionOdds : PotionRewardOdds := {}
-  deriving Repr, BEq
-
-/-- One authoritative map, deck per player, act queue and shared allocator.
-    Only the current act's cursors are mutable. -/
-structure PartyRun where
-  nav : RunNavigationState
-  seats : List PartySeat
-  nextInstanceId : CardInstanceId
-  rooms : ActRoomSet
-  actId : String
-  remainingActs : List (String × ActRoomSet)
-  mapSelection : Rng
-  eventSelection : Rng
-  previousRoom : Option RoomType := none
-  treasureRelics : List ModelId := []
-  encounter : Option String := none
-  eventEnemies : Option (List Creature) := none
-  nextActionId : Nat := 0
-  nextHookId : Nat := 0
-  choiceSync : Multiplayer.PlayerChoiceSynchronizer := {}
-  deriving Repr, BEq
-
-namespace PartyRun
-
-def atSeat (run : PartyRun) (slot : Nat) : Except String Expedition := do
-  let some seat := run.seats[slot]? | throw "invalid player slot"
-  let rs := run.nav.runState
-  let some p := rs.players[slot]? | throw "missing player at slot"
-  let nav := { run.nav with
-    runState := { rs with players := [p], gold := p.gold }
-    rarityOdds := seat.rarityOdds, potionOdds := seat.potionOdds }
-  return { toExpeditionProgress := seat.progress, nav, actCount := 3
-           partyControlled := true, playerSlot := slot, companions := rs.players.eraseIdx slot, nextInstanceId := run.nextInstanceId }
-
-/-- Commit one player's effects to the party. Shared RNG and relic bag changes
-    are visible to the next slot. Never copy another player's HP or deck. -/
-def updateSeat (run : PartyRun) (slot : Nat) (s : Expedition) : Except String PartyRun := do
-  let some old := run.nav.runState.players[slot]? | throw "unknown player slot"
-  let [p] := s.nav.runState.players | throw "expected one room effect recipient"
-  unless slot < run.seats.length && p.playerId == old.playerId && s.playerSlot == slot do
-    throw "room effect recipient changed"
-  let players := run.nav.runState.players.set slot { p with gold := s.nav.runState.gold }
-  let rs := { s.nav.runState with players, gold := if slot == 0 then s.nav.runState.gold else run.nav.runState.gold }
-  let nav := { s.nav with runState := rs, rarityOdds := run.nav.rarityOdds, potionOdds := run.nav.potionOdds }
-  let seat : PartySeat := ⟨s.toExpeditionProgress,s.nav.rarityOdds,s.nav.potionOdds⟩
-  return { run with nav, seats := run.seats.set slot seat, nextInstanceId := s.nextInstanceId }
-
-def allAt (run : PartyRun) (phase : ExpeditionPhase) : Bool :=
-  !run.seats.isEmpty && run.seats.all (·.progress.phase == phase)
 
 /-- MapSelectionSynchronizer.cs:89–147. Votes below are the complete ballot
     in slot order. Even a unanimous vote uses the dedicated RNG. -/
@@ -121,10 +66,27 @@ private def nextEvent (run : PartyRun) (env : EffectEnv) : Except String (String
   let ev := ActRoomSet.modifyNextEvent rs.players rs.currentActIndex (ModelId.mkEvent id)
   return (ev.entry, rooms)
 
+/-- MerchantRoom.cs:47–65 publishes an inventory while AfterRoomEntered
+    and automatic purchases are still pending. No snapshot rollback is needed. -/
+inductive Arrival where
+  | ready (run : PartyRun)
+  | merchant (stocked : PartyRun) (pointType : MapPointType) (flight : Bool)
+
+def Arrival.finish (arrival : Arrival) (env : EffectEnv) : Except String PartyRun := do
+  match arrival with
+  | .ready run => pure run
+  | .merchant stocked pointType flight =>
+    let mut cur := stocked
+    for slot in [:stocked.seats.length] do
+      let s ← cur.atSeat slot
+      let entered := s.afterRoomEntry env.runRelic pointType flight
+      cur ← cur.updateSeat slot (← Expedition.openShop env entered)
+    return cur
+
 /-- RunManager.cs:952–1010,1045–1085,1298–1309. Draw the room once, then
     enter it for each owner from the same previous coordinate and floor. -/
-def enter (run : PartyRun) (env : EffectEnv) (coord : MapCoord)
-    (ancient : Expedition → ActRoomSet → Except String Expedition) : Except String PartyRun := do
+def arrive (run : PartyRun) (env : EffectEnv) (coord : MapCoord)
+    (ancient : Expedition → ActRoomSet → Except String Expedition) : Except String Arrival := do
   unless run.allAt .map && (← run.nav.travelable env.runRelic).contains coord do throw "illegal party move"
   let some pt := run.nav.actMap.getPoint coord | throw "missing room coordinate"
   let (room, start) ← match pt.pointType with
@@ -149,102 +111,27 @@ def enter (run : PartyRun) (env : EffectEnv) (coord : MapCoord)
     encounter := some id
     if room == .boss && cur.nav.runState.isDread then
       cur := { cur with nav.runState.dominion := none }
+  let mut merchant := none
   for slot in [:cur.seats.length] do
     let s ← cur.atSeat slot
     let before := { s with
       nav.currentCoord := run.nav.currentCoord, nav.visited := run.nav.visited
       nav.runState.totalFloors := run.nav.runState.totalFloors }
-    let entered ← if pt.pointType == .ancient then ancient before cur.rooms
-      else before.step env (.enterPoint coord room)
-    let result ← match event with
-      | some id => entered.step env (.enterEvent id)
-      | none => if room == .shop then entered.step env .stockCharacterMerchant else pure entered
-    cur ← cur.updateSeat slot result
-  return { cur with rooms := cur.rooms.markVisited room, encounter, eventEnemies := none, previousRoom := some room }
-
-private def eventChoice (env : EffectEnv) (s : Expedition) (slot : Nat) :
-    Except String (String × String × Bool) := do
-  let .event (.active id page _ vars) := s.phase | throw "no active event"
-  let some spec := env.eventSpec id | throw s!"unknown event: {id}"
-  let some opt := (spec.options page s.eventContext s.currentHp s.maxHp vars)[slot]?
-    | throw "event option index out of range"
-  if opt.isLocked then throw "event option is locked"
-  return (id,page,spec.isShared)
-
-/-- EventSynchronizer.cs:146–187. Resolve a shared page only after every
-    player has voted. Each player's card selections remain their own. -/
-def sharedEvent (run : PartyRun) (env : EffectEnv)
-    (votes : List (Nat × Option (List CardInstanceId))) : Except String PartyRun := do
-  unless votes.length == run.seats.length do throw "expected one event vote per seat"
-  let mut current := none
-  for ((choice,_),slot) in votes.zipIdx do
-    let (id,page,shared) ← eventChoice env (← run.atSeat slot) choice
-    unless shared && (current.isNone || current == some (id,page)) do throw "not a shared event page"
-    current := some (id,page)
-  let (some winner, next) := run.eventSelection.nextItem (votes.map Prod.fst) | throw "empty event ballot"
-  let mut cur := { run with eventSelection := next }
-  for ((_,selected),slot) in votes.zipIdx do
-    let s ← cur.atSeat slot
-    let next ← { s with eventEnemies := cur.eventEnemies, nav.runState.currentRoom := .event }.step env
-      (.chooseEventOption winner selected)
-    cur ← cur.updateSeat slot next
-    if let some enemies := next.eventEnemies then
-      let some id := next.encounter | throw "event did not supply a combat ID"
-      if cur.encounter.any (· != id.entry) then throw "event combat mismatch"
-      cur := { cur with encounter := some id.entry, eventEnemies := some enemies }
-  return cur
-
-/-- Only actions that resolve an existing offer may be submitted by a seat.
-    Room, encounter, item and reward injection belong to the resolved API. -/
-def choose (run : PartyRun) (env : EffectEnv) (slot : Nat) (action : ExpeditionAction) :
-    Except String PartyRun := do
-  let s ← run.atSeat slot
-  match action with
-  | .chooseEventOption i _ =>
-    let (_,_,shared) ← eventChoice env s i
-    if shared then throw "shared event requires a ballot"
-  | .chooseAncientRelic .. | .chooseRelicCard .. | .chooseRelicBundle .. | .chooseRelicCards ..
-  | .buyMerchantCard .. | .buyMerchantPotion .. | .buyMerchantRelic .. | .removeMerchantCard ..
-  | .restHeal | .restSmith .. | .restLift | .restDig .. | .restCook .. | .restClone | .restKindle
-  | .restEvolve | .restRestore | .restHatch
-  | .crystalSphereSetTool .. | .crystalSphereClick .. | .claimGold .. | .chooseCard ..
-  | .rerollCardReward .. | .sacrificeCardReward .. | .claimPotion .. | .claimRelic ..
-  | .claimCardRemoval .. | .discardPotion .. | .skipReward .. | .leaveRewards => pure ()
-  | .leaveRoom =>
-    if run.nav.runState.currentRoom == .treasure && (!s.openedTreasureChest || !run.treasureRelics.isEmpty) then
-      throw "unresolved treasure chest"
-  | _ => throw "not a personal room choice"
-  let updated ← run.updateSeat slot (← s.step env action)
-  let updated := if updated.nav.eventOnlyAct != run.nav.eventOnlyAct then
-      let (players, m) := attachSpoilsMapToActMap updated.nav.runState.players updated.nav.actMap
-        updated.nav.runState.currentActIndex
-      { updated with nav.runState.players := players, nav.actMap := m }
-    else updated
-  -- One player finishing early does not close the room for their teammates.
-  if updated.allAt .map || updated.allAt .nextAct then return updated
-  return { updated with nav.runState.currentRoom := run.nav.runState.currentRoom }
-
-/-- MendRestSiteOption.cs:76–151: the giver spends the option and reserves
-    the choice ID; the target gets AfterRestSiteHeal, not Heal's reward set. -/
-def mend (run : PartyRun) (env : EffectEnv) (slot target : Nat) : Except String PartyRun := do
-  let giver ← run.atSeat slot
-  let recipient ← run.atSeat target
-  unless run.nav.runState.currentRoom == .restSite && giver.phase == .room && slot != target do
-    throw "mend requires a teammate at a rest site"
-  if giver.usedRestSite || giver.usedRestOptions.contains .mend then throw "mend already used"
-  let [owner] := giver.nav.runState.players | throw "missing mend owner"
-  let [player] := recipient.nav.runState.players | throw "missing mend target"
-  let sync := if run.choiceSync.nextChoiceIds.isEmpty then
-      Multiplayer.PlayerChoiceSynchronizer.init (run.nav.runState.players.map (·.playerId))
-    else run.choiceSync
-  let (sync,id) := sync.reserveChoiceId owner.playerId
-  let sync := sync.recordChoice owner.playerId id (.creature player.creatureId)
-  let cur ← run.updateSeat slot { giver with
-    usedRestSite := shouldDisableRemainingRestSiteOptions env.runRelic owner
-    usedRestOptions := giver.usedRestOptions ++ [.mend] }
-  let healed := recipient.healAtRest env player
-  return { cur with choiceSync := sync, seats := cur.seats.modify target fun t =>
-    { t with progress.currentHp := healed.currentHp, progress.maxHp := healed.maxHp } }
+    if room == .shop then
+      let (moved, kind, flight) ← Expedition.moveToPoint env before coord room
+      merchant := some (kind, flight)
+      cur ← cur.updateSeat slot (← moved.stockCharacter env)
+    else
+      let entered ← if pt.pointType == .ancient then ancient before cur.rooms
+        else before.step env (.enterPoint coord room)
+      let result ← match event with
+        | some id => entered.step env (.enterEvent id)
+        | none => pure entered
+      cur ← cur.updateSeat slot result
+  let arrived := { cur with rooms := cur.rooms.markVisited room, encounter, eventEnemies := none, previousRoom := some room }
+  match merchant with
+  | none => return .ready arrived
+  | some (kind, flight) => return .merchant arrived kind flight
 
 /-- ActChangeSynchronizer waits for everyone, including at the Architect. -/
 def finishAct (run : PartyRun) (env : EffectEnv) (finalEncounter : PartyRun → PartyRun) : Except String PartyRun := do
@@ -258,5 +145,4 @@ def finishAct (run : PartyRun) (env : EffectEnv) (finalEncounter : PartyRun → 
     cur ← cur.updateSeat i (← (← cur.atSeat i).step env action)
   return cur
 
-end PartyRun
-end Sts2Model.Run
+end Sts2Model.Run.PartyRun

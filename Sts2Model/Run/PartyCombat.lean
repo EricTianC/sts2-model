@@ -36,16 +36,16 @@ def setupBattle (run : PartyRun) (env : EffectEnv) (enemies : List Creature) (sl
     let s ← cur.atSeat slot
     let (c,p,next,stream,marked) ← Expedition.prepareCombatPlayer env
       { s with nav.runState.rngSet.shuffle := shuffle } cur.nextInstanceId
-    players := players ++ [p]
-    allies := allies ++ [c]
+    players := p :: players
+    allies := c :: allies
     shuffle := stream
     let history := cur.nav.markedCombatHistory ++ marked.map (fun m => (rs.totalFloors,p.playerId,m))
     cur ← cur.updateSeat slot { s with
       nextInstanceId := next, nav.markedCombatHistory := history,
       encounter := some (ModelId.mkEncounter id), phase := .combat, escapeGoldRule := escape }
-  let base := Expedition.combatStateFor rs allies enemies players cur.nextInstanceId shuffle
+  let base := Expedition.combatStateFor rs allies.reverse enemies players.reverse cur.nextInstanceId shuffle
   let cs := { base with actIndex := act, encounterSlots := slots, encounterSize := enemies.length, encounterIsWeak := weak }
-  let sync := if run.choiceSync.nextChoiceIds.isEmpty then PlayerChoiceSynchronizer.init ids else run.choiceSync
+  let sync := run.choicesFor ids
   -- Player.cs:817–825 / NetCombatCardDb.cs:33–47: the shuffled piles are
   -- registered before opening effects can move, create or remove any card.
   return { toDriver := Driver.init cs sync run.nextActionId run.nextHookId, run := cur }
@@ -54,11 +54,7 @@ def setupBattle (run : PartyRun) (env : EffectEnv) (enemies : List Creature) (sl
 def act (b : PartyBattle) (env : EffectEnv) (slot : Nat) (input : ExpeditionCombatInput)
     : Except String PartyBattle := do
   unless b.outcome == .ongoing && b.combat.isInProgress do throw "combat is over"
-  let cs := b.combat
-  if cs.shuffleRng.isNone || cs.monsterAiRng.isNone || cs.nicheRng.isNone ||
-      cs.combatEnergyCostsRng.isNone || cs.combatCardSelectionRng.isNone || cs.combatOrbsRng.isNone ||
-      cs.combatCardGenerationRng.isNone || cs.combatPotionGenerationRng.isNone then
-    throw "missing named combat RNG"
+  discard (Expedition.combatRngs b.run.nav.runState.rngSet b.combat)
   let some p := b.combat.players[slot]? | throw "unknown combat slot"
   return { b with toDriver := ← input.apply b.toDriver env p.playerId }
 

@@ -149,10 +149,6 @@ def prepareRecordedRun (seed character : String) (epochs seen : List String) (ru
   let id := character.toUpper
   prepareRun seed profile [id] acts (recordedUnlocks id epochs) true
 
-private def navigationRngs (seeded : PlayerRngSet) : PlayerRunRngs :=
-  { rewards := some seeded.rewards, shops := some seeded.shops, transformations := some seeded.transformations
-    nonCombatGeneration := some seeded.nonCombatGeneration }
-
 private def SeededRun.initialState (run : SeededRun) (index : Nat) : Except String RunState := do
   let first :: _ := run.party | throw "missing starting player"
   return { runSeed := run.rngSet.seed, rngSet := run.rngSet, players := run.party.map (·.player)
@@ -162,7 +158,7 @@ private def SeededRun.initialState (run : SeededRun) (index : Nat) : Except Stri
 private def SeededRun.initialNavigation (run : SeededRun) (state : RunState) (map : ActMap) : RunNavigationState :=
   { runState := state, actMap := map, currentCoord := map.startPoint, grabBag := run.sharedBag
     rarityOdds.isScarcity := run.profile.has .scarcity
-    playerRngs := run.party.map fun seat => (seat.player.playerId, navigationRngs seat.rngs) }
+    playerRngs := run.party.map fun seat => (seat.player.playerId, PlayerRunRngs.ofSeeded seat.rngs) }
 
 private def SeededPlayer.progress (seat : SeededPlayer) (multiplayer : Bool) : Except String ExpeditionProgress := do
   let id := seat.player.characterId.entry
@@ -242,7 +238,8 @@ private def enterAct (run : PartyRun) : Except String PartyRun := do
     let dominion ← bossDominion (run.rooms.secondBoss.getD boss)
     cur := { cur with nav.runState.dominion := some dominion }
   if rs.currentActIndex == 0 then
-    return ← cur.enter vanillaEffectEnv cur.nav.actMap.startPoint Expedition.enterNativeAncient
+    let arrival ← cur.arrive vanillaEffectEnv cur.nav.actMap.startPoint Expedition.enterNativeAncient
+    return ← arrival.finish vanillaEffectEnv
   if rs.isDread then
     for i in [:run.seats.length] do
       let s ← cur.atSeat i
@@ -250,9 +247,7 @@ private def enterAct (run : PartyRun) : Except String PartyRun := do
       let deck : DeckAcquisition := ⟨p, p.gold, s.currentHp, s.maxHp, cur.nextInstanceId⟩
       let curse := Mechanics.mkAscendersBane cur.nextInstanceId p.playerId
       let added ← deck.add vanillaRunRelicRegistry vanillaEffectEnv.upgradeSpec curse
-      cur ← cur.updateSeat i { s with
-        nav.runState.players := [added.owner], nav.runState.gold := added.gold
-        currentHp := added.hp, maxHp := added.maxHp, nextInstanceId := added.nextId }
+      cur ← cur.updateSeat i (s.commitDeck added)
   return cur
 
 /-- RunManager.EnterAct enters Neow before AfterActEntered. Later acts open
@@ -262,12 +257,10 @@ def SeededRun.begin (run : SeededRun) : Except String PartyRun := do
   let multiplayer := decide (run.party.length > 1)
   let seats ← run.party.mapM fun seat => do
     pure ({ progress := ← seat.progress multiplayer, rarityOdds := map.nav.rarityOdds } : PartySeat)
-  let stream := fun label => Rng.ofSeed (run.rngSet.seed + xxh64String label)
   let party : PartyRun :=
     { nav := map.nav, seats, rooms := run.first.rooms, actId := run.first.id
       remainingActs := [(run.second.id,run.second.rooms),(run.third.id,run.third.rooms)]
-      nextInstanceId := run.nextInstanceId, mapSelection := stream "map_point_selection"
-      eventSelection := stream "event_synchronizer" }
+      nextInstanceId := run.nextInstanceId, toRunSession := RunSession.start run.rngSet.seed }
   enterAct party
 
 /-- Consume the already allocated next act without drawing new room queues or bags. -/
@@ -284,14 +277,19 @@ def advancePartyAct (run : PartyRun) : Except String PartyRun := do
     nav := map.nav, seats, rooms, actId := id, remainingActs := rest
     previousRoom := none, encounter := none, eventEnemies := none }
 
+/-- Arrival after the map vote, including room creation, before shop entry hooks. -/
+def arriveParty (run : PartyRun) (coord : MapCoord) : Except String PartyRun.Arrival := do
+  let arrival ← run.arrive vanillaEffectEnv coord Expedition.enterNativeAncient
+  if let .ready entered := arrival then
+    if let some id := entered.encounter then
+      let some act := [overgrowthActSpec,underdocksActSpec,hiveActSpec,gloryActSpec].find? (·.actId == run.actId)
+        | throw s!"unknown act: {run.actId}"
+      unless act.encounters.any (fun e => e.id == id && e.roomType == entered.nav.runState.currentRoom) do
+        throw s!"invalid encounter for {run.actId}: {id}"
+  return arrival
+
 def travelParty (run : PartyRun) (votes : List MapCoord) : Except String PartyRun := do
   let (coord, next) ← run.resolveMapVote vanillaRunRelicRegistry votes
-  let entered ← next.enter vanillaEffectEnv coord Expedition.enterNativeAncient
-  if let some id := entered.encounter then
-    let some act := [overgrowthActSpec,underdocksActSpec,hiveActSpec,gloryActSpec].find? (·.actId == run.actId)
-      | throw s!"unknown act: {run.actId}"
-    unless act.encounters.any (fun e => e.id == id && e.roomType == entered.nav.runState.currentRoom) do
-      throw s!"invalid encounter for {run.actId}: {id}"
-  return entered
+  (← arriveParty next coord).finish vanillaEffectEnv
 
 end Sts2Model.Content
