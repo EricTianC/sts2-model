@@ -2,8 +2,8 @@
   Executable unit tests covering all 23 Wave 6B combat-reaction, multiplayer tank/cover,
   block-trigger, damage-trigger, power-reaction, and combat-end-reward Powers.
 -/
-import Sts2Model
-import Sts2Model.Run.Expedition
+import Sts2Model.Content.Registry
+import Sts2Tests.Fixtures.BattleFixture
 
 namespace Sts2Tests.PowerWave6BTests
 
@@ -51,17 +51,7 @@ private def mkEnemy (id : CreatureId := 200) (hp : Nat := 80) (maxHp : Nat := 80
   , currentHp := hp, maxHp := maxHp, block := blk
   , monster := some { modelId := ModelId.mkMonster "BIG_DUMMY" }, powers := powers }
 
-private def mkState (players : List Player) (allies : List Creature) (enemies : List Creature)
-    (seed : UInt64 := 6062) : CombatState :=
-  { combatId := 1, roundNumber := 1, currentSide := .player, isInProgress := true
-  , players := players, allies := allies, enemies := enemies, nextInstanceId := 500
-  , rng := Rng.ofSeed seed
-  , shuffleRng := some (Rng.ofSeed (seed + 1))
-  , combatEnergyCostsRng := some (Rng.ofSeed (seed + 2))
-  , combatCardSelectionRng := some (Rng.ofSeed (seed + 3))
-  , combatOrbsRng := some (Rng.ofSeed (seed + 4))
-  , combatCardGenerationRng := some (Rng.ofSeed (seed + 5))
-  , combatPotionGenerationRng := some (Rng.ofSeed (seed + 6)) }
+open Sts2Tests.BattleFixture (mkState)
 
 private def findC (cs : CombatState) (cid : CreatureId) : Creature :=
   (cs.findCreature cid).getD default
@@ -77,11 +67,11 @@ private def testBeaconOfHope : Bool :=
   let p2 := mkPlayer 2 102 "SILENT"
   let a1 := mkAlly 101 1 "IRONCLAD" 70 70 0 (powers := [mkPow 10 "BEACON_OF_HOPE_POWER" 101 1 .buff .single])
   let a2 := mkAlly 102 2 "SILENT" 70 70 0 (powers := [mkPow 11 "BEACON_OF_HOPE_POWER" 102 1 .buff .single])
-  let cs0 := mkState [p1, p2] [a1, a2] [mkEnemy 200]
+  let cs0 := mkState 6062 [p1, p2] [a1, a2] [mkEnemy 200]
   -- P1 gains 10 block -> gives P2 5 unpowered block -> P2's Beacon gives P1 2 (5 * 0.5 = 2.5 -> 2) -> P1 flag blocks loop!
   let (cs1, _) := gainBlock cs0 (vanillaBehaviorRegistry cs0) 101 (Dec.ofNat 10) BlockProps.card none
   -- Also test < 2 block (50% < 1m) gives nothing
-  let csSmall0 := mkState [p1, p2] [a1, a2] [mkEnemy 200]
+  let csSmall0 := mkState 6062 [p1, p2] [a1, a2] [mkEnemy 200]
   let (csSmall1, _) := gainBlock csSmall0 (vanillaBehaviorRegistry csSmall0) 101 (Dec.ofNat 1) BlockProps.card none
   (findC cs1 101).block == 12 && (findC cs1 102).block == 5 &&
     (findC csSmall1 101).block == 1 && (findC csSmall1 102).block == 0
@@ -90,7 +80,7 @@ private def testBeaconOfHope : Bool :=
 private def testJuggernaut : Bool :=
   let p1 := mkPlayer 1 101 "IRONCLAD"
   let a1 := mkAlly 101 1 "IRONCLAD" 70 70 0 (powers := [mkPow 10 "JUGGERNAUT_POWER" 101 7])
-  let cs0 := mkState [p1] [a1] [mkEnemy 200 50 50, mkEnemy 201 50 50]
+  let cs0 := mkState 6062 [p1] [a1] [mkEnemy 200 50 50, mkEnemy 201 50 50]
   let (cs1, _) := gainBlock cs0 (vanillaBehaviorRegistry cs0) 101 (Dec.ofNat 5) BlockProps.card none
   let totalLost := (50 - (findC cs1 200).currentHp) + (50 - (findC cs1 201).currentHp)
   let (csZero, _) := gainBlock cs0 (vanillaBehaviorRegistry cs0) 101 Dec.zero BlockProps.card none
@@ -103,7 +93,7 @@ private def testCompost : Bool :=
   let p2 := mkPlayer 2 102 "IRONCLAD" 1
   let a1 := mkAlly 101 1 "SILENT" 70 70 0 (powers := [mkPow 10 "COMPOST_POWER" 101 2])
   let a2 := mkAlly 102 2 "IRONCLAD" 70 70 0
-  let cs0 := mkState [p1, p2] [a1, a2] [mkEnemy 200 10 10, mkEnemy 201 50 50]
+  let cs0 := mkState 6062 [p1, p2] [a1, a2] [mkEnemy 200 10 10, mkEnemy 201 50 50]
   let (cs1, _) := kill cs0 (vanillaBehaviorRegistry cs0) 200 true
   let e1 := ((cs1.findPlayer 1).bind (·.combatState)).map (·.energy)
   let e2 := ((cs1.findPlayer 2).bind (·.combatState)).map (·.energy)
@@ -115,7 +105,7 @@ private def testCoveredAndIntercept : Bool :=
   let p2 := mkPlayer 2 102 "SILENT"
   let a1 := mkAlly 101 1 "IRONCLAD" 70 70 0
   let a2 := mkAlly 102 2 "SILENT" 70 70 0
-  let cs0 := mkState [p1, p2] [a1, a2] [mkEnemy 200 50 50]
+  let cs0 := mkState 6062 [p1, p2] [a1, a2] [mkEnemy 200 50 50]
   let covTmpl : PowerInstance :=
     { instanceId := 0, modelId := ModelId.mkPower "COVERED_POWER", ownerId := 102
     , powerType := .buff, stackType := .single, instanceType := .instanced }
@@ -145,7 +135,7 @@ private def testTankAndGuarded : Bool :=
   let p2 := mkPlayer 2 102 "SILENT"
   let a1 := mkAlly 101 1 "IRONCLAD" 70 70 0
   let a2 := mkAlly 102 2 "SILENT" 70 70 0
-  let cs0 := mkState [p1, p2] [a1, a2] [mkEnemy 200 50 50]
+  let cs0 := mkState 6062 [p1, p2] [a1, a2] [mkEnemy 200 50 50]
   let tankTmpl : PowerInstance :=
     { instanceId := 0, modelId := ModelId.mkPower "TANK_POWER", ownerId := 101
     , powerType := .buff, stackType := .single }
@@ -167,7 +157,7 @@ private def testFlameBarrierAndReflect : Bool :=
   let a1 := mkAlly 101 1 "IRONCLAD" 70 70 10 (powers :=
     [mkPow 10 "FLAME_BARRIER_POWER" 101 4, mkPow 11 "REFLECT_POWER" 101 2])
   let e1 := mkEnemy 200 50 50
-  let cs0 := mkState [p1] [a1] [e1]
+  let cs0 := mkState 6062 [p1] [a1] [e1]
   -- Enemy hits P1 for 8 powered -> all 8 blocked -> FlameBarrier deals 4 + Reflect deals 8 = 12 to e1 (50 -> 38)
   let (csHit, _) := damageSingleTarget cs0 (vanillaBehaviorRegistry cs0) 101 (Dec.ofNat 8)
     DamageProps.monsterMove (some 200) none
@@ -186,7 +176,7 @@ private def testRoyaltiesAndForbiddenGrimoire : Bool :=
   let a1 := mkAlly 101 1 "IRONCLAD" 70 70 0 (powers :=
     [mkPow 10 "ROYALTIES_POWER" 101 25, mkPow 11 "FORBIDDEN_GRIMOIRE_POWER" 101 1])
   let e1 := mkEnemy 200 6 6
-  let cs0 := mkState [p1] [a1] [e1]
+  let cs0 := mkState 6062 [p1] [a1] [e1]
   let actMap : ActMap :=
     { points := [{ coord := ⟨0, 0⟩, pointType := .monster, children := [] }]
     , startPoint := ⟨0, 0⟩, bossPoint := ⟨0, 0⟩ }
@@ -225,8 +215,8 @@ private def testHailstorm : Bool :=
   let pFrost := mkPlayer 1 101 "DEFECT" 3 (orbs := [frost])
   let pPlasma := mkPlayer 1 101 "DEFECT" 3 (orbs := [plasma])
   let a1 := mkAlly 101 1 "DEFECT" 70 70 0 (powers := [mkPow 10 "HAILSTORM_POWER" 101 9])
-  let csF := endSide (mkState [pFrost] [a1] [mkEnemy 200 50 50, mkEnemy 201 50 50]) .player
-  let csP := endSide (mkState [pPlasma] [a1] [mkEnemy 200 50 50, mkEnemy 201 50 50]) .player
+  let csF := endSide (mkState 6062 [pFrost] [a1] [mkEnemy 200 50 50, mkEnemy 201 50 50]) .player
+  let csP := endSide (mkState 6062 [pPlasma] [a1] [mkEnemy 200 50 50, mkEnemy 201 50 50]) .player
   (findC csF 200).currentHp == 41 && (findC csF 201).currentHp == 41 &&
     (findC csP 200).currentHp == 50 && (findC csP 201).currentHp == 50
 
@@ -235,7 +225,7 @@ private def testKnockdown : Bool :=
   let p1 := mkPlayer 1 101 "IRONCLAD"
   let p2 := mkPlayer 2 102 "SILENT"
   let e1 := mkEnemy 200 80 80 0 (powers := [mkPow 10 "KNOCKDOWN_POWER" 200 2 .debuff .counter (some 101)])
-  let cs0 := mkState [p1, p2] [mkAlly 101 1 "IRONCLAD", mkAlly 102 2 "SILENT"] [e1]
+  let cs0 := mkState 6062 [p1, p2] [mkAlly 101 1 "IRONCLAD", mkAlly 102 2 "SILENT"] [e1]
   let reg := vanillaBehaviorRegistry cs0
   let (_, rApp) := damageSingleTarget cs0 reg 200 (Dec.ofNat 10) DamageProps.card (some 101) none
   let (_, rOther) := damageSingleTarget cs0 reg 200 (Dec.ofNat 10) DamageProps.card (some 102) none
@@ -250,7 +240,7 @@ private def testLethality : Bool :=
   let s2 := mkCard! "STRIKE_IRONCLAD" 1 21
   let p1 := mkPlayer 1 101 "NECROBINDER" 5 (hand := [s1, s2])
   let a1 := mkAlly 101 1 "NECROBINDER" 70 70 0 (powers := [mkPow 10 "LETHALITY_POWER" 101 50])
-  let cs0 := mkState [p1] [a1] [mkEnemy 200 80 80]
+  let cs0 := mkState 6062 [p1] [a1] [mkEnemy 200 80 80]
   -- First Strike (base 6): 6 * 1.5 = 9 (80 -> 71)
   let r1 := execPlayCardHeadless vanillaEffectEnv cs0 1 20 (some 200)
   -- Second Strike (base 6): no Lethality boost -> 6 (71 -> 65)
@@ -268,7 +258,7 @@ private def testOnHitDebuffPowers : Bool :=
   let a2 := mkAlly 102 2 "IRONCLAD" 70 70 0
   let osty := mkOsty 150 1 20
   let e1 := mkEnemy 200 80 80 4
-  let cs0 := mkState [p1, p2] [a1, a2, osty] [e1]
+  let cs0 := mkState 6062 [p1, p2] [a1, a2, osty] [e1]
   -- P1 hits e1 for 10 (4 blocked + 6 unblocked = 10 total): MonarchsGaze(-2 Str) + ReaperForm(20 Doom), NOT Underworld
   let (cs1, _) := damageSingleTarget cs0 (vanillaBehaviorRegistry cs0) 200 (Dec.ofNat 10) DamageProps.card (some 101) none
   -- Osty hits e1 for 5: ReaperForm(+10 Doom => 30), NOT Underworld (pet of owner)
@@ -289,7 +279,7 @@ private def testRupture : Bool :=
   let hemo := mkCard! "HEMOKINESIS" 1 20
   let p1 := mkPlayer 1 101 "IRONCLAD" 3 (hand := [hemo])
   let a1 := mkAlly 101 1 "IRONCLAD" 70 70 0 (powers := [mkPow 10 "RUPTURE_POWER" 101 2])
-  let cs0 := mkState [p1] [a1] [mkEnemy 200 80 80]
+  let cs0 := mkState 6062 [p1] [a1] [mkEnemy 200 80 80]
   -- Hemokinesis deals 2 self HP loss then 15 attack to e1: Rupture must defer +2 Str until AFTER the 15 damage!
   let rCard := execPlayCardHeadless vanillaEffectEnv cs0 1 20 (some 200)
   let okCard := (findC rCard.combat 200).currentHp == 65 &&
@@ -315,7 +305,7 @@ private def testPowerAmountReactions : Bool :=
     [ mkPow 10 "SHROUD_POWER" 101 4
     , mkPow 11 "SLEIGHT_OF_FLESH_POWER" 101 6
     , mkPow 12 "VICIOUS_POWER" 101 1 ])
-  let cs0 := mkState [p1] [a1] [mkEnemy 200 80 80]
+  let cs0 := mkState 6062 [p1] [a1] [mkEnemy 200 80 80]
   -- Play Bash (8 dmg + 2 Vuln): Vicious draws 1 card; SleightOfFlesh deals 6 unpowered dmg (80 - 8 - 6 = 66)
   let rBash := execPlayCardHeadless vanillaEffectEnv cs0 1 20 (some 200)
   -- Apply Doom via applyPower + drainPowerReactions: Shroud gives +4 block AND SleightOfFlesh deals +6 dmg (66 -> 60)
@@ -343,7 +333,7 @@ private def testTheGambitUnmovableAndRegistry : Bool :=
   let p1 := mkPlayer 1 101 "IRONCLAD" 5 (hand := [def1, def2])
   let a1 := mkAlly 101 1 "IRONCLAD" 70 70 0 (powers :=
     [mkPow 10 "THE_GAMBIT_POWER" 101 1 .debuff .single, mkPow 11 "UNMOVABLE_POWER" 101 1])
-  let cs0 := mkState [p1] [a1] [mkEnemy 200 50 50]
+  let cs0 := mkState 6062 [p1] [a1] [mkEnemy 200 50 50]
   -- 1st Defend: Unmovable doubles 5 -> 10 block; 2nd Defend: not doubled (+5 -> 15 block)
   let r1 := execPlayCardHeadless vanillaEffectEnv cs0 1 20 none
   let r2 := execPlayCardHeadless vanillaEffectEnv r1.combat 1 21 none
