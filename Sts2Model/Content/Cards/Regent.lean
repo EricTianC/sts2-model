@@ -567,6 +567,7 @@ def regentCardsChunk1 : List CardDef := [
   , hooks := some (fun _ => kinglyKickBehavior) },
   { id := "KINGLY_PUNCH"
   , className := "KinglyPunch"
+  , growthOnDowngrade := .damage
   , baseCost := 1
   , cardType := .attack
   , rarity := .uncommon

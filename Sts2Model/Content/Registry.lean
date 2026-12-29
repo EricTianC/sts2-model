@@ -384,13 +384,12 @@ private def lookupMonsterFast (k : String) : Option MonsterBlueprint := monsterM
 def lookupMonsterBlueprintByEntry (k : String) : Option MonsterBlueprint :=
   monsterBlueprintEntries.lookup k
 
-/-- Instantiate any vanilla `CardDef` (all 717 cards) into a mutable `CardInstance`. -/
+/-- Instantiate a vanilla `CardDef` as a mutable `CardInstance`. -/
 def instantiateCard (entry : String) (owner : PlayerId) (id : CardInstanceId) : Option CardInstance :=
   (lookupCardDef entry).map (·.instantiate owner id)
 
-/-- Upgrade lookup table over all 717 vanilla cards. -/
 def lookupCardUpgrade : CardUpgradeLookup :=
-  fun entry => (lookupCardDef entry).map fun d => (d.maxUpgradeLevel, d.upgradeOps)
+  fun entry => (lookupCardDef entry).map CardDef.toCardUpgradeSpec
 
 def vanillaUpgradeCard (card : CardInstance) : Except String CardInstance :=
   Sts2Model.Command.upgradeCardWith lookupCardUpgrade card
@@ -497,7 +496,7 @@ def vanillaBehaviorRegistry (cs : CombatState) : BehaviorRegistry := fun mid =>
     let hooks := (lookupCardHookBehavior mid.entry).elim HookBehavior.neutral (· cs)
     { hooks with
       instantiateCard := (lookupCardDef mid.entry).map CardDef.instantiate
-      cardUpgradeSpec := (lookupCardDef mid.entry).map fun d => (d.maxUpgradeLevel, d.upgradeOps)
+      cardUpgradeSpec := lookupCardUpgrade mid.entry
       isColorlessCard := isVisualColorlessCard mid.entry }
   else if mid.category == ModelCategory.enchantment.slug then
     (lookupEnchantmentBehavior mid.entry).elim HookBehavior.neutral (· cs)

@@ -65,8 +65,8 @@ def pickup (env : EffectEnv) (s : Expedition) (p : Player) (mid : ModelId) :
     if s.currentHp == 0 then return none
     let candidates ← p.deck.filterM fun c => do
       if !c.isRemovable then return false
-      let some (limit, _) := env.upgradeSpec c.modelId.entry | throw s!"unknown deck card: {c.modelId.entry}"
-      return c.upgradeLevel < limit
+      let some spec := env.upgradeSpec c.modelId.entry | throw s!"unknown deck card: {c.modelId.entry}"
+      return c.upgradeLevel < spec.maxUpgradeLevel
     return prompt (removable { p with deck := candidates }) n n
   | _ => return none
 

@@ -345,8 +345,8 @@ private def upgradeBlitz (s : Expedition) (env : EffectEnv) (offer : ExpeditionO
   | .rolledCards cards =>
     let cards ← cards.mapIdxM fun i c => do
       if !ids.contains i then return c
-      let some (cap, _) := env.upgradeSpec c.modelId.entry | throw "missing Blitz upgrade"
-      return { c with upgraded := cap > 0 }
+      let some spec := env.upgradeSpec c.modelId.entry | throw "missing Blitz upgrade"
+      return { c with upgraded := spec.maxUpgradeLevel > 0 }
     return (.rolledCards cards, next)
   | .cards cards never fixed =>
     let cards ← cards.mapIdxM fun i c => if ids.contains i && canOfferCardUpgradeWith env.upgradeSpec c then

@@ -774,6 +774,7 @@ def ironcladCardsChunk2 : List CardDef := [
       else (EffectM.applyPower .self (mkGenPower "RAGE_POWER" .buff .counter .none false) (Dec.ofInt 3))) },
   { id := "RAMPAGE"
   , className := "Rampage"
+  , growthOnDowngrade := .damage
   , baseCost := 1
   , cardType := .attack
   , rarity := .uncommon
@@ -941,6 +942,7 @@ def ironcladCardsChunk3 : List CardDef := [
   , onPlay := some (repeatFromHistorySpec .chosenTarget .ownUnblockedDamageHits 5 7 1) },
   { id := "THRASH"
   , className := "Thrash"
+  , growthOnDowngrade := .damage
   , baseCost := 1
   , cardType := .attack
   , rarity := .rare

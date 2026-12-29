@@ -169,7 +169,7 @@ private def lavaLampRewards (upgradeSpec : CardUpgradeLookup) (relic : RelicInst
     (cards : List CardInstance) : Except String (List CardInstance) :=
   if relic.counter == 0 then cards.mapM (Command.upgradeCardWith upgradeSpec)
   else if relic.counter == 1 || !(cards.any fun c =>
-    (upgradeSpec c.modelId.entry).elim true (fun spec => c.upgradeLevel < spec.1)) then
+    (upgradeSpec c.modelId.entry).all (c.upgradeLevel < ·.maxUpgradeLevel)) then
     pure cards
   else throw "missing Lava Lamp damage state"
 

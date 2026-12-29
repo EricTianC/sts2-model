@@ -18,6 +18,7 @@ lake env lean contrib/examples/ReplayAnalyzerExample.lean
 
 1. **先测边界。** `modBloodthirstBehavior` 只给持有者自己的动力攻击乘 1.5。对最大生命 80 的持有者，`preview` 在 40 HP 时把 10 变成 15，41 HP 时仍为 10；无动力伤害仍为 10。`modAegisWardBehavior` 在 Osty 分摊后限制持有者的单次损血。`wardCheck` 同时检查伤害回执为 5、生命从 80 降到 75。这个上限不约束后续监听者或整次多段攻击。
 2. **把牌面接到执行器。** `modStarStrike` 是一个 [CardDef](../Sts2Model/Content/Types.lean)。`EffectM.attackWithSourceDamage` 读取本次实例的基础伤害，走攻击命令。`modEffectEnv` 从 [vanillaEffectEnv](../Sts2Model/Content/Registry.lean) 派生，只替换自己的行为、构造、升级和出牌查询，其他 ID 交还原版。构造出实例不等于注册了 `OnPlay`，也不会自动进入奖励池。
+   卡牌定义的 `toCardUpgradeSpec` 同时供战斗内外查询。只对原版 `AfterDowngraded` 会恢复的成长标记 `growthOnDowngrade := .damage` 或 `.block`。例如爪击从 3 升到 4，再通过出牌成长到 16，压制后变为 15；普通打击的临时加伤则随降级清除。
 3. **看结算后的状态。** `strikeCheck` 调用 [execPlayCardHeadless](../Sts2Model/Combat/CardExec.lean)。40 HP 时打出星击消耗 1 能量、2 星，实例进入弃牌堆；目标从 50 降到 29（14 × 1.5），升级后降到 23（18 × 1.5）。试把示例副本里的升级增量从 4 改成 6：升级分支应先报错；按新设计算出目标剩 20，再修改该示例的预期。
 4. **分清拒绝、错误和暂停。** `rejectionCheck` 对比星数不足（`accepted = false`，无错误）与拿原版环境执行未知牌（`error` 有值）；这两种预检失败都不扣费。`cardEffect` 返回 `none` 是缺失程序，已确认的空行为才用 `emptyPlaySpec`。有 `pending` 时保留状态与续体，按选择协议恢复，不要再付费出牌。
 

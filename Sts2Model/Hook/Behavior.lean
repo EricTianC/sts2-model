@@ -641,8 +641,8 @@ structure HookBehavior where
     Option ArrowDislodgeEffect := fun _ _ _ _ => none
   /-- Optional card constructor for `ModelCategory.card` entries (`ownerId → instanceId → CardInstance`). -/
   instantiateCard : Option (PlayerId → CardInstanceId → CardInstance) := none
-  /-- Optional upgrade table entry `(maxUpgradeLevel, upgradeOps)` for `ModelCategory.card` entries. -/
-  cardUpgradeSpec : Option (Nat × Option (List UpgradeInstruction)) := none
+  /-- The same upgrade and downgrade rules used for the permanent deck. -/
+  cardUpgradeSpec : Option CardUpgradeSpec := none
   /-- True iff the card's `VisualCardPool.IsColorless` is true. -/
   isColorlessCard : Bool := false
 

@@ -98,7 +98,7 @@ flowchart TD
    - [CreatureCmd.lean](../Sts2Model/Command/CreatureCmd.lean) 的 `resolveConfirmedDeath` 统一处理伤害、直接处决、次要敌人和宠物死亡。`enemies` 是仍在场的实体，不是死亡记录；可复活者和正在结算自身动作的死者仍可能在场。同步攻击和怪物行动共享 `actingCreatures`，最外层退出时复查离场条件。
 
 3. **五合一 `CardDef` 与 718 全量造牌**（[Sts2Model/Content/Types.lean](../Sts2Model/Content/Types.lean)、[Sts2Model/Content/Cards/](../Sts2Model/Content/Cards/Verify.lean)）
-   - 每张卡聚合为单一 `CardDef`（静态属性、默认实例化、`upgradeOps`、`onPlay : Option (Bool → CardPlaySpec)`、及关联钩子），按原版卡池拆分 9 个文件（`Ironclad` / `Silent` / `Defect` / `Necrobinder` / `Regent` / `Fool` / `Colorless` / `Tokens` / `Special`）。
+   - 每张卡聚合为单一 `CardDef`（静态属性、默认实例化、`CardUpgradeSpec`（上限、升级操作、降级时保留的成长）、`onPlay : Option (Bool → CardPlaySpec)`、及关联钩子），按原版卡池拆分 9 个文件（`Ironclad` / `Silent` / `Defect` / `Necrobinder` / `Regent` / `Fool` / `Colorless` / `Tokens` / `Special`）。
    - `instantiateCard` 唯一覆盖全部 **718 张卡牌**（`v0.115.0`），且 **`718/718`（100%）** 均具备基础与升级双变体可执行 `onPlay`（经 `allCardDefs_allModeled` 纯内核核证）。`Guilty` / `Byrdonis Egg` 等继承空 `OnPlay` 显式标记，与未知卡牌 ID 严格区分。
 
 4. **`HashMap` O(1) `Registry` 与字符/遭遇模板**（[Sts2Model/Content/Registry.lean](../Sts2Model/Content/Registry.lean)、[Sts2Model/Content/Characters/SharedPools.lean](../Sts2Model/Content/Characters/SharedPools.lean)）

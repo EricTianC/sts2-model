@@ -29,6 +29,18 @@ inductive UpgradeInstruction where
   | removeKeyword (keyword : CardKeyword)
   deriving Repr, DecidableEq
 
+/-- Intrinsic growth reapplied by `CardModel.AfterDowngraded`. Other changes to the
+    live damage or block variable are discarded with the previous upgrade. -/
+inductive DowngradeGrowth where
+  | none | damage | block
+  deriving DecidableEq, Repr
+
+/-- Single source for reward eligibility, upgrades and rebuilding a lower level. -/
+structure CardUpgradeSpec where
+  maxUpgradeLevel : Nat := 1
+  upgradeOps : Option (List UpgradeInstruction) := some []
+  growthOnDowngrade : DowngradeGrowth := .none
+
 /-- Card enchantment instance. Ref: `Core.Models/EnchantmentModel.cs`. -/
 structure EnchantmentInstance where
   modelId  : ModelId
@@ -206,15 +218,22 @@ def refreshEnchantment (card : CardInstance) : CardInstance :=
 /-- CardModel.cs:2373–2403 resets the upgraded fields, replays retained levels, then
     refreshes the attached enchantment without rechecking attachment eligibility. -/
 def rebuildUpgradeLevel (card base : CardInstance) (ops : List UpgradeInstruction)
-    (levels : Nat) : CardInstance :=
-  let upgraded := base.applyUpgradeProgram ops
+    (growth : DowngradeGrowth) (levels : Nat) : CardInstance :=
+  -- One application determines keyword changes. Only growth cards need the
+  -- numeric value at the old level to isolate what the player earned.
+  let applyLevel := fun c : CardInstance => c.applyUpgradeProgram ops
+  let upgraded := if growth == .none then applyLevel base else Nat.repeat applyLevel card.upgradeLevel base
   let localKeys := base.keywords.filter fun k => !upgraded.hasKeyword k || card.hasKeyword k
   let added := card.keywords.filter fun k => !upgraded.hasKeyword k && !base.hasKeyword k
   let reset := { card with
-    upgradeLevel := 0, baseDamage := base.baseDamage, baseBlock := base.baseBlock
+    upgradeLevel := 0
+    baseDamage := if growth == .damage then base.baseDamage.add (card.baseDamage.sub upgraded.baseDamage)
+                  else base.baseDamage
+    baseBlock := if growth == .block then base.baseBlock.add (card.baseBlock.sub upgraded.baseBlock)
+                 else base.baseBlock
     baseStarCost := base.baseStarCost, keywords := localKeys ++ added
     energyCost := { card.energyCost with baseCost := card.energyCost.canonical } }
-  (Nat.repeat (fun c : CardInstance => c.applyUpgradeProgram ops) levels reset).refreshEnchantment
+  (Nat.repeat applyLevel levels reset).refreshEnchantment
 
 theorem refreshEnchantment_preserves_identity (c : CardInstance) :
     let next := c.refreshEnchantment
@@ -291,7 +310,7 @@ def addCombatBaseBlock (c : CardInstance) (delta : Dec) : CardInstance :=
 end CardInstance
 
 abbrev CardFactory := String → PlayerId → CardInstanceId → Option CardInstance
-abbrev CardUpgradeLookup := String → Option (Nat × Option (List UpgradeInstruction))
+abbrev CardUpgradeLookup := String → Option CardUpgradeSpec
 
 /-- Metadata for an active card play. Ref: `Core.Entities.Cards/CardPlay.cs`. -/
 structure CardPlay where

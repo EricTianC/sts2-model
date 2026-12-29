@@ -250,8 +250,8 @@ private def storeDeckCards (lookup : CardUpgradeLookup) (owner : Player) (hp cou
     (selected : Option (List CardInstanceId)) : Except String (List CardInstance × List CardInstance) := do
   let candidates ← if hp == 0 then pure [] else owner.deck.filterM fun card => do
     if !card.isRemovable then return false
-    let some (limit, _) := lookup card.modelId.entry | throw s!"unknown deck card: {card.modelId.entry}"
-    return card.upgradeLevel < limit
+    let some spec := lookup card.modelId.entry | throw s!"unknown deck card: {card.modelId.entry}"
+    return card.upgradeLevel < spec.maxUpgradeLevel
   let ids ← selectDeckInstances (candidates.map (·.instanceId)) count selected
   let cards ← ids.mapM fun id => do
     let some card := candidates.find? (·.instanceId == id) | throw "missing stored deck card"

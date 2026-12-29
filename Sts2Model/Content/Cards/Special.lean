@@ -460,6 +460,7 @@ def specialCardsChunk1 : List CardDef := [
   , hooks := some (fun _ => madScienceBehavior) },
   { id := "MAUL"
   , className := "Maul"
+  , growthOnDowngrade := .damage
   , baseCost := 1
   , cardType := .attack
   , rarity := .ancient

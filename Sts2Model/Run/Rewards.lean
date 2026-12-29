@@ -187,9 +187,9 @@ def rollStandardCombatCardsCount (upgradeSpec : CardUpgradeLookup)
     -- NoUpgradeRoll flag on ForNonCombatWithDefaultOdds (CardCreationOptions.cs:118).
     let (upgraded, nextRng) ← if rollUpgrade then do
       let (sample, nextRng) := CardRarityOddsF32.nextFloat selection.2
-      let some (maxUpgrade, _) := upgradeSpec card.modelId.entry |
+      let some spec := upgradeSpec card.modelId.entry |
         throw s!"missing canonical reward upgrade cap: {card.modelId.entry}"
-      pure (maxUpgrade > 0 && rollsCombatRewardUpgrade actIndex rarity sample odds.isScarcity, nextRng)
+      pure (spec.maxUpgradeLevel > 0 && rollsCombatRewardUpgrade actIndex rarity sample odds.isScarcity, nextRng)
     else pure (false, selection.2)
     cards := ⟨card, upgraded⟩ :: cards
     if i + 1 < count then
@@ -367,9 +367,9 @@ def rollFixedRarityCards (rarity : CardRarity) (upgradeSpec : CardUpgradeLookup)
   let mut stream := rng
   for i in [:count] do
     let (some pick, next) := stream.nextItem candidates | throw "missing reward choice of required rarity"
-    let some (cap, _) := upgradeSpec pick.modelId.entry | throw s!"missing reward upgrade: {pick.modelId}"
+    let some spec := upgradeSpec pick.modelId.entry | throw s!"missing reward upgrade: {pick.modelId}"
     let (sample, after) := CardRarityOddsF32.nextFloat next
-    let upgraded := cap > 0 && rollsCombatRewardUpgrade actIndex rarity sample odds.isScarcity
+    let upgraded := spec.maxUpgradeLevel > 0 && rollsCombatRewardUpgrade actIndex rarity sample odds.isScarcity
     cards := RolledRewardCard.mk pick upgraded :: cards
     if i + 1 < count then candidates := candidates.filter (·.modelId != pick.modelId)
     stream := after

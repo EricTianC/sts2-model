@@ -33,8 +33,9 @@ def modifyCardInPiles (cs : CombatState) (pid : PlayerId) (cid : CardInstanceId)
 /-- Apply one upgrade level through the registry's canonical upgrade program. -/
 def tryUpgradeCard (reg : BehaviorRegistry) (card : CardInstance) : Option CardInstance := do
   unless card.modelId.category == "CARD" do none
-  let (maxLevel, some ops) ← (reg card.modelId).cardUpgradeSpec | none
-  if card.upgradeLevel ≥ maxLevel then none
+  let spec ← (reg card.modelId).cardUpgradeSpec
+  if card.upgradeLevel ≥ spec.maxUpgradeLevel then none
+  let ops ← spec.upgradeOps
   if card.hasStarCostX && ops.any (fun | .stars _ => true | _ => false) then none
   return card.applyUpgradeProgram ops
 
@@ -44,15 +45,15 @@ private def editCardLevel (reg : BehaviorRegistry) : CardUpgradeEffect → Excep
       let behavior := reg card.modelId
       let some instantiate := behavior.instantiateCard
         | throw s!"unknown card for downgrade: {card.modelId.entry}"
-      let some (_, some ops) := behavior.cardUpgradeSpec
+      let some { upgradeOps := some ops, growthOnDowngrade := growth, .. } := behavior.cardUpgradeSpec
         | throw s!"unmodeled card upgrade: {card.modelId.entry}"
       let base := instantiate card.ownerId card.instanceId
-      return card.rebuildUpgradeLevel base ops 0
+      return card.rebuildUpgradeLevel base ops growth 0
   | .upgrade card levels => do
-      let some (cap, _) := (reg card.modelId).cardUpgradeSpec
+      let some spec := (reg card.modelId).cardUpgradeSpec
         | throw s!"unknown card for upgrade: {card.modelId.entry}"
       let mut restored := card
-      for _ in [:min levels (cap - card.upgradeLevel)] do
+      for _ in [:min levels (spec.maxUpgradeLevel - card.upgradeLevel)] do
         let some next := tryUpgradeCard reg restored
           | throw s!"unmodeled card upgrade: {card.modelId.entry}"
         restored := next

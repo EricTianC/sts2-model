@@ -135,7 +135,7 @@ private def daggerLevels : Bool := Id.run do
   let .ok back := vanillaUpgradeCard down | return false
   let capped := { three with upgradeLevel := 999999999 }
   let .ok unchanged := vanillaUpgradeCard capped | return false
-  let .error missing := upgradeCardWith (fun _ => some (1, none)) base | return false
+  let .error missing := upgradeCardWith (fun _ => some { upgradeOps := none }) base | return false
   return [one, two, three, down, back].map (fun c => (c.upgradeLevel, c.baseDamage.toNat)) ==
     [(1, 11), (2, 16), (3, 22), (2, 16), (3, 22)] && unchanged == capped &&
     missing == "unmodeled card upgrade: DINGY_DAGGER"

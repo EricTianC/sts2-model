@@ -99,7 +99,7 @@ def modStarStrikeCardId := ModelId.mkCard modStarStrike.id
 
 /-- Override only our own IDs. Global registration and reward generation are separate. -/
 def modEffectEnv : EffectEnv :=
-  let upgrade := (modStarStrike.maxUpgradeLevel, modStarStrike.upgradeOps)
+  let upgrade := modStarStrike.toCardUpgradeSpec
   { vanillaEffectEnv with
     behaviorReg := fun cs mid =>
       if mid == modBloodthirstPowerId then modBloodthirstBehavior

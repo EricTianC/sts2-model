@@ -212,6 +212,7 @@ def tokensCardsChunk0 : List CardDef := [
         let _ ← EffectM.draw 2)) },
   { id := "SOVEREIGN_BLADE"
   , className := "SovereignBlade"
+  , growthOnDowngrade := .damage
   , baseCost := 2
   , cardType := .attack
   , rarity := .token

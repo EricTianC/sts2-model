@@ -66,6 +66,12 @@ private def magiKnight : Bool := Id.run do
   let some card := (piles start).bind (·.findCard 50) | return false
   let some upgraded := tryUpgradeCard (vanillaBehaviorRegistry start) card | return false
   let prepared := modifyCardInPiles start 1 50 (fun _ => upgraded.addCombatBaseDamage (Dec.ofNat 2))
+  let some claw := instantiateCard "CLAW" 1 51 | return false
+  let some genetic := instantiateCard "GENETIC_ALGORITHM" 1 52 | return false
+  let .ok clawUp := vanillaUpgradeCard claw | return false
+  let .ok geneticUp := vanillaUpgradeCard genetic | return false
+  let prepared := modifyCardInPiles prepared 1 51 (fun _ => clawUp.addCombatBaseDamage (Dec.ofNat 12))
+  let prepared := modifyCardInPiles prepared 1 52 (fun _ => geneticUp.addCombatBaseBlock (Dec.ofNat 4))
   let some shield := turn prepared | return false
   let some dampen := turn shield | return false
   let some ram := turn dampen | return false
@@ -84,6 +90,10 @@ private def magiKnight : Bool := Id.run do
     casters 101 && casters 102 &&
     ((piles dampen).bind (·.findCard 50)).any (fun c => c.upgradeLevel == 0 && c.baseDamage == Dec.ofNat 6) &&
     ((piles dead).bind (·.findCard 50)).any (fun c => c.upgradeLevel == 1 && c.baseDamage == Dec.ofNat 9) &&
+    ((piles dampen).bind (·.findCard 51)).any (fun c => c.upgradeLevel == 0 && c.baseDamage == Dec.ofNat 15) &&
+    ((piles dead).bind (·.findCard 51)).any (fun c => c.upgradeLevel == 1 && c.baseDamage == Dec.ofNat 16) &&
+    ((piles dampen).bind (·.findCard 52)).any (fun c => c.upgradeLevel == 0 && c.baseBlock == Dec.ofNat 5) &&
+    ((piles dead).bind (·.findCard 52)).any (fun c => c.upgradeLevel == 1 && c.baseBlock == Dec.ofNat 5) &&
     ((piles stripped).bind (·.findCard 50)).any (fun c => c.upgradeLevel == 0 && c.baseDamage == Dec.ofNat 7) &&
     ((piles restored).bind (·.findCard 50)).any (fun c => c.upgradeLevel == 3 && c.baseDamage == Dec.ofNat 22) &&
     hp ram 382 && (prep.findCreature 200).any (·.block == 9) &&

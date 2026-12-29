@@ -16,8 +16,11 @@ private def showInstruction : UpgradeInstruction → String
 def project (entry : String) : String :=
   match lookupCardUpgrade entry with
   | none => "missing"
-  | some (maxLevel, none) => s!"{maxLevel}|unsupported"
-  | some (maxLevel, some ops) => s!"{maxLevel}|{String.intercalate "," (ops.map showInstruction)}"
+  | some spec =>
+    let ops := match spec.upgradeOps with
+      | none => "unsupported"
+      | some instructions => String.intercalate "," (instructions.map showInstruction)
+    s!"{spec.maxUpgradeLevel}|{ops}"
 
 def evalLine (line : String) : Except String String := do
   let ["CARD_UPGRADE_SPEC", entry] := line.trimAscii.toString.splitOn "\t"

@@ -631,6 +631,7 @@ def colorlessCardsChunk2 : List CardDef := [
         EffectM.applyPower .chosenTarget (mkGenPower "TAG_TEAM_POWER" .debuff .counter .instanced false) (Dec.ofInt 1))) },
   { id := "THE_BALL"
   , className := "TheBall"
+  , growthOnDowngrade := .damage
   , baseCost := 1
   , cardType := .attack
   , rarity := .uncommon

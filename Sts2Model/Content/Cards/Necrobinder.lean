@@ -979,6 +979,7 @@ def necrobinderCardsChunk3 : List CardDef := [
       else (EffectM.attack .chosenTarget (Dec.ofInt 6) 1)) },
   { id := "THE_SCYTHE"
   , className := "TheScythe"
+  , growthOnDowngrade := .damage
   , baseCost := 2
   , cardType := .attack
   , rarity := .rare

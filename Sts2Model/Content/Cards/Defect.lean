@@ -187,6 +187,7 @@ def defectCardsChunk0 : List CardDef := [
         EffectM.channelOrb .frost n)) },
   { id := "CLAW"
   , className := "Claw"
+  , growthOnDowngrade := .damage
   , baseCost := 0
   , cardType := .attack
   , rarity := .common
@@ -434,6 +435,7 @@ def defectCardsChunk1 : List CardDef := [
   , onPlay := some (constSpec (EffectM.channelOrb .plasma)) },
   { id := "GENETIC_ALGORITHM"
   , className := "GeneticAlgorithm"
+  , growthOnDowngrade := .block
   , baseCost := 1
   , cardType := .skill
   , rarity := .rare

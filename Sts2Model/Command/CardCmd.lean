@@ -243,16 +243,16 @@ private def takeDrawTopToHand (cs : CombatState) (reg : BehaviorRegistry) (pid :
 def upgradeCardWith (lookup : CardUpgradeLookup) (card : CardInstance) : Except String CardInstance := do
   let error := s!"unmodeled card upgrade: {card.modelId.entry}"
   unless card.modelId.category == "CARD" do throw error
-  let some (maxLevel, ops) := lookup card.modelId.entry | throw error
-  if card.upgradeLevel ≥ maxLevel then return card
-  let some ops := ops | throw error
+  let some spec := lookup card.modelId.entry | throw error
+  if card.upgradeLevel ≥ spec.maxUpgradeLevel then return card
+  let some ops := spec.upgradeOps | throw error
   if card.hasStarCostX && ops.any (fun | .stars _ => true | _ => false) then throw error
   return card.applyUpgradeProgram ops
 
 /-- Eligibility for a simulated upgrade picker. An unknown definition is not
     silently excluded: if selected, `upgradeCardWith` reports the unsupported rule. -/
 def canOfferCardUpgradeWith (lookup : CardUpgradeLookup) (card : CardInstance) : Bool :=
-  (lookup card.modelId.entry).all (fun (maxLevel, _) => card.upgradeLevel < maxLevel)
+  (lookup card.modelId.entry).all (card.upgradeLevel < ·.maxUpgradeLevel)
 
 /-- `CardCmd.Downgrade` (CardCmd.cs:231–240) removes one level, not all upgrades. -/
 def downgradeCardWith (factory : CardFactory) (lookup : CardUpgradeLookup) (card : CardInstance) :
@@ -260,9 +260,9 @@ def downgradeCardWith (factory : CardFactory) (lookup : CardUpgradeLookup) (card
   if card.upgradeLevel == 0 then return card
   let some base := factory card.modelId.entry card.ownerId card.instanceId
     | throw s!"unknown card for downgrade: {card.modelId.entry}"
-  let some (_, some ops) := lookup card.modelId.entry
+  let some { upgradeOps := some ops, growthOnDowngrade := growth, .. } := lookup card.modelId.entry
     | throw s!"unmodeled card downgrade: {card.modelId.entry}"
-  return card.rebuildUpgradeLevel base ops (card.upgradeLevel - 1)
+  return card.rebuildUpgradeLevel base ops growth (card.upgradeLevel - 1)
 
 /-- Upgrade the selected original instances in pile order, without moving them or writing to Deck. -/
 def upgradeCombatPileCards (cs : CombatState) (reg : BehaviorRegistry) (pid : PlayerId)

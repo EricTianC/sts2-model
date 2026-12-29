@@ -14,7 +14,7 @@ open Sts2Model.Mechanics
 
 /-- Unified card definition: static metadata, constructor defaults, upgrade spec,
     resumable `onPlay` effect, and card-instance hooks. -/
-structure CardDef where
+structure CardDef extends CardUpgradeSpec where
   id                  : String
   className           : String
   baseCost            : Int
@@ -29,8 +29,6 @@ structure CardDef where
   baseDamage          : Dec := Dec.zero
   baseBlock           : Dec := Dec.zero
   gainsBlock          : Bool := false
-  maxUpgradeLevel     : Nat := 1
-  upgradeOps          : Option (List UpgradeInstruction) := some []
   inheritsEmptyOnPlay : Bool := false
   unknownPointQuest   : Option UnknownPointQuest := none
   restSiteHatchRelic  : Option ModelId := none

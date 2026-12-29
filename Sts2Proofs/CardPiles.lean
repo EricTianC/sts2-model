@@ -667,8 +667,8 @@ theorem reserveDrawPrefix_shortfall (cs : CombatState) (p : Player) (pcs next : 
 /-- Both a one-level downgrade and Dampen's complete reset keep the original
     instance, model and owner, even when the retained levels edit keywords. -/
 theorem rebuildUpgradeLevel_preserves_card_identity (card base : CardInstance)
-    (ops : List UpgradeInstruction) (levels : Nat) :
-    let next := card.rebuildUpgradeLevel base ops levels
+    (ops : List UpgradeInstruction) (growth : DowngradeGrowth) (levels : Nat) :
+    let next := card.rebuildUpgradeLevel base ops growth levels
     (next.instanceId, next.modelId, next.ownerId) = (card.instanceId, card.modelId, card.ownerId) := by
   have retained (c : CardInstance) (n : Nat) :
       let next := Nat.repeat (fun x : CardInstance => x.applyUpgradeProgram ops) n c
@@ -679,5 +679,18 @@ theorem rebuildUpgradeLevel_preserves_card_identity (card base : CardInstance)
         exact (upgradeProgram_preserves_card_identity _ ops).trans (ih c)
   unfold CardInstance.rebuildUpgradeLevel
   exact (CardInstance.refreshEnchantment_preserves_identity _).trans (retained _ levels)
+
+/-- Removing the printed damage upgrade subtracts only that bonus. Damage
+    earned from plays (e.g. Claw) survives, unlike a transient modifier. -/
+theorem downgrade_keeps_earned_damage (card base : CardInstance) (printed bonus earned : Int)
+    (level : card.upgradeLevel = 1) (plain : card.enchantment = none)
+    (start : base.baseDamage = Dec.ofInt printed)
+    (live : card.baseDamage = Dec.ofInt (printed + bonus + earned)) :
+    let ops := [UpgradeInstruction.damage (Dec.ofInt bonus)]
+    (card.rebuildUpgradeLevel base ops .damage 0).baseDamage = Dec.ofInt (printed + earned) := by
+  simp [CardInstance.rebuildUpgradeLevel, CardInstance.refreshEnchantment, plain, level,
+    Nat.repeat, CardInstance.applyUpgradeProgram, CardInstance.applyUpgradeOp, start, live,
+    Dec.ofInt, Dec.add, Dec.sub, Dec.neg, Dec.pow10]
+  omega
 
 end Sts2Proofs
