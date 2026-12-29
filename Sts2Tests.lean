@@ -77,3 +77,6 @@ import Sts2Tests.Fixtures.BattleFixture
 import Sts2Tests.Fixtures.EventFixture
 import Sts2Tests.Fixtures.RunFixture
 import Sts2Tests.RunDecisionTests
+import Sts2Tests.CombatDecisionTests
+import Sts2Tests.RoomDecisionTests
+import Sts2Tests.DecisionTests

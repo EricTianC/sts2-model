@@ -158,6 +158,12 @@ import Sts2Model.Run.Expedition.Events
 import Sts2Model.Run.Expedition.Claims
 import Sts2Model.Run.Party.State
 import Sts2Model.Run.Party.Choices
+import Sts2Model.Run.CombatDecision
+import Sts2Model.Run.RoomDecision.Selection
+import Sts2Model.Run.RoomDecision.Domain
+import Sts2Model.Run.RoomDecision
+import Sts2Model.Run.Decision
+import Sts2Model.Content.Encounters.Decisions
 
 namespace Sts2Model
 

@@ -10,3 +10,6 @@ import Sts2Proofs.ReplayTimeline
 import Sts2Proofs.RoomInvariants
 import Sts2Proofs.PartyCombat
 import Sts2Proofs.PartySettlement
+import Sts2Proofs.CombatDecision
+import Sts2Proofs.RoomDecision
+import Sts2Proofs.Decision
