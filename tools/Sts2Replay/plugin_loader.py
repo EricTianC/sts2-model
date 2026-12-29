@@ -28,9 +28,9 @@ from pathlib import Path
 from typing import Any, Callable
 
 if __package__:
-    from . import batch_oracle
+    from . import scenario_spec
 else:
-    import batch_oracle
+    import scenario_spec
 
 Record = dict[str, Any]
 _NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,80}$")
@@ -181,7 +181,7 @@ def verify_plugin(
         if len(sample_specs) == 0:
             errors.append(f"generate(rng, catalog, {sample_n}) returned 0 specs")
         for idx, raw in enumerate(sample_specs):
-            ok, spec_errs, norm = batch_oracle.validate_scenario_spec(raw, catalog)
+            ok, spec_errs, norm = scenario_spec.validate_scenario_spec(raw, catalog)
             if not ok or norm is None:
                 errors.append(f"sample[{idx}]: {'; '.join(spec_errs)}")
                 continue

@@ -9,17 +9,17 @@ from pathlib import Path
 from typing import Any
 
 if __package__:
-    from . import batch_oracle, repair
+    from . import headless, repair, scenario_spec
 else:
-    import batch_oracle
+    import headless
     import repair
+    import scenario_spec
 
-ROOT = batch_oracle.ROOT
 Record = dict[str, Any]
 _QUOTED_ID_RE = re.compile(r'"([A-Z][A-Z0-9_]{2,})"')
 
 
-def index_lean_content_hints(root: Path = ROOT, target_ids: set[str] | None = None) -> dict[str, list[str]]:
+def index_lean_content_hints(root: Path = scenario_spec.ROOT, target_ids: set[str] | None = None) -> dict[str, list[str]]:
     """Build a fast ID -> relative Lean file list index across Sts2Model/Content/."""
     content_dir = root / "Sts2Model" / "Content"
     hints: dict[str, list[str]] = {}
@@ -65,7 +65,7 @@ def _select_items(
             if (
                 bucket_name == "cards"
                 and not include_multiplayer
-                and batch_oracle._card_is_multiplayer_only(d)
+                and scenario_spec.card_is_multiplayer_only(d)
             ):
                 continue
             out.append(d)
@@ -164,7 +164,7 @@ def _render_shard_prompt(
             ),
             "```",
             "",
-            f"可用角色：`{', '.join(batch_oracle.ALL_CHARACTERS)}`。",
+            f"可用角色：`{', '.join(headless.ALL_CHARACTERS)}`。",
             f"常用稳定遭遇参考：`{', '.join(sample_encounters)}`（也可使用任意 `Sts2Model/Content/Encounters/*.lean` 中的合法遭遇 ID）。",
             "重要：`draw_order` 中的每张卡及其 `upgraded` 标记必须在 `deck` 中存在足够份数；单人模式请勿生成带 `MultiplayerConstraint` 的纯多人卡牌。",
             "",
@@ -184,12 +184,12 @@ def make_shards(
     catalog: Record | None = None,
 ) -> Record:
     """Shard target catalog or uncovered coverage items into OMP DeepSeek batch manifests & prompts."""
-    cat = catalog or batch_oracle.load_catalog()
+    cat = catalog or scenario_spec.load_catalog()
     cov = json.loads(coverage_path.read_text(encoding="utf-8")) if coverage_path else None
     items = _select_items(cat, kind=kind, coverage_report=cov, include_multiplayer=include_multiplayer)
 
     target_ids = {it["id"] for it in items}
-    lean_hints = index_lean_content_hints(ROOT, target_ids=target_ids)
+    lean_hints = index_lean_content_hints(scenario_spec.ROOT, target_ids=target_ids)
 
     shards_dir = out_dir / "shards"
     prompts_dir = out_dir / "prompts"
@@ -304,7 +304,7 @@ def validate_specs_path(
     catalog: Record | None = None,
 ) -> Record:
     """Validate LLM-generated specs statically against schema + v0.115.0 catalog before running Oracle."""
-    cat = catalog or batch_oracle.load_catalog()
+    cat = catalog or scenario_spec.load_catalog()
     files: list[Path] = []
     if specs_path.is_dir():
         files = sorted(
@@ -326,7 +326,7 @@ def validate_specs_path(
             if isinstance(obj, dict) and "_parse_error" in obj:
                 invalid_records.append({"origin": origin, "errors": [f"json_parse_error: {obj['_parse_error']}"]})
                 continue
-            ok, errs, norm = batch_oracle.validate_scenario_spec(obj, cat)
+            ok, errs, norm = scenario_spec.validate_scenario_spec(obj, cat)
             if not ok or norm is None:
                 invalid_records.append({"origin": origin, "id": obj.get("id") if isinstance(obj, dict) else None, "errors": errs})
                 continue
@@ -360,7 +360,7 @@ def triage_divergences(
     include_incomplete: bool = False,
 ) -> Record:
     """Group DIVERGED/UNSUPPORTED/ORACLE_ERROR batch outputs into deduplicated OMP DeepSeek triage bundles."""
-    cat = catalog or batch_oracle.load_catalog()
+    cat = catalog or scenario_spec.load_catalog()
     summary = json.loads((batch_out_dir / "summary.json").read_text(encoding="utf-8"))
     raw_clusters = summary.get("divergence_clusters") or []
     clusters = [
@@ -385,7 +385,7 @@ def triage_divergences(
             for k in ("cards_played_base", "cards_played_upgraded", "potions_used", "relics_present", "powers_observed", "monsters_encountered"):
                 all_ref_ids.update(cov.get(k) or [])
 
-    lean_hints = index_lean_content_hints(ROOT, target_ids=all_ref_ids)
+    lean_hints = index_lean_content_hints(scenario_spec.ROOT, target_ids=all_ref_ids)
     all_defs: dict[str, Record] = {}
     for bucket in ("cards", "relics", "potions", "powers", "monsters"):
         all_defs.update(cat[bucket])
