@@ -1,19 +1,30 @@
 using System.Text.Json.Nodes;
+using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Entities.Merchant;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Hooks;
+using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Models.Enchantments;
 using MegaCrit.Sts2.Core.Rooms;
 using MegaCrit.Sts2.Core.Runs;
+using static Sts2StateRecorder.ReflectionAccessor;
 
 namespace Sts2HeadlessOracle;
 
 internal sealed partial class HeadlessSession
 {
-    private sealed class MerchantPanel(AbstractRoom shop, Player owner) : RoomPanel(shop, owner)
+    private sealed class MerchantPanel : RoomPanel
     {
         // MerchantInventory.Setup assigns these slots their wire IDs once. The
         // objects stay live: buying can restock, reprice or upgrade other cards.
-        private readonly List<MerchantEntry> _slots = RunManager.Instance.MerchantSynchronizer.GetLocalInventory().AllEntries;
+        private readonly MerchantInventory _inventory;
+        private readonly List<MerchantEntry> _slots;
+
+        internal MerchantPanel(AbstractRoom shop, Player owner) : base(shop, owner)
+        {
+            _inventory = RunManager.Instance.MerchantSynchronizer.GetLocalInventory();
+            _slots = _inventory.AllEntries;
+        }
 
         internal override bool CanLeave => true;
 
@@ -35,6 +46,11 @@ internal sealed partial class HeadlessSession
             string? entry;
             switch (slot)
             {
+                case BlitzMerchantEntry blitz:
+                    category = "Blitz";
+                    entry = blitz.MerchantEntryType.ToString();
+                    enabled = enabled && _inventory.BlitzChoicesRemaining > 0 && CanSelect(blitz);
+                    break;
                 case MerchantCardEntry card:
                     category = "Card";
                     entry = card.CreationResult?.Card.Id.Entry;
@@ -61,6 +77,23 @@ internal sealed partial class HeadlessSession
             return new Offer(checked((int)id), category, entry, cost, enabled);
         }
 
+        // Read the model rolled when inventory was created. Re-rolling here
+        // would both change the offer and consume PlayerRng.Shops.
+        private static (EnchantmentModel Model, int Amount) Enchantment(BlitzMerchantCardEnchantEntry entry) =>
+            ((EnchantmentModel, int))GetMember(entry, "_enchantment")!;
+
+        private bool CanSelect(BlitzMerchantEntry entry) => entry switch
+        {
+            BlitzMerchantCardRemovalEntry => Owner.Deck.Cards.Any(c => c.IsRemovable),
+            BlitzMerchantCardUpgradeEntry or BlitzMerchantRandomCardUpgradesEntry =>
+                Owner.Deck.Cards.Any(c => c.IsUpgradable),
+            BlitzMerchantCardTransformEntry => Owner.Deck.Cards.Any(c => c.Type != CardType.Quest && c.IsTransformable),
+            BlitzMerchantCardEnchantEntry enchant => Enchantment(enchant).Model is { } model &&
+                Owner.Deck.Cards.Any(c => model.CanEnchant(c)),
+            BlitzMerchantGlamEntry => Owner.Deck.Cards.Any(c => ModelDb.Enchantment<Glam>().CanEnchant(c)),
+            _ => true
+        };
+
         internal override void AddActions(JsonArray actions)
         {
             foreach (MerchantEntry slot in _slots)
@@ -82,6 +115,19 @@ internal sealed partial class HeadlessSession
                 JsonObject item = offer.ToJson();
                 item["stocked"] = slot.IsStocked;
                 item["enabled"] = offer.Enabled;
+                if (slot is BlitzMerchantEntry blitz)
+                {
+                    item["status"] = blitz.Status.ToString();
+                    item["is_cursed"] = blitz.IsCursed;
+                    if (blitz is BlitzMerchantPrismaticCardRewardEntry)
+                        item["character"] = blitz.GenerateHistoryEntry(wasPicked: false).modelId?.Entry;
+                    if (blitz is BlitzMerchantCardEnchantEntry enchant)
+                    {
+                        var (model, amount) = Enchantment(enchant);
+                        item["enchantment"] = model?.Id.Entry;
+                        item["amount"] = amount;
+                    }
+                }
                 if (slot is MerchantCardEntry { CreationResult.Card: { } card } cardSlot)
                 {
                     item["on_sale"] = cardSlot.IsOnSale;
@@ -89,6 +135,19 @@ internal sealed partial class HeadlessSession
                     item["enchantment"] = card.Enchantment?.Id.Entry;
                 }
                 entries.Add(item);
+            }
+            if (_inventory.IsBlitzShop)
+            {
+                view["choices_remaining"] = _inventory.BlitzChoicesRemaining;
+                // NMerchantInventory.ShowOpenInventory / OnPurchaseCompleted:
+                // Blitz has no ordinary purchase chatter, only a finished line.
+                if (_inventory.BlitzChoicesRemaining <= 0)
+                    view["dialogue"] = new JsonObject
+                    {
+                        ["group"] = nameof(MerchantDialogueSet.BlitzFinishedLines),
+                        ["keys"] = new JsonArray(MerchantRoom.Dialogue.BlitzFinishedLines
+                            .Select(line => JsonValue.Create(line.LocEntryKey)).ToArray())
+                    };
             }
             view["gold"] = Owner.Gold;
             view["entries"] = entries;
@@ -112,7 +171,9 @@ internal sealed partial class HeadlessSession
             // The synchronizer owns the vote hold, selection and purchase until
             // all nested rewards finish. Canceling deck removal spends nothing.
             bool purchased = await RunManager.Instance.MerchantSynchronizer.PurchaseLocalEntry(slot);
-            if (!purchased && slot is not MerchantCardRemovalEntry)
+            if (!purchased && slot is not (MerchantCardRemovalEntry or BlitzMerchantCardRemovalEntry
+                or BlitzMerchantCardUpgradeEntry or BlitzMerchantCardTransformEntry
+                or BlitzMerchantCardEnchantEntry or BlitzMerchantGlamEntry))
                 throw new InvalidOperationException($"Native merchant rejected purchase of entry {slot.Id}.");
         }
     }

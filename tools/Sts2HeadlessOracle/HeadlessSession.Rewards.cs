@@ -34,7 +34,7 @@ internal sealed partial class HeadlessSession
     private bool HasPendingRunChoice => _pendingChoice != null || HasOpenRunRewards;
     private bool CanInterruptRewards => !HasOpenRunRewards || (_runRewards.Count == 1
         && _runRewards.Peek() is { Terminal: true, ActiveIndex: null });
-    private bool WaitingForRunInput => _pendingChoice != null || _reroll != null
+    private bool WaitingForRunInput => _pendingChoice != null || _synchronousSelection != null
         || (_runRewards.TryPeek(out var screen) && screen.ActiveIndex == null);
 
     private void SetUpRunSelectors()
@@ -57,10 +57,10 @@ internal sealed partial class HeadlessSession
     private void ResetRunRewards()
     {
         _wonRoom = null;
-        if (_reroll != null) FinishReroll(null);
-        _pendingChoice?.Completion.TrySetCanceled();
+        if (_synchronousSelection != null) ResumeSynchronousSelection(null);
+        _pendingChoice?.Completion?.TrySetCanceled();
         _pendingChoice = null;
-        while (_queuedChoices.TryDequeue(out var choice)) choice.Completion.TrySetCanceled();
+        while (_queuedChoices.TryDequeue(out var choice)) choice.Completion?.TrySetCanceled();
         while (_runRewards.TryPop(out var screen)) screen.Closed.TrySetCanceled();
         HeadlessBootstrap.SyncCtx.Pump();
         while (_suspendedOperations.Count > 0)
@@ -184,8 +184,8 @@ internal sealed partial class HeadlessSession
         int? cardIndex = req["card_index"]?.GetValue<int>();
         RewardScreen screen = _runRewards.Peek();
         Reward reward = screen.Set.Rewards[index];
-        if (_reroll != null)
-            FinishReroll(cardIndex!.Value);
+        if (_synchronousSelection != null)
+            ResumeSynchronousSelection(cardIndex!.Value);
         else
         {
             screen.ActiveIndex = index;
@@ -193,7 +193,7 @@ internal sealed partial class HeadlessSession
             if (reward is CardReward cards && cards.CanReroll && cardIndex >= cards.Cards.Count()
                 && CardRewardAlternative.Generate(cards)[cardIndex.Value - cards.Cards.Count()].AfterSelected
                     == PostAlternateCardRewardAction.DoNothing)
-                StartReroll(screen, cards);
+                StartSynchronousSelection(() => ActivateReward(screen, cards));
             else
                 RunSync(ActivateReward(screen, reward));
         }
@@ -234,7 +234,22 @@ internal sealed partial class HeadlessSession
     internal CardRewardSelection SelectRunCard(IReadOnlyList<CardCreationResult> options,
         IReadOnlyList<CardRewardAlternative> alternatives)
     {
-        RewardScreen screen = _runRewards.Peek();
+        if (!_runRewards.TryPeek(out var screen))
+        {
+            // Draft.OfferRewards uses CardReward.SelectUnsynchronized, without
+            // ever entering a RewardsSet. Expose only the actual mandatory pick.
+            if (alternatives.Count != 0)
+                throw new InvalidOperationException("Unexpected alternatives on a mandatory Draft reward.");
+            SetPendingChoice(new PendingCardChoice
+            {
+                ChoiceId = _lastReservedChoiceId, Source = nameof(CardReward),
+                MinSelect = 1, MaxSelect = 1, Cancelable = false,
+                Options = options.Select(o => o.Card).ToList()
+            });
+            int selected = PauseSynchronousSelection();
+            RecordRewardOffer(options.Count, 0, selected, mandatory: true);
+            return new CardRewardSelection { card = options[selected].Card };
+        }
         int index;
         if (screen.CardIndex is int first)
         {
@@ -243,13 +258,10 @@ internal sealed partial class HeadlessSession
         }
         else
         {
-            var pending = _reroll ?? throw new InvalidOperationException("Unexpected additional card selection.");
             var payload = RunDecisionExtractor.Reward(screen.Set.Rewards[screen.ActiveIndex!.Value]);
             payload["player_net_id"] = NetIdOf(screen.Set.Player);
             RecordEvent("card_reward_rerolled", payload, includeFullState: true);
-            pending.Paused.SetResult();
-            try { index = pending.Answer.Task.GetAwaiter().GetResult(); }
-            finally { HeadlessBootstrap.SyncCtx.BindToCurrentThread(); }
+            index = PauseSynchronousSelection();
         }
         RecordRewardOffer(options.Count, alternatives.Count, index);
         var alt = index >= options.Count ? alternatives[index - options.Count] : null;
@@ -263,48 +275,67 @@ internal sealed partial class HeadlessSession
         return new CardRewardSelection { card = alt == null ? options[index].Card : null, alternative = alt };
     }
 
-    // CardReward.OnSelect (lines 202–299) calls the synchronous test selector
-    // again *inside the same invocation* after Driftwood. For this one call
-    // park its stack on a dedicated thread. Only one thread owns the pump at
-    // a time; no game task runs on the protocol thread during either handoff.
-    private sealed class RerollSelection
+    private async Task ChooseDraft(int index)
     {
-        internal readonly TaskCompletionSource Paused = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        internal readonly TaskCompletionSource<int> Answer = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var stack = RunManager.Instance.CardSelectorStack;
+        using var scope = stack.PushSelector(_player!, stack.LocalSelector!);
+        await ChooseEventOption(index);
+    }
+
+    // CardReward.OnSelect can synchronously call ICardSelector again before
+    // control returns to the worker (Driftwood and Draft). Park only that stack.
+    // The pump belongs to exactly one thread between handoffs.
+    private sealed class SynchronousSelection
+    {
+        internal TaskCompletionSource Paused = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource<int> Answer = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal required Task<Task> Invocation;
     }
 
-    private RerollSelection? _reroll;
+    private SynchronousSelection? _synchronousSelection;
 
-    private void StartReroll(RewardScreen screen, CardReward reward)
+    private void StartSynchronousSelection(Func<Task> invoke)
     {
         var ctx = HeadlessBootstrap.SyncCtx;
-        var pending = new RerollSelection { Invocation = new Task<Task>(() =>
+        var pending = new SynchronousSelection { Invocation = new Task<Task>(() =>
         {
             ctx.BindToCurrentThread();
             SynchronizationContext.SetSynchronizationContext(ctx);
-            return ActivateReward(screen, reward);
+            return invoke();
         }, TaskCreationOptions.LongRunning) };
-        _reroll = pending;
+        _synchronousSelection = pending;
         pending.Invocation.Start(TaskScheduler.Default);
-        Task.WhenAny(pending.Paused.Task, pending.Invocation).GetAwaiter().GetResult();
-        ctx.BindToCurrentThread();
-        if (!pending.Paused.Task.IsCompleted)
-        {
-            _reroll = null;
-            RunSync(pending.Invocation.GetAwaiter().GetResult());
-        }
+        AwaitSynchronousSelection(pending, canceling: false);
     }
 
-    private void FinishReroll(int? answer)
+    private int PauseSynchronousSelection()
     {
-        RerollSelection pending = _reroll!;
-        _reroll = null;
-        if (answer.HasValue) pending.Answer.SetResult(answer.Value);
-        else pending.Answer.SetCanceled();
-        Task result = pending.Invocation.GetAwaiter().GetResult();
+        var pending = _synchronousSelection ?? throw new InvalidOperationException("Unscheduled card selection.");
+        Task<int> answer = pending.Answer.Task;
+        pending.Paused.SetResult();
+        try { return answer.GetAwaiter().GetResult(); }
+        finally { HeadlessBootstrap.SyncCtx.BindToCurrentThread(); }
+    }
+
+    private void ResumeSynchronousSelection(int? answer)
+    {
+        var pending = _synchronousSelection!;
+        var reply = pending.Answer;
+        pending.Paused = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        pending.Answer = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (answer.HasValue) reply.SetResult(answer.Value);
+        else reply.SetCanceled();
+        AwaitSynchronousSelection(pending, canceling: !answer.HasValue);
+    }
+
+    private void AwaitSynchronousSelection(SynchronousSelection pending, bool canceling)
+    {
+        Task.WhenAny(pending.Paused.Task, pending.Invocation).GetAwaiter().GetResult();
         HeadlessBootstrap.SyncCtx.BindToCurrentThread();
-        if (answer.HasValue) RunSync(result);
-        else _suspendedOperations.Add(result);
+        if (pending.Paused.Task.IsCompleted) return;
+        _synchronousSelection = null;
+        Task result = pending.Invocation.GetAwaiter().GetResult();
+        if (canceling) _suspendedOperations.Add(result);
+        else RunSync(result);
     }
 }

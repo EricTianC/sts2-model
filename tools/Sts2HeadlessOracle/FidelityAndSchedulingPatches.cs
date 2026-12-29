@@ -88,6 +88,7 @@ internal static class FidelityAndSchedulingPatches
     internal static void InstallAll()
     {
         InstallNetworkGuard();
+        ModePatches.Install();
         InstallUiLeaves();
         InstallFidelityGates();
         InstallScheduling();

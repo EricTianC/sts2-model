@@ -104,8 +104,9 @@ internal sealed partial class HeadlessSession
             req["characters"] is not JsonArray { Count: >= 2 and <= 4 } characters ||
             req["seed"]?.GetValue<string>() is not { } seed || string.IsNullOrWhiteSpace(seed))
             throw new ArgumentException("party_reset requires a seed and two to four characters.");
-        GameMode mode = RunGameMode(req);
-        int ascension = req["ascension"]?.GetValue<int>() ?? (mode == GameMode.Dread ? 10 : 0);
+        GameMode mode = RequestedMode(req);
+        if (mode == GameMode.Daily) throw new ArgumentException("Daily derives its roster from the lobby date.");
+        int ascension = RequestedAscension(req, mode);
         var roster = characters.Select(c => ResolveCharacter(c?.GetValue<string>() ?? throw new ArgumentException("Missing character."))).ToArray();
         return new PartyConfig(mode, ascension, seed, roster);
     }

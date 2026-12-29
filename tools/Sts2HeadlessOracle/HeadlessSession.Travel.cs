@@ -1,6 +1,6 @@
+using System.Globalization;
 using System.Text.Json.Nodes;
 using MegaCrit.Sts2.Core.Combat;
-using MegaCrit.Sts2.Core.Entities.Ascension;
 using MegaCrit.Sts2.Core.Events;
 using MegaCrit.Sts2.Core.Hooks;
 using MegaCrit.Sts2.Core.Map;
@@ -16,22 +16,6 @@ internal sealed partial class HeadlessSession
 {
     private bool? _nativeVictory;
     private int _roomReloads;
-
-    private static GameMode RunGameMode(JsonObject req)
-    {
-        HostRunStore();
-        GameMode mode = req["game_mode"]?.GetValue<string>() switch
-        {
-            null or "Standard" => GameMode.Standard,
-            "Dread" => GameMode.Dread,
-            _ => throw new ArgumentException("Expected game_mode Standard or Dread.")
-        };
-        // NDreadScreen.StartNewSingleplayerRun always starts at A10, not Standard A10.
-        if (req["ascension"]?.GetValue<int>() is int level &&
-            (level != AscensionManager.ClampToMode(mode, level) || mode == GameMode.Dread && level != 10))
-            throw new ArgumentException("Standard requires ascension 0–10; Dread requires 10.");
-        return mode;
-    }
 
     private static void ObserveRunTravel() =>
         PatchLedger.Observe(typeof(RunManager).GetMethod(nameof(RunManager.OnEnded)),
@@ -75,7 +59,13 @@ internal sealed partial class HeadlessSession
         if (!Hook.ShouldProceedToNextMapPoint(run)) return;
         var map = run.Map;
         var point = run.CurrentMapPoint;
-        if (point == null)
+        if (map is BlitzActMap blitz)
+        {
+            var points = blitz.GetMapPoints();
+            int next = point == null ? 0 : points.IndexOf(point) + 1;
+            if (next < points.Count) Add(points[next]);
+        }
+        else if (point == null)
             Add(map.StartingMapPoint);
         else if (point == map.BossMapPoint && map.SecondBossMapPoint is { } second)
             Add(second);
@@ -164,6 +154,9 @@ internal sealed partial class HeadlessSession
         return new JsonObject
         {
             ["game_mode"] = run.GameMode.ToString(), ["ascension"] = run.AscensionLevel,
+            ["seed"] = run.Rng.StringSeed, ["character"] = _player!.Character.Id.Entry,
+            ["is_custom"] = run.IsCustomGame, ["modifiers"] = RunModifiers(run),
+            ["daily_date"] = manager.DailyTime?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
             ["act"] = run.CurrentActIndex, ["act_id"] = run.Act.Id.Entry,
             ["floor"] = run.TotalFloor, ["act_floor"] = run.ActFloor,
             ["current"] = run.CurrentMapCoord is { } coord ? new JsonObject { ["col"] = coord.col, ["row"] = coord.row } : null,

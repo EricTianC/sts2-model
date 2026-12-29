@@ -100,13 +100,19 @@ internal sealed partial class HeadlessSession
                 sync.SkipRelicLocally();
                 await manager.ActionExecutor.FinishedExecutingActions();
                 _stage = Stage.Completed;
+                // NTreasureRoom.OnProceedButtonReleased: Skip itself advances
+                // the linear Blitz map, not a second press on Proceed.
+                if (Owner.RunState.GameMode == GameMode.Blitz)
+                    await manager.ProceedFromTerminalRewardsScreenAsync();
                 return;
             }
 
             List<RelicPickingResult>? awarded = null;
-            void Receive(List<RelicPickingResult> results, bool finished)
+            bool finished = false;
+            void Receive(List<RelicPickingResult> results, bool isFinished)
             {
-                if (finished) awarded = results;
+                awarded = results;
+                finished = isFinished;
             }
             sync.RelicsAwarded += Receive;
             try
@@ -127,7 +133,17 @@ internal sealed partial class HeadlessSession
                 throw new InvalidOperationException("No matching single-player treasure award after the queued vote.");
             _award = result;
             await RelicCmd.Obtain(result.relic.ToMutable(), result.player);
-            _stage = Stage.Completed;
+            if (finished)
+            {
+                _stage = Stage.Completed;
+                return;
+            }
+
+            // NTreasureRoomRelicCollection.AnimateRelicAwards: remove the
+            // first Blitz winner and number the remaining holders from zero.
+            _award = null;
+            _offered = [.. sync.CurrentRelics!];
+            _stage = Stage.Picking;
         }
     }
 }

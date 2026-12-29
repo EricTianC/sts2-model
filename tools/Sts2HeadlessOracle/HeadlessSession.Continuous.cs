@@ -137,7 +137,7 @@ internal sealed partial class HeadlessSession
             else AddRunMapActions(actions);
         }
 
-        if (_reroll != null) return;
+        if (_synchronousSelection != null) return;
         for (int slot = 0; slot < _player!.PotionSlots.Count; slot++)
             if (_player.PotionSlots[slot] is { } potion && CanManagePotion(potion))
                 actions.Add(new JsonObject { ["kind"] = "discard_potion", ["slot"] = slot, ["entry"] = potion.Id.Entry });

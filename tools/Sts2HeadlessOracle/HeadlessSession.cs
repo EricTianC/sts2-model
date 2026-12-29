@@ -26,6 +26,8 @@ using MegaCrit.Sts2.Core.Hooks;
 using MegaCrit.Sts2.Core.Map;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Models.Characters;
+using MegaCrit.Sts2.Core.Models.Events;
+using MegaCrit.Sts2.Core.Models.Modifiers;
 using MadScience = MegaCrit.Sts2.Core.Models.Cards.MadScience;
 using Rider = MegaCrit.Sts2.Core.Models.Events.TinkerTime.RiderEffect;
 using MegaCrit.Sts2.Core.Multiplayer.Game;
@@ -33,6 +35,7 @@ using MegaCrit.Sts2.Core.Random;
 using MegaCrit.Sts2.Core.Rewards;
 using MegaCrit.Sts2.Core.Rooms;
 using MegaCrit.Sts2.Core.Runs;
+using MegaCrit.Sts2.Core.Saves;
 using MegaCrit.Sts2.Core.TestSupport;
 using MegaCrit.Sts2.Core.Unlocks;
 using Sts2StateRecorder;
@@ -50,7 +53,7 @@ internal sealed class PendingCardChoice
     internal bool? Cancelable { get; init; }
     internal bool IsCombatPileChoice => Source is nameof(CardSelectCmd.FromCombatPile)
         or nameof(CardSelectCmd.FromHand) or nameof(CardSelectCmd.FromHandForUpgrade);
-    internal required TaskCompletionSource<IEnumerable<CardModel>> Completion { get; init; }
+    internal TaskCompletionSource<IEnumerable<CardModel>>? Completion { get; init; }
 
     internal JsonObject ToJson()
     {
@@ -175,6 +178,7 @@ internal sealed partial class HeadlessSession : IDisposable
     private string? _activeActionClass;
     private bool _inCombat;
     private bool _uiCalibration;
+    private bool _explicitDiscovery;
     private bool _recordingEnabled;
 
     private sealed record RecordedEvent(ulong Seq, int CombatIndex, string EventKind, bool HasFullSnapshot, string JsonLine);
@@ -290,6 +294,8 @@ internal sealed partial class HeadlessSession : IDisposable
             "play_card", "use_potion", "discard_potion", "end_turn",
             "answer_choice", "choose_event_option", "select_map_node", "proceed_rewards");
         caps["continuous_supported"] = true;
+        caps["continuous_game_modes"] = new JsonArray("Standard", "Blitz", "Dread", "Daily");
+        caps["custom_supported"] = true;
         caps["continuous_step_actions"] = new JsonArray(
             "claim_reward", "buy", "rest", "open_chest", "take_treasure", "leave_room",
             "advance_act", "confirm_victory", "reload_room", "play_cards");
@@ -371,6 +377,9 @@ internal sealed partial class HeadlessSession : IDisposable
                 ["ui_unlock_state"] = true,
                 ["wongo_points"] = s._player!.UnlockState.WongoPoints
             } : null;
+            if (audit != null && s._explicitDiscovery)
+                audit["discovered_acts"] = new JsonArray(SaveManager.Instance.Progress.DiscoveredActs
+                    .Order().Select(id => JsonValue.Create(id.ToString())).ToArray());
             s.RecordEvent("run_started", RunDecisionExtractor.RunInputs(rs), includeFullState: true,
                 drainHistoryFirst: false, audit: audit);
         });
@@ -590,12 +599,12 @@ internal sealed partial class HeadlessSession : IDisposable
         }
     }
 
-    internal void RecordRewardOffer(int cards, int alternatives, int? selected = null)
+    internal void RecordRewardOffer(int cards, int alternatives, int? selected = null, bool mandatory = false)
     {
         uint id = ConsumeReservation(_lastReservedChoiceId) ?? throw new InvalidOperationException("Unreserved CardReward");
         _choiceEvidence = (id, new JsonObject
         {
-            ["source"] = nameof(CardReward), ["min"] = 0, ["max"] = 1, ["options"] = cards + alternatives,
+            ["source"] = nameof(CardReward), ["min"] = mandatory ? 1 : 0, ["max"] = 1, ["options"] = cards + alternatives,
             ["selected"] = selected.HasValue ? new JsonArray(selected.Value) : cards == 0 ? new JsonArray() : new JsonArray(0)
         });
     }
@@ -867,32 +876,6 @@ internal sealed partial class HeadlessSession : IDisposable
         }
     }
 
-    // UnlockState.cs:146–152,158–165. The registered encounter set includes
-    // models outside ModelDb.AllEncounters (e.g. event-only encounters).
-    private static UnlockState RecordedUnlockState(JsonObject input, int points)
-    {
-        int runs = input["number_of_runs"]?.GetValue<int>() ?? throw new ArgumentException("Missing number_of_runs.");
-        if (runs <= 0 || points < 0 || input["unlocked_epochs"] is not JsonArray epochs ||
-            input["encounters_seen"] is not JsonArray encounters)
-            throw new ArgumentException("Expected a veteran UI unlock state.");
-
-        var epochIds = new HashSet<string>(StringComparer.Ordinal);
-        foreach (JsonNode? node in epochs)
-            if (node?.GetValue<string>() is not string id || !epochIds.Add(id))
-                throw new ArgumentException("Missing or duplicate UI epoch.");
-        if (!epochIds.SetEquals(VeteranProfile.CreateUnlockState().ToSerializable().UnlockedEpochs))
-            throw new ArgumentException("UI calibration requires the full veteran epoch set.");
-
-        var seen = new HashSet<ModelId>();
-        foreach (JsonNode? node in encounters)
-        {
-            ModelId id = ModelId.Deserialize(node?.GetValue<string>() ?? throw new ArgumentException("Missing encounter ID."));
-            if (ModelDb.GetByIdOrNull<AbstractModel>(id) is not EncounterModel || !seen.Add(id))
-                throw new ArgumentException($"Unknown or duplicate UI encounter '{id}'.");
-        }
-        return new UnlockState(epochIds, seen, runs, points);
-    }
-
     private JsonObject ResetRun(JsonObject req, string mode)
     {
         _continuous = req["continuous"]?.GetValue<bool>() ?? false;
@@ -901,43 +884,43 @@ internal sealed partial class HeadlessSession : IDisposable
         {
             if (mode != "natural_run")
                 throw new ArgumentException("continuous requires a natural run.");
-            foreach (var key in req.Select(p => p.Key))
-                if (key is not ("cmd" or "id" or "mode" or "continuous" or "character" or "seed" or "ascension"
-                    or "game_mode" or "ui_unlock_state"))
-                    throw new ArgumentException($"Unsupported continuous reset field '{key}'.");
+            foreach (var (key, value) in req)
+                if (value == null || key is not ("cmd" or "id" or "mode" or "continuous" or "character" or "seed" or "ascension"
+                    or "game_mode" or "ui_unlock_state" or "is_custom" or "modifiers" or "daily_date"))
+                    throw new ArgumentException($"Unsupported or null continuous reset field '{key}'.");
             _ = HostRunStore();
         }
-        GameMode gameMode = _continuous ? RunGameMode(req) : GameMode.Standard;
         _uiCalibration = req.ContainsKey("ui_unlock_state");
+        _explicitDiscovery = req["ui_unlock_state"] is JsonObject profile && profile.ContainsKey("discovered_acts");
         if (_uiCalibration && (mode != "natural_run" || req.ContainsKey("act1") || req["ui_unlock_state"] is not JsonObject))
             throw new ArgumentException("ui_unlock_state requires a natural run without an act override.");
-        JsonObject? input = req["ui_unlock_state"]?.AsObject();
-        int points = input == null ? 0 : input["wongo_points"]?.GetValue<int>()
-            ?? throw new ArgumentException("Missing wongo_points.");
-        VeteranProfile.Restore(points);
+        if (req["ui_unlock_state"] is JsonObject input)
+            VeteranProfile.RestoreRecorded(input, _continuous);
+        else
+            VeteranProfile.Restore();
         FidelityAndSchedulingPatches.ResetLivelockCounter(armed: true);
 
-        string charName = (req["character"]?.GetValue<string>() ?? "IRONCLAD").Trim().ToUpperInvariant();
-        string seed = req["seed"]?.GetValue<string>() ?? "HEADLESS_001";
-        int ascension = req["ascension"]?.GetValue<int>() ?? (gameMode == GameMode.Dread ? 10 : 0);
+        UnlockState unlockState = VeteranProfile.CreateUnlockState();
+        RunLaunch launch = ResolveLaunch(req, unlockState, _continuous);
+        Player player = Player.CreateForNewRun(launch.Character, unlockState, 1uL);
+        string seed = launch.Seed;
         string? act1Override = req["act1"]?.GetValue<string>()?.Trim().ToUpperInvariant();
 
-        UnlockState unlockState = input == null ? VeteranProfile.CreateUnlockState() : RecordedUnlockState(input, points);
-        CharacterModel character = ResolveCharacter(charName);
-        Player player = Player.CreateForNewRun(character, unlockState, 1uL);
-
         Rng actRng = new Rng(StringHelper.GetDeterministicHashCode(seed), "act_selection");
-        List<ActModel> acts = ActModel.GetRandomList(actRng, unlockState, isMultiplayer: false).ToList();
+        // StartRunLobby.GetUnlockState uses all epochs for Daily act selection,
+        // but GeneratePlayers uses the actual per-player unlock save.
+        var actUnlocks = launch.Mode == GameMode.Daily ? UnlockState.all : unlockState;
+        List<ActModel> acts = ActModel.GetRandomList(actRng, actUnlocks, isMultiplayer: false).ToList();
         if (!string.IsNullOrEmpty(act1Override))
             acts[0] = ResolveAct(act1Override);
 
         RunState runState = RunState.CreateForNewRun(
             new[] { player },
             acts.Select(a => a.ToMutable()).ToList(),
-            Array.Empty<ModifierModel>(),
-            gameMode,
-            isCustom: false,
-            ascensionLevel: ascension,
+            launch.Modifiers,
+            launch.Mode,
+            isCustom: launch.Custom,
+            ascensionLevel: launch.Ascension,
             seed: seed);
 
         ResetInstanceIds();
@@ -952,13 +935,13 @@ internal sealed partial class HeadlessSession : IDisposable
         _lastReservedChoiceId = null;
         _choiceEvidence = null;
         _pendingDrawOrder = null;
-        _sessionId = $"headless_{charName.ToLowerInvariant()}_{seed}";
+        _sessionId = $"headless_{launch.Character.Id.Entry.ToLowerInvariant()}_{seed}";
         _stateOrigin = mode == "constructed_combat" ? "constructed" : "natural";
         _runState = runState;
         _player = player;
         _recordingEnabled = true;
 
-        RunManager.Instance.SetUpNewSingleplayer(runState, shouldSave: _continuous);
+        RunManager.Instance.SetUpNewSingleplayer(runState, shouldSave: _continuous, dailyTime: launch.DailyTime);
         BindPerRunSynchronizers();
         SetUpRunSelectors();
         if (_continuous) RecordEvent("run_initialized_new", null, includeFullState: true);
@@ -1638,6 +1621,15 @@ internal sealed partial class HeadlessSession : IDisposable
         if (selected.Count > 1 && selected.Distinct(ReferenceEqualityComparer.Instance).Count() != selected.Count)
             throw new ArgumentException("The same card cannot be selected twice.");
 
+        // CardReward.OnSelect synchronizes the index itself after the synchronous selector returns.
+        if (pending.Source == nameof(CardReward))
+        {
+            _pendingChoice = null;
+            ResumeSynchronousSelection(positions.Single());
+            PumpToQuiescence();
+            return;
+        }
+
         // Mirror real UI SyncLocalChoice so PlayerChoiceSynchronizer.PlayerChoiceReceived fires natively.
         if (pending.ChoiceId.HasValue && _player != null)
         {
@@ -1670,7 +1662,7 @@ internal sealed partial class HeadlessSession : IDisposable
         }
 
         _pendingChoice = _queuedChoices.TryDequeue(out var next) ? next : null;
-        pending.Completion.SetResult(selected);
+        pending.Completion!.SetResult(selected);
         PumpToQuiescence();
     }
 
@@ -1678,7 +1670,11 @@ internal sealed partial class HeadlessSession : IDisposable
     {
         int index = req["index"]?.GetValue<int>()
             ?? throw new ArgumentException("choose_event_option requires 'index'.");
-        RunSync(ChooseEventOption(index));
+        if (_continuous && _runState!.CurrentRoom is EventRoom { LocalMutableEvent: Neow neow }
+            && neow.CurrentOptions[index].TextKey == ModelDb.GetId<Draft>().Entry)
+            StartSynchronousSelection(() => ChooseDraft(index));
+        else
+            RunSync(ChooseEventOption(index));
         PumpToQuiescence();
     }
 
@@ -1695,9 +1691,12 @@ internal sealed partial class HeadlessSession : IDisposable
         int col = req["col"]?.GetValue<int>() ?? throw new ArgumentException("select_map_node requires 'col'.");
         int row = req["row"]?.GetValue<int>() ?? throw new ArgumentException("select_map_node requires 'row'.");
         var coord = new MapCoord { col = col, row = row };
-        // CombatManager.StartCombatInternal awaits the move action before
-        // starting combat. Direct EnterMapCoord skips that barrier and both IDs.
-        RunManager.Instance.MapSelectionSynchronizer.OnLocalPlayerVotedFor(coord);
+        // Blitz's Proceed picks the sole next node and votes. In either mode
+        // the queued move is the native combat-start barrier.
+        if (_runState!.GameMode == GameMode.Blitz)
+            RunManager.Instance.Proceed();
+        else
+            RunManager.Instance.MapSelectionSynchronizer.OnLocalPlayerVotedFor(coord);
         PumpToQuiescence();
     }
 
