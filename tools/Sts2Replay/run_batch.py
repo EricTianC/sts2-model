@@ -6,7 +6,6 @@ import argparse
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 from contextlib import ExitStack
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -14,11 +13,12 @@ import random
 import tempfile
 
 if __package__:
-    from . import (campaign_store, headless, run_campaign, run_coverage, run_differential,
-                   run_evidence, run_reduction)
+    from . import (campaign_store, headless, replay_compare, run_campaign, run_coverage,
+                   run_differential, run_evidence, run_reduction)
 else:
     import campaign_store
     import headless
+    import replay_compare
     import run_campaign
     import run_coverage
     import run_differential
@@ -129,7 +129,7 @@ def _lane(root: Path, cases: list[dict], plan: dict, priorities: dict, campaign:
 def _pin(path: Path, expected: dict) -> None:
     if not path.exists():
         campaign_store.write_json(path, expected)
-    elif campaign_store.read_json(path) != expected:
+    elif next(replay_compare.differences(campaign_store.read_json(path), expected), None) is not None:
         raise ValueError(f'{path}: configuration, evidence identity or policy feedback changed')
 
 
@@ -156,8 +156,8 @@ def batch(root: Path, *, count: int, seed: int, workers: int, round_size: int = 
             # Advance only at a barrier: worker completion order must not affect decisions.
             group = cases[offset:offset + round_size]
             priorities = run_coverage.priorities(coverage)
-            digest = hashlib.sha256(json.dumps(priorities, sort_keys=True).encode()).hexdigest()
-            _pin(root / 'feedback' / f'{offset}.json', {'priorities_sha256': digest})
+            # This exact input can drive a single --coverage rerun after a model change.
+            _pin(root / 'feedback' / f'{offset}.json', priorities)
             width = min(workers, len(group))
             jobs = [pool.submit(_lane, root, group[i::width], plan, priorities, campaign) for i in range(width)]
             parts = [job.result() for job in jobs]

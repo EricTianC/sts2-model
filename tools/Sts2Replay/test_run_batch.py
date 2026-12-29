@@ -18,10 +18,12 @@ class NaturalBatchTests(unittest.TestCase):
     def test_resume_refuses_changed_policy_feedback(self):
         with tempfile.TemporaryDirectory() as tmp:
             target = Path(tmp) / 'feedback.json'
-            run_batch._pin(target, {'priorities_sha256': 'af' * 32})
-            with self.assertRaisesRegex(ValueError, 'feedback changed'):
-                run_batch._pin(target, {'priorities_sha256': 'ac' * 32})
-            run_batch._pin(target, {'priorities_sha256': 'af' * 32})
+            weights = {'rooms': {'Elite': 1}, 'cards_base': {'CLAW': 4}}
+            run_batch._pin(target, weights)
+            for value in (2, True, 1.0):
+                with self.subTest(value=value), self.assertRaisesRegex(ValueError, 'feedback changed'):
+                    run_batch._pin(target, {**weights, 'rooms': {'Elite': value}})
+            run_batch._pin(target, dict(reversed(weights.items())))
 
     def test_failing_final_frame_cannot_claim_a_second_boss_or_win(self):
         rows = []

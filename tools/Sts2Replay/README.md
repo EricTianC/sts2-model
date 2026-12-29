@@ -132,6 +132,8 @@ uv run python -m tools.Sts2Replay.run_campaign recheck --dir "$D/archive" --id r
 
 使用同一方案和目录续跑，可以改变进程数，但不能更换验证器或轮次反馈。采集期间不要在同一目录重建可执行文件。批次的 `summary.json` 统计六种状态、可信结局和实际进入的第三幕首领；`coverage.json` 与 `priorities.json` 分别记录覆盖与下一批优先级。
 
+单独复跑 `coverage_guided` 时，从 `plan.json` 取该局的配置和 `policy_seed`，再把该轮**开始时**的权重传给 `run_differential --coverage`。例如每轮 25 局，编号 `00356` 使用 `feedback/350.json`，不是最终的 `priorities.json`。这会重新选择动作；若只想核对当时实际提交的前缀，用 `--replay`。
+
 对确有首差的报告执行 `run_reduction reduce REPORT --out DIR`，随后用 `run_reduction verify DIR/witness.json --out NEW_DIR` 双端复验。对符合条件的归档执行 `run_campaign promote --dir ARCHIVE --id ID`。此处及下文的模块短名均以 `uv run python -m tools.Sts2Replay.` 为前缀。修复后的前缀保留原停止点，不改写旧失败。
 
 投影字段变更后，旧报告仍能按原摘要、原生事件、决策位置和合法动作核对输入，但旧结果标为 `STALE`，不给当前覆盖或晋升计分。同一原生版本和补丁账本下，`run_campaign recheck` 用原配置和输入重跑两端；账本或程序集变更则另建归档，不改旧锁。
