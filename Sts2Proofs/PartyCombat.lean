@@ -98,6 +98,30 @@ theorem party_resume_fresh (qs : ActionQueueSet) (old : Nat) (h : old < qs.nextA
   dsimp only
   split <;> simp [h]
 
+/-- Resuming a selector consumes exactly one action ID, not a second hook ID. -/
+theorem party_resume_one_action (qs : ActionQueueSet) (old : Nat) :
+    (qs.resumeAction old).2 = qs.nextActionId ∧
+    (qs.resumeAction old).1.nextActionId = qs.nextActionId + 1 ∧
+    (qs.resumeAction old).1.nextHookId = qs.nextHookId := by
+  unfold ActionQueueSet.resumeAction
+  dsimp only
+  split <;> simp
+
+/-- With at most the required number of discard candidates, including zero,
+    the reserved selection succeeds without an answer or a second reservation. -/
+theorem party_forced_discard (p : PendingCardChoice) (cs : CombatState)
+    (sync : PlayerChoiceSynchronizer) (stream : ChoiceStream)
+    (hand : p.action = .discardHand) (fixed : p.minimum = p.maximum)
+    (few : p.candidates.length ≤ p.minimum)
+    (present : p.candidates.all
+      ((p.action.candidates (p.behaviorReg cs) p.upgradeSpec cs p.chooser).contains ·) = true) :
+    p.automatic = true ∧ p.selection cs stream sync = .ok (p.candidates, stream, sync) := by
+  have auto : p.automatic = true := by
+    simp [PendingCardChoice.automatic, hand, automaticCardChoice, ← fixed, few]
+  refine ⟨auto, ?_⟩
+  simp only [PendingCardChoice.selection, auto, present, ↓reduceIte]
+  rfl
+
 /-- An automatic resume reuses the original candidate identities and cannot consume
     any queued answer (including one for another seat or a later reservation). -/
 theorem automatic_resume_preserves_stream (p : PendingCardChoice) (cs : CombatState)

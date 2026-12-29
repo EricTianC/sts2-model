@@ -106,6 +106,32 @@ private def interleaved : Except String Bool := do
     (next.combat.findCreature 101).any (·.block == 8) &&
     !(← hand next 0).any (·.instanceId == target) && (← hand next 1).length == 4
 
+/-- A remote empty Survivor resumes while the host's discard is still pending.
+    Replaying the host's Survivor forces its second pick without a second answer. -/
+private def automaticDiscards : Except String Bool := do
+  let b ← first 4 (.standard 10)
+  let some host := instantiateCard "SURVIVOR" 1 1000 | throw "missing host Survivor"
+  let some a := instantiateCard "WOUND" 1 1001 | throw "missing first discard"
+  let some c := instantiateCard "WOUND" 1 1002 | throw "missing second discard"
+  let some remote := instantiateCard "SURVIVOR" 2 2000 | throw "missing remote Survivor"
+  let cs := b.combat.updatePlayer 1 fun p => { p with combatState := p.combatState.map fun pcs =>
+    { pcs with piles.hand := [{ host with extraReplayThisTurn := 1 }, a, c] } }
+  let cs := cs.updatePlayer 2 fun p => { p with combatState := p.combatState.map fun pcs =>
+    { pcs with piles.hand := [remote] } }
+  let paused ← PartyBattle.act { b with combat := cs } env 0 (.playCard 1000)
+  let [(id, pick)] := paused.pending | throw "missing manual discard"
+  let mid ← paused.act env 1 (.playCard 2000)
+  let done ← mid.act env 0 (.answerCardChoice 1 pick.choiceId (.cards [1002]))
+  let some pcs := (done.combat.findPlayer 1).bind (·.combatState) | throw "missing host"
+  return id == b.queues.nextActionId && mid.pending == paused.pending &&
+    mid.queues.nextActionId == id + 3 && mid.sync == (paused.sync.reserveChoiceId 2).1 &&
+    (← hand mid 1).isEmpty && (mid.combat.findCreature 102).any (·.block == 8) &&
+    done.queues.nextActionId == id + 5 && done.queues.nextHookId == b.queues.nextHookId &&
+    done.pending.isEmpty && done.queues.queues.all (fun q => q.actions.isEmpty && q.cancellingPlayCardActionId.isNone) &&
+    done.sync == ((mid.sync.recordChoice 1 pick.choiceId (.cards [1002])).reserveChoiceId 1).1 &&
+    pcs.piles.hand.isEmpty && pcs.piles.discard.map (·.instanceId) == [1002,1001,1000] &&
+    (done.combat.findCreature 101).any (·.block == 16)
+
 private def down : Except String Bool := do
   let mut b ← first 2 ⟨.dread,10⟩
   for _ in [:5] do
@@ -253,6 +279,7 @@ def allPartyCombatTests : List (String × Bool) :=
   , ("party_preplay_terminal_or_resume", autoPreBatch)
   , ("party_shared_event_fight_once", sharedFight)
   , ("party_discard_while_peer_targets", interleaved)
+  , ("party_automatic_discard_resumes", automaticDiscards)
   , ("party_downed_player_and_defeat", down)
   , ("party_victory_revives_downed", revive)
   , ("party_first_application_and_queen", powers)

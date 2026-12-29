@@ -177,6 +177,10 @@ def step (s : Driver) (env : EffectEnv) (pid : PlayerId) (payload : ReplayAction
   let cs := s.combat
   let id := action.actionId
   let base := { s with queues := qs.beginExecuting id }
+  -- CardSelectCmd.cs:663–704 signals both boundaries even for empty or
+  -- forced picks. A party action must resume through the shared queue;
+  -- solo inputs retain their inline automatic selections.
+  let deferAutomatic := cs.players.length > 1
   let r ← match action.payload with
     | .playCard id target =>
         let some card := pcs.piles.hand.find? (·.instanceId == id) | throw "card instance is not in hand"
@@ -185,7 +189,7 @@ def step (s : Driver) (env : EffectEnv) (pid : PlayerId) (payload : ReplayAction
         let some spec := env.cardEffect card | throw s!"unmodeled card: {card.modelId.entry}"
         if spec.isOpaque then throw s!"unmodeled card operation: {card.modelId.entry}"
         let r := execPlayCardHeadless (executable env) cs p.playerId id
-          (if targetType == .self then some p.creatureId else target) 0 [] s.sync
+          (if targetType == .self then some p.creatureId else target) 0 [] s.sync deferAutomatic
         -- PlayCardAction.cs:85–89 rechecks playability when the action reaches
         -- the front. A cancelled play still consumes the queued action ID.
         if !queued && !r.accepted && r.error.isNone then throw s!"card cannot be played: {card.modelId.entry}"
@@ -194,7 +198,7 @@ def step (s : Driver) (env : EffectEnv) (pid : PlayerId) (payload : ReplayAction
         let some pot := p.potions[slot]?.join | throw "empty potion slot"
         let some prog := env.potionEffect pot.modelId | throw s!"unmodeled potion: {pot.modelId.entry}"
         if prog.isOpaque then throw s!"unmodeled potion operation: {pot.modelId.entry}"
-        let r := execUsePotionResumable (executable env) cs p.playerId slot target 0 [] s.sync
+        let r := execUsePotionResumable (executable env) cs p.playerId slot target 0 [] s.sync deferAutomatic
         if !r.accepted && r.error.isNone then throw s!"potion cannot be used: {pot.modelId.entry}"
         pure r
     | .discardPotion slot =>
@@ -232,9 +236,11 @@ private def resumeChoice (s : Driver) (env : EffectEnv) (pid : PlayerId)
   let (qs, action) ← s.prepareResume old
   let id := action.actionId
   let phase := ((s.combat.findPlayer action.ownerId).bind (·.combatState)).map (·.phase)
-  let autoPhase := phase == some .autoPrePlay || phase == some .autoPostPlay
+  -- Further selectors in the same play or potion use keep its choice context.
+  let deferAutomatic := phase == some .autoPrePlay || phase == some .autoPostPlay ||
+    (action.isPlayerDriven && s.combat.players.length > 1)
   let stream := result.toList.map (fun answer => (pid, choiceId, answer))
-  let r ← resumeCardPlay (executable env) s.combat choice id stream s.sync autoPhase
+  let r ← resumeCardPlay (executable env) s.combat choice id stream s.sync deferAutomatic
   let resumed ← finishAction
     { s with queues := qs.beginExecuting id, pending := s.pending.filter (·.1 != old) } (some id) r
   if s.combat.currentSide == .enemy then
