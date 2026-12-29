@@ -1,6 +1,7 @@
 using System.Text.Json.Nodes;
 using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Commands;
+using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.GameActions;
 using MegaCrit.Sts2.Core.Map;
 using MegaCrit.Sts2.Core.Runs;
@@ -63,10 +64,17 @@ internal sealed partial class HeadlessSession
             row.Remove("valid_targets");
             if (targets is { Count: > 0 })
             {
+                // The manual targeter is stricter than the backend's same-side
+                // test. NTargetManager:524–533 and NControllerCardPlay:229–231
+                // allow other living players only, never the owner or a pet.
+                bool ally = row["target_type"]!.GetValue<string>() == nameof(TargetType.AnyAlly);
                 for (int j = 0; j < targets.Count; j++)
                 {
+                    uint id = targets[j]!.GetValue<uint>();
+                    if (ally && (combat.DebugOnlyGetState()!.GetCreature(id)?.Player is not { } teammate || teammate == player))
+                        continue;
                     var aimed = j == targets.Count - 1 ? row : row.DeepClone().AsObject();
-                    aimed["target_id"] = targets[j]!.GetValue<uint>();
+                    aimed["target_id"] = id;
                     actions.Add(aimed);
                 }
             }
