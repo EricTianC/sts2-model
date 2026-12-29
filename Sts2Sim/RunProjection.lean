@@ -6,10 +6,10 @@ namespace Sts2Sim.RunProjection
 
 open Lean Sts2Model.Core Sts2Model.Model Sts2Model.Run Sts2Model.Replay Sts2Model.Content
 
-private def coord (c : MapCoord) : Json :=
+def coord (c : MapCoord) : Json :=
   Json.mkObj [("col", toJson c.col), ("row", toJson c.row)]
 
-private def pointType : MapPointType → String
+def pointType : MapPointType → String
   | .ancient => "Ancient"
   | .monster => "Monster"
   | .elite => "Elite"
@@ -69,20 +69,23 @@ private def bag (b : RelicGrabBag) : Json :=
     ("Shop", entries b.shop), ("Event", entries b.event), ("Ancient", entries b.ancient),
     ("mp_fallback", entries b.fallback)]
 
-private def reward (r : ExpeditionReward) : Except String Json := do
-  unless r.status == .pending do throw "expected unresolved combat rewards"
-  let offer ← match r with
-    | .independent x _ | .rerollable x .. => pure x
-    | .linked .. => throw "unsupported linked combat reward"
+def offerView (offer : ExpeditionOffer) : Json :=
   match offer with
-  | .gold n => return Json.mkObj [("gold", toJson n)]
-  | .potion id => return Json.mkObj [("potion", toJson id.entry)]
-  | .relic id => return Json.mkObj [("relic", toJson id.entry)]
-  | .cards xs .. => return Json.mkObj [("cards", cards xs)]
+  | .gold n => Json.mkObj [("gold", toJson n)]
+  | .potion id => Json.mkObj [("potion", toJson id.entry)]
+  | .relic id => Json.mkObj [("relic", toJson id.entry)]
+  | .waxRelic id => Json.mkObj [("wax_relic", toJson id.entry)]
+  | .cardRemoval => Json.mkObj [("remove", toJson true)]
+  | .cards xs .. => Json.mkObj [("cards", cards xs)]
   | .rolledCards xs =>
     let options := xs.map fun c => card c.modelId (if c.upgraded then 1 else 0) none
-    return Json.mkObj [("cards", toJson options)]
-  | _ => throw "unsupported combat reward"
+    Json.mkObj [("cards", toJson options)]
+
+private def reward (r : ExpeditionReward) : Except String Json := do
+  unless r.status == .pending do throw "expected unresolved combat rewards"
+  match r with
+  | .independent x _ | .rerollable x .. => return offerView x
+  | .linked .. => throw "unsupported linked combat reward"
 
 private def shop (stock : RolledMerchantStock) (p : Player) (removal : Nat) : Except String Json := do
   let quote := fun (id : Nat) (entry : Option String) (base : Nat) => Json.mkObj

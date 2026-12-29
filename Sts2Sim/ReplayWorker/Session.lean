@@ -1,5 +1,5 @@
 import Std.Data.HashMap.Basic
-import Sts2Model.Combat.Driver
+import Sts2Model.Run.PartyCombat
 
 /-! Combat replay boundaries and the two directions of combat card registration. -/
 namespace Sts2Sim.ReplayWorker
@@ -33,9 +33,6 @@ inductive InitialCards where
   | recorded (next : Nat)
   | seeded (ids : Array CardInstanceId) (offsets : CardOffsets)
 
-def InitialCards.fromDraw (draw : List CardInstance) : InitialCards :=
-  let ids := draw.foldl (fun acc c => Array.push acc c.instanceId) #[]
-  .seeded ids (indexCards ids)
 
 structure CombatSession extends Driver where
   initialCards : InitialCards
@@ -46,6 +43,26 @@ structure CombatSession extends Driver where
   monsterSeed : UInt64
 
 namespace CombatSession
+
+/-- NetCombatCardDb.cs:33–47 registers the shuffled piles in player order.
+    Record this before opening effects replace, draw or create cards. -/
+def fromSetup (b : Sts2Model.Run.PartyBattle) : Except String CombatSession := do
+  let nav := b.run.nav
+  let mut ids := #[]
+  let mut players := []
+  for p in b.combat.players do
+    let some pcs := p.combatState | throw "missing combat state"
+    ids := pcs.piles.draw.foldl (fun acc c => acc.push c.instanceId) ids
+    let rng := nav.rngsFor p.playerId
+    let some rewards := rng.rewards | throw "missing Rewards RNG"
+    let some shops := rng.shops | throw "missing Shops RNG"
+    let some transformations := rng.transformations | throw "missing Transformations RNG"
+    let streams := [("Rewards", rewards), ("Shops", shops), ("Transformations", transformations)]
+    players := (p.playerId, streams) :: players
+  let offset := nav.currentCoord.col + nav.currentCoord.row + nav.runState.currentActIndex
+  return { toDriver := b.toDriver, initialCards := .seeded ids (indexCards ids)
+           run := nav.runState, playerStreams := players.reverse, monsterStreams := []
+           monsterSeed := nav.runState.runSeed + offset.toUInt64 }
 
 def cardIndex (s : CombatSession) (entered : CardOffsets) (id : CardInstanceId) : Except String Nat := do
   match s.initialCards with

@@ -1,4 +1,5 @@
 import Sts2Sim.ReplayWorker.Execution
+import Sts2Sim.RunSession
 
 /-!
   Native JSON-lines replay worker for the recorded-game differential tools.
@@ -25,12 +26,18 @@ private def handle (j : Json) : Json :=
 def serve : IO Unit := do
   let input ← IO.getStdin
   let output ← IO.getStdout
+  let mut session := none
   repeat
     let line ← input.getLine
     if line.isEmpty then break
-    let response := match Json.parse line with
-      | .ok j => handle j
-      | .error msg => Json.mkObj [("error", toJson msg), ("frames", .arr #[])]
+    let response ← match Json.parse line with
+      | .ok j => do
+        if (j.getObjValAs? String "mode").toOption == some "decision" then
+          let (next, result) := RunSession.handle session j
+          session := next
+          pure result
+        else pure (handle j)
+      | .error msg => pure (Json.mkObj [("error", toJson msg), ("frames", .arr #[])])
     output.putStrLn response.compress
     output.flush
 

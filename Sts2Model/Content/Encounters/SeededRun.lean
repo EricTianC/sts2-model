@@ -78,7 +78,8 @@ private def drawAct (profile : RunConfig) (multiplayer : Bool) (unlock : ActUnlo
 /-- StartRunLobby.cs:544–548,877 and SeedHelper.cs:36–43. The lobby's act_selection
     stream is independent of UpFront. The two later acts have no alternatives. -/
 private def prepareRun (seed : String) (profile : RunConfig) (characters : List String)
-    (acts : ActUnlockContext) (unlocks : CharacterNativeUnlocks) (recorded : Bool) : Except String SeededRun := do
+    (acts : ActUnlockContext) (unlocks : CharacterNativeUnlocks) (recorded : Bool)
+    (firstCreature : CreatureId) : Except String SeededRun := do
   profile.validate
   -- NDailyRunScreen.cs:462–476 always selects two positive and one negative modifier.
   if profile.mode == .daily then throw "Daily startup requires daily modifiers"
@@ -100,7 +101,7 @@ private def prepareRun (seed : String) (profile : RunConfig) (characters : List 
   for character in characters do
     let some data := lookupCharacterPoolData character.toUpper | throw s!"unknown character: {character}"
     let slot := seats.size
-    let creatureId := if recorded then slot else slot + 101
+    let creatureId := firstCreature + slot
     let some (player, nextId) := data.toTemplate.mkStarterPlayer vanillaEffectEnv (slot + 1) creatureId nextInstanceId
       | throw s!"cannot instantiate {data.label} starter deck"
     let player := if recorded then { player with unlockedEpochIds := some acts.revealedEpochs } else player
@@ -130,10 +131,11 @@ private def prepareRun (seed : String) (profile : RunConfig) (characters : List 
   return { stringSeed, profile, rngSet := { streams with upfront := rng }, party := seats.toList
            nextInstanceId, sharedBag, first, second, third }
 
-/-- Seeded starts assume all unlocks and discoveries. -/
-def prepareSeededRun (seed : String) (profile : RunConfig) (characters : List String) :
-    Except String SeededRun :=
-  prepareRun seed profile characters fullActUnlocks fullUnlocks false
+/-- Seeded starts assume all unlocks and discoveries. CLI scenarios use their
+    own creature IDs; native CombatState.AddCreature assigns IDs from zero. -/
+def prepareSeededRun (seed : String) (profile : RunConfig) (characters : List String)
+    (firstCreature : CreatureId := 101) : Except String SeededRun :=
+  prepareRun seed profile characters fullActUnlocks fullUnlocks false firstCreature
 
 /-- Solo run with the account inputs in SerializableUnlockState. Unlike
     encounter history, Progress.DiscoveredActs isn't serialized there. An act-specific
@@ -147,7 +149,7 @@ def prepareRecordedRun (seed character : String) (epochs seen : List String) (ru
   if isUnderdocksUnlocked acts && !underdocksActSpec.encounters.any (fun e => seen.contains e.id) then
     throw "Underdocks unlocked but act discovery is unknown"
   let id := character.toUpper
-  prepareRun seed profile [id] acts (recordedUnlocks id epochs) true
+  prepareRun seed profile [id] acts (recordedUnlocks id epochs) true 0
 
 private def SeededRun.initialState (run : SeededRun) (index : Nat) : Except String RunState := do
   let first :: _ := run.party | throw "missing starting player"

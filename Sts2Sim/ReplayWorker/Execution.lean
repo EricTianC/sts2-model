@@ -123,19 +123,8 @@ def replayCombat (j : Json) : Except String Json := do
   return RunReplay.response (playSteps session steps)
 
 def playRoom (b : Sts2Model.Run.PartyBattle) (steps : List Json) : RunReplay.Playback Driver := do
-  let [p] := b.combat.players | throw "expected solo battle"
-  let some pcs := p.combatState | throw "missing combat state"
-  let nav := b.run.nav
-  let rng := nav.rngsFor p.playerId
-  let some rewards := rng.rewards | throw "missing Rewards RNG"
-  let some shops := rng.shops | throw "missing Shops RNG"
-  let some transformations := rng.transformations | throw "missing Transformations RNG"
-  let streams := [("Rewards", rewards), ("Shops", shops), ("Transformations", transformations)]
-  let offset := nav.currentCoord.col + nav.currentCoord.row + nav.runState.currentActIndex
-  playSteps {
-    toDriver := b.toDriver, initialCards := .fromDraw pcs.piles.draw
-    run := nav.runState, playerStreams := [(p.playerId, streams)], monsterStreams := []
-    monsterSeed := nav.runState.runSeed + offset.toUInt64 } steps
+  let [_] := b.combat.players | throw "expected solo battle"
+  playSteps (← RunReplay.checked (CombatSession.fromSetup b)) steps
 
 def runStep (j : Json) : Except String Json := do
   let input ← restoreStep env j
