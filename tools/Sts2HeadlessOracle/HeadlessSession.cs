@@ -43,19 +43,41 @@ using static Sts2StateRecorder.ReflectionAccessor;
 
 namespace Sts2HeadlessOracle;
 
-internal sealed class PendingCardChoice
+internal abstract class PendingChoice
 {
     internal required uint? ChoiceId { get; init; }
-    internal required List<CardModel> Options { get; init; }
     internal required int MinSelect { get; init; }
     internal required int MaxSelect { get; init; }
     internal required string Source { get; init; }
     internal bool? Cancelable { get; init; }
     internal bool IsCombatPileChoice => Source is nameof(CardSelectCmd.FromCombatPile)
         or nameof(CardSelectCmd.FromHand) or nameof(CardSelectCmd.FromHandForUpgrade);
-    internal TaskCompletionSource<IEnumerable<CardModel>>? Completion { get; init; }
+    internal abstract void Cancel();
+    protected abstract JsonArray OptionsJson();
 
     internal JsonObject ToJson()
+    {
+        var choice = new JsonObject
+        {
+            ["choice_id"] = ChoiceId,
+            ["min_select"] = MinSelect,
+            ["max_select"] = MaxSelect,
+            ["is_combat_pile_choice"] = IsCombatPileChoice,
+            ["source"] = Source,
+            ["options"] = OptionsJson()
+        };
+        if (Cancelable.HasValue) choice["cancelable"] = Cancelable.Value;
+        return choice;
+    }
+}
+
+internal sealed class PendingCardChoice : PendingChoice
+{
+    internal required List<CardModel> Options { get; init; }
+    internal TaskCompletionSource<IEnumerable<CardModel>>? Completion { get; init; }
+    internal override void Cancel() => Completion?.TrySetCanceled();
+
+    protected override JsonArray OptionsJson()
     {
         var opts = new JsonArray();
         for (int i = 0; i < Options.Count; i++)
@@ -78,17 +100,7 @@ internal sealed class PendingCardChoice
                 ["pile"] = c.Pile?.Type.ToString()
             });
         }
-        var choice = new JsonObject
-        {
-            ["choice_id"] = ChoiceId,
-            ["min_select"] = MinSelect,
-            ["max_select"] = MaxSelect,
-            ["is_combat_pile_choice"] = IsCombatPileChoice,
-            ["source"] = Source,
-            ["options"] = opts
-        };
-        if (Cancelable.HasValue) choice["cancelable"] = Cancelable.Value;
-        return choice;
+        return opts;
     }
 }
 
@@ -161,8 +173,8 @@ internal sealed partial class HeadlessSession : IDisposable
     private RunState? _runState;
     private Player? _player;
     private IDisposable? _selectorScope;
-    private PendingCardChoice? _pendingChoice;
-    private readonly Queue<PendingCardChoice> _queuedChoices = new();
+    private PendingChoice? _pendingChoice;
+    private readonly Queue<PendingChoice> _queuedChoices = new();
     private readonly List<Task> _suspendedOperations = new();
     private bool _continuous;
     internal bool IsContinuous => _continuous;
@@ -298,7 +310,7 @@ internal sealed partial class HeadlessSession : IDisposable
         caps["custom_supported"] = true;
         caps["continuous_step_actions"] = new JsonArray(
             "claim_reward", "buy", "rest", "open_chest", "take_treasure", "leave_room",
-            "advance_act", "confirm_victory", "reload_room", "play_cards");
+            "advance_act", "confirm_victory", "reload_room", "play_cards", "sphere_tool", "sphere_click");
         caps["constructed_options"] = new JsonArray(
             "max_hp", "hp", "gold", "deck", "keep_starting_relics", "relics", "sea_glass_character", "potions", "encounter", "draw_order");
         caps["multiplayer_supported"] = false;
@@ -313,7 +325,7 @@ internal sealed partial class HeadlessSession : IDisposable
         return id;
     }
 
-    internal void SetPendingChoice(PendingCardChoice pending)
+    internal void SetPendingChoice(PendingChoice pending)
     {
         if (_continuous && !pending.ChoiceId.HasValue)
             throw new InvalidOperationException("Native card selection has no choice reservation.");
@@ -342,8 +354,6 @@ internal sealed partial class HeadlessSession : IDisposable
             postfix: Observer(nameof(ObserverPatches.Postfix_ReserveChoiceId)));
         PatchLedger.Observe(AccessTools.Method(typeof(CardSelectCmd), nameof(CardSelectCmd.FromChooseACardScreen)),
             Observer(nameof(ObserverPatches.Prefix_ChooseCard)), Observer(nameof(ObserverPatches.Postfix_ObserveSelection)));
-        PatchLedger.Observe(AccessTools.Method(typeof(CardSelectCmd), nameof(CardSelectCmd.FromChooseABundleScreen)),
-            Observer(nameof(ObserverPatches.Prefix_ObserveReservation)), Observer(nameof(ObserverPatches.Postfix_ChooseBundle)));
         // Only patch the overloads that actually call GetSelectedCards.
         foreach (string name in new[] { nameof(CardSelectCmd.FromSimpleGridForRewards), nameof(CardSelectCmd.FromSimpleGrid),
             nameof(CardSelectCmd.FromCombatPile), nameof(CardSelectCmd.FromHand), nameof(CardSelectCmd.FromHandForUpgrade),
@@ -696,8 +706,6 @@ internal sealed partial class HeadlessSession : IDisposable
             HeadlessCardSelector.CurrentEntry.Value = new(name, mandatory, cancelable);
         }
 
-        internal static void Prefix_ObserveReservation(out uint? __state) => __state = _active?._lastReservedChoiceId;
-
         internal static void Postfix_ObserveSelection(Task __result, HeadlessCardSelector.Entry? __state)
         {
             var entry = HeadlessCardSelector.CurrentEntry.Value;
@@ -705,21 +713,6 @@ internal sealed partial class HeadlessSession : IDisposable
             HeadlessSession? s = _active;
             if (s != null && s._recordingEnabled && entry?.ReservedId is uint id && s._lastReservedChoiceId == id)
                 s._audit!.AutoCandidates.Add(id, __result);
-        }
-
-        // CardSelectCmd.cs:802–841: the test-mode first bundle completes
-        // synchronously without a selector or a network reply.
-
-        [HarmonyPostfix]
-        internal static void Postfix_ChooseBundle(Player player, IReadOnlyList<IReadOnlyList<CardModel>> bundles,
-            Task<IEnumerable<CardModel>> __result, uint? __state)
-        {
-            HeadlessSession? s = _active;
-            if (s == null || !s._recordingEnabled || !ReferenceEquals(player, s._player)
-                || s._lastReservedChoiceId is not uint id || id == __state || !TestMode.IsOn
-                || !__result.IsCompletedSuccessfully || bundles.Count == 0 || !ReferenceEquals(__result.Result, bundles[0]))
-                return;
-            s._audit!.RecordAutomatic(player, id);
         }
 
         [HarmonyPostfix]
@@ -1458,6 +1451,10 @@ internal sealed partial class HeadlessSession : IDisposable
             case "choose_event_option":
                 StepChooseEventOption(req);
                 break;
+            case "sphere_tool" or "sphere_click" when _crystalSphere is { Waiting: true } sphere:
+                RunSync(sphere.Step(kind, req));
+                PumpToQuiescence();
+                break;
             case "select_map_node":
                 StepSelectMapNode(req);
                 break;
@@ -1569,19 +1566,28 @@ internal sealed partial class HeadlessSession : IDisposable
 
     private void StepAnswerChoice(JsonObject req)
     {
-        PendingCardChoice pending = _pendingChoice
+        PendingChoice choice = _pendingChoice
             ?? throw new InvalidOperationException("No pending player choice.");
 
-        List<CardModel> selected = new();
-        List<int> positions = new();
         bool skip = req["skip"]?.GetValue<bool>() ?? false;
         if (_continuous)
         {
-            if (req["choice_id"] != null && req["choice_id"]!.GetValue<uint>() != pending.ChoiceId)
+            if (req["choice_id"] != null && req["choice_id"]!.GetValue<uint>() != choice.ChoiceId)
                 throw new ArgumentException("choice_id does not match the pending choice.");
             if ((skip ? 1 : 0) + (req["option_indices"] != null ? 1 : 0) + (req["combat_card_indices"] != null ? 1 : 0) != 1)
                 throw new ArgumentException("Supply exactly one selection or skip.");
         }
+        if (choice is PendingBundleChoice bundle)
+        {
+            AnswerBundle(bundle, skip ? [] : req["option_indices"]?.AsArray()
+                ?? throw new ArgumentException("Bundle selection requires option_indices."));
+            PumpToQuiescence();
+            return;
+        }
+
+        var pending = (PendingCardChoice)choice;
+        List<CardModel> selected = new();
+        List<int> positions = new();
         if (!skip)
         {
             if (req["combat_card_indices"] is JsonArray cciArr)
@@ -1770,7 +1776,7 @@ internal sealed partial class HeadlessSession : IDisposable
         {
             HeadlessBootstrap.SyncCtx.Pump();
             if (task.IsCompleted) break;
-            if (WaitingForRunInput)
+            if (WaitingForRunInput || _crystalSphere is { Waiting: true })
             {
                 _suspendedOperations.Add(task);
                 return;
@@ -1801,7 +1807,7 @@ internal sealed partial class HeadlessSession : IDisposable
             HeadlessBootstrap.SyncCtx.Pump();
             _audit?.ThrowIfFaulted();
             DrainCompletedOperations();
-            if (WaitingForRunInput) return;
+            if (WaitingForRunInput || _crystalSphere is { Waiting: true }) return;
             if (_suspendedOperations.Count > 0)
             {
                 Task operation = _suspendedOperations[^1];
@@ -1908,6 +1914,7 @@ internal sealed partial class HeadlessSession : IDisposable
         // the turn loop is live is a stuck-combat error, not a cancellation.
         // RunManager must drop that turn before we release its pending input.
         bool liveCombat = CombatManager.Instance.IsInProgress;
+        CancelCrystalSphere();
         if (!liveCombat) ResetRunRewards();
         ResetRunRooms();
         ResetRunTravel();

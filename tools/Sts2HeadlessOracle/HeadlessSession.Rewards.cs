@@ -58,9 +58,9 @@ internal sealed partial class HeadlessSession
     {
         _wonRoom = null;
         if (_synchronousSelection != null) ResumeSynchronousSelection(null);
-        _pendingChoice?.Completion?.TrySetCanceled();
+        _pendingChoice?.Cancel();
         _pendingChoice = null;
-        while (_queuedChoices.TryDequeue(out var choice)) choice.Completion?.TrySetCanceled();
+        while (_queuedChoices.TryDequeue(out var choice)) choice.Cancel();
         while (_runRewards.TryPop(out var screen)) screen.Closed.TrySetCanceled();
         HeadlessBootstrap.SyncCtx.Pump();
         while (_suspendedOperations.Count > 0)

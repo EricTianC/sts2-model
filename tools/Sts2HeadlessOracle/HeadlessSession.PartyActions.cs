@@ -201,7 +201,12 @@ internal sealed partial class HeadlessSession
     // regain control before its paused action can receive the host's resume.
     private void AnswerPartyChoice(JsonArray indices)
     {
-        var pending = _pendingChoice!;
+        if (_pendingChoice is PendingBundleChoice bundle)
+        {
+            AnswerBundle(bundle, indices);
+            return;
+        }
+        var pending = (PendingCardChoice)_pendingChoice!;
         var positions = indices.Select(i => i!.GetValue<int>()).ToList();
         var selected = positions.Select(i => pending.Options[i]).ToList();
         if (pending.ChoiceId is { } id)

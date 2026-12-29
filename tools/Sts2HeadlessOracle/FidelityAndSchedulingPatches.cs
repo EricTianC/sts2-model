@@ -20,6 +20,7 @@ using MegaCrit.Sts2.Core.Models.Monsters;
 using MegaCrit.Sts2.Core.Models.Powers;
 using MegaCrit.Sts2.Core.Models.Relics;
 using MegaCrit.Sts2.Core.Nodes;
+using MegaCrit.Sts2.Core.Nodes.Events.Custom.CrystalSphere;
 using MegaCrit.Sts2.Core.Nodes.Vfx;
 using MegaCrit.Sts2.Core.Platform.Null;
 using MegaCrit.Sts2.Core.Rooms;
@@ -126,6 +127,12 @@ internal static class FidelityAndSchedulingPatches
 
     private static void InstallUiLeaves()
     {
+        PatchLedger.Prefix("crystal-sphere-screen",
+            AccessTools.DeclaredMethod(typeof(NCrystalSphereScreen), nameof(NCrystalSphereScreen.ShowScreen)),
+            PatchLedger.M(typeof(HeadlessSession), nameof(HeadlessSession.ShowCrystalSphere)),
+            PatchCategory.Plumbing,
+            "Replace only the Godot overlay; keep the native minigame, completion task and one-off rewards.");
+
         foreach (MethodInfo m in typeof(Cmd).GetMethods(BindingFlags.Public | BindingFlags.Static)
                      .Where(x => x.Name == "Wait"))
         {
@@ -201,6 +208,15 @@ internal static class FidelityAndSchedulingPatches
 
     private static void InstallFidelityGates()
     {
+        var bundle = AccessTools.DeclaredMethod(typeof(CardSelectCmd), nameof(CardSelectCmd.FromChooseABundleScreen));
+        GatePatch.ForceGetter("fidelity-bundle-selection", bundle,
+            GatePatch.TestModeIsOn, false, 1, PatchCategory.Fidelity,
+            "Restore the native local choice and remote wait instead of taking the first bundle.", async: true);
+        PatchLedger.Transpiler("bundle-selection-screen", AccessTools.AsyncMoveNext(bundle),
+            PatchLedger.M(typeof(HeadlessSession), nameof(HeadlessSession.BundleScreenTranspiler)),
+            PatchCategory.Plumbing,
+            "Replace only the Godot bundle screen and its CardsSelected task with the headless offer.");
+
         GatePatch.ForceGetter("fidelity-merchant-potion-price",
             AccessTools.Method(typeof(MerchantPotionEntry), nameof(MerchantPotionEntry.CalcCost)),
             GatePatch.TestModeIsOff, true, 1, PatchCategory.Fidelity,

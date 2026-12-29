@@ -82,6 +82,7 @@ internal sealed partial class HeadlessSession
         obs["encounter"] = (room as CombatRoom)?.Encounter.Id.Entry;
         obs["run_progress"] = RunProgress();
         obs["room_view"] = RunRoomView();
+        if (_crystalSphere is { Waiting: true } sphere) obs["crystal_sphere"] = sphere.View();
         obs["rewards"] = RunRewardView();
         obs["reward_set_id"] = _runRewards.TryPeek(out var screen) ? screen.Set.Id : null;
         obs["oracle_audit"] = CaptureRunAudit();
@@ -119,6 +120,8 @@ internal sealed partial class HeadlessSession
     {
         if (HasOpenRunRewards)
             AddRunRewardActions(actions);
+        else if (_crystalSphere is { Waiting: true } sphere)
+            sphere.AddActions(actions);
         else if (AddRunTravelActions(actions))
             return;
         else if (!AddRunRoomActions(actions))
