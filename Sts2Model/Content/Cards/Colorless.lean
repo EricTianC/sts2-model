@@ -57,8 +57,9 @@ def colorlessCardsChunk0 : List CardDef := [
   , rarity := .uncommon
   , targetType := .anyAlly
   , onPlay := some (effSpec fun up =>
-      if up then (EffectM.gainEnergy 3)
-      else (EffectM.gainEnergy 2)) },
+      EffectM.forChosenAlly fun pid cid =>
+        EffectM.withCtx (fun ctx => { ctx with actorPid := some pid, actorCid := cid })
+          (EffectM.gainEnergy (if up then 3 else 2))) },
   { id := "BOLAS"
   , className := "Bolas"
   , baseCost := 0

@@ -416,6 +416,17 @@ private def checkRegentAndIroncladWave1 : Bool :=
     (playerPiles rCon.combat 2).hand.map (·.instanceId) == [20] &&
     (playerState rCon.combat 2).energy == 2 &&
     (findCreature rCon.combat 102).block == 14
+  -- BelieveInYou.cs:23–29, Ignition.cs: the caster pays and exhausts; only the
+  -- targeted player receives energy and an orb, even when not first in order.
+  let gifts := [mkCard! "BELIEVE_IN_YOU" 1 11 true, mkCard! "IGNITION" 1 12]
+  let team := mkState [mkPlayer 1 101 3 0 gifts, p2, mkPlayer 3 103] [c1, c2, mkAlly 103 3] [mkEnemy 200]
+  let energy := execPlayCardHeadless vanillaEffectEnv team 1 11 (some 103)
+  let orb := execPlayCardHeadless vanillaEffectEnv energy.combat 1 12 (some 103)
+  let giftOk := energy.accepted && orb.accepted &&
+    (playerState orb.combat 1).energy == 2 && (playerState orb.combat 1).orbQueue.orbs.isEmpty &&
+    (playerPiles orb.combat 1).exhaust.map (·.instanceId) == [12] &&
+    (playerState orb.combat 2).energy == 1 && (playerState orb.combat 2).orbQueue.orbs.isEmpty &&
+    (playerState orb.combat 3).energy == 6 && (playerState orb.combat 3).orbQueue.orbs.map (·.kind) == [.plasma]
   -- 2. HEIRLOOM_HAMMER: colorless filter (FINESSE/SHIV/APOTHEOSIS ok, STRIKE_REGENT/CALTROPS/STACK rejected)
   let hh := mkCard! "HEIRLOOM_HAMMER" 1 10
   let cFin := mkCard! "FINESSE" 1 20
@@ -449,7 +460,7 @@ private def checkRegentAndIroncladWave1 : Bool :=
     (playerPiles rOut.combat 1).discard.countP (·.modelId == ModelId.mkCard "OUTRAGE") == 2 &&
     (playerPiles rOut.combat 2).discard.countP (·.modelId == ModelId.mkCard "OUTRAGE") == 1 &&
     (playerPiles rOut.combat 3).discard.isEmpty
-  conOk && hhFilterOk && hhResOk && outOk
+  conOk && giftOk && hhFilterOk && hhResOk && outOk
 
 private def checkTokensWave1 : Bool :=
   -- 1. JUDGEMENT: kills <= 30 (40 upgraded), spares 31 (41 upgraded)

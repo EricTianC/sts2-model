@@ -604,7 +604,10 @@ def defectCardsChunk1 : List CardDef := [
   , targetType := .anyAlly
   , keywords := [.exhaust]
   , upgradeOps := some [.removeKeyword .exhaust]
-  , onPlay := some (constSpec (EffectM.channelOrb .plasma)) },
+  , onPlay := some (constSpec (
+      EffectM.forChosenAlly fun pid cid =>
+        EffectM.withCtx (fun ctx => { ctx with actorPid := some pid, actorCid := cid })
+          (EffectM.channelOrb .plasma))) },
   { id := "IMITATION_LEARNING"
   , className := "ImitationLearning"
   , baseCost := 1
