@@ -381,6 +381,11 @@ PLAY_COUNTERS = {
 
 
 def relic_counter(relic: Record, display: int, run: Record) -> int:
+    if relic["entry"] == "LAVA_ROCK":
+        triggered = ((relic.get("saved_properties") or {}).get("bools") or {}).get("HasTriggered")
+        if type(triggered) is not bool:
+            raise ValueError("missing or invalid LAVA_ROCK HasTriggered")
+        return int(triggered)
     if relic["entry"] == "FUR_COAT" and not relic["is_melted"]:
         saved = relic.get("saved_properties") or {}
         marked = (saved.get("bools") or {}).get("FurCoatCoordsSet")

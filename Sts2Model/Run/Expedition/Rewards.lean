@@ -92,7 +92,8 @@ private def bonusRelicDrops (rule : CombatRelicBonus) (rs : RunState) (r : Relic
   | .inRoom room n => (if rs.currentRoom == room then n else 0, r)
   | .onceInAct act room n =>
     if rs.currentActIndex == act && rs.currentRoom == room && r.counter == 0 then
-      (n, { r with counter := 1 })
+      -- LavaRock.cs:38–64 saves HasTriggered but sets Status only on this transition.
+      (n, { r with counter := 1, disabledUntilReload := true })
     else (0, r)
   | .afterCombats threshold n =>
     if r.counter ≥ Int.ofNat threshold && !r.internalData.getBoolD InternalKey.relicUsedUp then

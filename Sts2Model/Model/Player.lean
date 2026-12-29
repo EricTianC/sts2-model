@@ -26,6 +26,8 @@ structure RelicInstance where
   internalData : InternalData := {}
   isWax        : Bool := false
   storedCards  : List CardInstance := []
+  /-- Live HUD state set by a trigger, not a saved Use/HasTriggered field. -/
+  disabledUntilReload : Bool := false
   deriving Repr, DecidableEq, Inhabited
 
 /-- Mutable potion instance in a player's potion slot. Ref: `Core.Models/PotionModel.cs`. -/
@@ -114,6 +116,11 @@ structure Player where
   nonCombatGenerationRng : Option Rng := none
   combatState      : Option PlayerCombatState := none
   deriving Repr, DecidableEq, Inhabited
+
+/-- RelicModel.cs:587–608 reloads saved properties into fresh mutable models.
+    Counters survive, but callback-only changes to Status do not. -/
+def Player.reloadRelics (p : Player) : Player :=
+  { p with relics := p.relics.map fun r => { r with disabledUntilReload := false } }
 
 /-- Place `potion` in the first empty potion slot (`Player.AddPotionInternal`). -/
 def Player.addPotionToFirstEmptySlot (p : Player) (potion : PotionInstance) : Option Player :=

@@ -182,10 +182,16 @@ private def blackStar : Except String Bool := do
 
 private def lavaRock : Except String Bool := do
   let first ← win (← fight (← step (← neow (← base 0 .boss) "LAVA_ROCK") .leaveRoom) .boss)
-  let second ← win (← fight (← finish first) .boss)
+  let [rock] := (← player first).relics | throw "missing rock"
+  let saved ← finish first
+  let second ← win (← fight saved .boss)
+  let reloaded ← win (← fight { saved with nav.runState.players := [(← player saved).reloadRelics] } .boss)
+  let [restored] := (← player reloaded).relics | throw "missing reloaded rock"
   let other ← win (← fight (← step (← event (← base 1 .boss) ["LAVA_ROCK"]) .leaveRoom) .boss)
   return drops first == ["MANGO", "GIRYA"] && (drops second).isEmpty && (drops other).isEmpty &&
-    second.personalRelicBag == first.personalRelicBag
+    second.personalRelicBag == first.personalRelicBag && rock.disabledUntilReload && !relicUsedUp rock &&
+    (drops reloaded).isEmpty && reloaded.personalRelicBag == first.personalRelicBag &&
+    restored.counter == 1 && !restored.disabledUntilReload && !relicUsedUp restored
 
 private def ticket : Except String Bool := do
   let s ← base 0

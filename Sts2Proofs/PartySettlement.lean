@@ -80,11 +80,12 @@ theorem party_reservation_scope (r next : PartyRun) (slot choice : Nat) (p : Pla
   cases ok
   simp_all [PartyRun.newSession, Sts2Model.Multiplayer.PlayerChoiceSynchronizer.reserveChoiceId]
 
-/-- Seat effects write back world data, never session counters. Therefore
-    the same legal update is still legal after restoring a saved room. -/
+/-- Loading a saved room on both sides of a seat update forgets only
+    session-local counters and the transient status of its carried relics. -/
 theorem party_session_commutes_with_update (r next : PartyRun) (s : Expedition) (i : Nat)
     (seed : s.nav.runState.runSeed = r.nav.runState.runSeed) (ok : r.updateSeat i s = .ok next) :
-    r.newSession.updateSeat i s = .ok next.newSession := by
+    r.newSession.updateSeat i { s with nav.runState.players := s.nav.runState.players.map Player.reloadRelics } =
+      .ok next.newSession := by
   unfold PartyRun.updateSeat at ok ⊢
   simp only [PartyRun.newSession]
   split at ok <;> try contradiction
@@ -92,7 +93,7 @@ theorem party_session_commutes_with_update (r next : PartyRun) (s : Expedition) 
   simp only [bind, Except.bind, pure, Except.pure] at ok
   split at ok <;> try contradiction
   cases ok
-  simp_all [pure, Except.pure]
+  simp_all [pure, Except.pure, List.getElem?_map, List.map_set, Player.reloadRelics]
 
 /-- A personal chest opening never pays or completes another player's quest. -/
 theorem party_treasure_other_seat (r next : PartyRun) (env : Sts2Model.Combat.EffectEnv) (i j : Nat)
@@ -119,5 +120,16 @@ theorem party_map_vote_waits (r next : PartyRun) (reg : Sts2Model.Hook.RunRelicR
     intro hn
     simp [h, hn, bind, Except.bind, throw, MonadExcept.throw] at ok
   · simp [h, bind, Except.bind, throw, MonadExcept.throw] at ok
+
+/-- A second recreation from the same saved world cannot change it again. -/
+theorem party_reload_idempotent (r : PartyRun) : r.newSession.newSession = r.newSession := by
+  simp [PartyRun.newSession, List.map_map, Function.comp_def, Player.reloadRelics]
+
+/-- No lost items, repeated pickups or reset counters, including for non-host seats. -/
+theorem party_reload_keeps_item (r : PartyRun) (i j : Nat) (p : Player) (item : RelicInstance)
+    (owner : r.nav.runState.players[i]? = some p) (slot : p.relics[j]? = some item) :
+    (r.newSession.nav.runState.players[i]?.bind fun q => q.relics[j]?) =
+      some { item with disabledUntilReload := false } := by
+  simp [PartyRun.newSession, List.getElem?_map, owner, Player.reloadRelics, slot]
 
 end Sts2Proofs

@@ -187,9 +187,12 @@ private def traceState : Except String Bool := do
                                  counter := 1, storedCards := [{ scythe with baseDamage := Dec.ofNat 23 }] }
   let box : RelicInstance := { modelId := ModelId.mkRelic "TOY_BOX", rarity := .ancient, counter := 4 }
   let wax : RelicInstance := { modelId := ModelId.mkRelic "MANGO", rarity := .rare, isWax := true, isMelted := true }
-  let wireRelics : List WireRelic ← Lean.fromJson? (Lean.toJson ([tooth, box, wax].map encodeRelic))
+  let rock : RelicInstance := { modelId := ModelId.mkRelic "LAVA_ROCK", rarity := .ancient,
+                                counter := 1, disabledUntilReload := true }
+  let relics := [tooth, box, wax, rock]
+  let wireRelics : List WireRelic ← Lean.fromJson? (Lean.toJson (relics.map encodeRelic))
   let restored ← wireRelics.mapM decodeRelic
-  return decoded == card && restored == [tooth, box, wax]
+  return decoded == card && restored == relics
 
 def allEventRelicWave4B8Tests : List (String × Bool) :=
   [ ("large_capsule_pulls_then_per_card_upgrade_and_clone", capsule.toOption == some true)

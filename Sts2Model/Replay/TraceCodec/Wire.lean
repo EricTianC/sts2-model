@@ -544,6 +544,7 @@ structure WireRelic where
   isMelted   : Bool := false
   isWax      : Bool := false
   isUsedUp   : Bool := false
+  disabledUntilReload : Bool := false
   teaSetArmed : Bool := false
   wuppyMaxHp : Option Nat := none
   storedCards : List WireCard := []
@@ -560,6 +561,7 @@ instance : ToJson WireRelic where
     (if r.isMelted then [("isMelted", toJson true)] else []) ++
     (if r.isWax then [("isWax", toJson true)] else []) ++
     (if r.isUsedUp then [("isUsedUp", toJson true)] else []) ++
+    (if r.disabledUntilReload then [("disabledUntilReload", toJson true)] else []) ++
     (if r.teaSetArmed then [("teaSetArmed", toJson true)] else []) ++
     (r.wuppyMaxHp.elim [] fun hp => [("wuppyMaxHp", toJson hp)]) ++
     (if r.storedCards.isEmpty then [] else [("storedCards", toJson r.storedCards)]) ++
@@ -576,6 +578,7 @@ instance : FromJson WireRelic where
     let melted ← getFieldD j "isMelted" false
     let isWax ← getFieldD j "isWax" false
     let isUsedUp ← getFieldD j "isUsedUp" false
+    let disabledUntilReload ← getFieldD j "disabledUntilReload" false
     let teaSetArmed ← getFieldD j "teaSetArmed" false
     let wuppyMaxHp ← getFieldOpt j "wuppyMaxHp"
     if (j.getObjVal? "waxCombats").isOk then throw "TOY_BOX requires the cumulative counter field"
@@ -586,7 +589,7 @@ instance : FromJson WireRelic where
     let treasureRoomsEntered ← getFieldD j "treasureRoomsEntered" 0
     let attackToDoubleCardId ← getFieldOpt j "attackToDoubleCardId"
     .ok { modelEntry := ent, rarity := rar, isMelted := melted, counter, jossPaperEtherealCount, pocketwatchPlayedLastTurn,
-          attackToDoubleCardId, treasureRoomsEntered, isWax, isUsedUp, teaSetArmed, wuppyMaxHp, storedCards }
+          attackToDoubleCardId, treasureRoomsEntered, isWax, isUsedUp, disabledUntilReload, teaSetArmed, wuppyMaxHp, storedCards }
 
 structure WirePotion where
   modelEntry : Option String := none

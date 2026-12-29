@@ -181,6 +181,8 @@ class RunEvidenceTests(unittest.TestCase):
             frame[side]['state'] = {'old_player_view': {'coins': 3}}
         self.assertEqual(run_evidence.inspect_archive(self.report, self.path, newer), [])
         current = self.report['verifier']
+        changed_counter = dict(current, protocol_sha256='a' * 64)
+        self.assertEqual(run_evidence.inspect_archive(self.report, self.path, changed_counter), [])
         self.assertIn('observed mismatch', ' '.join(run_evidence.inspect_archive(self.report, self.path, current)))
         broken = {**self.report, 'verifier': {'processing_sha256': None}}
         self.assertIn('report:', ' '.join(run_evidence.inspect_archive(broken, self.path, newer)))

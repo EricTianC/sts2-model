@@ -160,6 +160,23 @@ class RelicReplayTest(WorkerTestCase):
             self.assertEqual(end["outcome"], "defeat")
             self.assertEqual([r["status"] for r in end["players"]["1"]["relics"]], ["Active", "Active", chip])
 
+    def test_lava_rock_reward_and_live_status_have_separate_lifetimes(self):
+        snap = make_snapshot(players=[{"draw": ["STRIKE_SILENT"], "relics": ["LAVA_ROCK"]}])
+        rock, = snap["run_state"]["players"][0]["relics"]
+        for triggered, status in ((False, "Normal"), (True, "Disabled"), (True, "Normal")):
+            rock.update(saved_properties={"bools": {"HasTriggered": triggered}}, status=status)
+            request = request_from_snapshot(snap, opening_steps()[:1])
+            self.assertEqual(request["initial"]["players"][0]["relics"][0]["counter"], int(triggered))
+            live, = replay_compare.states(self.call_worker(request))[8]["players"]["1"]["relics"]
+            self.assertEqual((live["display_amount"], live["status"], live["is_used_up"]), (0, status, False))
+        for invalid in (None, 1, "true"):
+            rock["saved_properties"]["bools"]["HasTriggered"] = invalid
+            with self.assertRaisesRegex(ValueError, "HasTriggered"):
+                protocol_restore.initial(snap)
+        rock.update(saved_properties={"bools": {"HasTriggered": False}}, status="Disabled")
+        with self.assertRaisesRegex(ValueError, "inconsistent LAVA_ROCK"):
+            protocol_restore.initial(snap)
+
     def test_candle_uses_live_kindle_count_after_exhaustion_and_rekindling(self):
         for count, status, energy in ((1, "Normal", 4), (0, "Disabled", 3), (5, "Normal", 4)):
             with self.subTest(count=count):

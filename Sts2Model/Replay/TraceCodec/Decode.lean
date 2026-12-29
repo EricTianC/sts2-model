@@ -289,6 +289,7 @@ def decodeRelic (w : WireRelic) : Except String RelicInstance := do
       , rarity := rar
       , isMelted := w.isMelted
       , isWax := w.isWax
+      , disabledUntilReload := w.disabledUntilReload
       , storedCards := ← w.storedCards.mapM decodeCard
       , counter := if w.modelEntry == "BATH_ROBES" && w.isUsedUp then 1 else w.counter
       , internalData := d }

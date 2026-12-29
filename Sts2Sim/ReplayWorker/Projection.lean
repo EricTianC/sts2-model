@@ -210,7 +210,7 @@ private def relicState (cs : CombatState) (p : Player) (hero : Creature) (turn :
       | _ => data.getBoolD InternalKey.relicActive
   -- PumpkinCandle.cs:35–46 derives the status from KindleCount. It is
   -- disabled at zero, not spent: a later rest can light it again.
-  let disabled := used || match name with
+  let disabled := used || r.disabledUntilReload || match name with
     | "PAELS_TOOTH" => r.storedCards.isEmpty
     | "WUPPY" | "PUMPKIN_CANDLE" => n == 0
     | _ => false

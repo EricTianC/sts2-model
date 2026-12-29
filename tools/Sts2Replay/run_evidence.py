@@ -635,8 +635,9 @@ def _check(report: dict, path: Path, *, live: bool, historical: bool,
         if archive_verifier is not None and archive_verifier != report['verifier']:
             source = report['verifier']['processing_sha256']
             local = archive_verifier.get('processing_sha256', {})
-            sealed_inputs = any(not local.get(key) or source.get(key) != local[key]
-                                for key in ('run_views.py', 'run_projection.py', 'protocol_projection.py'))
+            sealed_inputs = (archive_verifier.get('protocol_sha256') != report['verifier']['protocol_sha256'] or
+                             any(not local.get(key) or source.get(key) != local[key]
+                                 for key in ('run_views.py', 'run_projection.py', 'protocol_projection.py')))
         _frames(trace, path, sealed_inputs=sealed_inputs)
         roots = _fight_roots(report)
         if not (live or historical):

@@ -169,6 +169,7 @@ def encodeRelic (r : RelicInstance) : WireRelic :=
   , isWax := r.isWax
   , isUsedUp := (r.modelId.entry == "BATH_ROBES" && r.counter == 1) || r.internalData.getBoolD
       (if r.modelId.entry == "LIZARD_TAIL" then InternalKey.lizardTailUsed else InternalKey.relicUsedUp)
+  , disabledUntilReload := r.disabledUntilReload
   , teaSetArmed := r.internalData.getBoolD InternalKey.venerableTeaSetArmed
   , wuppyMaxHp := r.internalData.getNat? InternalKey.wuppyMaxHp
   , storedCards := r.storedCards.map encodeCard

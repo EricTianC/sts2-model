@@ -83,9 +83,10 @@ def reserveChoice (run : PartyRun) (slot choice : Nat) : Except String PartyRun 
   return { run with choiceSync := sync }
 
 /-- Re-opening a saved room keeps the post-vote world, not the transient
-    action/choice counters or either synchronizer's vote stream. -/
+    relic display overrides, action/choice counters or vote streams. -/
 def newSession (run : PartyRun) : PartyRun :=
-  { run with toRunSession := RunSession.start run.nav.runState.runSeed }
+  { run with toRunSession := RunSession.start run.nav.runState.runSeed
+             nav.runState.players := run.nav.runState.players.map Player.reloadRelics }
 
 end PartyRun
 end Sts2Model.Run

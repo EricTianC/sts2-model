@@ -190,6 +190,13 @@ def _wire_relic(r: Record, run: Record, card_ids: dict[int, int], owner: int) ->
             stored.append({"modelEntry": protocol.entry(c.get("id"), "CARD"), "ownerId": owner,
                            "instanceId": c["instance_id"], "upgradeLevel": c["upgrade_level"]})
         out["storedCards"] = stored
+    elif name == "LAVA_ROCK":
+        # A live snapshot can be on either side of a native save/load, even
+        # when HasTriggered is true. Status itself is not a saved property.
+        disabled = r["status"] == "Disabled"
+        if used or r["status"] not in ("Normal", "Disabled") or (disabled and not (out["counter"] or r["is_melted"])):
+            raise ValueError("inconsistent LAVA_ROCK status")
+        out["disabledUntilReload"] = disabled and not r["is_melted"]
     elif name == "SILVER_CRUCIBLE":
         out["treasureRoomsEntered"] = ints.get("TreasureRoomsEntered", 0)
     elif name == "JOSS_PAPER":
