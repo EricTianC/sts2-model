@@ -409,6 +409,21 @@ class BatchOracleAndOmpShardsTests(unittest.TestCase):
         self.assertEqual(info["finish_steps"], 5)
         self.assertTrue(info["combat_finished"])
 
+        # With one step after the plugin returns, do not start another attack.
+        # A choice already opened by the plugin still gets its required answer.
+        for response, last in [(turn, mock.call("end_turn", timeout_sec=None)),
+                               (pick, mock.call("answer_choice", combat_card_indices=[9], timeout_sec=None))]:
+            client.step.reset_mock()
+            client.step.side_effect = [response, _reply(active=False)]
+            result = batch_oracle.execute_scenario(
+                client, {**normalized, "max_steps": 2, "explore_steps": 1}, Path("pilot.sts2rec"),
+                scenario_timeout_sec=None, plugin_cache={"pilot": pilot},
+            )
+            self.assertEqual(client.step.call_args_list, [
+                mock.call("play_card", combat_card_index=1, timeout_sec=None), last,
+            ])
+            self.assertTrue(result["combat_finished"])
+
     def test_finish_shares_deadline_without_extra_grace(self) -> None:
         client = mock.Mock()
         turn = _reply({"kind": "end_turn", "turn_number": 1})

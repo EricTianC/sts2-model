@@ -607,7 +607,7 @@ def _basic_combat_step(
     *,
     prefer_entries: tuple[str, ...],
     use_potions: bool,
-    finish_plays: int | None = None,
+    finish_plays_left: int | None = None,
     timeout_sec: float | None = None,
 ) -> tuple[Record, str]:
     """Deterministic survival baseline: honor prefer_entries, play Powers, block incoming attacks, use potions, focus low-HP attacks."""
@@ -661,10 +661,9 @@ def _basic_combat_step(
             kwargs["target_id"] = _select_lowest_hp_target(pick["valid_targets"], cs)
         return client.step("use_potion", timeout_sec=timeout_sec, **kwargs), f"use_potion:{pick['entry']}@{pick['slot']}"
 
-    if finish_plays is not None:
-        # Avoid both defensive stalls and unbounded free-card loops. The Oracle
-        # advertises end_turn alongside plays, never during a pending choice.
-        if finish_plays < _FINISH_PLAYS_PER_TURN:
+    if finish_plays_left is not None:
+        # Choices above take priority, even on the final step.
+        if finish_plays_left > 0:
             hand = _hand_card_info(cs)
             for play in plays:
                 if hand[int(play["combat_card_index"])]["type"] == "Attack":
@@ -992,9 +991,12 @@ def execute_scenario(
                 if end["turn_number"] != finish_turn:
                     finish_turn = end["turn_number"]
                     finish_plays = 0
+            # A fresh play or potion can ask for a choice. Reserve the final
+            # action for an answer or end_turn within the same hard budget.
+            plays_left = min(_FINISH_PLAYS_PER_TURN - finish_plays, max_steps - index - 1)
             stepped = _basic_combat_step(
                 client, res, prefer_entries=(), use_potions=use_potions,
-                finish_plays=finish_plays, timeout_sec=t_rem,
+                finish_plays_left=plays_left, timeout_sec=t_rem,
             )
             if obs["pending_choice"] is None:
                 finish_plays += 1
