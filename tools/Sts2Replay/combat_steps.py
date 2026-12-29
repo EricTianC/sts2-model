@@ -92,7 +92,7 @@ class _Combat:
 
     def ensure_begin(self) -> None:
         if not self.opening_emitted:
-            self.emit("begin")
+            self.pending_turn_step = self.emit("begin")
             self.opening_emitted = True
 
     def mark_observe(self, step: Record, seq: int, snapshot: Record, outcome: str, label: str) -> None:
@@ -123,14 +123,19 @@ class _Combat:
                     resumed_old = old_id
                     break
         if category == "hook":
+            self.ensure_begin()
             if resumed_old is not None:
                 suspended = self.paused.pop(resumed_old, None)
                 if suspended is not None:
                     player = int(action["owner_id"])
                     slot = suspended.get("auto_slot")
                     if slot is not None:
-                        self.emit("resume_auto", {"player": player, "choice": slot})
-            self.ensure_begin()
+                        resumed = self.emit("resume_auto", {"player": player, "choice": slot})
+                        # CombatManager.cs:805–865: a forced setup pick may
+                        # finish before TurnStarted. Observe the resumed state,
+                        # not the suspended draw at begin/advance_turn.
+                        if self.pending_turn_step is not None:
+                            self.pending_turn_step = resumed
             self.in_flight[action_id] = {"kind": "hook", "class": action["action_class"],
                                          "owner": int(action["owner_id"]), "instance_id": instance_id}
             return
@@ -266,14 +271,8 @@ class _Combat:
         if not cs or cs["current_side"] != "Player":
             return
         round_number = cs["round_number"]
-        if not self.opening_emitted:
-            step = self.emit("begin")
-            self.mark_observe(step, seq, snapshot, "ongoing", "begin")
-            self.turn_start_checkpoint = seq
-            self.opening_emitted = True
-            self.turn_started_round = round_number
-            self.ready_round = round_number
-        elif round_number > self.turn_started_round:
+        self.ensure_begin()
+        if round_number > self.turn_started_round:
             if self.pending_turn_step is not None:
                 self.mark_observe(self.pending_turn_step, seq, snapshot, "ongoing", self.pending_turn_step["kind"])
                 self.turn_start_checkpoint = seq
@@ -325,7 +324,8 @@ class _Combat:
             meta = self.in_flight.get(row.get("active_action_id"))
             if meta and meta["kind"] in ("play_card", "use_potion"):
                 meta["reservation"] = (player, payload["choice_id"])
-            elif cs and any(p["phase"] in ("AutoPrePlay", "AutoPostPlay") for p in cs["players"]):
+            elif cs and cs["current_side"] == "Player" and any(
+                    p["phase"] in ("Start", "AutoPrePlay", "AutoPostPlay") for p in cs["players"]):
                 self.auto_phase_slots[player] = payload["choice_id"]
         elif kind == "about_to_switch_to_enemy_turn" and self.flush_queued:
             # AutoPrePlay can end a turn without an external action returning.

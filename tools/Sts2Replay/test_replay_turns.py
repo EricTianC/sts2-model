@@ -185,6 +185,37 @@ class TurnReplayTest(WorkerTestCase):
         self.assertEqual(states[8]["round_number"], 2)
         self.assertEqual(states[8]["players"]["1"]["piles"]["Exhaust"], [[1, "DAZED", 0]])
 
+    def test_forced_setup_pick_observes_the_side_of_turn_started_that_really_ran(self):
+        snap = make_snapshot(players=[{"draw": ["STRIKE_SILENT"], "relics": ["TOASTY_MITTENS"]}])
+        setup = copy.deepcopy(snap)
+        setup["combat_state"]["players"][0]["phase"] = "Start"
+        hook = {"action": {"action_id": 2, "action_class": "GenericHookGameAction", "owner_id": "1"}}
+        resumed = {"action": {**hook["action"], "action_id": 3}}
+        for early in (True, False):
+            with self.subTest(early=early), tempfile.TemporaryDirectory() as temp:
+                rows = [event(1, "combat_setup", {}, setup),
+                        event(2, "player_choice_reserved", {"player_net_id": "1", "choice_id": 7}, setup),
+                        event(3, "action_before_execute", hook, setup),
+                        event(4, "action_paused_for_player_choice", hook, setup)]
+                if not early:
+                    rows.append(event(5, "turn_started", {}, setup))
+                n = len(rows) + 1
+                rows.extend([event(n, "action_resumed_in_queue", {"resumed_action_id": 2, "new_action_id": 3}, setup),
+                             event(n + 1, "action_before_execute", resumed, setup),
+                             event(n + 2, "action_after_execute", resumed, snap)])
+                if early:
+                    rows.append(event(8, "turn_started", {}, snap))
+                path = write_tmp_recording(Path(temp), rows)
+                ctx = combat_steps.context(path)
+                request = combat_steps.extract(path, 1, ctx)
+                self.assertEqual(ctx["inputs"], [])
+                states = replay_compare.states(self.call_worker(request))
+                self.assertEqual(sorted(states), [8] if early else [5, 8])
+                if not early:
+                    self.assertEqual(states[5]["players"]["1"]["piles"]["Hand"], [[0, "STRIKE_SILENT", 0]])
+                self.assertEqual(states[8]["players"]["1"]["piles"]["Exhaust"], [[0, "STRIKE_SILENT", 0]])
+                self.assertIn({"entry": "STRENGTH_POWER", "amount": 1}, states[8]["creatures"]["0"]["powers"])
+
     def test_auto_post_resume_uses_original_slot_without_external_answer(self):
         snap = make_snapshot(players=[{"draw": ["SIMPLETON", "THE_HERMIT", "WOUND"],
                                       "card_over": {"WOUND": {"keywords": ["Unplayable"]},
