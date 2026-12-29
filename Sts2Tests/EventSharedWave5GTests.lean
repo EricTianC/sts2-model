@@ -176,7 +176,17 @@ private def stoneOfAllTimeTest : Except String Bool := do
   let push ← step ev (.chooseEventOption 1 (some [1]))
   let pL ← player lift
   let pP ← player push
+  let low := fun count => startRun (List.replicate count "STRIKE_SILENT") 1 6 80 100 []
+    [some ⟨ModelId.mkPotion "FIRE_POTION"⟩, none]
+  let one ← enterEvent (← low 1) "STONE_OF_ALL_TIME"
+  let two ← enterEvent (← low 2) "STONE_OF_ALL_TIME"
+  let auto ← step one (.chooseEventOption 1)
+  let blocked ← step two (.chooseEventOption 1)
   return noPotBlocked && lockOk &&
+    auto.phase == .terminal .defeat && auto.currentHp == 0 &&
+    (← player auto).deck.any (·.enchantment == some { modelId := ModelId.mkEnchantment "VIGOROUS", amount := 8 }) &&
+    blocked.phase == .terminal .defeat && blocked.currentHp == 0 && (← player blocked).deck == (← player two).deck &&
+    !(step two (.chooseEventOption 1 (some [1]))).isOk &&
     lift.maxHp == 90 && pL.potions.all Option.isNone &&
     push.currentHp == 54 &&
     pP.deck.any (fun c => c.instanceId == 1 && c.enchantment == some { modelId := ModelId.mkEnchantment "VIGOROUS", amount := 8 })

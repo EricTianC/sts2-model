@@ -23,7 +23,10 @@ private def brainLeechTest : Except String Bool := do
   let picked ← step grid (.chooseRelicCards [2])
   let badCount := step grid (.chooseRelicCards [0, 1])
   let rip ← step ev (.chooseEventOption 1)
+  let low ← startRun ["STRIKE_SILENT"] 1 5
+  let fatal ← step (← enterEvent low "BRAIN_LEECH") (.chooseEventOption 1)
   return act3Blocked && gridOk &&
+    fatal.phase == .terminal .defeat && fatal.currentHp == 0 && fatal.rewards.isEmpty && fatal.resumeEvent.isNone &&
     (← player picked).deck.length == 2 && picked.phase == .event (.settled "BRAIN_LEECH") &&
     !badCount.isOk &&
     rip.currentHp == 55 && rip.phase == .rewards && rip.rewards.length == 1
@@ -104,7 +107,11 @@ private def roomFullOfCheeseTest : Except String Bool := do
     | _ => pure false
   let picked ← step gorge (.chooseRelicCards [0, 7])
   let search ← step ev (.chooseEventOption 1)
+  let low ← startRun ["STRIKE_SILENT"] 1 14
+  let fatal ← step (← enterEvent low "ROOM_FULL_OF_CHEESE") (.chooseEventOption 1)
   return act3Blocked && gridOk &&
+    fatal.phase == .terminal .defeat && fatal.currentHp == 0 &&
+    (← player fatal).relics.map (·.modelId) == [ModelId.mkRelic "CHOSEN_CHEESE"] &&
     (← player picked).deck.length == 3 &&
     search.currentHp == 46 && (← player search).relics.any (·.modelId == ModelId.mkRelic "CHOSEN_CHEESE")
 
@@ -165,7 +172,13 @@ private def thisOrThatTest : Except String Bool := do
   let plain ← step ev (.chooseEventOption 0)
   let ornate ← step ev (.chooseEventOption 1)
   let pO ← player ornate
+  -- The award still lands, but neither gold modifier nor max-HP listener is active.
+  let relics ← Sts2Tests.EventFixture.relicsFor ["BOWLER_HAT", "DRAGON_FRUIT"]
+  let low ← atUnknown ["STRIKE_SILENT"] { hero with relics } { runSeed := 88, gold := 100 } 6 80
+  let fatal ← step (← enterEvent low "THIS_OR_THAT") (.chooseEventOption 0)
   return plain.currentHp == 54 && plain.nav.runState.gold == 100 + expGold &&
+    fatal.phase == .terminal .defeat && fatal.currentHp == 0 && fatal.maxHp == 80 &&
+    !(← player fatal).isActiveForHooks && fatal.nav.runState.gold == 100 + expGold &&
     pO.relics.length == 1 && pO.deck.any (·.modelId == ModelId.mkCard "CLUMSY")
 
 /-- 10. Shared Part 1 registry completeness (`sharedAEventEntries` 9/9 in `allSharedEvents`, total ≥ 54 events). -/

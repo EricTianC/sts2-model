@@ -8,6 +8,33 @@ open Sts2Model.Core Sts2Model.Model Sts2Model.Hook Sts2Model.Combat Sts2Model.Co
 
 namespace Expedition
 
+/-- `EventOption.Chosen` awaits the entire callback. A fatal hit ends the run, not
+    the callback: `GainGold` and `RelicCmd.Obtain` still write to the dead owner.
+    Only a command's explicit return (e.g. `TabletOfTruth.cs:103–108`) skips the tail. -/
+def applyEventEffects (env : EffectEnv) (s : Expedition) (rng : Rng)
+    (selected : Option (List CardInstanceId)) (effects : List EventEffect) :
+    Except String (Expedition × Rng) :=
+  match effects with
+  | [] => .ok (s, rng)
+  | eff :: rest => do
+      -- CardSelectCmd.cs:505–534 auto-selects a fitting set before checking
+      -- death. A dead owner never opens the interactive enchantment prompt.
+      if s.currentHp == 0 then
+        if let some (kind, count, filter) := enchantment eff then
+          let p ← s.singlePlayer
+          let eligible := p.deck.countP fun c => kind.canEnchant c true && filter.all (· == c.cardType)
+          if eligible > count then
+            if selected.isSome then throw "unexpected deck selection for dead owner"
+            return ← applyEventEffects env s rng selected rest
+      let (next, after, stop) ← Expedition.applyEventEffect env s rng selected eff
+      if stop then return (next, after)
+      applyEventEffects env next after selected rest
+where
+  enchantment : EventEffect → Option (DeckEnchantment × Nat × Option CardType)
+    | .enchantChosenCards kind _ count => some (kind, count, none)
+    | .enchantChosenCardsFiltered kind _ count filter => some (kind, count, filter)
+    | _ => none
+
 protected def settleResumedEventCombat (env : EffectEnv) (s : Expedition) : Except String Expedition := do
   match s.phase with
   | .event (.resumingCombat evId page evRng escaped) =>
@@ -19,12 +46,8 @@ protected def settleResumedEventCombat (env : EffectEnv) (s : Expedition) : Exce
       if escaped then
         return { base with phase := .event (.settled evId), rewards := [] }
       let some spec := env.eventSpec evId | throw s!"unknown event: {evId}"
-      let mut cur := base
-      let mut curRng := evRng
-      for eff in spec.onCombatResume page escaped do
-        let (next, nextRng, _) ← Expedition.applyEventEffect env cur curRng none eff
-        cur := next
-        curRng := nextRng
+      let (cur, _) ← applyEventEffects env base evRng none (spec.onCombatResume page escaped)
+      if let .terminal _ := cur.phase then return cur
       let combined := cur.rewards ++ extraRewards
       if !combined.isEmpty then
         pure { cur with phase := .rewards, rewards := Expedition.displayOrder combined, resumeEvent := some (.settled evId) }
@@ -219,14 +242,8 @@ protected def chooseEventOptionStep (env : EffectEnv) (s : Expedition) (slot : N
     (selected : Option (List CardInstanceId)) : Except String Expedition := do
   let view ← s.eventPage env
   let opt ← view.unlocked slot
-  let mut cur := s
-  let mut curRng := view.rng
-  for eff in opt.effects do
-    let (next, nextRng, stop) ← Expedition.applyEventEffect env cur curRng selected eff
-    cur := next
-    curRng := nextRng
-    if cur.phase == .terminal .defeat || cur.phase == .terminal .abandoned then return cur
-    if stop then break
+  let (cur, curRng) ← applyEventEffects env s view.rng selected opt.effects
+  if let .terminal _ := cur.phase then return cur
   let (nextVars, nextRng) := opt.postVars cur.eventContext cur.currentHp cur.maxHp view.vars curRng
   if let some mkLaunch := opt.enterCombat then
     return ← launchEventCombat env cur view.spec view.page nextRng nextVars (mkLaunch cur.nav.runState)

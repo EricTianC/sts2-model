@@ -46,7 +46,7 @@ private def denseVegetationTest : Except String Bool := do
   let evRng := ActRoomSet.eventRng 43 true 0 "DENSE_VEGETATION"
   let (rolledGold, _) := evRng.nextIntRange 61 100
   let trudged ← step ev (.chooseEventOption 0)
-  -- Fatal TrudgeOn at 6 HP dies before gaining gold.
+  -- TrudgeOn still calls GainGold after a fatal hit (DenseVegetation.cs:83–85).
   let sLow ← startRun ["STRIKE_SILENT"] [] 6 80 100
   let evLow ← enterEvent sLow "DENSE_VEGETATION"
   let died ← step evLow (.chooseEventOption 0)
@@ -69,7 +69,7 @@ private def denseVegetationTest : Except String Bool := do
   let hpA8Ok := csA8.enemies.all fun e => 18 ≤ e.maxHp && e.maxHp ≤ 22
   return trudged.currentHp == 32 &&
     trudged.nav.runState.gold == 100 + rolledGold.toNat &&
-    died.phase == .terminal .defeat && died.nav.runState.gold == 100 &&
+    died.phase == .terminal .defeat && died.currentHp == 0 && died.nav.runState.gold == 100 + rolledGold.toNat &&
     rested.phase == .rewards && rested.rewards.length == 2 &&
     rested.currentHp == 69 && rested.maxHp == 85 &&
     (match resumed.phase with | .event (.active "DENSE_VEGETATION" "REST" _ _) => true | _ => false) &&
@@ -96,9 +96,14 @@ private def jungleMazeAdventureTest : Except String Bool := do
   let sLow ← startRun ["STRIKE_SILENT"] [] 15 80 100
   let evLow ← enterEvent sLow "JUNGLE_MAZE_ADVENTURE"
   let died ← step evLow (.chooseEventOption 0)
+  -- Native AZYQWDTYNWJU, floor 8: 1/1 HP, 64 gold, SoloGold truncates to 163.
+  let one ← atUnknown ["STRIKE_SILENT"] hero { runSeed := 16742038141888436486, gold := 64 } 1 1
+  let fatal ← step (← enterEvent one "JUNGLE_MAZE_ADVENTURE") (.chooseEventOption 0)
   return solo.currentHp == 32 && solo.nav.runState.gold == 100 + expSolo &&
     join.currentHp == 50 && join.nav.runState.gold == 100 + expJoin &&
-    died.phase == .terminal .defeat && died.nav.runState.gold == 100
+    died.phase == .terminal .defeat && died.currentHp == 0 && died.nav.runState.gold == 100 + soloDec.truncate.toNat &&
+    fatal.phase == .terminal .defeat && fatal.currentHp == 0 && fatal.maxHp == 1 &&
+    fatal.nav.runState.gold == 227 && !(step fatal .leaveRoom).isOk
 
 /-- 4. `LUMINOUS_CHOIR`: `gold ≥ 149 && HasAvailableRelics` gate, `ActRoomSet.pullNextEvent`
     skipping when bag empty, `REACH_INTO_THE_FLESH` remove 2 + `SPORE_MIND`, and `OFFER_TRIBUTE`
@@ -264,7 +269,12 @@ private def unrestSiteTest : Except String Bool := do
   let (sample, _) := CardRarityOddsF32.nextFloat r0
   let (_, expRelic?) := sampleBag.pullFromFront (rarityOfRelicSample sample)
   let some expRelic := expRelic? | throw "empty bag"
+  let low ← startRun ["STRIKE_SILENT"] [] 5 8 100
+  let fatal ← step (← enterEvent low "UNREST_SITE") (.chooseEventOption 1)
   return highBlocked &&
+    fatal.phase == .terminal .defeat && fatal.currentHp == 0 && fatal.maxHp == 1 &&
+    (← player fatal).relics.map (·.modelId) == [expRelic] &&
+    fatal.nav.grabBag == killed.nav.grabBag && fatal.personalRelicBag == killed.personalRelicBag &&
     rested.currentHp == 100 && rested.maxHp == 100 &&
     pR.deck.any (·.modelId == ModelId.mkCard "POOR_SLEEP") &&
     killed.maxHp == 92 && killed.currentHp == 70 &&

@@ -160,7 +160,18 @@ private def thermaeNonupeipeTest : Except String Bool := do
   let oasis ← step ev (.chooseEventOption 1)
   let drink ← step ev (.chooseEventOption 2)
   let pD ← player drink
+  -- CardPileCmd.Add rejects both the curses and Jewelry Box's Apotheosis.
+  -- RelicCmd.Obtain still runs, including Signet Ring's own GainGold callback.
+  let drinkAt (seed : UInt64) : Except String Expedition := do
+    let low ← startRun ["STRIKE_SILENT"] 31 80 200 seed (some (ModelId.mkEvent "VAKUU"))
+    step (← enterEvent low "THERMAE_NONUPEIPE") (.chooseEventOption 2)
+  let box ← drinkAt 3
+  let ring ← drinkAt 16
   return gatesOk &&
+    box.phase == .terminal .defeat && box.currentHp == 0 && (← player box).deck == (← player s0).deck &&
+    (← player box).relics.map (·.modelId) == [ModelId.mkRelic "JEWELRY_BOX"] &&
+    ring.phase == .terminal .defeat && ring.currentHp == 0 && (← player ring).deck == (← player s0).deck &&
+    (← player ring).relics.map (·.modelId) == [ModelId.mkRelic "SIGNET_RING"] && ring.nav.runState.gold == 1088 &&
     baths.nav.runState.gold == 112 && (← player baths).relics.any (·.modelId == ModelId.mkRelic "BATH_TOWEL") &&
     oasis.nav.runState.gold == 0 && (← player oasis).relics.any (·.modelId == ModelId.mkRelic "BATH_ROBES") &&
     drink.currentHp == 29 && pD.deck.countP (·.modelId == ModelId.mkCard "GUILTY") == 3 &&

@@ -1,0 +1,46 @@
+import Sts2Model.Run.Expedition.Events
+
+namespace Sts2Proofs
+
+open Sts2Model.Core Sts2Model.Model Sts2Model.Hook Sts2Model.Combat Sts2Model.Run
+
+/-- Once lethal damage has deactivated the owner's hooks, a positive decimal
+    award adds exactly its truncated value. All other writes of the hit,
+    including the defeat phase and any changes to the inventory, survive. -/
+theorem event_lethal_gold (env : EffectEnv) (s hit : Expedition) (rng : Rng)
+    (loss : Nat) (props : ValueProp) (gold : Dec) (p : Player)
+    (live : s.currentHp ≠ 0)
+    (damage : Expedition.applyEventEffect env s rng none (.dealDamage loss props) = .ok (hit, rng, false))
+    (dead : hit.currentHp = 0) (owner : hit.singlePlayer = .ok p)
+    (inactive : p.isActiveForHooks = false) (positive : Dec.zero < gold) :
+    Expedition.applyEventEffects env s rng none [.dealDamage loss props, .gainGoldDec gold] =
+      .ok ({ hit with nav.runState.gold := hit.nav.runState.gold + gold.truncate.toNat }, rng) := by
+  rw [Expedition.applyEventEffects]
+  simp [live, damage, bind, Except.bind]
+  simp [Expedition.applyEventEffects, Expedition.applyEventEffects.enchantment, Expedition.applyEventEffect,
+    owner, dead, applyRunGoldGainDec, inactive, positive, bind, Except.bind, pure, Except.pure]
+  rw [← dead]
+
+/-- A command's explicit return skips *every* suffix, even when a death
+    preventer has left the owner alive (Tablet of Truth). -/
+theorem event_return_skips_suffix (env : EffectEnv) (s after : Expedition) (rng next : Rng)
+    (selected : Option (List CardInstanceId)) (command : EventEffect) (rest : List EventEffect)
+    (live : s.currentHp ≠ 0)
+    (stop : Expedition.applyEventEffect env s rng selected command = .ok (after, next, true)) :
+    Expedition.applyEventEffects env s rng selected (command :: rest) = .ok (after, next) := by
+  rw [Expedition.applyEventEffects]
+  simp [live, stop, bind, Except.bind, pure, Except.pure]
+
+/-- A terminal callback commits its exact result, regardless of the page,
+    reward continuation or combat the option would normally launch. -/
+theorem event_terminal_commit (env : EffectEnv) (s after : Expedition) (slot : Nat)
+    (selected : Option (List CardInstanceId)) (page : Expedition.EventPage) (opt : EventOptionSpec)
+    (next : Rng) (outcome : ExpeditionOutcome)
+    (openPage : s.eventPage env = .ok page) (available : page.unlocked slot = .ok opt)
+    (resolved : Expedition.applyEventEffects env s page.rng selected opt.effects = .ok (after, next))
+    (ended : after.phase = .terminal outcome) :
+    Expedition.chooseEventOptionStep env s slot selected = .ok after := by
+  simp [Expedition.chooseEventOptionStep, openPage, available, resolved, ended,
+    bind, Except.bind, pure, Except.pure]
+
+end Sts2Proofs

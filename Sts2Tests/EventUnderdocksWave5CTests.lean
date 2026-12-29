@@ -25,7 +25,11 @@ private def abyssalBathsTest : Except String Bool := do
   -- Linger 2: +2 MaxHp (49/86), -5 dmg (44/86), next dmg = 6
   let l2 ← step l1 (.chooseEventOption 0)
   let exited ← step l2 (.chooseEventOption 1)
+  let low ← startRun ["STRIKE_SILENT"] [] 1 80
+  let fatal ← step (← enterEvent low "ABYSSAL_BATHS") (.chooseEventOption 0)
   return abstained.currentHp == 60 && abstained.maxHp == 80 &&
+    fatal.phase == .terminal .defeat && fatal.currentHp == 0 && fatal.maxHp == 82 &&
+    !(step fatal (.chooseEventOption 0)).isOk &&
     imm.currentHp == 49 && imm.maxHp == 82 &&
     l1.currentHp == 47 && l1.maxHp == 84 &&
     l2.currentHp == 44 && l2.maxHp == 86 &&
@@ -51,7 +55,11 @@ private def drowningBeaconTest : Except String Bool := do
   let afterBot ← step skipBot .leaveRewards
   let climbed ← step ev (.chooseEventOption 1)
   let pC ← player climbed
+  let low ← startRun ["STRIKE_SILENT"] [] 13 13
+  let fatal ← step (← enterEvent low "DROWNING_BEACON") (.chooseEventOption 1)
   return bottled.phase == .rewards &&
+    fatal.phase == .terminal .defeat && fatal.currentHp == 0 && fatal.maxHp == 1 &&
+    (← player fatal).relics.map (·.modelId) == [ModelId.mkRelic "FRESNEL_LENS"] &&
     bottled.rewards == [.independent (.potion (ModelId.mkPotion "GLOWWATER_POTION"))] &&
     (match afterBot.phase with | .event (.settled "DROWNING_BEACON") => true | _ => false) &&
     climbed.maxHp == 67 && climbed.currentHp == 67 &&
@@ -176,7 +184,11 @@ private def trashHeapTest : Except String Bool := do
   let pD ← player dived
   let grabbed ← step ev (.chooseEventOption 1)
   let pG ← player grabbed
+  let low ← startRun ["STRIKE_SILENT"] [] 6 80 100
+  let fatal ← step (← enterEvent low "TRASH_HEAP") (.chooseEventOption 0)
   return lowBlocked &&
+    fatal.phase == .terminal .defeat && fatal.currentHp == 0 &&
+    (← player fatal).relics.map (·.modelId) == [ModelId.mkRelic expRelic] &&
     dived.currentHp == 42 && pD.relics.any (·.modelId == ModelId.mkRelic expRelic) &&
     grabbed.nav.runState.gold == 200 && pG.deck.any (·.modelId == ModelId.mkCard expCard)
 
