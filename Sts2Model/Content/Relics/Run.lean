@@ -430,6 +430,7 @@ private def baseRunRelicEntries : List (String × RunRelicBehavior) :=
   -- 9 Migrated existing shared run relics
   , ("FRESNEL_LENS",
       { rarity := some .event
+      , modeledInStandardRoom := true, modeledInStandardReward := true
       , cardModifier := .enchantDetached .nimble 2 false })
   , ("PUNCH_DAGGER",
       { rarity := some .shop

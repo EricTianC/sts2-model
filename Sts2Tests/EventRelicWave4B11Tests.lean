@@ -305,7 +305,8 @@ private def wuppyLifecycleTest : Except String Bool := do
   let c2 ← fight won1 ⟨3, 2⟩ 5 true
   let some cs2 := c2.combat | throw "missing combat 2"
   let deadSpawnOk := cs2.allies.any fun c =>
-    c.modelId == ModelId.mkMonster "WUPPY" && c.currentHp == 0 && !c.isHittableFlag
+    c.modelId == ModelId.mkMonster "WUPPY" && c.currentHp == 0 && !c.isHittableFlag &&
+      c.getPowerAmount (ModelId.mkPower "WUPPYS_LOYALTY_POWER") == 1
   let (cs2Hit, _) := damageSingleTarget cs2 (vanillaEffectEnv.behaviorReg cs2)
     101 (Dec.ofNat 10) DamageProps.monsterMove (some 2) none
   let deadNoRedirect := (cs2Hit.findCreature 101).any (·.currentHp == 50)

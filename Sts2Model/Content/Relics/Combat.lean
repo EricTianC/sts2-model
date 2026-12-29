@@ -46,7 +46,7 @@ private def lavaLampBehavior : HookBehavior :=
 private def demonTongueBehavior : HookBehavior :=
   { beforeSideTurnStart := fun ctx _ _ participants => resetParticipatingRelicCount ctx participants
     afterDamageReceived := fun ctx cs result _ _ =>
-      if ctx.amount ≤ 0 && result.unblockedDamage > 0 && ctx.ownerId == some result.receiverId &&
+      if cs.isInProgress && ctx.amount ≤ 0 && result.unblockedDamage > 0 && ctx.ownerId == some result.receiverId &&
           (cs.findCreature result.receiverId).any (·.side == cs.currentSide) then
         ctx.playerId.elim [] fun pid =>
           [.setRelicCounter pid ctx.ref.modelId 1, .healReceiver result.unblockedDamage]

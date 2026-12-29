@@ -247,7 +247,7 @@ private def summonCombatPet (cs : CombatState) (reg : BehaviorRegistry) (pid : P
           , petOwnerId := some pid
           , currentHp := maxHp
           , maxHp := maxHp
-          , isHittableFlag := isHittable }
+          , isHittableFlag := isHittable || initialPower.isSome }
         let cs2 := { cs1 with allies := cs1.allies ++ [pet] }
         let cs3 := cs2.updatePlayer pid fun p =>
           { p with combatState := p.combatState.map fun pcs =>
@@ -260,7 +260,7 @@ private def summonCombatPet (cs : CombatState) (reg : BehaviorRegistry) (pid : P
                 , powerType := pType, stackType := stackType }
               (applyPower cs3 reg tmpl newCid (Dec.ofInt amt) none subs).1
         let cs5 :=
-          if currentHp < maxHp then
+          if currentHp < maxHp || (!isHittable && initialPower.isSome) then
             cs4.updateCreature newCid fun c => { c with currentHp := currentHp, isHittableFlag := isHittable }
           else cs4
         dispatchCreatureAddedToCombat cs5 reg newCid subs
