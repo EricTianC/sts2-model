@@ -1,26 +1,30 @@
-# 卡牌与模型行为覆盖现状快照
+# 卡牌程序与内容目录
 
-规则来源为 STS2 `v0.115.0`（`5b7e59a8`）的本地反编译 C# 参考树（`reference/sts2/`）。静态目录、基础实例构造与完整可执行行为分属不同层次：
+基准：STS2 `v0.115.0`（`5b7e59a8`）。下表统计的是 **Lean 中的定义或注册项**。源码清单回答“有哪些类”，目录定理回答“登记了哪些 ID”，运行时查找回答“这个实例有无程序”。三者都不能证明任意局面与 C# 等价。具体调用链与反例边界见[溯源表](traceability.md)，差分与录制证据见[验证说明](verification_roadmap.md)。
 
-| 模型类别 | 全量静态目录 / 实例化覆盖 | 当前已建模可执行数 | 审计命令 / 位置 |
-|---|---:|---:|---|
-| **Cards (`CardDef`)** | **718 / 718** | **718 / 718 (100%)**（基础与升级均覆盖；6 大角色卡池、Colorless、Tokens、Special 全量建模，经 `allCardDefs_allModeled` 纯内核核证） | `lake exe sts2sim --audit-card-programs` / [Cards/Verify.lean](../Sts2Model/Content/Cards/Verify.lean) |
-| **Relics** | **316**（不含辅助选择器 `VakuuCardSelector`） | **316 / 316 (100%)**（`197` 战斗钩子 + `316` 局外 `RunRelicBehavior`；`6/6` 初始、`48/48` 职业、`118/118` 共享与 `101/101` 单人古神遗物全覆盖，经 `allCatalogRelics_perm` 与 `allCatalogRelics_modeled` 纯内核核证） | [Catalog/Verify.lean](../Sts2Model/Catalog/Verify.lean) · [Content/Registry.lean](../Sts2Model/Content/Registry.lean) · [Content/Relics/Run.lean](../Sts2Model/Content/Relics/Run.lean) |
-| **Powers** | **303**（不含 4 个 `Temporary*Power` 抽象基类，含 22 项临时属性） | **303 / 303 (100%)**（`281` 项显式注册于 `powerEntries` + `22` 项 [Temporary.lean](../Sts2Model/Content/Powers/Temporary.lean)，经 `powerEntries_length`、`allCatalogPowers_perm`、`powerEntries_nodup` 与 `allCatalogPowers_modeled` 纯内核核证） | [Catalog/Verify.lean](../Sts2Model/Catalog/Verify.lean) · [Content/Registry.lean](../Sts2Model/Content/Registry.lean) |
-| **Potions** | **68**（参考源码总数） | **68 / 68 (100%)** `PotionDef`（50 通用 + 18 角色，`allPotionDefs_length = 68`）+ `1` 药水钩子（`FAIRY_IN_A_BOTTLE`） | [Potions/Verify.lean](../Sts2Model/Content/Potions/Verify.lean) · [Potions/Hooks.lean](../Sts2Model/Content/Potions/Hooks.lean) |
-| **Monsters** | 122（参考源码总数，含未启用/测试桩） | **114** 个 `MonsterDef`（四幕 `Overgrowth 29` / `Underdocks 22` / `Hive 26` / `Glory 27` 全部 100% + 事件与召唤怪物，`allMonsterDefs_length = 114`） | [Monsters/Verify.lean](../Sts2Model/Content/Monsters/Verify.lean) |
-| **Encounters & Ancients** | 四幕共 **80** 遭遇 + **8** 古神 | **80 / 80 (100%)**（`Overgrowth 22`、`Underdocks 20`、`Hive 20`、`Glory 18` 幕抽签与启动）+ **8 / 8** 古神标准单人原生抽签与已解析访问 | [Encounters/Overgrowth.lean](../Sts2Model/Content/Encounters/Overgrowth.lean) · [Underdocks.lean](../Sts2Model/Content/Encounters/Underdocks.lean) · [Hive.lean](../Sts2Model/Content/Encounters/Hive.lean) · [Glory.lean](../Sts2Model/Content/Encounters/Glory.lean) · [Ancients.lean](../Sts2Model/Content/Encounters/Ancients.lean) |
-| **Events** | **62**（原版普通与共享事件总数） | **62 / 62 (100%)**（`Overgrowth 13/13`、`Underdocks 12/12`、`Hive 10/10`、`Glory 9/9`、`Shared 19/19`，经 `vanillaEventEntries_length = 62` 与 `vanillaEventEntries_nodup` 纯内核核证） | [Content/Registry.lean](../Sts2Model/Content/Registry.lean) · `Content/Events/*` |
-| **Hooks** | **155** 公开静态钩子 | 全量快照/存活管线（另含卡牌钩子、钩子附魔、怪物钩子、药水钩子） | [Hook/Registry.lean](../Sts2Model/Hook/Registry.lean) · [Content/Registry.lean](../Sts2Model/Content/Registry.lean) |
-| **Characters & Pools** | 6 角色 | **6 / 6 (100%)** 局外 `CharacterTemplate` / `CharacterPoolData`；**6 / 6** 战斗生成池 | [Characters/Verify.lean](../Sts2Model/Content/Characters/Verify.lean) · [CombatPools.lean](../Sts2Model/Content/CombatPools.lean) |
+## 如何核对一张牌
 
-- **里程碑与后续维护**：核心静态目录与行为建模（`v0.115.0` 卡牌 `718/718`、遗物 `316/316`、能力 `303/303`、药水 `68/68`、事件 `62/62`、四幕遭遇 `80/80`、角色 `6/6`）已全部达成 100% 覆盖；完整波次历程与无头验证体系路线见 [交接与续做路线图](./handoff.md) 与 [无头差分验证路线图](./verification_roadmap.md)。
+1. 在[源码清单](model_behavior_inventory.json)按 `kind = Card` 和 `id` 找到 `source`、`directBase` 与 `overrides`。先看构造、`OnUpgrade`、`OnPlay`，再追 `CardModel.OnPlayWrapper`、命令及监听。未覆盖方法可能从基类继承。
+2. 在对应牌池的 [CardDef](../Sts2Model/Content/Types.lean) 核对费用、目标、标签、升级上限与程序。[cardPools](../Sts2Model/Content/Cards/Verify.lean) 的池顺序为 [Ironclad](../Sts2Model/Content/Cards/Ironclad.lean)、[Silent](../Sts2Model/Content/Cards/Silent.lean)、[Defect](../Sts2Model/Content/Cards/Defect.lean)、[Necrobinder](../Sts2Model/Content/Cards/Necrobinder.lean)、[Regent](../Sts2Model/Content/Cards/Regent.lean)、[Fool](../Sts2Model/Content/Cards/Fool.lean)、[Colorless](../Sts2Model/Content/Cards/Colorless.lean)、[Tokens](../Sts2Model/Content/Cards/Tokens.lean)、[Special](../Sts2Model/Content/Cards/Special.lean)。实例钩子另见 [Cards/Hooks](../Sts2Model/Content/Cards/Hooks.lean)。
+3. [注册表](../Sts2Model/Content/Registry.lean)中的 `instantiateCard` 按牌名、所有者与实例号造牌；`lookupCardUpgrade` 返回上限与升级指令。`vanillaCardEffect` 校验类别、ID 和能量 X 标志，再按 `upgradeLevel > 0` 选择程序。未知 ID 返回 `none`，不是空效果。`inheritsEmptyOnPlay` 表示显式继承空牌面，不会绕过可打出性、支付、关键词或归堆。
 
-- **718 全量造牌入口**：`Sts2Model/Content/Registry.lean` 通过 `instantiateCard` 与 `lookupCardUpgrade` 统一覆盖全部 718 张卡牌且 **718/718** 均已具备可执行 `onPlay`（`inheritsEmptyOnPlay` 卡如 `Spore Mind` / `Guilty` / `Byrdonis Egg` 显式保留空程序并走完整费用与归堆逻辑，未知卡牌 ID 严格报错）。
-- **版本源码行为清单与版本比对**：[model_behavior_inventory.json](model_behavior_inventory.json) 记录 `v0.115.0` 全部 **1,527** 个具体模型（718 卡、316 遗物、303 能力、68 药水、122 怪物）的源码文件、基类、覆盖成员与行号，由轻量化 Roslyn 工具 [tools/Sts2VersionAudit/](../tools/Sts2VersionAudit/Sts2VersionAudit.csproj) 生成与比对，仅作源码索引，不计为可执行覆盖：
+在仓库根目录运行 `lake exe sts2sim --audit-card-programs`。[审计器](../Sts2Sim/Main.lean)对每个定义构造一个非规范实例，分别用等级 0 和 1 查 `vanillaCardEffect`；缺失项按 `base`、`upgraded` 或 `both` 报告。它**不执行升级或出牌**，也不判断每张牌能否升到 1 级。[`allCardDefs_allModeled`](../Sts2Model/Content/Cards/Verify.lean#L324) 的结论仅为 `∀ d ∈ allCardDefs, d.onPlay.isSome = true`。
 
-```bash
-dotnet build tools/Sts2VersionAudit/Sts2VersionAudit.csproj --nologo
-dotnet run --no-build --project tools/Sts2VersionAudit/Sts2VersionAudit.csproj -- --inventory
-dotnet run --no-build --project tools/Sts2VersionAudit/Sts2VersionAudit.csproj -- --diff old.json new.json
-```
+## 目录与断言
+
+| 口径 | 数量 | 应查的定义或定理 |
+|---|---:|---|
+| 卡牌 `CardDef` | 718 | [Cards/Verify](../Sts2Model/Content/Cards/Verify.lean)：`allCardDefs_length`、`allCardDefs_nodup`、`allCardDefs_modeled_length`；分池见`ironcladCards_length` 等定理。 |
+| 遗物 | 316 | [目录](../Sts2Model/Catalog/Verify.lean)：`allRelics_count`、`allRelics_nodup`。[局外注册](../Sts2Model/Content/Relics/Run.lean)：`allCatalogRelics_perm`、`allCatalogRelics_modeled`。战斗监听另查 `relicEntries`，不能把两表相加。 |
+| 能力 | 303 | [目录](../Sts2Model/Catalog/Verify.lean)：`allPowers_count`、`allPowers_nodup`。[注册表](../Sts2Model/Content/Registry.lean)：`powerEntries_length`（281）与 [临时属性映射](../Sts2Model/Content/Powers/Temporary.lean)（22），合并后 `allCatalogPowers_perm`、`allCatalogPowers_modeled`。 |
+| 药水 `PotionDef` | 68 | [Potions/Verify](../Sts2Model/Content/Potions/Verify.lean)：`allPotionDefs_length`、`allPotionDefs_nodup`。自动触发的 Fairy in a Bottle 另有[死亡保护钩子](../Sts2Model/Content/Potions/Hooks.lean)，不另算一种药水。 |
+| 怪物 `MonsterDef` | 114 | [Monsters/Verify](../Sts2Model/Content/Monsters/Verify.lean)：`allMonsterDefs_length`、`allMonsterDefs_nodup`、`allMonsterDefs_wellFormed`。源码清单有 **122** 个 Monster 类，不以类数代替蓝图数；良构也不等于所有招式都经原生验证。 |
+| 普通与共享事件 | 62 | [注册表](../Sts2Model/Content/Registry.lean)：`vanillaEventEntries_length`、`vanillaEventEntries_nodup`。跨池事件按 ID 去重；古神单列。 |
+| 幕遭遇 | 80 | [Overgrowth](../Sts2Model/Content/Encounters/Overgrowth.lean) 22、[Underdocks](../Sts2Model/Content/Encounters/Underdocks.lean) 20、[Hive](../Sts2Model/Content/Encounters/Hive.lean) 20、[Glory](../Sts2Model/Content/Encounters/Glory.lean) 18。两种首幕是备选，不能把表长当作一次旅程的房间数。 |
+| 古神 | 8 | [`ancientSpecsForAct_exact`](../Sts2Model/Content/Encounters/Ancients.lean#L211) 列出三幕候选；Darv 跨幕去重。`ancientPickups_registered` 核对拾取登记。 |
+| 角色池 | 6 | [Characters/Verify](../Sts2Model/Content/Characters/Verify.lean)：`allCharacterPoolData_length`、`allCharacterPoolData_nodup`、`allCharacterRelicPools_valid`、`allCharacterClassPotions_valid`；战斗生成另看 [CombatPools](../Sts2Model/Content/CombatPools.lean) 的解锁、模式与生成过滤。 |
+| 钩子名录 | 155 | [`hookCatalog_total`](../Sts2Model/Hook/Registry.lean#L111) 统计 `allHookEntries` 的长度，不是 155 个已证明等价的派发路径。 |
+
+## 版本复核
+
+[Sts2VersionAudit](../tools/Sts2VersionAudit/Program.cs) 的 `--inventory` 从本地 `reference/sts2/` 生成源码清单，`--diff old.json new.json` 比较两份清单。清单的模型类别只有 Card、Relic、Power、Potion、Monster；不要由它推断遭遇、事件或命令的行为覆盖。版本变化后须重新核对方法体与调用链，不能只比目录数量。当前待核实问题见[交接清单](handoff.md)。
