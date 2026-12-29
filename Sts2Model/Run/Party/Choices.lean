@@ -5,19 +5,23 @@ namespace Sts2Model.Run.PartyRun
 
 open Core Model Combat Hook Mechanics
 
-/-- EventSynchronizer.cs:146–187. Resolve a shared page only after every
-    player has voted. Each player's card selections remain their own. -/
-def sharedEvent (run : PartyRun) (env : EffectEnv)
-    (votes : List (Nat × Option (List CardInstanceId))) : Except String PartyRun := do
+/-- EventSynchronizer.cs:146–195. Resolve a shared page only after every
+    player has voted. A selector belongs to the winning option, not the vote. -/
+def eventBallot (run : PartyRun) (env : EffectEnv) (votes : List Nat) : Except String (Nat × Rng) := do
   unless votes.length == run.seats.length do throw "expected one event vote per seat"
   let mut current := none
-  for ((choice,_),slot) in votes.zipIdx do
+  for (choice,slot) in votes.zipIdx do
     let view ← (← run.atSeat slot).eventPage env
     discard (view.unlocked choice)
     let key := (view.id, view.page)
     unless view.spec.isShared && (current.isNone || current == some key) do throw "not a shared event page"
     current := some key
-  let (some winner, next) := run.eventSelection.nextItem (votes.map Prod.fst) | throw "empty event ballot"
+  let (some winner, next) := run.eventSelection.nextItem votes | throw "empty event ballot"
+  return (winner, next)
+
+def sharedEvent (run : PartyRun) (env : EffectEnv)
+    (votes : List (Nat × Option (List CardInstanceId))) : Except String PartyRun := do
+  let (winner, next) ← run.eventBallot env (votes.map Prod.fst)
   let mut cur := { run with eventSelection := next }
   for ((_,selected),slot) in votes.zipIdx do
     let s ← cur.atSeat slot

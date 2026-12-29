@@ -226,6 +226,9 @@ structure ExpeditionProgress where
   fixedGoldReward : Option Nat := none
   /-- Non-skippable parent rewards resume only when a nested pickup has finished. -/
   requiredRewardCurse : Option (List String) := none
+  /-- CardReward.cs:203–256: a reroll remains inside the current card
+      selector, unlike Skip (back) or a successful card choice. -/
+  activeCardReward : Option Nat := none
   suspendedRewards : List (List ExpeditionReward × Option (List String)) := []
   /-- Native rewards use complete character pools, never caller-supplied rolls. -/
   standardRewardPools : Option StandardCombatRewardPools := none

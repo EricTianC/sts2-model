@@ -1,4 +1,5 @@
 import Sts2Model.Run.Expedition.Pickups
+import Sts2Model.Run.RoomDecision.Selection
 
 namespace Sts2Model.Run
 
@@ -140,13 +141,6 @@ protected def purchaseRemoval (env : EffectEnv) (s : Expedition) (cid : Nat) (fr
 protected def autoShop (env : EffectEnv) (p : Player) : Bool :=
   p.isActiveForHooks && p.relics.any fun r => !r.isMelted && (env.runRelic r.modelId).purchaseAllOnShopEntry
 
-private def needsShopSelection (pickup : RunRelicPickup) (p : Player) : Bool :=
-  match pickup with
-  | .enchantDeck kind _ (.range low _) | .enchantDeck kind _ (.shuffledRange low _) =>
-      (p.deck.filter (kind.canEnchant ·)).length > low
-  | .duplicateDeckCard => p.deck.any (·.cardType != .quest)
-  | _ => false
-
 /-- LordsParasol.cs:88–146. A suspended pickup resumes at the next slot.
     A refill never adds another iteration to the current pass. -/
 protected def continueShop (env : EffectEnv) (s : Expedition) (first : Nat) : Except String Expedition := do
@@ -155,7 +149,7 @@ protected def continueShop (env : EffectEnv) (s : Expedition) (first : Nat) : Ex
   if let some native := stock.native then
     for i in [first:native.relics.length] do
       if let some (some q) := native.relics[i]? then
-        if needsShopSelection (env.runRelic q.modelId).pickup (← next.singlePlayer) then
+        if (← RoomSelection.pickup env next (← next.singlePlayer) q.modelId).isSome then
           return { next with phase := .merchantRelicSelection i }
         next ← Expedition.purchaseRelic env next i true none
         if next.phase == .rewards then return { next with resumeMerchantSlot := some (i + 1) }

@@ -161,7 +161,9 @@ private def chest (n : Nat) : Except String Bool := do
   let expected := if n == 1 then 1 else n + 1
   return !(r.choose env 0 .leaveRoom).isOk && !(opened.choose env 0 .leaveRoom).isOk &&
     !(opened.openTreasure env).isOk && !(opened.resolveTreasure env []).isOk &&
-    opened.treasureRelics.length == n && opened.nav.grabBag.totalCount + n == r.nav.grabBag.totalCount &&
+    r.treasureRelics.length == n && r.nav.grabBag.totalCount + n == start.nav.grabBag.totalCount &&
+    r.nav.runState.rngSet.treasureRoomRelics.counter == n && opened.treasureRelics == r.treasureRelics &&
+    opened.nav.grabBag == r.nav.grabBag && opened.nav.runState.rngSet.treasureRoomRelics == r.nav.runState.rngSet.treasureRoomRelics &&
     done.treasureRelics.isEmpty && done.nav.runState.rngSet.treasureRoomRelics.counter == expected &&
     (done.nav.runState.players.zip r.nav.runState.players).all (fun (p,q) =>
       p.gold ≥ q.gold + 31 && p.gold ≤ q.gold + 39 && p.relics == q.relics) &&

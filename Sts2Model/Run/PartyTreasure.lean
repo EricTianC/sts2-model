@@ -4,36 +4,12 @@ namespace Sts2Model.Run.PartyRun
 
 open Core Model Combat
 
-/-- TreasureRoom.cs:42–51, TreasureRoomRelicSynchronizer.cs:95–116 and
-    OneOffSynchronizer.cs:79–121. Roll the shared display before applying
-    each owner's chest effects. An empty display needs no ballot. -/
+/-- OneOffSynchronizer.cs:79–121. The hidden relics have already been
+    reserved on entry. Apply chest effects once and expose the ballot. -/
 def openTreasure (run : PartyRun) (env : EffectEnv) : Except String PartyRun := do
-  let rs := run.nav.runState
-  unless rs.currentRoom == .treasure && run.allAt .room && run.treasureRelics.isEmpty do
-    throw "not an unopened treasure room"
-  let mut bag := run.nav.grabBag
-  let mut rng := rs.rngSet.treasureRoomRelics
-  let mut relics := []
-  for (p, slot) in rs.players.zipIdx do
-    let some seat := run.seats[slot]? | throw "missing treasure seat"
-    if run.nav.runState.isBlitz then throw "unsupported Blitz treasure room"
-    unless seat.progress.personalRelicBag.isSome do throw "missing personal relic bag"
-    if shouldGenerateTreasure env.runRelic p then
-      let some spec := seat.progress.nativeCharacterPools | throw "missing native treasure pool"
-      if relics.isEmpty then bag := spec.pruneRelicBag rs.totalFloors bag
-      let (sample, next) := rng.nextFloat32
-      let (remaining, drawn) := bag.pullFromFront (rarityOfRelicSample sample)
-      let relic ← match drawn with
-        | some id => do
-          unless spec.sharedRelics.any (fun row => ModelId.mkRelic row.id == id) do
-            throw s!"unknown shared treasure relic: {id}"
-          pure id
-        | none => pure (ModelId.mkRelic "CIRCLET") -- RelicFactory.FallbackRelic
-      relics := relic :: relics
-      bag := remaining
-      rng := next
-  let mut cur := { run with nav.grabBag := bag, nav.runState.rngSet.treasureRoomRelics := rng,
-                            treasureRelics := relics.reverse }
+  unless run.nav.runState.currentRoom == .treasure && run.allAt .room &&
+      !run.seats.any (·.progress.openedTreasureChest) do throw "not an unopened treasure room"
+  let mut cur := run
   for slot in [:run.seats.length] do
     let s ← cur.atSeat slot
     -- ActMap deduplicates quest markers by model, not by owner. Each owner
@@ -67,26 +43,24 @@ private def moveToFallback (bag : RelicGrabBag) (id : ModelId) : RelicGrabBag :=
   if rest.totalCount == bag.totalCount then bag
   else { rest with fallback := bag.fallback ++ [id] }
 
-/-- TreasureRoomRelicSynchronizer.cs:204–329. One vote per seat: `none`
-    skips, and card IDs belong to the relic actually received, including a
-    consolation prize. A solo skip exits without running AwardRelics. -/
-def resolveTreasure (run : PartyRun) (env : EffectEnv)
-    (votes : List (Option Nat × Option (List CardInstanceId))) : Except String PartyRun := do
+/-- TreasureRoomRelicSynchronizer.cs:204–329. The ballot determines the
+    ordered awards *before* prompting any recipient for deck choices. -/
+def treasureAwards (run : PartyRun) (votes : List (Option Nat)) :
+    Except String (List (ModelId × Option Nat) × Rng) := do
   unless run.nav.runState.currentRoom == .treasure && run.allAt .room &&
       run.seats.all (·.progress.openedTreasureChest) && !run.treasureRelics.isEmpty do
     throw "no pending treasure ballot"
   unless votes.length == run.seats.length do throw "expected one treasure vote per seat"
-  for (choice, cards) in votes do
+  for choice in votes do
     if choice.any (· >= run.treasureRelics.length) then throw "treasure relic index out of range"
-    if choice.isNone && cards.isSome then throw "skipping treasure cannot select cards"
-  if votes == [(none, none)] then return { run with treasureRelics := [] }
+  if votes == [none] then return ([], run.nav.runState.rngSet.treasureRoomRelics)
   let ballot := votes.zipIdx
   let mut rng := run.nav.runState.rngSet.treasureRoomRelics
   let mut sole : List (ModelId × Option Nat) := []
   let mut fought : List (ModelId × Option Nat) := []
   let mut unclaimed := []
   for (id, index) in run.treasureRelics.zipIdx do
-    let voters := ballot.filterMap fun ((choice, _), slot) =>
+    let voters := ballot.filterMap fun (choice, slot) =>
       if choice == some index then some slot else none
     match voters with
     | [] => unclaimed := id :: unclaimed
@@ -99,13 +73,22 @@ def resolveTreasure (run : PartyRun) (env : EffectEnv)
   -- It always takes a child seed, even when all relics have winners.
   let (remaining, next) := Rng.unstableShuffle unclaimed.reverse rng
   let winners := sole.reverse ++ fought.reverse
-  let losers := ballot.filterMap fun ((choice, _), slot) =>
+  let losers := ballot.filterMap fun (choice, slot) =>
     if choice.isSome && !winners.any (·.2 == some slot) then some slot else none
   let prizes := remaining.zipIdx.map fun (id, i) => (id, losers[i]?)
+  return (winners ++ prizes, next)
+
+/-- One vote per seat: `none` skips, and card IDs belong to the relic
+    actually received, including a consolation prize. -/
+def resolveTreasure (run : PartyRun) (env : EffectEnv)
+    (votes : List (Option Nat × Option (List CardInstanceId))) : Except String PartyRun := do
+  let (awards, next) ← run.treasureAwards (votes.map Prod.fst)
+  for (choice, cards) in votes do
+    if choice.isNone && cards.isSome then throw "skipping treasure cannot select cards"
   let mut cur := { run with treasureRelics := [], nav.runState.rngSet.treasureRoomRelics := next }
   -- NTreasureRoomRelicCollection.cs:410,476–497 sorts by award type before
   -- obtaining each relic and moving it to every nonrecipient's fallback.
-  for (id, recipient) in winners ++ prizes do
+  for (id, recipient) in awards do
     if let some slot := recipient then
       let some (_, cards) := votes[slot]? | throw "missing treasure recipient"
       let s ← cur.atSeat slot

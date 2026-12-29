@@ -83,6 +83,34 @@ def Arrival.finish (arrival : Arrival) (env : EffectEnv) : Except String PartyRu
       cur ← cur.updateSeat slot (← Expedition.openShop env entered)
     return cur
 
+/-- TreasureRoom.EnterInternal calls BeginRelicPicking after entry hooks and
+    before the player clicks the chest. Do not draw again on open or on vote. -/
+private def reserveTreasure (run : PartyRun) (env : EffectEnv) : Except String PartyRun := do
+  let rs := run.nav.runState
+  let mut bag := run.nav.grabBag
+  let mut rng := rs.rngSet.treasureRoomRelics
+  let mut relics := []
+  for (p, slot) in rs.players.zipIdx do
+    let some seat := run.seats[slot]? | throw "missing treasure seat"
+    if run.nav.runState.isBlitz then throw "unsupported Blitz treasure room"
+    unless seat.progress.personalRelicBag.isSome do throw "missing personal relic bag"
+    if shouldGenerateTreasure env.runRelic p then
+      let some spec := seat.progress.nativeCharacterPools | throw "missing native treasure pool"
+      if relics.isEmpty then bag := spec.pruneRelicBag rs.totalFloors bag
+      let (sample, next) := rng.nextFloat32
+      let (remaining, drawn) := bag.pullFromFront (rarityOfRelicSample sample)
+      let relic ← match drawn with
+        | some id => do
+          unless spec.sharedRelics.any (fun row => ModelId.mkRelic row.id == id) do
+            throw s!"unknown shared treasure relic: {id}"
+          pure id
+        | none => pure (ModelId.mkRelic "CIRCLET") -- RelicFactory.FallbackRelic
+      relics := relic :: relics
+      bag := remaining
+      rng := next
+  return { run with nav.grabBag := bag, nav.runState.rngSet.treasureRoomRelics := rng
+                    treasureRelics := relics.reverse }
+
 /-- RunManager.cs:952–1010,1045–1085,1298–1309. Draw the room once, then
     enter it for each owner from the same previous coordinate and floor. -/
 def arrive (run : PartyRun) (env : EffectEnv) (coord : MapCoord)
@@ -129,6 +157,7 @@ def arrive (run : PartyRun) (env : EffectEnv) (coord : MapCoord)
         | none => pure entered
       cur ← cur.updateSeat slot result
   let arrived := { cur with rooms := cur.rooms.markVisited room, encounter, eventEnemies := none, previousRoom := some room }
+  if room == .treasure then return .ready (← reserveTreasure arrived env)
   match merchant with
   | none => return .ready arrived
   | some (kind, flight) => return .merchant arrived kind flight

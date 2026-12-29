@@ -202,6 +202,13 @@ private def acquireRelic (env : EffectEnv) (s : Expedition) (pid : PlayerId) (mi
   let pBefore ← s.singlePlayer
   let behavior := env.runRelic mid
   let factory := Expedition.pickupCardFactory env
+  -- DollysMirror.cs:18 and CardSelectCmd.cs:591–611: FromDeckGeneric
+  -- returns a singleton without asking the player to confirm it.
+  let selected := if behavior.pickup == .duplicateDeckCard && selected.isNone then
+      match pBefore.deck.filter (·.cardType != .quest) with
+      | [only] => some [only.instanceId]
+      | _ => none
+    else selected
   -- Map relics consult the native party size and the owner's original slot.
   let context := match behavior.pickup with
     | .markCombatRooms .. | .replacePath .. =>

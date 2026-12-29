@@ -48,6 +48,15 @@ protected def claimCard (env : EffectEnv) (s : Expedition) (i k j : Nat) : Excep
     else state.add env.runRelic env.upgradeSpec card
   return (s.settle i r (.claimed j (some k))).commitDeck result
 
+/-- PaelsWing.cs:73–93: the alternative is present before its next relic
+    threshold. Only a triggering sacrifice can open a nested selector. -/
+def sacrificeSource (env : EffectEnv) (p : Player) : Option (Nat × RelicInstance × Bool) := do
+  guard p.isActiveForHooks
+  let idx ← p.relics.findIdx? fun r => !r.isMelted && (env.runRelic r.modelId).sacrificeCardsForRelicEvery.isSome
+  let relic ← p.relics[idx]?
+  let every ← (env.runRelic relic.modelId).sacrificeCardsForRelicEvery
+  return (idx, relic, (relic.counter + 1) % Int.ofNat every == 0)
+
 protected def sacrificeCardReward (env : EffectEnv) (s : Expedition) (i j : Nat)
     (selected : Option (List CardInstanceId)) : Except String Expedition := do
   let r ← s.rewardAt i
@@ -57,16 +66,11 @@ protected def sacrificeCardReward (env : EffectEnv) (s : Expedition) (i j : Nat)
   | .cards .. | .rolledCards .. => pure ()
   | _ => throw "reward is not a card reward"
   let p ← s.singlePlayer
-  let some idx := p.relics.findIdx? (fun x => p.isActiveForHooks && !x.isMelted &&
-      (env.runRelic x.modelId).sacrificeCardsForRelicEvery.isSome)
-    | throw "sacrifice alternative unavailable"
-  let relic := p.relics[idx]!
-  let some every := (env.runRelic relic.modelId).sacrificeCardsForRelicEvery
-    | throw "missing sacrifice interval"
+  let some (idx, relic, triggers) := sacrificeSource env p | throw "sacrifice alternative unavailable"
   let counter := relic.counter + 1
   let owner := { p with relics := p.relics.set idx { relic with counter } }
   let base := { s.settle i r (.claimed j none) with nav.runState.players := [owner] }
-  if counter % Int.ofNat every != 0 then
+  if !triggers then
     unless selected.isNone do throw "unexpected sacrifice pickup selection"
     return base
   let (mid, next) ← Expedition.drawRelic base p.playerId
