@@ -118,6 +118,13 @@ class RunEvidenceTests(unittest.TestCase):
         self.write_trace()
         self.report['trace_sha256'] = campaign_store.digest(self.path)
 
+    def test_diagnostic_cannot_hide_a_missing_room_snapshot(self):
+        row = self.rows[6]
+        row['event_kind'] = 'queued_play_diagnostic'
+        del row['state_snapshot']
+        self.repack()
+        self.check('unexpected queue diagnostic')
+
     def test_archived_prefix_cannot_be_promoted_or_shortened(self):
         self.check()
         self.report.update(status='MATCH', outcome='victory')

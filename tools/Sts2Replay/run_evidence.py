@@ -30,7 +30,7 @@ _EVENTS = frozenset('''
     turn_started turn_ended player_ended_turn player_unended_turn about_to_switch_to_enemy_turn
     player_choice_reserved player_choice_received action_enqueued action_before_execute
     action_just_before_finished action_after_execute action_cancelled action_paused_for_player_choice
-    action_resumed_in_queue action_ready_to_resume_after_choice action_resumed_after_choice
+    action_resumed_in_queue action_ready_to_resume_after_choice action_resumed_after_choice queued_play_diagnostic
 '''.split())
 
 
@@ -148,6 +148,7 @@ class _Trace:
         self.ended: bool | None = None
         self.end_site = None
         self.inputs: list[dict] = []
+        self.cancelled = self.finishing = None
         self.audit = self._audit()
 
     def _audit(self) -> oracle_audit.TraceAudit:
@@ -241,6 +242,25 @@ class _Trace:
                 kind == 'run_decision' and audit.began):
             audit._combat(snap, kind, player)
 
+    def _queue_diagnostic(self, row: dict) -> None:
+        """Only the TestMode diagnostic between cancellation and completion lacks a snapshot."""
+        action = self.cancelled
+        _require(self.audit.began and action and action['action_class'] == 'PlayCardAction'
+                 and action['state'] == 'Canceled' and 'state_snapshot' not in row
+                 and any(a.get('action_id') == action['action_id'] and a.get('input_kind') == 'play_card'
+                         for a in self.inputs), 'unexpected queue diagnostic')
+        _equal(row['active_action_id'], action['action_id'], 'cancelled action')
+        _equal(row['active_action_class'], action['action_class'], 'cancelled action class')
+        _equal(row['combat_index'], self.combat, 'cancelled combat')
+        _equal(row['combat_step_idx'], self.history, 'cancelled step')
+        _equal(row['payload'], {
+            'action_id': action['action_id'],
+            'message': f"GameAction {action['summary']} finished execution, but was in state Canceled! "
+                       'The task probably kept executing in a paused state without properly resuming.'
+        }, 'cancelled play diagnostic')
+        self.finishing = action
+        self.cancelled = None
+
     def observe(self, row: dict) -> None:
         self.seq += 1
         kind = row['event_kind']
@@ -248,6 +268,17 @@ class _Trace:
                  and kind in _EVENTS and ('version_metadata' in row) == (self.seq == 1),
                  'invalid envelope identity')
         _equal(row['seq'], self.seq, 'event sequence')
+        if self.finishing is not None:
+            _require(kind == 'action_after_execute', 'missing completion after cancelled play')
+            finished = row['payload']['action']
+            for field in ('instance_id', 'action_id', 'action_class', 'owner_id'):
+                _equal(finished[field], self.finishing[field], 'cancelled play identity')
+            _equal(finished['state'], 'Finished', 'cancelled play completion')
+            self.finishing = None
+        if kind == 'queued_play_diagnostic':
+            self._queue_diagnostic(row)
+            return
+        self.cancelled = row['payload']['action'] if kind == 'action_cancelled' else None
         snap = row['state_snapshot']
         run = snap['run_state']
         player, = run['players']
