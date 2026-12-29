@@ -2322,7 +2322,7 @@ def triggerPoisonAllHittableEnemies : EffectM Unit := do
     if cs.isInProgress && !cs.isEnding && !isCombatEnding cs reg then
       if let some enemy := (cs.findCreature eid).filter Creature.isAlive then
         if let some poison := enemy.powers.find? (·.modelId == ModelId.mkPower "POISON_POWER") then
-          setCombat (Sts2Model.Command.triggerPoison cs reg eid poison.instanceId [])
+          setCombat (Sts2Model.Command.executeHookEffects cs reg [.triggerPoison eid poison.instanceId])
 
 def discardAllHandForShivs (upgradeAfterInsertion : Bool := false) : EffectM Unit := do
   let ctx ← getCtx

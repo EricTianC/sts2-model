@@ -90,7 +90,8 @@ def randomizeHandEnergyCosts (cs : CombatState) (pid : PlayerId) : CombatState :
 /-- `PoisonPower.Trigger` fixes its iteration budget at entry, but each hit reads the
     current stack. Decrement uses the normal power command, with no applier. -/
 def triggerPoison (cs : CombatState) (reg : BehaviorRegistry) (ownerId : CreatureId)
-    (iid : PowerInstanceId) (subs : List (ModId × ModelId)) : CombatState := Id.run do
+    (iid : PowerInstanceId) (subs : List (ModId × ModelId))
+    (onDraw : Option (CombatState → PlayerId → Nat → CombatState)) : CombatState := Id.run do
   let some owner := cs.findCreature ownerId | return cs
   let some initial := owner.powers.find? (·.instanceId == iid) | return cs
   let accelerant := ModelId.mkPower "ACCELERANT_POWER"
@@ -104,7 +105,7 @@ def triggerPoison (cs : CombatState) (reg : BehaviorRegistry) (ownerId : Creatur
         if current.isDead then return state
         let some poison := current.powers.find? (·.instanceId == iid) | return state
         let damaged := (damageSingleTarget state reg ownerId (Dec.ofInt poison.amount) DamageProps.nonCardHpLoss
-          none none .all subs).1
+          none none .all subs (onDraw := onDraw)).1
         if !(damaged.findCreature ownerId).any Creature.isAlive then return damaged
         return tick n (modifyPowerAmount damaged reg ownerId iid (Dec.ofInt (-1)) none subs).1
   return tick (min initial.amount.toNat count.toNat) cs
@@ -267,15 +268,16 @@ private def summonCombatPet (cs : CombatState) (reg : BehaviorRegistry) (pid : P
 
 /-- Execute a single non-batch hook effect. -/
 private def executeHookEffectOne (acc : CombatState) (reg : BehaviorRegistry) (eff : HookEffect)
-    (modSubscribers : List (ModId × ModelId)) (source : Option CardInstance) : CombatState :=
+    (modSubscribers : List (ModId × ModelId)) (source : Option CardInstance)
+    (onDraw : Option (CombatState → PlayerId → Nat → CombatState)) : CombatState :=
   match eff with
   | .tickDownDuration oid instId => tickDownDuration acc oid instId
   | .clearSkipDurationTick oid instId => clearSkipDurationTick acc oid instId
   | .decrementPower oid instId =>
       if (acc.findCreature oid).any Creature.isAlive then decrementPowerById acc oid instId else acc
-  | .triggerPoison oid instId => triggerPoison acc reg oid instId modSubscribers
+  | .triggerPoison oid instId => triggerPoison acc reg oid instId modSubscribers onDraw
   | .modifyPowerAmount oid instId delta =>
-      drainPowerReactions (modifyPowerCommand acc reg oid instId (Dec.ofInt delta) none modSubscribers) reg modSubscribers
+      drainPowerReactions (modifyPowerCommand acc reg oid instId (Dec.ofInt delta) none modSubscribers) reg modSubscribers onDraw
   | .updatePowerData oid instId patches => acc.patchPowerData oid instId patches
   | .removePower oid instId => removePowerCommand acc reg oid (·.instanceId == instId) modSubscribers
   | .applyPowerById tid pid amt pType allowNeg applier skipNew stackType =>
@@ -289,11 +291,11 @@ private def executeHookEffectOne (acc : CombatState) (reg : BehaviorRegistry) (e
               { c with powers := c.powers.map fun p =>
                   if p.instanceId == power.instanceId then { p with skipNextDurationTick := true } else p }
         else next
-      drainPowerReactions withSkip reg modSubscribers
+      drainPowerReactions withSkip reg modSubscribers onDraw
   | .dealDamage dealerId targetId amt props =>
-      (damageSingleTarget acc reg targetId amt props dealerId source .all modSubscribers).1
+      (damageSingleTarget acc reg targetId amt props dealerId source .all modSubscribers (onDraw := onDraw)).1
   | .damageEnemies dealer amount props =>
-      (damage acc reg (acc.hittableEnemies.map (·.id)) amount props (some dealer) source .all modSubscribers).1
+      (damage acc reg (acc.hittableEnemies.map (·.id)) amount props (some dealer) source .all modSubscribers (onDraw := onDraw)).1
   | .damageRandomEnemy dealer amount props =>
       let targets := acc.hittableEnemies
       if targets.isEmpty then acc
@@ -302,7 +304,7 @@ private def executeHookEffectOne (acc : CombatState) (reg : BehaviorRegistry) (e
         match targets[index]? with
         | none => acc
         | some enemy =>
-            (damageSingleTarget { acc with rng } reg enemy.id amount props dealer none .all modSubscribers).1
+            (damageSingleTarget { acc with rng } reg enemy.id amount props dealer none .all modSubscribers (onDraw := onDraw)).1
   | .setHpToOne cid => setHpToOne acc reg cid modSubscribers
   | .gainBlock targetId amt props =>
       (gainBlock acc reg targetId amt props source modSubscribers).1
@@ -417,7 +419,7 @@ private def executeHookEffectOne (acc : CombatState) (reg : BehaviorRegistry) (e
             let tmpl : PowerInstance :=
               { instanceId := 0, modelId := pid, ownerId := enemy.id, powerType := pType, stackType := .counter }
             let applied := (applyPower { acc with rng } reg tmpl enemy.id (Dec.ofInt amt) (some dealer) modSubscribers).1
-            drainPowerReactions applied reg modSubscribers
+            drainPowerReactions applied reg modSubscribers onDraw
   | .setPowerAmount oid instId newAmt =>
       setPowerAmountDirect acc oid instId newAmt
   | .addExtraGoldReward pid amount =>
@@ -425,10 +427,12 @@ private def executeHookEffectOne (acc : CombatState) (reg : BehaviorRegistry) (e
   | .addExtraCardRemovalReward pid count =>
       acc.recordRoomDrop pid .cardRemoval count
   | .killCreature target force =>
-      (kill acc reg target force modSubscribers).1
+      (kill acc reg target force modSubscribers (onDraw := onDraw)).1
 
-/-- Execute emitted hook commands in order. A card callback can attribute damage to its source. -/
-def executeHookEffects (cs : CombatState) (reg : BehaviorRegistry) (effects : List HookEffect)
+/-- Interpret hook commands. Above the draw loop, supply its full draw continuation
+    so nested damage and power reactions also dispatch draw listeners. -/
+def executeHookEffectsWith (onDraw : Option (CombatState → PlayerId → Nat → CombatState))
+    (cs : CombatState) (reg : BehaviorRegistry) (effects : List HookEffect)
     (modSubscribers : List (ModId × ModelId) := []) (source : Option CardInstance := none) : CombatState :=
   effects.foldl (fun acc eff =>
     match eff with
@@ -450,9 +454,9 @@ def executeHookEffects (cs : CombatState) (reg : BehaviorRegistry) (effects : Li
                   refs.foldl (fun s ref =>
                     if containsRunDeckListener s ref || containsListener s ref then
                       let react := (reg ref.modelId).afterPotionProcured (resolveListenerCtx s ref) s pid potion
-                      react.foldl (fun s' subEff => executeHookEffectOne s' reg subEff modSubscribers source) s
+                      react.foldl (fun s' subEff => executeHookEffectOne s' reg subEff modSubscribers source onDraw) s
                     else s) placed
-    | _ => executeHookEffectOne acc reg eff modSubscribers source) cs
+    | _ => executeHookEffectOne acc reg eff modSubscribers source onDraw) cs
 
 /-- `PotionCmd.TryToProcure`: check `ShouldProcurePotion`, place in first empty slot, and dispatch `AfterPotionProcured`. -/
 def procurePotion (cs : CombatState) (behaviorReg : CombatState → BehaviorRegistry) (pid : PlayerId)
@@ -474,7 +478,7 @@ def procurePotion (cs : CombatState) (behaviorReg : CombatState → BehaviorRegi
             let afterHook := refs.foldl (fun s ref =>
               if containsRunDeckListener s ref || containsListener s ref then
                 let reg := behaviorReg s
-                executeHookEffects s reg
+                executeHookEffectsWith none s reg
                   ((reg ref.modelId).afterPotionProcured (resolveListenerCtx s ref) s pid potion)
                   modSubscribers
               else s) placed
@@ -495,7 +499,7 @@ def discardCombatPotion (cs : CombatState) (behaviorReg : CombatState → Behavi
           let afterHook := refs.foldl (fun s ref =>
             if containsRunDeckListener s ref || containsListener s ref then
               let reg := behaviorReg s
-              executeHookEffects s reg
+              executeHookEffectsWith none s reg
                 ((reg ref.modelId).afterPotionDiscarded (resolveListenerCtx s ref) s pid potion)
                 modSubscribers
             else s) cleared
@@ -524,7 +528,7 @@ def gainPlayerGoldWithHooks (cs : CombatState) (behaviorReg : CombatState → Be
             | none => s
             | some pNow =>
                 let reg := behaviorReg s
-                executeHookEffects s reg
+                executeHookEffectsWith none s reg
                   ((reg ref.modelId).afterGoldGained (resolveListenerCtx s ref) s pNow)
                   modSubscribers
           else s) updated

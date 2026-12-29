@@ -177,6 +177,18 @@ private def testCentennialPuzzle : Bool :=
   -- Second unblocked hit in same combat does not draw the 4th card.
   let (csHit2, _) := damageSingleTarget csHit (vanillaBehaviorRegistry csHit) 101 (Dec.ofNat 4) DamageProps.monsterMove (some 200) none
     (onDraw := some (fun s pid n => (drawCards s (vanillaBehaviorRegistry s) pid n false []).1))
+  -- Toxic triggers the same relic at turn end. Confused must see each card
+  -- drawn by the damage listener before the cleanup discard (SUHE2EYE08QH).
+  let confused : PowerInstance :=
+    { ownerId := 101, modelId := ModelId.mkPower "CONFUSED_POWER", instanceId := 503
+    , amount := 1, powerType := .debuff, stackType := .single }
+  let holder := mkPlayer 1 101 "IRONCLAD" 3 1 [mkCard! "TOXIC" 1 14] [d1, d2, d3, d4] [puzzle]
+  let start := mkState [holder] [mkAlly 101 1 "IRONCLAD" 70 70 0 [confused]] [mkEnemy 200]
+  let ended := endPlayerTurnPhaseOne start (vanillaBehaviorRegistry start)
+  let drawn := (playerPiles ended 1).hand
+  drawn.map (·.instanceId) == [10, 11, 12] &&
+    drawn.all (fun c => !c.energyCost.localModifiers.isEmpty) &&
+    ended.combatEnergyCostsRng.any (·.counter == 3) &&
   (playerPiles csBlk 1).hand.isEmpty &&
     (playerPiles csHit 1).hand.length == 3 &&
     (playerPiles csHit2 1).hand.length == 3

@@ -60,7 +60,7 @@ private def dispatchCardEnteredCombat (behaviorReg : CombatState → BehaviorReg
   runSnapshotHooks (snapshotCombatListeners cs subs) cs fun current ref =>
     let current := if isClone then current else swordSageCardEntered current ref card
     let reg := behaviorReg current
-    executeHookEffects current reg
+    executeHookEffectsWith none current reg
       ((reg ref.modelId).afterCardEnteredCombat (resolveListenerCtx current ref) current card isClone)
       subs
 
@@ -93,7 +93,7 @@ where
       let reg := behaviorReg current
       let hook := reg ref.modelId
       let effects := hook.afterCardGenerated (resolveListenerCtx current ref) generated (source.bind current.findPlayer)
-      let next := executeHookEffects current reg effects subs
+      let next := executeHookEffectsWith none current reg effects subs
       let steps := hook.afterCardGeneratedPile (resolveListenerCtx next ref) next generated (source.bind next.findPlayer)
       steps.foldl runStep next
   guarded : Nat → CombatState → CardGeneratedPileStep → CombatState
@@ -180,7 +180,7 @@ def shufflePlayerDrawM {m : Type → Type} [Monad m] (cs : CombatState) (reg : B
       let effects := (reg ref.modelId).afterShuffle (resolveListenerCtx state ref) player
       for effect in effects do
         match effect with
-        | .run hook => state := executeHookEffects state reg [hook] modSubscribers
+        | .run hook => state := executeHookEffectsWith none state reg [hook] modSubscribers
         | .generateInDraw entry position =>
             if state.isInProgress then
               if let some card := makeCardFromReg reg entry pid state.nextInstanceId then
@@ -411,11 +411,11 @@ def dispatchAfterCardDrawnM {m : Type → Type} [Monad m] (cs : CombatState) (re
       let hook := reg ref.modelId
       if let some kw := hook.afterCardDrawnRequiresKeyword then
         if !cardHasKeywordInCombat s reg card kw modSubscribers then continue
-      s := executeHookEffects s reg (hook.afterCardDrawn (resolveListenerCtx s ref) s card fromHandDraw) modSubscribers
+      s := executeHookEffectsWith none s reg (hook.afterCardDrawn (resolveListenerCtx s ref) s card fromHandDraw) modSubscribers
       for step in hook.afterCardDrawnPile (resolveListenerCtx s ref) s card fromHandDraw do
         match step with
         | .draw pid count => s ← nested s pid count
-        | .run eff => s := executeHookEffects s reg [eff] modSubscribers
+        | .run eff => s := executeHookEffectsWith none s reg [eff] modSubscribers
         | _ => continue
   return s
 
@@ -479,6 +479,13 @@ def drawCards (cs : CombatState) (reg : BehaviorRegistry) (pid : PlayerId)
   -- A full hand of Ethereal cards can each request another draw, including
   -- the final attempt rejected by the hand cap (CardPileCmd.cs:1032–1037).
   drawCardsDepth (PlayerPiles.maxCardsInHand + 1) cs reg pid count fromHandDraw modSubscribers
+
+/-- Hook-driven draws use the same shuffle, history and draw callbacks as a direct
+    CardPileCmd.Draw (not just a movement from Draw to Hand). -/
+def executeHookEffects (cs : CombatState) (reg : BehaviorRegistry) (effects : List HookEffect)
+    (modSubscribers : List (ModId × ModelId) := []) (source : Option CardInstance := none) : CombatState :=
+  executeHookEffectsWith (some fun s pid n => (drawCards s reg pid n false modSubscribers).1)
+    cs reg effects modSubscribers source
 
 /-- Resolve the entire series before its first BeforeCardPlayed. Only modifiers
     that changed the count receive the consumption callback, in listener order. -/
