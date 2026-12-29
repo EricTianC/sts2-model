@@ -39,6 +39,22 @@
 
 缩减以首差类别、路径、触发动作和前后语境为约束。保留原始失败、命令、原生轨迹和复验证据。修复后的相同前缀可晋升回归见证，不会自动成为胜局。战斗搜索只为交给独立检查器并可重放至胜利的动作序列背书；超预算、剪枝、求解失败都不是无解证明。
 
+## 固定输入的阶段验收
+
+先按[工具指南](../tools/Sts2Replay/README.md#连续决策差分)构建原生宿主与 `sts2sim`，确认版本和补丁账本。以下命令从仓库根执行，整局和独立战斗分开留档。初次试采可以在另一个新目录把数量分别改为 `20` 和 `100`；试采不叠加到正式样本。
+
+```bash
+mkdir -p .agent_works
+D=$(mktemp -d .agent_works/acceptance.XXXXXXXX)
+uv run python -m tools.Sts2Replay.run_batch --seed 20261231 --count 500 --round-size 25 \
+  --workers 7 --out-dir "$D/many500" --campaign "$D/archive500"
+uv run python -m tools.Sts2Replay.batch_oracle --fuzz 5000 --fuzz-seed 20261231 --natural-ratio 0.25 \
+  --workers 4 --keep-traces all --out-dir "$D/battle5000"
+```
+
+- **整局**：检查 `many500/summary.json` 的 `complete`、六种状态、可信结局与分歧签名。五种策略各 100 局，覆盖六角色 × 标准 A0–A10 的 66 种组合。`MATCH` 可以是胜利，也可以是败北。另跑[标准胜线和自订 A10 双首领](../tools/Sts2Replay/README.md#连续决策差分)，不把定向搜索的战绩合并到这 500 局。
+- **独立战斗**：检查 `battle5000/summary.json` 的 `trusted_status_counts` 和 `frames_matched / frames_total`。这一配置包含 1,250 次自然首战、3,750 次构造战斗。按[单场手册](omp_fuzz_runbook.md#2-采集一批并入库)入库。复验时用 `--specs "$D/battle5000/generated_specs.jsonl"` 替换生成参数，输出到新目录。
+- **两批能比较什么**：相同 `plan.json` 建局项固定角色、难度、游戏和策略种子，不固定策略之后看到的局面。覆盖引导还取决于先前轮次；保留 `feedback/`。验证某次修复时，先以 `--replay` 核对原动作前缀，再单列同一策略重新探索的结果。绝不把重新探索到的另一条路径当作旧失败已经消失的依据。
 ## 换版时先找受影响的见证
 
 用 `Sts2VersionAudit --inventory` 分别生成两个版本的清单，`--diff --json` 输出变化。`tools.Sts2Replay.version_impact` 按命中内容选取战斗和自然局证据，公共引擎变化扩大复验范围。执行前用目标 `decompilation.json` 绑定新源码与程序集；新报告写到新目录。未执行、受限抽样、缺少对应证据或未再次经过目标行为都不能声称整批通过。详见[版本迁移入口](handoff.md)。
