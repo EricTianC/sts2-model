@@ -259,6 +259,7 @@ class _Deck:
     def __init__(self, cards: list[dict]):
         self.names = Counter()
         self.size = self.attacks = self.guards = self.free_attacks = 0
+        self.confusion_savings = 0
         for card in cards:
             self.add(card)
 
@@ -266,11 +267,15 @@ class _Deck:
         self.names[card["entry"]] += 1
         self.size += 1
         self.guards += _guard(card)
-        if _attack(card):
-            self.attacks += 1
-            energy = card.get("energy_cost") or {}
-            if energy.get("base") == 0 and not energy.get("costs_x"):
-                self.free_attacks += 1
+        attack = _attack(card)
+        self.attacks += attack
+        energy = card.get("energy_cost") or {}
+        cost = energy.get("base")
+        if cost is not None and cost >= 0 and not energy.get("costs_x"):
+            self.free_attacks += attack and cost == 0
+            # ConfusedPower.cs:31–53 rolls 0..3 on draw. Count half-energy
+            # units to compare its expectation with the printed deck costs.
+            self.confusion_savings += 2 * cost - 3
 
     def fit(self, name: str) -> int:
         # Scrape and All for One both distinguish zero from X. Aim for
@@ -481,6 +486,9 @@ def _purchase(item: dict, action: dict, deck: _Deck, hurt: bool) -> int:
             return 95
         return 55 if not deck.size or any(n.startswith(("STRIKE_", "DEFEND_")) for n in deck.names) else 5
     if category == "Relic":
+        # The counterfeit applies Confused without Snecko Eye's extra draws.
+        if entry == "FAKE_SNECKO_EYE" and deck.confusion_savings <= 0:
+            return 0
         if entry in {"VAJRA", "ODDLY_SMOOTH_STONE", "BAG_OF_PREPARATION", "ANCHOR", "HORN_CLEAT",
                      "HAPPY_FLOWER", "BLOOD_VIAL", "MEAT_ON_THE_BONE", "PANTOGRAPH"}:
             return 80

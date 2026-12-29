@@ -345,6 +345,7 @@ class RunPolicyTest(unittest.TestCase):
         self.assertEqual(self.decide([fight, unknown], obs), fight)
         obs["state_snapshot"]["run_state"]["players"][0]["current_hp"] = 3
         self.assertEqual(self.decide([fight, unknown], obs), unknown)
+
     def test_passes_dilution_after_claiming_gold_but_can_still_take_scaling(self):
         obs = expedition(*(["STRIKE_DEFECT", "DEFEND_DEFECT", "COLD_SNAP"] * 7))
         reward = {"reward_index": 3, "kind": "CardReward", "cards": [{"entry": "REGRET", "type": "Curse"},
@@ -370,6 +371,16 @@ class RunPolicyTest(unittest.TestCase):
                                                for op, category in zip(ops, ("Card", "CardRemoval", "Relic"))]}
             self.assertEqual(self.decide([*ops, LEAVE], obs), wanted)
             self.assertEqual(self.decide([ops[0], LEAVE], obs), LEAVE)
+
+    def test_counterfeit_confusion_needs_a_net_energy_saving(self):
+        buy = {"kind": "buy", "entry_id": 0, "entry": "FAKE_SNECKO_EYE", "cost": 47}
+        for entries, expected in (([("CLAW", 0), ("SCRAPE", 1)], LEAVE),
+                                  ([("BEAM_CELL", 0), ("METEOR_STRIKE", 5)], buy)):
+            obs = expedition(*(name for name, _ in entries))
+            for card, (_, cost) in zip(obs["state_snapshot"]["run_state"]["players"][0]["master_deck"], entries):
+                card["energy_cost"] = {"base": cost, "costs_x": False}
+            obs["room_view"] = {"entries": [dict(buy, category="Relic")]}
+            self.assertEqual(self.decide([buy, LEAVE], obs), expected)
 
     def test_blitz_takes_cursed_full_heal_only_for_a_rescue(self):
         ops = [{"kind": "buy", "entry_id": i, "entry": name, "cost": 0}
