@@ -20,6 +20,62 @@ class DecisionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             run_decisions.resolve(offers[:1], {"kind": "play_card"})
 
+    def test_queue_admits_distinct_cards_against_the_same_offer(self):
+        first = {"kind": "play_card", "hand_index": 0, "combat_card_index": 8, "entry": "GLACIER"}
+        second = {"kind": "play_card", "hand_index": 1, "combat_card_index": 5, "entry": "STRIKE_DEFECT"}
+        view = {"legal": run_decisions.native_domains([
+            dict(first, valid_targets=[]), dict(second, valid_targets=[1, 3])])}
+        strike = dict(second, target_id=3)
+        queue = {"kind": "play_cards", "plays": [first, strike]}
+        sparse = {"kind": "play_cards", "plays": [{"kind": "play_card", "combat_card_index": 8},
+                                                  {"kind": "play_card", "combat_card_index": 5, "target_id": 3}]}
+        self.assertEqual(run_script.bind(view, sparse), queue)
+        self.assertEqual(run_script.bind(view, queue), queue)
+        self.assertEqual(run_script.bind(view, sparse["plays"][1]), strike)
+        for plays in ([], [first], [strike, dict(strike, target_id=1)], [first, second],
+                      [first, dict(strike, hand_index=0)], [first, dict(strike, entry="ZAP")],
+                      [first, dict(strike, target_id=True)], [first, dict(strike, target_id=2)],
+                      [dict(first, target_id=1), strike], [first, {"kind": "end_turn"}]):
+            with self.subTest(plays=plays), self.assertRaises(ValueError):
+                run_script.bind(view, dict(queue, plays=plays))
+        with self.assertRaises(ValueError):
+            run_script.bind(view, dict(queue, extra=True))
+
+    def test_recording_queue_joins_only_effective_executions_by_action_identity(self):
+        glacier = {"kind": "play_card", "entry": "GLACIER", "combat_card_index": 8}
+        zap = {"kind": "play_card", "entry": "ZAP", "combat_card_index": 5}
+
+        def event(kind, action_id, play, active=None, state="WaitingForExecution"):
+            action = {"action_class": "PlayCardAction", "action_id": action_id, "instance_id": action_id + 100,
+                      "state": state, "owner_id": "1", "card_model_id": "CARD." + play["entry"],
+                      "combat_card_index": play["combat_card_index"], "target_id": None}
+            return {"event_kind": kind, "payload": {"action": action}, "combat_index": 6,
+                    "active_action_id": active, "active_action_class": "PlayCardAction" if active else None}
+
+        rows = [event("action_before_execute", 146, glacier), event("action_enqueued", 147, zap, active=146),
+                event("action_before_execute", 147, zap),
+                event("action_before_execute", 148, zap, state="ReadyToResumeExecuting"),
+                event("action_before_execute", 149, glacier), event("action_enqueued", 150, zap, active=149),
+                event("action_enqueued", 151, zap), event("action_before_execute", 151, zap)]
+        specs = [glacier, zap, {"kind": "end_turn"}, glacier, zap]
+        self.assertEqual(list(run_script._queues(specs, run_script._play_timing(rows))),
+                         [{"kind": "play_cards", "plays": [glacier, zap]}, *specs[2:]])
+
+    def test_recorded_overlap_rebinds_generated_cards_without_dropping_inputs(self):
+        dance = {"kind": "play_card", "entry": "BLADE_DANCE", "combat_card_index": 1}
+        shiv = {"kind": "play_card", "entry": "SHIV", "combat_card_index": 10, "target_id": 3}
+        plays = [dance, shiv, dict(shiv, combat_card_index=11)]
+        queue = {"kind": "play_cards", "plays": plays}
+        view = {"legal": [dict(dance, hand_index=2)]}
+        with self.assertRaises(ValueError):
+            run_script.bind(view, queue)
+        actions = run_script.bound_recording([queue, {"kind": "end_turn"}], lambda: view)
+        self.assertEqual(next(actions), dict(dance, hand_index=2))
+        view = {"legal": [dict(plays[1], hand_index=0), dict(plays[2], hand_index=1)]}
+        self.assertEqual(next(actions), {"kind": "play_cards", "plays": view["legal"]})
+        view = {"legal": [{"kind": "end_turn"}]}
+        self.assertEqual(list(actions), [{"kind": "end_turn"}])
+
     def test_ordered_card_grid_preserves_pairs_without_materializing_subsets(self):
         options = [{"option_index": i, "entry": "DEFEND_SILENT", "upgrade_level": 0,
                     "deck_index": i + 10, "combat_card_index": None} for i in range(40)]

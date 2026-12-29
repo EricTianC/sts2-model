@@ -2,23 +2,92 @@
 
 from __future__ import annotations
 
+from itertools import chain
 from pathlib import Path
-from typing import Iterator
+from typing import Callable, Iterable, Iterator
 
 if __package__:
-    from . import calibration, run_decisions, run_replay
+    from . import calibration, protocol, run_decisions, run_replay
 else:
     import calibration
+    import protocol
     import run_decisions
     import run_replay
 
 
 def recording_script(path: Path, resume: Path | None = None) -> tuple[dict, list[dict]]:
     request, _ = run_replay.prepare(path, resume)
-    start = calibration._reset(next(calibration._rows(path)))
+    rows = calibration._rows(path)
+    start = calibration._reset(next(rows))
     config = {k: start[k] for k in ("seed", "character", "ascension", "ui_unlock_state")}
     config["game_mode"] = request["gameMode"]
-    return config, list(decisions(request))
+    timing = _play_timing(rows)
+    if resume is not None:
+        timing = chain(timing, _play_timing(calibration._rows(resume)))
+    return config, list(_queues(decisions(request), timing))
+
+
+def _play(step: dict) -> dict:
+    spec = {"kind": "play_card", "combat_card_index": step["card"], "entry": step["entry"]}
+    if step.get("target") is not None:
+        spec["target_id"] = step["target"]
+    return spec
+
+
+def _play_timing(rows: Iterable[dict]) -> Iterator[tuple[dict, int, int | None]]:
+    """Join enqueue timing to first executions, not to outcomes or checkpoint snapshots."""
+    pending = {}
+    for row in rows:
+        kind = row["event_kind"]
+        if kind not in ("action_enqueued", "action_before_execute"):
+            continue
+        action = row["payload"]["action"]
+        if action["action_class"] != "PlayCardAction":
+            continue
+        action_id = action["action_id"]
+        key = (row["combat_index"], action_id, action.get("instance_id"))
+        if kind == "action_enqueued":
+            active = row.get("active_action_id")
+            if active is not None and row.get("active_action_class") == "PlayCardAction":
+                pending[key] = (active, _play(protocol.action_input(action)))
+        elif action.get("state") != "ReadyToResumeExecuting":
+            spec = _play(protocol.action_input(action))
+            active, enqueued = pending.pop(key, (None, spec))
+            if enqueued != spec:
+                raise ValueError(f"seq {row['seq']}: queued play identity changed")
+            yield spec, action_id, active
+
+
+def _composition(plays: list[dict]) -> dict:
+    return plays[0] if len(plays) == 1 else {"kind": "play_cards", "plays": plays}
+
+
+def _queues(specs: Iterable[dict], timing: Iterator[tuple[dict, int, int | None]]) -> Iterator[dict]:
+    """Keep only contiguous execution-order overlaps. Choices and reloads break a queue."""
+    plays = []
+    ids = set()
+    for spec in specs:
+        if spec["kind"] == "play_card":
+            event = next(timing, None)
+            if event is None or event[0] != spec:
+                raise ValueError(f"recorded play execution does not match step: {spec}")
+            _, action_id, active = event
+            if active not in ids and plays:
+                yield _composition(plays)
+                plays = []
+                ids.clear()
+            plays.append(spec)
+            ids.add(action_id)
+        else:
+            if plays:
+                yield _composition(plays)
+                plays = []
+                ids.clear()
+            yield spec
+    if plays:
+        yield _composition(plays)
+    if next(timing, None) is not None:
+        raise ValueError("recorded play execution without a step")
 
 
 def _selection(choice: dict) -> dict:
@@ -79,7 +148,8 @@ def _combat(steps: list[dict]) -> Iterator[dict]:
                 yield _answer(step)
                 continue
             case "play_card":
-                action = {"kind": kind, "combat_card_index": step["card"], "entry": step["entry"]}
+                yield _play(step)
+                continue
             case "use_potion" | "discard_potion":
                 action = {"kind": kind, "slot": step["slot"]}
             case "end_turn" | "undo_end_turn":
@@ -142,8 +212,49 @@ def decisions(request: dict) -> Iterator[dict]:
         yield {"kind": "confirm_victory"}
 
 
+def _resolve_plays(view: dict, spec: dict, *, start: int = 0, allow_prefix: bool = False) -> list[dict]:
+    plays = spec.get("plays")
+    if spec.keys() != {"kind", "plays"} or not isinstance(plays, list) or len(plays) < 2:
+        raise ValueError("play_cards requires two or more play_card actions")
+    resolved = []
+    ids = set()
+    for i in range(start, len(plays)):
+        play = plays[i]
+        if not isinstance(play, dict) or play.get("kind") != "play_card":
+            raise ValueError("only play_card actions can be queued")
+        try:
+            action = run_decisions.resolve(view["legal"], play)
+            card = action["combat_card_index"]
+            if card in ids:
+                raise ValueError(f"duplicate queued combat_card_index {card}")
+        except ValueError:
+            if allow_prefix and resolved:
+                break
+            raise
+        ids.add(card)
+        resolved.append(action)
+    return resolved
+
+
+def bound_recording(specs: Iterable[dict], view: Callable[[], dict]) -> Iterator[dict]:
+    """Read the updated view after each yield. A play may be drawn/generated by its predecessor."""
+    for spec in specs:
+        if spec["kind"] != "play_cards":
+            yield bind(view(), spec)
+            continue
+        start = 0
+        while True:
+            prefix = _resolve_plays(view(), spec, start=start, allow_prefix=True)
+            start += len(prefix)
+            yield _composition(prefix)
+            if start == len(spec["plays"]):
+                break
+
+
 def bind(view: dict, spec: dict) -> dict:
     """Resolve only identities in the current public offer. Never substitute a different card."""
+    if spec.get("kind") == "play_cards":
+        return _composition(_resolve_plays(view, spec))
     if spec == {"kind": "reload_room"}:
         if view["phase"] != "combat":
             raise ValueError("cannot restart a settled room")
