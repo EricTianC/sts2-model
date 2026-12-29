@@ -61,7 +61,8 @@ def shop_view(panel: dict) -> dict:
     return result
 
 
-def observed(observation: dict, legal_actions: dict) -> dict:
+def boundary(observation: dict, legal_actions: dict) -> dict:
+    """Stable input contract, independent of the state/reward projection."""
     source = observation["state_snapshot"]
     progress = observation["run_progress"]
     choices = source["synchronizer_ids"]["choice_ids"]
@@ -75,6 +76,13 @@ def observed(observation: dict, legal_actions: dict) -> dict:
         result["setup"] = {k: progress[k] for k in ("character", "ascension", "is_custom", "modifiers")}
     if phase in ("map", "rest") and progress.get("map") is not None:
         result["map"] = progress["map"]
+    return result
+
+
+def observed(observation: dict, legal_actions: dict) -> dict:
+    result = boundary(observation, legal_actions)
+    phase = result["phase"]
+    source = observation["state_snapshot"]
     if phase == "combat":
         result["state"] = protocol_projection.observed(source, "ongoing")
         result["encounter"] = observation["encounter"]
@@ -88,8 +96,11 @@ def observed(observation: dict, legal_actions: dict) -> dict:
                            "ascension_level": run["ascension_level"]}
         return result
     result["state"] = run_projection.observed(observation, "option")
-    if progress["terminal"] is not None:
-        result["terminal_block"] = progress["proof"]["block"]
+    if result["terminal"] is not None:
+        block = observation["run_progress"]["proof"]["block"]
+        if type(block) is not int or block < 0:
+            raise ValueError("invalid terminal block")
+        result["terminal_block"] = block
     if phase == "sphere":
         result["crystal_sphere"] = observation["crystal_sphere"]
     if phase in ("event", "ancient"):

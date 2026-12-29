@@ -189,7 +189,8 @@ class _Archive:
                 import run_evidence
             if trace is None:
                 raise ValueError("missing trusted native trace")
-            issues = run_evidence.validate(report, trace, historical=historical)
+            issues = (run_evidence.inspect_archive(report, trace, self.verifier) if historical
+                      else run_evidence.validate(report, trace))
             if issues != []:
                 raise ValueError(f"invalid native evidence: {issues}")
         elif trace is not None and campaign_store.digest(trace) != report["trace_sha256"]:

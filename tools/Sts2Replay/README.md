@@ -125,6 +125,8 @@ uv run python -m tools.Sts2Replay.run_campaign recheck --dir "$D/archive" --id r
 
 对确有首差的报告执行 `run_reduction reduce REPORT --out DIR`，随后用 `run_reduction verify DIR/witness.json --out NEW_DIR` 双端复验。对符合条件的归档执行 `run_campaign promote --dir ARCHIVE --id ID`。此处及下文的模块短名均以 `uv run python -m tools.Sts2Replay.` 为前缀。修复后的前缀保留原停止点，不改写旧失败。
 
+投影字段变更后，旧报告仍能按原摘要、原生事件、决策位置和合法动作核对输入，但旧结果标为 `STALE`，不给当前覆盖或晋升计分。同一原生版本和补丁账本下，`run_campaign recheck` 用原配置和输入重跑两端；账本或程序集变更则另建归档，不改旧锁。
+
 ### 多人同局对照
 
 ```bash

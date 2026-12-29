@@ -164,7 +164,7 @@ def _runs(root: Path, oracle: Record, targets: set[str], broad: bool, issues: li
             _require(report['id'] == name and report['capture_id'] == entry['capture_id']
                      and report['audit']['trusted'] is True and not report['audit']['issues']
                      and all(report['oracle'].get(k) == v for k, v in oracle.items()), 'invalid archived run identity')
-            errors = run_evidence.validate(report, trace, historical=True)
+            errors = run_evidence.inspect_archive(report, trace, verifier)
             _require(errors == [], f'run audit failed: {errors}')
             hits = _facts(trace, report['frames'], targets)
             context = _run_context(report['frames'], targets) if targets else []

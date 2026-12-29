@@ -172,6 +172,25 @@ class RunEvidenceTests(unittest.TestCase):
                                                             modifiers=[dict(id='CHARACTER_CARDS', character='FOOL')])
         self.repack()
         self.check('custom modifiers mismatch')
+    def test_projection_change_preserves_only_the_sealed_input_contract(self):
+        newer = deepcopy(self.report['verifier'])
+        newer['processing_sha256']['run_views.py'] = 'e' * 64
+        frame = self.report['frames'][-1]
+        # This archive predates the current player projection.
+        for side in ('observed', 'predicted'):
+            frame[side]['state'] = {'old_player_view': {'coins': 3}}
+        self.assertEqual(run_evidence.inspect_archive(self.report, self.path, newer), [])
+        current = self.report['verifier']
+        self.assertIn('observed mismatch', ' '.join(run_evidence.inspect_archive(self.report, self.path, current)))
+        broken = {**self.report, 'verifier': {'processing_sha256': None}}
+        self.assertIn('report:', ' '.join(run_evidence.inspect_archive(broken, self.path, newer)))
+        self.check('observed mismatch')
+        frame['observed']['floor'] += 1
+        self.assertIn('boundary floor', ' '.join(run_evidence.inspect_archive(self.report, self.path, newer)))
+        frame['observed']['floor'] -= 1
+        self.report['actions'][0]['index'] += 1
+        self.assertIn('submitted command', ' '.join(run_evidence.inspect_archive(self.report, self.path, newer)))
+
     def test_archived_prefix_cannot_be_promoted_or_shortened(self):
         self.check()
         self.report.update(status='MATCH', outcome='victory')

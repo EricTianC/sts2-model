@@ -184,7 +184,6 @@ def _terminal(obs: dict, snap: dict, won: bool, action: dict, legal: dict) -> No
              and (action['kind'] == 'confirm_victory') == won and progress['hp'] == 0,
              'missing native termination proof')
     _equal(proof['health'], audit['health'], 'terminal health')
-    _require(oracle_audit._nat(proof['block']), 'invalid terminal block')
     _require(audit['rewards_complete'] is True and audit['pending_operations'] == audit['reward_depth'] == 0
              and obs['pending_choice'] is None and obs['rewards'] == [] and legal['actions'] == []
              and snap['synchronizer_ids']['pending_choices'] == [] and snap['is_combat_in_progress'] is False
@@ -507,7 +506,7 @@ class _Trace:
         return obs, legal
 
 
-def _frames(trace: _Trace, path: Path) -> None:
+def _frames(trace: _Trace, path: Path, *, sealed_inputs: bool) -> None:
     report = trace.report
     frames = report['frames']
     previous = first = None
@@ -520,8 +519,16 @@ def _frames(trace: _Trace, path: Path) -> None:
         if row['event_kind'] != 'run_decision':
             continue
         obs, legal = trace.decision(row)
-        view = run_views.observed(obs, legal)
         frame = frames[step]
+        if sealed_inputs:
+            # The old verifier owned the state projection. Only its immutable
+            # input boundary can be reconstructed across a projection change.
+            view = frame['observed']
+            for key, value in run_views.boundary(obs, legal).items():
+                _equal(view[key], value, f'decision {step} boundary {key}')
+        else:
+            view = run_views.observed(obs, legal)
+            _equal(frame['observed'], view, f'decision {step} observed')
         action = row['payload']['action']
         if step:
             run_views.check_action(previous, action)
@@ -535,7 +542,7 @@ def _frames(trace: _Trace, path: Path) -> None:
             delta = list(replay_compare.differences(view, predicted))
         _require(frame.keys() == {'step', 'seq', 'action', 'observed', 'predicted', 'differences'}, 'invalid frame')
         for key, value in (('step', step), ('seq', trace.seq), ('action', action),
-                           ('observed', view), ('differences', delta)):
+                           ('differences', delta)):
             _equal(frame[key], value, f'decision {step} {key}')
         first = run_views.first(step, delta)
         if first is not None or predicted is None or trace.ended is not None:
@@ -618,12 +625,19 @@ def _reexecute(report: dict, roots: dict[int, dict]) -> None:
                 _equal(fight['certificate'], check_fight(run, fight['actions']), f'battle certificate at step {step}')
 
 
-def _check(report: dict, path: Path, *, live: bool, historical: bool) -> list[str]:
+def _check(report: dict, path: Path, *, live: bool, historical: bool,
+           archive_verifier: dict | None = None) -> list[str]:
     trace = None
     try:
         _header(report, path, live=live, historical=historical)
         trace = _Trace(report)
-        _frames(trace, path)
+        sealed_inputs = False
+        if archive_verifier is not None and archive_verifier != report['verifier']:
+            source = report['verifier']['processing_sha256']
+            local = archive_verifier.get('processing_sha256', {})
+            sealed_inputs = any(not local.get(key) or source.get(key) != local[key]
+                                for key in ('run_views.py', 'run_projection.py', 'protocol_projection.py'))
+        _frames(trace, path, sealed_inputs=sealed_inputs)
         roots = _fight_roots(report)
         if not (live or historical):
             _reexecute(report, roots)
@@ -632,6 +646,15 @@ def _check(report: dict, path: Path, *, live: bool, historical: bool) -> list[st
         where = f'seq {trace.seq}' if trace else 'report'
         return [f'{where}: {type(exc).__name__}: {exc}']
     return []
+
+
+def inspect_archive(report: dict, trace_path: Path, current: dict | None) -> list[str]:
+    """Only for digest-checked archive objects. Never admits a run or supplies coverage.
+
+    After a projection change, validate the commands against the original native
+    events and legal domains. Old results remain stale until both engines rerun.
+    """
+    return _check(report, trace_path, live=False, historical=True, archive_verifier=current or {})
 
 
 def audit_live(report: dict, trace_path: Path) -> list[str]:
