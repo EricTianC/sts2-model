@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Callable, Iterator
 from copy import deepcopy
 from math import perm
@@ -64,9 +65,9 @@ def _creature(c: dict) -> dict:
 def visible(observation: dict) -> dict:
     """Project HeadlessSession.Observe by allowlist, not by deleting known secrets.
 
-    Only the current hand, current intents, revealed offers and public player data
-    are relevant. Never traverse draw order, future move IDs, room pools or RNGs.
-    The canonical domains separately supply visible targets, map exits and options.
+    Use the permanent deck outside combat, never the order of a combat draw pile.
+    Map icons and edges are public; unknown rooms stay unknown. Do not inspect
+    encounter pools, future move IDs, relic counters, saved state or RNGs.
     """
     view = _fields(observation, "room_kind", "in_combat", "event_id", "encounter")
     snapshot = observation.get("state_snapshot") or {}
@@ -85,13 +86,23 @@ def visible(observation: dict) -> dict:
                        for p in player.get("potion_slots", []) if p.get("has_potion")]
     view["belt_full"] = "potion_slots" in player and len(view["potions"]) == len(player["potion_slots"])
     view["choice"] = _fields(observation.get("pending_choice") or {}, "source")
-    view["event_options"] = [_fields(o, "index", "is_proceed", "entry") for o in observation.get("event_options") or []]
+    view["event_options"] = [_fields(o, "index", "is_proceed", "entry", "text_key", "relic_id")
+                             for o in observation.get("event_options") or []]
+    if not view.get("in_combat", bool(combat)):
+        view["deck"] = [_fields(c, "entry", "current_upgrade_level", "type", "gains_block")
+                        for c in player.get("master_deck", [])]
+        progress = observation.get("run_progress") or {}
+        view["current"] = _fields(progress.get("current") or {}, "col", "row")
+        view["map"] = [dict(_fields(p, "col", "row", "point_type"),
+                            children=[_fields(c, "col", "row") for c in p["children"]])
+                       for p in progress.get("map") or []]
     room = observation.get("room_view") or {}
-    view["stock"] = [_fields(e, "entry_id", "category", "entry", "cost", "upgrade_level") for e in room.get("entries", [])]
+    view["stock"] = [_fields(e, "entry_id", "category", "entry", "cost", "upgrade_level", "is_cursed")
+                     for e in room.get("entries", [])]
     view["treasure"] = [_fields(r, "index", "entry") for r in room.get("relics", [])] if room.get("opened") else []
     rewards = []
     for r in observation.get("rewards") or []:
-        offer = _fields(r, "reward_index", "kind", "entry", "amount", "pending")
+        offer = _fields(r, "reward_index", "kind", "entry", "amount", "pending", "active")
         offer["cards"] = [_card(c) for c in r.get("cards") or []]
         offer["alternatives"] = [_fields(a, "card_index", "alternative") for a in r.get("alternatives") or []]
         rewards.append(offer)
@@ -178,6 +189,285 @@ def _choose_cards(action: dict, view: dict, coverage: dict, adversarial: bool) -
 
 def _find(rows: list[dict], field: str, value: int) -> dict:
     return next((row for row in rows if row[field] == value), {})
+
+
+# v0.115 CurseCardPool. The shop can have a removal button for another card
+# even when the only curse is Eternal (notably Ascender's Bane).
+_REMOVABLE = {"CLUMSY", "DEBT", "DECAY", "DOUBT", "GUILTY", "INJURY", "NORMALITY",
+              "POOR_SLEEP", "REGRET", "SHAME", "SPORE_MIND", "WRITHE"}
+_CURSES = _REMOVABLE | {"ASCENDERS_BANE", "BAD_LUCK", "CURSE_OF_THE_BELL", "ENTHRALLED", "FOLLY", "GREED"}
+
+# Grid and shop entries carry names, not descriptions. These are mechanics
+# shared by cards, not a table of per-card scores. Each pair links a source
+# to an effect that multiplies it (see the respective Card/Power models).
+_SHIVS = {"BLADE_DANCE", "CLOAK_AND_DAGGER", "INFINITE_BLADES", "HIDDEN_DAGGERS", "LEADING_STRIKE", "STORM_OF_STEEL"}
+_MULTI = {"SWORD_BOOMERANG", "TWIN_STRIKE", "WHIRLWIND", "DAGGER_SPRAY", "RIP_AND_TEAR", "CELESTIAL_MIGHT", "TWIN_SHOT"}
+_FROST = {"GLACIER", "COOLHEADED", "COLD_SNAP", "CHILL", "ICE_LANCE", "RAINBOW"}
+_SUMMON = {"BODYGUARD", "SPUR", "AFTERLIFE", "PULL_AGGRO", "INVOKE", "REANIMATE"}
+_OSTY = {"UNLEASH", "SNAP", "FETCH", "SIC_EM"}
+_FORGE = {"BULWARK", "WROUGHT_IN_WAR", "SPOILS_OF_BATTLE", "THE_SMITH", "REFINE_BLADE", "FURNACE", "SUMMON_FORTH"}
+_STARS = {"VENERATE", "GATHER_LIGHT", "SOLAR_STRIKE", "GLOW", "HIDDEN_CACHE"}
+_SHOTS = {"FOOLISH_SHOT", "TRICK_SHOT", "QUICK_SHOT", "TWIN_SHOT", "HEAVY_SHOT", "RAIN_SHOT"}
+_SYNERGIES = (
+    (_MULTI | _SHIVS, {"INFLAME", "DEMON_FORM"}),
+    (_SHIVS, {"ACCURACY"}),
+    (_FROST | {"ZAP", "BALL_LIGHTNING"}, {"DEFRAGMENT", "LOOP", "BIASED_COGNITION"}),
+    (_SUMMON, _OSTY),
+    (_FORGE, {"CONQUEROR", "SEEKING_EDGE"}),
+    (_STARS, {"DEVASTATE", "ASTRAL_PULSE", "PARTICLE_WALL", "FALLING_STAR"}),
+    (_SHOTS, {"NOCK", "BRACE", "ARROW_STAB"}),
+)
+_SCALING = {"INFLAME", "DEMON_FORM", "FOOTWORK", "NOXIOUS_FUMES", "DEFRAGMENT", "LOOP", "FURNACE", "HIDDEN_ROOTS"}
+_ATTACKS = _MULTI | _SHIVS | _OSTY | _SHOTS | {
+    "BASH", "NEUTRALIZE", "BALL_LIGHTNING", "COLD_SNAP", "WROUGHT_IN_WAR", "SOLAR_STRIKE",
+    "FALLING_STAR", "DEVASTATE", "ASTRAL_PULSE", "DEATHBRINGER", "SCOURGE", "POISONED_STAB",
+}
+_GUARDS = _FROST | _SUMMON | {
+    "BACKFLIP", "SHRUG_IT_OFF", "ARMAMENTS", "IMPERVIOUS", "SURVIVOR", "LEG_SWEEP", "CLOAK_AND_DAGGER",
+    "DEFLECT", "FINESSE", "CHARGE_BATTERY", "DEFY", "BULWARK", "GATHER_LIGHT", "PARTICLE_WALL", "JEST", "CHO_FIRM",
+}
+
+
+def _attack(card: dict) -> bool:
+    name = card["entry"]
+    return card.get("type") == "Attack" or name.startswith("STRIKE_") or name in _ATTACKS
+
+
+def _guard(card: dict) -> bool:
+    name = card["entry"]
+    return bool(card.get("gains_block") or card.get("Block") or name.startswith("DEFEND_") or name in _GUARDS)
+
+
+class _Deck:
+    """Marginal value in the current deck, in heuristic points, not game rules."""
+
+    def __init__(self, cards: list[dict]):
+        self.names = Counter(c["entry"] for c in cards)
+        self.size = len(cards)
+        self.attacks = sum(map(_attack, cards))
+        self.guards = sum(map(_guard, cards))
+
+    def fit(self, name: str) -> int:
+        for sources, effects in _SYNERGIES:
+            if name in effects and not self.names.keys().isdisjoint(sources):
+                return 4
+            if name in sources and not self.names.keys().isdisjoint(effects):
+                return 3
+        if name in {"FOOTWORK", "HIDDEN_ROOTS", "DEEP_STRETCH"} and self.guards >= 3:
+            return 3
+        return -7 if name == "ACCURACY" else 0
+
+    def value(self, card: dict) -> int:
+        """Positive beats passing. Require more than another basic hit as the deck grows."""
+        name = card["entry"]
+        if name in _CURSES or card.get("type") in ("Curse", "Status"):
+            return -100
+        if name.startswith(("STRIKE_", "DEFEND_")):
+            return -8
+        score = self.fit(name) - 2 * self.names[name]
+        if _attack(card):
+            score += 4 if self.attacks * 5 < self.size * 2 else 1
+        if _guard(card):
+            score += 4 if self.guards * 3 < self.size else 2
+        if name in _SCALING:
+            score += 6
+        elif card.get("type") == "Power":
+            score += 2
+        if name in _MULTI or name in _SHIVS or name in _FROST or name in _FORGE:
+            score += 2
+        if name in {"BACKFLIP", "SHRUG_IT_OFF", "LEG_SWEEP", "DEFY", "TRICK_SHOT", "DEATHBRINGER", "SCOURGE"}:
+            score += 3  # draw or Weak in addition to attack/defense
+        if card.get("upgrade") or card.get("upgrade_level") or card.get("current_upgrade_level"):
+            score += 2
+        if card.get("rarity") == "Rare":
+            score += 2
+        energy = card.get("energy_cost") or {}
+        cost = energy.get("base")
+        if cost is not None and not energy.get("costs_x"):
+            if cost > 3:
+                score -= 6
+            elif cost == 0:
+                stars = card.get("star_cost") or {}
+                if not stars.get("costs_x") and (stars.get("current") or 0) <= 0:
+                    score += 2
+            elif (card.get("Damage") or 0) >= 9 * cost or (card.get("Block") or 0) >= 8 * cost:
+                score += 2
+        # A short deck can use early tempo. Once it takes several turns to
+        # cycle, keep space for multipliers and cards that fix a real deficit.
+        return score - min(6, max(0, (self.size - 11) // 2))
+
+    def remove(self, card: dict) -> tuple:
+        name = card["entry"]
+        # Keep enough attacks to end a fight and enough block to cycle safely.
+        strike = name.startswith("STRIKE_")
+        basic = strike or name.startswith("DEFEND_")
+        return (name in _CURSES, basic, not card.get("upgrade"),
+                strike == (self.attacks >= self.guards), -self.value(card))
+
+    def upgrade(self, card: dict) -> tuple:
+        name = card["entry"]
+        # Armaments upgrades the hand; Zap and Dualcast become free. Prefer
+        # recurring power/weak/vulnerable benefits before flat basic upgrades.
+        engine = name in _SCALING or name in {"ARMAMENTS", "ZAP", "DUALCAST", "NEUTRALIZE", "BASH", "LEG_SWEEP"}
+        return (not name.startswith(("STRIKE_", "DEFEND_")), self.fit(name) + 4 * engine,
+                _guard(card) and self.guards * 3 < self.size, not card.get("upgrade"))
+
+
+def _deck_choice(action: dict, view: dict, deck: _Deck) -> dict:
+    low, high = _bounds(action)
+    options = action["options"]
+    source = view["choice"].get("source")
+    if any(o.get("deck_index") is not None for o in options):
+        remove = source in ("FromDeckGeneric", "FromDeckForTransformation")
+        key = deck.remove if remove else deck.upgrade
+        indices = sorted(range(len(options)), key=lambda i: key(options[i]), reverse=True)
+        # A cancelable service goes back to the same enabled button on cancel.
+        return _answer(action, indices[:min(high, max(1, low))])
+    if source not in ("CardReward", "FromSimpleGridForRewards", "FromChooseACardScreen"):
+        return _choose_cards(action, view, {}, False)
+    # Draft: one mandatory card. Sealed Deck: score again after each pick,
+    # so a ten-card grid can build a balanced deck rather than ten payoffs.
+    picked = []
+    remaining = list(range(len(options)))
+    while len(picked) < high:
+        best = max(remaining, key=lambda i: deck.value(options[i]))
+        card = options[best]
+        if len(picked) >= low and deck.value(card) <= 0:
+            break
+        picked.append(best)
+        remaining.remove(best)
+        deck.names[card["entry"]] += 1
+        deck.size += 1
+        deck.attacks += _attack(card)
+        deck.guards += _guard(card)
+    return _answer(action, picked)
+
+
+def _route(exits: list[dict], view: dict, hurt: bool) -> dict:
+    """Best discounted suffix per public map coordinate; no room generation."""
+    if len(exits) == 1:
+        return exits[0]
+    gold = view.get("gold", 0)
+    values = {"Ancient": 0, "Boss": 0, "Unknown": 1, "Treasure": 22, "RestSite": 32 if hurt else 15,
+              "Shop": 18 if gold >= 150 else 9 if gold >= 75 else 0,
+              "Monster": -10 if hurt else -3, "Elite": -48 if hurt else -30}
+    # Price in one shopping opportunity with current funds, not a fresh
+    # purse at every shop. Replan after each actual purchase, fight or heal.
+    suffix = {}
+    for point in sorted(view["map"], key=lambda p: p["row"], reverse=True):
+        shop = point["point_type"] == "Shop"
+        value = values[point["point_type"]]
+        for spent in (False, True):
+            future = max((suffix[c["col"], c["row"], spent or shop] for c in point["children"]), default=0)
+            suffix[point["col"], point["row"], spent] = (0 if shop and spent else value) + .8 * future
+    return max(exits, key=lambda a: suffix.get((a["col"], a["row"], False), values[a["point_type"]]))
+
+
+def _rest_heal(view: dict) -> bool:
+    # HealRestSiteOption.GetBaseHealAmount: 30% of max HP. Allow some
+    # overheal before an unavoidable boss or elite, especially a double boss.
+    current = view["current"]
+    here = next((p for p in view["map"] if p["col"] == current.get("col") and p["row"] == current.get("row")), None)
+    danger = False
+    if here:
+        types = {(p["col"], p["row"]): p["point_type"] for p in view["map"]}
+        danger = not here["children"] or all(types[c["col"], c["row"]] in ("Elite", "Boss") for c in here["children"])
+    return 100 * view.get("current_hp", 1) <= (85 if danger else 70) * view.get("max_hp", 1)
+
+
+def _event(option: dict, view: dict, hurt: bool) -> int:
+    if option.get("is_proceed"):
+        return 100
+    # EventOption.TextKey identifies the displayed decision even on follow-up
+    # pages with the same event_id. Never index into a generated ancient pool.
+    event = view.get("event_id")
+    label = (option.get("text_key") or "").rsplit(".", 1)[-1]
+    relic = (option.get("relic_id") or option.get("entry") or "").removeprefix("RELIC.")
+    if event == "NEOW":
+        if relic in {"NUTRITIOUS_OYSTER", "STONE_HUMIDIFIER", "PHIAL_HOLSTER", "GOLDEN_PEARL"}:
+            return 85
+        if relic in {"POMANDER", "NEOWS_TALISMAN", "LEAD_PAPERWEIGHT", "SMALL_CAPSULE"}:
+            return 75
+        if relic in {"CURSED_PEARL", "HEFTY_TABLET", "LEAFY_POULTICE", "NEOWS_BONES", "NEOWS_SACRIFICE",
+                     "PRECARIOUS_SHEARS", "SILKEN_TRESS"}:
+            return 10
+    # An extra energy every turn is worth diluted card pools or losing
+    # future income, especially after the starter deck has been improved.
+    if relic in {"PRISMATIC_GEM", "ECTOPLASM", "SOZU"}:
+        return 80
+    if relic in {"FRAGRANT_MUSHROOM", "SERE_TALON", "PRESERVED_FOG", "WHISPERING_EARRING"}:
+        return 10
+    # Damage, escalating max HP loss, forced curses or outright death. For
+    # Tablet of Truth in particular, repeated DECIPHER eventually kills.
+    if label in {"SOLO_QUEST", "DOUBLE_DOWN", "DECIPHER", "DECIPHER_1", "RESIST", "REACH_INTO_THE_FLESH",
+                 "HELP_IMMEDIATELY", "BE_CAUTIOUS", "IMMERSE", "LINGER", "CLIMB", "REJECTION", "DRINK_WATERS",
+                 "BEAT_UP", "DIVE_INTO_WATER", "SLOWLY_FIND_AN_EXIT", "HUG", "TAKE_SOME_TIME", "EXAMINE"}:
+        return 10
+    if label.startswith(("HOLD_ON_", "REACH_DEEPER_")):
+        return 10
+    if (event, label) in {("LOST_WISP", "CLAIM"), ("ROOM_FULL_OF_CHEESE", "SEARCH"), ("BRAIN_LEECH", "RIP"),
+                          ("STONE_OF_ALL_TIME", "PUSH"), ("THIS_OR_THAT", "PLAIN")}:
+        return 10
+    if (event, label) in {("DENSE_VEGETATION", "TRUDGE_ON"), ("TRASH_HEAP", "DIVE_IN"),
+                          ("ROUND_TEA_PARTY", "PICK_FIGHT"), ("UNREST_SITE", "KILL")}:
+        return 10 if hurt or view.get("current_hp", 0) <= 18 else 65
+    if event == "MORPHIC_GROVE" and label == "LONER":
+        return 80 if hurt or view.get("gold", 0) >= 75 else 20
+    if event == "DOORS_OF_LIGHT_AND_DARK" and label == "DARK":
+        return 80 if any(c["entry"] in _REMOVABLE for c in view["deck"]) else 20
+    if (event, label) in {("SPIRALING_WHIRLPOOL", "DRINK"), ("SAPPHIRE_SEED", "EAT")}:
+        return 80 if hurt else 20
+    return 50
+
+
+def _purchase(item: dict, action: dict, deck: _Deck, hurt: bool) -> int:
+    entry = action["entry"]
+    category = item.get("category")
+    curse = not deck.names.keys().isdisjoint(_REMOVABLE)
+    if category == "Blitz":
+        # FullHealAndMaxHp is itself cursed. Pay that price for a rescue,
+        # not merely for a small increase in max HP.
+        if entry == "FullHealAndMaxHp" and hurt:
+            return 95
+        if item.get("is_cursed"):
+            return 5
+        return {"CardRemoval": 90 if curse else 55, "Relic": 80, "CardUpgrade": 70,
+                "RandomUpgrades": 68, "CardEnchant": 65, "RareCardReward": 60}.get(entry, 40)
+    if entry in (None, "CARD_REMOVAL"):
+        if curse:
+            return 95
+        return 55 if not deck.size or any(n.startswith(("STRIKE_", "DEFEND_")) for n in deck.names) else 5
+    if category == "Relic":
+        if entry in {"VAJRA", "ODDLY_SMOOTH_STONE", "BAG_OF_PREPARATION", "ANCHOR", "HORN_CLEAT",
+                     "HAPPY_FLOWER", "BLOOD_VIAL", "MEAT_ON_THE_BONE", "PANTOGRAPH"}:
+            return 80
+        return 50 if action["cost"] <= 180 else 5
+    if category == "Card":
+        value = deck.value(item)
+        return 60 + value if value >= 4 else 5
+    if category == "Potion" and hurt and entry in {"BLOCK_POTION", "FIRE_POTION"}:
+        return 45
+    return 5
+
+
+def _reward(action: dict, view: dict, deck: _Deck) -> int:
+    offer = _find(view["rewards"], "reward_index", action["reward_index"])
+    if "card_index" in action:
+        i = action["card_index"]
+        if i < len(offer["cards"]):
+            value = deck.value(offer["cards"][i])
+            return 20 + value if value > 0 else 9 + value
+        alt = _find(offer["alternatives"], "card_index", i)["alternative"]
+        # After a reroll the card selector is active and Proceed is absent.
+        # A single Skip closes it. On the outer screen skip is non-consuming.
+        if alt in ("SACRIFICE", "REROLL") or (alt == "Skip" and offer.get("active")):
+            return 15
+        return -200
+    if offer.get("kind") == "PotionReward" and view["belt_full"]:
+        return -200
+    if offer.get("kind") == "SpecialCardReward" and offer.get("entry") in _CURSES:
+        return 5
+    return 80
 
 
 def _pressure(creatures: list[dict]) -> int:
@@ -313,7 +603,14 @@ def _room_rank(a: dict, view: dict, coverage: dict, adversarial: bool, low_hp: b
     raise PolicyError(f"unsupported action: {kind}")
 
 
-def _ranked(actions: list[dict], view: dict, coverage: dict, adversarial: bool) -> dict:
+def _ranked(actions: list[dict], view: dict, coverage: dict, adversarial: bool, survival: bool) -> dict:
+    deck = None
+    if survival and "deck" in view:
+        hurt = 10 * view.get("current_hp", 1) <= 7 * view.get("max_hp", 1)
+        exits = [a for a in actions if a["kind"] == "select_map_node"]
+        if exits:
+            return _route(exits, view, hurt)
+        deck = _Deck(view["deck"])
     player = next((c for c in view["creatures"] if c.get("is_player")), view)
     low_hp = "current_hp" in player and 2 * player["current_hp"] <= player["max_hp"]
     gap = _pressure(view["creatures"]) - player.get("block", 0)
@@ -323,10 +620,25 @@ def _ranked(actions: list[dict], view: dict, coverage: dict, adversarial: bool) 
             return float("inf"), 100
         if a["kind"] in ("play_card", "use_potion"):
             return _combat_rank(a, view, coverage, adversarial, low_hp, gap)
+        if deck is not None:
+            if a["kind"] == "claim_reward":
+                return 0, _reward(a, view, deck)
+            if a["kind"] == "buy":
+                item = _find(view["stock"], "entry_id", a["entry_id"])
+                return 0, _purchase(item, a, deck, hurt), -a["cost"]
+            if a["kind"] == "choose_event_option":
+                option = _find(view["event_options"], "index", a["index"])
+                return 0, _event(option, view, hurt), -a["index"]
+            if a["kind"] == "rest":
+                if a["option"] == "HEAL":
+                    return 0, 95 if _rest_heal(view) else 30
+                return 0, {"DIG": 85, "LIFT": 85, "SMITH": 80}.get(a["option"], 60)
         return _room_rank(a, view, coverage, adversarial, low_hp)
 
     best = max(actions, key=rank)
     if best["kind"] == "answer_choice":
+        if deck is not None:
+            return _deck_choice(best, view, deck)
         return _choose_cards(best, view, coverage, adversarial)
     return best
 
@@ -360,7 +672,7 @@ def choose(policy: str, observation: dict, actions: list[dict], *, rng: random.R
             priorities = coverage if policy == "coverage_guided" and coverage is not None else {}
             if not isinstance(priorities, dict):
                 raise PolicyError("expected run coverage priorities")
-            proposed = _ranked(domains, visible(observation), priorities, policy == "adversarial")
+            proposed = _ranked(domains, visible(observation), priorities, policy == "adversarial", policy == "survival")
         return resolve(domains, proposed)
     except PolicyError:
         raise

@@ -40,6 +40,19 @@ def choice(n, low=0, high=1):
             "options": [{"entry": f"C{i}", "upgrade": 0, "combat_card_index": None, "deck_index": None} for i in range(n)]}
 
 
+def expedition(*entries, hp=70, gold=100):
+    player = {"current_hp": hp, "max_hp": 80, "gold": gold,
+              "master_deck": [{"entry": name, "current_upgrade_level": 0} for name in entries]}
+    return {"state_snapshot": {"run_state": {"players": [player]}}}
+
+
+def grid(*entries, count=1):
+    domain = choice(len(entries), count, count)
+    for option, entry in zip(domain["options"], entries):
+        option["entry"] = entry
+    return domain
+
+
 class RunPolicyTest(unittest.TestCase):
     def setUp(self):
         self.rng = random.Random(726)
@@ -207,6 +220,120 @@ class RunPolicyTest(unittest.TestCase):
         a, b, skip = [{"kind": "claim_reward", "reward_index": 3, "card_index": i} for i in range(3)]
         self.assertEqual(self.decide([PASS, a, b, skip], obs, "coverage_guided", coverage={"cards": {"B": 2}}), b)
         self.assertEqual(self.decide([skip, PASS], obs), PASS)
+
+    def test_plans_through_public_forks_without_resolving_question_marks(self):
+        def node(col, row, kind, *children):
+            return {"col": col, "row": row, "point_type": kind,
+                    "children": [{"col": c, "row": row + 1} for c in children]}
+
+        obs = expedition(hp=18)
+        points = [node(0, 1, "Unknown", 0), node(1, 1, "Monster", 1),
+                  node(0, 2, "Elite", 1), node(1, 2, "RestSite", 1), node(1, 3, "Boss")]
+        obs["run_progress"] = {"map": points}
+        a, b = [dict(kind="select_map_node", col=i, row=1, point_type=points[i]["point_type"]) for i in range(2)]
+        self.assertEqual(self.decide([a, b], obs), b)
+        public = visible(obs)
+        points[0].update(event_id="unrevealed", room_kind="RestSite", encounter="unrevealed")
+        points[0]["children"][0]["monster"] = "unrevealed"
+        obs["state_snapshot"]["run_state"]["room_cursors"] = {"elite": 2}
+        self.assertEqual(visible(obs), public)
+        points[0]["children"], points[1]["children"] = points[1]["children"], points[0]["children"]
+        self.assertEqual(self.decide([b, a], obs), a)
+
+    def test_rests_for_a_full_heal_or_an_unavoidable_boss(self):
+        heal, smith = ({"kind": "rest", "option": name} for name in ("HEAL", "SMITH"))
+        actions = [heal, smith, LEAVE]
+        self.assertEqual(self.decide(actions, expedition(hp=53)), heal)
+        obs = expedition(hp=64)
+        self.assertEqual(self.decide(actions, obs), smith)
+        here = {"col": 2, "row": 14}
+        boss = {"col": 3, "row": 15}
+        obs["run_progress"] = {"current": here, "map": [dict(here, point_type="RestSite", children=[boss]),
+                                                         dict(boss, point_type="Boss", children=[])]}
+        self.assertEqual(self.decide(actions, obs), heal)
+
+    def test_avoids_hp_taxes_and_repeated_decipher_on_real_option_keys(self):
+        a, b = [{"kind": "choose_event_option", "index": i} for i in (0, 2)]
+        for event, risk, safe in (("TABLET_OF_TRUTH", "DECIPHER", "GIVE_UP"),
+                                  ("JUNGLE_MAZE_ADVENTURE", "SOLO_QUEST", "JOIN_FORCES"),
+                                  ("TRASH_HEAP", "DIVE_IN", "GRAB"), ("THIS_OR_THAT", "PLAIN", "ORNATE")):
+            with self.subTest(event=event):
+                obs = expedition(hp=6)
+                obs.update(event_id=event, event_options=[
+                    {"index": 0, "text_key": f"{event}.pages.INITIAL.options.{risk}"},
+                    {"index": 2, "text_key": f"{event}.pages.INITIAL.options.{safe}"}])
+                self.assertEqual(self.decide([a, b], obs), b)
+        obs.update(event_id="NEOW", event_options=[{"index": 0, "relic_id": "RELIC.CURSED_PEARL"},
+                                                   {"index": 2, "relic_id": "RELIC.NUTRITIOUS_OYSTER"}])
+        self.assertEqual(self.decide([a, b], obs), b)
+
+    def test_removal_and_upgrade_preserve_the_decks_actual_engine(self):
+        cards = ["DEFEND_SILENT", "STRIKE_SILENT", "NEUTRALIZE", "DOUBT", "ACCURACY", "BLADE_DANCE"]
+        obs = expedition(*cards)
+        domain = grid(*cards)
+        for i, option in enumerate(domain["options"]):
+            option["deck_index"] = i
+        obs["pending_choice"] = {"source": "FromDeckGeneric"}
+        self.assertEqual(self.decide([domain], obs)["option_indices"], [3])
+        domain["options"].pop(3)
+        self.assertEqual(self.decide([domain], obs)["option_indices"], [1])
+        obs["pending_choice"]["source"] = "FromDeckForUpgrade"
+        self.assertEqual(self.decide([domain], obs)["option_indices"], [2])
+
+    def test_class_payoffs_need_sources_in_draft(self):
+        for source, payoff in (("TWIN_STRIKE", "INFLAME"), ("BLADE_DANCE", "ACCURACY"),
+                               ("COOLHEADED", "DEFRAGMENT"), ("BODYGUARD", "SIC_EM"),
+                               ("WROUGHT_IN_WAR", "CONQUEROR"), ("TWIN_SHOT", "NOCK")):
+            with self.subTest(payoff=payoff):
+                obs = expedition(source)
+                obs["pending_choice"] = {"source": "CardReward"}
+                self.assertEqual(self.decide([grid("REFLEX", payoff)], obs)["option_indices"], [1])
+        obs = expedition("STRIKE_SILENT")
+        obs["pending_choice"] = {"source": "CardReward"}
+        self.assertEqual(self.decide([grid("ACCURACY", "BACKFLIP")], obs)["option_indices"], [1])
+
+    def test_sealed_grid_builds_defense_and_then_values_shiv_payoff(self):
+        obs = expedition()
+        obs["pending_choice"] = {"source": "FromSimpleGridForRewards"}
+        domain = grid("ACCURACY", "BLADE_DANCE", "BLADE_DANCE", "BACKFLIP", "REGRET", count=3)
+        result = self.decide([domain], obs)
+        self.assertEqual({domain["options"][i]["entry"] for i in result["option_indices"]},
+                         {"ACCURACY", "BLADE_DANCE", "BACKFLIP"})
+
+    def test_passes_dilution_after_claiming_gold_but_can_still_take_scaling(self):
+        obs = expedition(*(["STRIKE_DEFECT", "DEFEND_DEFECT", "COLD_SNAP"] * 7))
+        reward = {"reward_index": 3, "kind": "CardReward", "cards": [{"entry": "REGRET", "type": "Curse"},
+                  {"entry": "STRIKE_DEFECT", "type": "Attack"}, {"entry": "BALL_LIGHTNING", "type": "Attack"}],
+                  "alternatives": [{"card_index": 3, "alternative": "Skip"}]}
+        obs["rewards"] = [reward, {"reward_index": 4, "kind": "GoldReward"}]
+        claims = [{"kind": "claim_reward", "reward_index": 3, "card_index": i} for i in range(4)]
+        gold = {"kind": "claim_reward", "reward_index": 4}
+        self.assertEqual(self.decide([PASS, *claims, gold], obs), gold)
+        self.assertEqual(self.decide([*claims, PASS], obs), PASS)
+        reward["cards"][2] = {"entry": "DEFRAGMENT", "type": "Power"}
+        self.assertEqual(self.decide([*claims, PASS], obs), claims[2])
+        reward["cards"][2] = {"entry": "INJURY", "type": "Curse"}
+        reward["active"] = True
+        self.assertEqual(self.decide(claims, obs), claims[3])
+
+    def test_merchant_saves_gold_and_prioritizes_only_removable_curses(self):
+        ops = [{"kind": "buy", "entry_id": i, "entry": name, "cost": price}
+               for i, (name, price) in enumerate((("REFLEX", 24), ("CARD_REMOVAL", 75), ("ANCHOR", 160)))]
+        for curse, wanted in (("NORMALITY", ops[1]), ("ASCENDERS_BANE", ops[2])):
+            obs = expedition(curse, "STRIKE_IRONCLAD", gold=175)
+            obs["room_view"] = {"entries": [dict(op, category=category)
+                                               for op, category in zip(ops, ("Card", "CardRemoval", "Relic"))]}
+            self.assertEqual(self.decide([*ops, LEAVE], obs), wanted)
+            self.assertEqual(self.decide([ops[0], LEAVE], obs), LEAVE)
+
+    def test_blitz_takes_cursed_full_heal_only_for_a_rescue(self):
+        ops = [{"kind": "buy", "entry_id": i, "entry": name, "cost": 0}
+               for i, name in enumerate(("FullHealAndMaxHp", "Relic"))]
+        for hp, wanted in ((20, ops[0]), (80, ops[1])):
+            obs = expedition(hp=hp)
+            obs["room_view"] = {"entries": [dict(op, category="Blitz", is_cursed=i == 0)
+                                               for i, op in enumerate(ops)]}
+            self.assertEqual(self.decide([*ops, LEAVE], obs), wanted)
 
     def test_unsupported_or_unsatisfiable_decisions_fail_explicitly(self):
         for policy, actions in (("search", [END]), ("survival", []), ("random_legal", [choice(1, 2, 3)]),
