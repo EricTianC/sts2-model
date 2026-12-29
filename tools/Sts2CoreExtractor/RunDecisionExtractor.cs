@@ -161,7 +161,9 @@ internal static class RunDecisionExtractor
                 obj["claimed_potion_id"] = FormatModelId(GetMember(reward, "ClaimedPotion"));
                 break;
             case "RelicReward":
-                obj["relic_id"] = FormatModelId(GetMember(reward, "Relic"));
+                object? relic = GetMember(reward, "Relic");
+                obj["relic_id"] = FormatModelId(relic);
+                if (relic != null) obj["is_wax"] = GetBool(relic, "IsWax");
                 obj["claimed_relic_id"] = FormatModelId(GetMember(reward, "ClaimedRelic"));
                 break;
             case "SpecialCardReward":

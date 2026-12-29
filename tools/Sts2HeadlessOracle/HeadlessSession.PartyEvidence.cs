@@ -75,6 +75,9 @@ internal sealed partial class HeadlessSession
                 ["kind"] = reward.GetType().Name, ["pending"] = !reward.SuccessfullySelected,
                 ["active"] = screen.ActiveIndex == rows.Count, ["entry"] = RewardEntry(reward) };
             if (reward is GoldReward gold) row["amount"] = gold.Amount;
+            if (reward is RelicReward { Relic: { } relic }) row["is_wax"] = relic.IsWax;
+            if (reward is SpecialCardReward special)
+                row["upgrade_level"] = ((CardModel)GetMember(special, "_card")!).CurrentUpgradeLevel;
             if (reward is CardReward cards)
             {
                 var options = new JsonArray();
