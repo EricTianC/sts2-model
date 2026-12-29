@@ -48,31 +48,54 @@ private def modifier (j : Json) : Except String ModifierSelection := do
     return ⟨id, some (ModelId.mkCharacter (← field j "character"))⟩
   return ⟨id, none⟩
 
-private def config (j : Json) : Except String PartyRun := do
-  fieldsOnly j ["game_mode", "seed", "character", "ascension", "daily_date", "ui_unlock_state", "modifiers", "is_custom"]
+private def partySize (count : Nat) : Except String Unit := do
+  unless 2 ≤ count && count ≤ 4 do throw "expected 2–4 seats"
+
+/-- Party sessions use the unlocked lobby. Only solo recordings can supply
+    account progress; a supplied profile is always parsed, never inferred. -/
+def prepareSession (j : Json) (party : Bool) : Except String SeededRun := do
+  let mode : String ← field j "game_mode"
+  let request ← if mode == "Daily" then do
+      fieldsOnly j ["game_mode", "daily_date", if party then "player_count" else "ui_unlock_state"]
+      let count ← if party then field j "player_count" else pure 1
+      if party then partySize count
+      let date : String ← field j "daily_date"
+      let [y, m, d] := date.splitOn "-" | throw "expected YYYY-MM-DD"
+      unless y.length == 4 && m.length == 2 && d.length == 2 do throw "invalid date length"
+      let some day := DailyDate.ofSeed? s!"{d}_{m}_{y}" | throw "invalid daily date"
+      pure (RunRequest.daily day count)
+    else do
+      fieldsOnly j (["game_mode", "seed", "ascension", "is_custom", "modifiers"] ++
+        if party then ["characters"] else ["character", "ui_unlock_state"])
+      let cfg ← RunConfig.parse mode (← field j "ascension")
+      let characters : List String ← if party then do
+          let roster : List String ← field j "characters"
+          partySize roster.length
+          unless roster.all (fun id => id == id.toUpper) do throw "expected uppercase character IDs"
+          pure roster
+        else pure [← field j "character"]
+      let custom ← match j.getObjVal? "is_custom" with
+        | .error _ => pure false
+        | .ok value => do
+          let enabled : Bool ← fromJson? value
+          if party && !enabled then throw "omit is_custom outside custom mode"
+          pure enabled
+      let mods ← if custom then do
+          let xs : List Json ← if party || (j.getObjVal? "modifiers").isOk then field j "modifiers" else pure []
+          some <$> xs.mapM modifier
+        else do
+          if (j.getObjVal? "modifiers").isOk then throw "modifiers require custom mode"
+          pure none
+      pure (.seeded (← field j "seed") cfg characters mods)
   let profile ← match j.getObjVal? "ui_unlock_state" with
     | .error _ => pure none
     | .ok input => some <$> account input
-  let mode : String ← field j "game_mode"
-  let request ← if mode == "Daily" then do
-      if ["seed", "character", "ascension", "is_custom", "modifiers"].any (fun key => (j.getObjVal? key).isOk) then
-        throw "Daily derives its lobby from the date"
-      let date : String ← field j "daily_date"
-      let [y, m, d] := date.splitOn "-" | throw "expected YYYY-MM-DD"
-      let some day := DailyDate.ofSeed? s!"{d}_{m}_{y}" | throw "invalid daily date"
-      unless y.length == 4 && m.length == 2 && d.length == 2 do throw "invalid date length"
-      pure (RunRequest.daily day)
-    else do
-      if (j.getObjVal? "daily_date").isOk then throw "date outside Daily"
-      let cfg ← RunConfig.parse mode (← field j "ascension")
-      let custom : Bool ← if (j.getObjVal? "is_custom").isOk then field j "is_custom" else pure false
-      let xs : List Json ← if (j.getObjVal? "modifiers").isOk then do
-          unless custom do throw "modifiers require custom mode"
-          field j "modifiers"
-        else pure []
-      let mods ← if custom then some <$> xs.mapM modifier else pure none
-      pure (.seeded (← field j "seed") cfg [← field j "character"] mods)
-  (← prepareRunRequest request profile).begin
+  prepareRunRequest request profile
+
+def modifierFields (rules : RunRules) : Fields :=
+  let mods := rules.selections.map fun m => Json.mkObj (("id", toJson m.id.entry) ::
+    m.character.toList.map fun id => ("character", toJson id.entry))
+  [("is_custom", toJson rules.custom), ("modifiers", toJson mods)]
 
 private def phase (s : Expedition) : Except String String := do
   match s.phase with
@@ -211,10 +234,8 @@ private def observe (point : DecisionPoint) (fight : Option CombatSession) (inde
       else RunProjection.project r (if outcome.isSome then .cleanup else if r.nav.visited.isEmpty then .advance else .afterChoice)
   let mut identity := []
   if s.nav.rules.custom || rs.gameMode == .daily then
-    let mods := s.nav.rules.selections.map fun m => Json.mkObj (("id", toJson m.id.entry) ::
-      m.character.toList.map fun id => ("character", toJson id.entry))
-    identity := [("setup", Json.mkObj [("character", toJson (← s.singlePlayer).characterId.entry),
-      ("ascension", toJson rs.ascensionLevel), ("is_custom", toJson s.nav.rules.custom), ("modifiers", toJson mods)])]
+    identity := [("setup", Json.mkObj ([("character", toJson (← s.singlePlayer).characterId.entry),
+      ("ascension", toJson rs.ascensionLevel)] ++ modifierFields s.nav.rules))]
   let view := Json.mkObj ([("phase", toJson name), ("act", toJson rs.currentActIndex),
     ("floor", toJson rs.totalFloors), ("coord", location), ("combat_index", toJson index),
     ("terminal", toJson outcome), ("dominion", toJson (rs.dominion.map (·.entry))),
@@ -253,6 +274,15 @@ private def settle (t : Transition) (prior : Option CombatSession) (index : Nat)
     | _ => pure none
   observe point fight (if t.entry.isSome then index + 1 else index) saved
 
+/-- RunManager.cs:1543–1608. Proceed on a Blitz map casts the owner's
+    vote immediately. Nested rewards can instead resume a room or event. -/
+def blitzVote (r : PartyRun) (slot : Nat) (a : PlayerAction) : Except String (Option MapCoord) := do
+  unless r.nav.runState.isBlitz && (a == .room .leaveRoom || a == .room .proceedRewards) do return none
+  let some seat := r.seats[slot]? | throw "missing Blitz voter"
+  unless seat.progress.phase == .map do return none
+  let [coord] ← r.nav.travelable vanillaEffectEnv.runRelic | throw "expected one Blitz destination"
+  return some coord
+
 private def submit (session : Session) (input : Json) : Except String (Session × Json) := do
   let rules := vanillaDecisionRules
   let kind : String ← field input "kind"
@@ -274,16 +304,12 @@ private def submit (session : Session) (input : Json) : Except String (Session �
   let a ← decode session.options input
   let saved := match a with | .room (.map c) => some (point.run, c) | _ => session.saved
   let t ← point.submit rules 0 a
-  -- RunManager.cs:1543–1608. Proceed is itself a vote on a Blitz map.
-  -- Only a terminal reward set can travel; an event may resume instead.
   if let .room r := t.point then
-    if r.nav.runState.isBlitz then
-      let skipChest := a == .room (.treasure none)
-      let next ← if skipChest then r.choose rules.env 0 .leaveRoom else pure r
-      if next.allAt .map && (skipChest || a == .room .leaveRoom || a == .room .proceedRewards) then
-        let [coord] ← next.nav.travelable rules.env.runRelic | throw "expected one Blitz destination"
-        let move ← (DecisionPoint.room next).submit rules 0 (.room (.map coord))
-        return ← settle move none session.combatIndex (some (next, coord))
+    let skipChest := r.nav.runState.isBlitz && a == .room (.treasure none)
+    let next ← if skipChest then r.choose rules.env 0 .leaveRoom else pure r
+    if let some coord ← blitzVote next 0 (if skipChest then .room .leaveRoom else a) then
+      let move ← (DecisionPoint.room next).submit rules 0 (.room (.map coord))
+      return ← settle move none session.combatIndex (some (next, coord))
   settle t session.fight session.combatIndex saved
 
 /-- Reset failures invalidate the old session. A rejected step never commits. -/
@@ -299,7 +325,9 @@ def handle (prior : Option Session) (j : Json) : Option Session × Json := Id.ru
         | .error e => Json.mkObj [("error", toJson e)])
   let result : Except String (Session × Json) := do
     match ← op with
-    | "reset" => settle { point := .room (← config (← j.getObjVal? "config")) } none 0 none
+    | "reset" =>
+      let start ← prepareSession (← j.getObjVal? "config") (party := false)
+      settle { point := .room (← start.begin) } none 0 none
     | "step" =>
       let some session := prior | throw "decision session has not started"
       submit session (← j.getObjVal? "action")

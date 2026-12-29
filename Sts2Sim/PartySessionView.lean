@@ -142,6 +142,8 @@ private def player (session : Session) (entered : CardOffsets) (slot : Nat) (p :
     | .room => if session.room == .shop then stock s else pure Json.null
     | .event (.active "FAKE_MERCHANT" ..) => stock s
     | _ => pure Json.null
+  let fields := if shop == Json.null then fields else fields ++
+    s.blitzShop.toList.map fun b => ("choices_remaining", toJson b.choicesRemaining)
   let rewards ← if s.phase == .rewards then s.rewards.mapM reward else pure []
   let active := if s.phase == .rewards then s.activeCardReward else none
   return Json.mkObj (fields ++ [("hp", toJson hp), ("max_hp", toJson mx), ("block", toJson block),
@@ -187,20 +189,24 @@ def project (session : Session) : Except String Json := do
   let mut players := #[]
   for p in actors, menu in session.options do
     players := players.push (← player session entered players.size p menu)
-  let some mapRng := r.mapRng | throw "missing generated map RNG"
+  -- BlitzActMap is a fixed path: it owns no native map RNG.
+  let mapCounter ← if rs.isBlitz then pure Json.null else do
+    let some mapRng := r.mapRng | throw "missing generated map RNG"
+    pure (toJson mapRng.counter)
   let here := if r.nav.visited.isEmpty then Json.null else RunProjection.coord r.nav.currentCoord
   let final := r.allAt .finalEvent || r.allAt (.terminal .victory)
   let floor := if r.nav.visited.isEmpty then 0 else r.nav.currentCoord.row + (if final then 2 else 1)
-  return Json.mkObj [("phase", toJson (← phase session)), ("seed", toJson session.seed),
+  return Json.mkObj (modifierFields r.nav.rules ++ [
+    ("phase", toJson (← phase session)), ("seed", toJson session.seed),
     ("seed_hash", toJson rs.runSeed.toNat), ("game_mode", toJson rs.gameMode.name),
     ("ascension", toJson rs.ascensionLevel), ("act", toJson rs.currentActIndex), ("acts", toJson session.acts),
     ("floor", toJson rs.totalFloors), ("act_floor", toJson floor), ("current", here),
     ("room", toJson (← roomName session.room)), ("room_id", toJson session.roomId),
     ("dominion", toJson (rs.dominion.map (·.entry))), ("map", RunProjection.graph r.nav.actMap),
     ("rng", runRng streams), ("players", .arr players), ("combat", fight),
-    ("sync", Json.mkObj [("map_rng", toJson mapRng.counter), ("map_generation", toJson (rs.currentActIndex + 1)),
+    ("sync", Json.mkObj [("map_rng", mapCounter), ("map_generation", toJson (rs.currentActIndex + 1)),
       ("map_selection", toJson r.mapSelection.counter),
       ("event_selection", toJson r.eventSelection.counter), ("next_action_id", toJson actionId),
-      ("next_hook_id", toJson hookId)])]
+      ("next_hook_id", toJson hookId)])])
 
 end Sts2Sim.PartySession

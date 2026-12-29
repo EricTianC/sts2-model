@@ -213,7 +213,9 @@ def prepareRunRequest (request : RunRequest) (account : Option RunAccount := non
         | none => pure []
         | some xs => validateCustomSetup cfg (characters.map fun id =>
           { character := ModelId.mkCharacter id.toUpper, revealedEpochs := epochs }) xs
-      let seed := if modifiers.isSome then canonicalSeed seed else seed
+      -- StartRunLobby.cs:870 canonicalizes supplied lobby text. Only ordinary
+      -- solo requests already carry the run's native string seed.
+      let seed := if modifiers.isSome || characters.length > 1 then canonicalSeed seed else seed
       pure (seed, cfg, characters, modifiers.isSome, mods)
   let rules := compileRules cfg acts custom mods
   if !rules.startedWithNeow && (custom || cfg.mode != .standard) then
@@ -227,7 +229,8 @@ def prepareRunRequest (request : RunRequest) (account : Option RunAccount := non
 /-- Seeded CLI starts use lobby text and a separate creature ID namespace. -/
 def prepareSeededRun (seed : String) (profile : RunConfig) (characters : List String)
     (firstCreature : CreatureId := 101) : Except String SeededRun :=
-  prepareRunRequest (.seeded (canonicalSeed seed) profile characters) none firstCreature
+  let seed := if characters.length == 1 then canonicalSeed seed else seed
+  prepareRunRequest (.seeded seed profile characters) none firstCreature
 
 
 private def SeededRun.initialState (run : SeededRun) (index : Nat) : Except String RunState := do

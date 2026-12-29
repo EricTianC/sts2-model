@@ -55,7 +55,8 @@ private def enteredRoom (s : Session) : Except String Session := do
   let r := s.point.run
   let room := r.nav.runState.currentRoom
   let id := match (← r.atSeat 0).phase with
-    | .ancient (.choosing id ..) | .event (.active id ..) => some id
+    | .ancient _ => r.nav.runState.currentActAncient.map (·.entry)
+    | .event (.active id ..) => some id
     | .finalEvent => some "THE_ARCHITECT"
     | _ => r.encounter
   return { s with room, roomId := id }
@@ -63,6 +64,9 @@ private def enteredRoom (s : Session) : Except String Session := do
 /-- A completed event, nested reward or automatic grid has no separate
     player button. Never auto-proceed a combat reward screen. -/
 private def settle (session : Session) (t : Transition) (travel := false) : Except String (Session × Json) := do
+  -- AncientEventModel.StartPreFinished can finish a modifier-only Neow
+  -- before any player input. Keep the entered room under the open map.
+  let session ← if travel || t.entry.isSome then enteredRoom { session with point := t.point } else pure session
   let mut point := t.point
   let mut selections := session.selections
   if let .selection r owner command options := point then
@@ -97,24 +101,15 @@ private def settle (session : Session) (t : Transition) (travel := false) : Exce
         | none, none => throw "unregistered party combat"
       pure (some { original with toDriver := b.toDriver })
     | _ => pure none
-  let next := { session with point, fight, selections }
-  if travel || t.entry.isSome then return ← observe (← enteredRoom next)
-  observe next
+  observe { session with point, fight, selections }
 
 private def blank (n : Nat) : Ballot := { votes := List.replicate n none }
 
 private def reset (j : Json) : Except String (Session × Json) := do
-  let seed : String ← field j "seed"
-  let characters : List String ← field j "characters"
-  let gameMode : String ← field j "game_mode"
-  let ascension : Nat ← field j "ascension"
-  unless j == Json.mkObj [("seed", toJson seed), ("characters", toJson characters),
-      ("game_mode", toJson gameMode), ("ascension", toJson ascension)] do throw "unexpected party configuration"
-  unless 2 ≤ characters.length && characters.length ≤ 4 do throw "expected 2–4 seats"
-  let start ← prepareSeededRun seed (← RunConfig.parse gameMode ascension) characters 0
+  let start ← prepareSession j (party := true)
   let r ← start.begin
   let session : Session :=
-    { point := .room r, ballot := blank characters.length, seed := start.stringSeed
+    { point := .room r, ballot := blank r.seats.length, seed := start.stringSeed
       acts := [start.first.id, start.second.id, start.third.id], room := r.nav.runState.currentRoom, roomId := none }
   settle session { point := session.point } true
 
@@ -174,7 +169,10 @@ private def submit (session : Session) (slot : Nat) (input : Json) : Except Stri
   let point := match session.point, a with
     | .room r, .room (.discardPotion _) => DecisionPoint.room { r with nextActionId := r.nextActionId + 1 }
     | p, _ => p
-  settle session (← point.submit rules slot a)
+  let t ← point.submit rules slot a
+  if let .room r := t.point then
+    if let some coord ← blitzVote r slot a then return ← cast { session with point := t.point } slot (.map coord)
+  settle session t
 
 /-- No snapshots, partial decks, draw orders or mutable counters are accepted.
     Failed resets invalidate the session; rejected actions retain the old one. -/
