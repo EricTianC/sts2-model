@@ -23,6 +23,10 @@ internal sealed partial class HeadlessSession
         JsonObject legal = LegalActions();
         if (_continuous)
         {
+            if (legal["actions"]!.AsArray().Any(a => a!["kind"]!.GetValue<string>() == "select_map_node")
+                || (obs["room_view"] is JsonObject panel && panel["kind"]?.GetValue<string>() == "RestSite"
+                    && panel["left"]?.GetValue<bool>() == false && !HasPendingRunChoice && _runRewards.Count == 0))
+                obs["run_progress"]!["map"] = PartyMap(_runState!.Map);
             // Reuse the exact objects returned to the client. The snapshot lives
             // once in the recorder envelope, not again in its decision payload.
             JsonObject input = request.DeepClone().AsObject();
