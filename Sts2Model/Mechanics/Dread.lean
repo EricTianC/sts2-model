@@ -24,6 +24,7 @@ def mkAscendersBane (instanceId : CardInstanceId) (ownerId : PlayerId) : CardIns
   , rarity := .curse
   , targetType := .none
   , keywords := [.eternal, .unplayable, .ethereal]
+  , baseStarCost := -1  -- CardModel.cs:515–530; AscendersBane has no override.
   , energyCost := CardEnergyCost.mkCanonical (-1) }
 
 /-- Boss-paired dominion configuration for an Act in Dread mode (`DreadRunModel.ApplyCurrentDominion`). -/

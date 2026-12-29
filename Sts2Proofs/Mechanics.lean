@@ -242,6 +242,37 @@ theorem freeSkill_lateCost_ignores_discarded_card (cs : CombatState) (ctx : List
         state.piles.play.any (·.instanceId == card.instanceId))) then Dec.zero else amount) = amount
   simp [found, active, noHand, noPlay]
 
+/-- CardModel.cs:556–569. A zero override cannot turn a missing star cost
+    into a star payment, even when other temporary costs were present. -/
+theorem negativeStarCost_preserved_free (c : CardInstance) (h : c.baseStarCost < 0) :
+    c.setToFreeThisTurn.currentStarCost = c.baseStarCost ∧
+    c.setToFreeThisCombat.currentStarCost = c.baseStarCost := by
+  simp [CardInstance.setToFreeThisTurn, CardInstance.setToFreeThisCombat,
+    CardInstance.currentStarCost, TemporaryCardCost.thisTurn, TemporaryCardCost.thisCombat, h]
+
+/-- Each seat gets its own permanent no-star curse on later Dread acts. -/
+theorem dreadAfterActEntered_bane (rs : RunState) (cfg : DreadActConfig) (next : Nat)
+    (later : cfg.actIndex ≠ 0) :
+    ∀ p ∈ (dreadAfterActEntered rs cfg next).1.players, ∃ c ∈ p.deck,
+      c.modelId = ascendersBaneModelId ∧ c.ownerId = p.playerId ∧ c.currentStarCost = -1 := by
+  let valid := fun (ps : List Player) => ∀ p ∈ ps, ∃ c ∈ p.deck,
+    c.modelId = ascendersBaneModelId ∧ c.ownerId = p.playerId ∧ c.currentStarCost = -1
+  let add := fun (acc : List Player × Nat) (p : Player) =>
+    (acc.1 ++ [{ p with deck := p.deck ++ [mkAscendersBane acc.2 p.playerId] }], acc.2 + 1)
+  have keep (ps : List Player) (acc : List Player × Nat) (ok : valid acc.1) :
+      valid (ps.foldl add acc).1 := by
+    induction ps generalizing acc with
+    | nil => exact ok
+    | cons p ps ih =>
+      apply ih
+      intro q hq
+      simp only [add, List.mem_append, List.mem_singleton] at hq
+      rcases hq with h | rfl
+      · exact ok q h
+      · exact ⟨mkAscendersBane acc.2 p.playerId, by simp, by simp [mkAscendersBane, CardInstance.currentStarCost]⟩
+  simp only [dreadAfterActEntered, beq_iff_eq, later, ↓reduceIte]
+  exact keep rs.players ([], next) (by simp [valid])
+
 theorem dreadBeforeRoomEntered_boss_clears_dominion
     (rs : RunState) (cs : CombatState) (cfg : DreadActConfig) :
     let (rs', cs') := dreadBeforeRoomEntered rs cs .boss cfg.bossEncounterId cfg

@@ -485,6 +485,7 @@ def combatVanillaTests : List (String × Bool) :=
   let (rs27Boss, cs27Boss) := dreadBeforeRoomEntered rs27Act { dominion := rs27Act.dominion } .boss cfg27.bossEncounterId cfg27
   let t27 := ("27_dread_ascenders_bane_and_boss_clear",
     rs27Act.players.head?.map (·.deck.length) == some 1 &&
+    (rs27Act.players.head?.bind (·.deck.head?)).any (fun c => c.setToFreeThisTurn.currentStarCost == -1) &&
     rs27Boss.dominion.isNone && cs27Boss.dominion.isNone)
 
   [ t1, t2, t3, t4, t5, t6, t7, t8, t9, t10
