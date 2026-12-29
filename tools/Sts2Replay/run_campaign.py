@@ -162,6 +162,13 @@ class _Archive:
             return None
         return self.path("traces", report["trace_sha256"])
 
+    def check_oracle(self, oracle: Record) -> None:
+        if not isinstance(oracle, dict):
+            raise ValueError("missing oracle identity")
+        campaign_store.assert_identity_match(self.oracle, oracle)
+        if any(v is not None and oracle.get(k) != v for k, v in self.oracle.items()):
+            raise ValueError("campaign oracle identity mismatch")
+
     def check_header(self, report: Record) -> None:
         name = report.get("id")
         if (report.get("schema") != "sts2.run-differential.v1" or report.get("status") not in _STATUSES
@@ -170,11 +177,7 @@ class _Archive:
             raise ValueError("invalid whole-run report")
         oracle = report.get("oracle")
         if oracle or report["status"] != "ORACLE_ERROR":
-            if not isinstance(oracle, dict):
-                raise ValueError("missing oracle identity")
-            campaign_store.assert_identity_match(self.oracle, oracle)
-            if any(v is not None and oracle.get(k) != v for k, v in self.oracle.items()):
-                raise ValueError("campaign oracle identity mismatch")
+            self.check_oracle(oracle)
         if (report.get("trace_sha256") is None) != (report.get("trace_path") is None):
             raise ValueError("incomplete native trace reference")
         if not _trusted(report) and report["status"] in ("MATCH", "DIVERGED"):
@@ -316,12 +319,17 @@ def _check(archive: _Archive, original: Record) -> tuple[Record, Record]:
     if not _trusted(original):
         raise ValueError("quarantined runs cannot be rechecked")
     entry = archive.runs[original["id"]]
-    entry["pending"] = True
-    archive.commit()
     check_id = "check_" + uuid4().hex
-    with tempfile.TemporaryDirectory(dir=archive.base.resolve()) as tmp:
-        replay = run_differential.replay(deepcopy(original["config"]), deepcopy(original["actions"]),
-                                         Path(tmp), run_id=check_id)
+    with run_differential.runner() as session, tempfile.TemporaryDirectory(dir=archive.base.resolve()) as tmp:
+        # Refusing the wrong installation is not an interrupted attempt.
+        # Preflight the very processes that will execute the recheck.
+        archive.check_oracle(session.oracle)
+        if session.verifier != archive.verifier:
+            raise ValueError("stale recheck identity")
+        entry["pending"] = True
+        archive.commit()
+        replay = session.play(deepcopy(original["config"]), Path(tmp), run_id=check_id,
+                              policy="scripted", script=deepcopy(original["actions"]), limit=len(original["actions"]))
         archive.check_header(replay)
         if replay["id"] != check_id or replay["verifier"] != archive.verifier:
             raise ValueError("stale recheck identity")
