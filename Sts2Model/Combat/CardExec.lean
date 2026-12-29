@@ -134,6 +134,7 @@ inductive CardTask where
   | startSegment (info : CardPlay) (source : CardInstance) (initialSpec : Option CardPlaySpec := none)
   | runEffect (ctx : EffectCtx) (eff : EffectM Unit)
   | finishEffect (info : CardPlay) (source : CardInstance)
+  | finishEnchantment (info : CardPlay) (source : CardInstance)
   | autoPlay (cards : List CardInstance) (type : AutoPlayType) (forceExhaust : Bool)
       (forcedTarget : Option CreatureId := none) (upgradeBeforePlay : Bool := false)
       (skipXCapture : Bool := false)
@@ -254,33 +255,46 @@ private def enterCardPlay (env : EffectEnv) (cs : CombatState) (player : Player)
   let (prepared, play) := resolveCardPlayCount resolved (env.behaviorReg resolved) source play
   (prepared, play, source)
 
-private def beginAfterPlay (env : EffectEnv) (stepIdx : Nat) (r : HeadlessCardResult)
-    (play : CardPlay) (source : CardInstance) : HeadlessCardResult × CardTask :=
-  if (finishDeadOwnerEffect r.combat play.playerId).isSome then (r, .afterPlay play source [])
+private def playerEffect (env : EffectEnv) (cs : CombatState) (pid : PlayerId)
+    (eff : EffectM Unit) : Except String CardTask := do
+  let some p := cs.findPlayer pid | throw "missing effect owner"
+  return .runEffect (env.toEffectCtx (some pid) p.creatureId) eff
+
+private def beginAfterPlay (env : EffectEnv) (r : HeadlessCardResult) (play : CardPlay)
+    (source : CardInstance) (rest : List CardTask) : HeadlessCardResult × List CardTask :=
+  if (finishDeadOwnerEffect r.combat play.playerId).isSome then (r, .afterPlay play source [] :: rest)
   else
-    let played := r.combat.cardAtPlayFinish play source
-    let reg := env.behaviorReg r.combat
-    let (enchanted, receipt) := runCardEnchantmentOnPlay r.combat reg played play
-    let (enchEvents, enchAttrs) := match receipt with
-      | none => ([], [])
-      | some (.draw owner cards) => (cards.map (drawEffectEntry enchanted owner), [])
-      | some (.block owner amount) =>
-          ([CombatHistoryEntryEx.blockGained enchanted.roundNumber enchanted.currentSide owner amount
-            BlockProps.card (some played.instanceId)], [])
-      | some (.selfDamage owner amount props results) =>
-          (r.combat.findCreature owner).elim ([], []) fun target =>
-            let (hist, attr) := describeDamageHit r.combat enchanted reg stepIdx (some owner) target
-              amount props (some played) .all results
-            let hist := if r.combat.isInProgress && !r.combat.isEnding && !isCombatEnding r.combat reg then hist else []
-            (hist, [attr])
-    let resolved := { r with combat := enchanted, history := r.history ++ enchEvents
-                             attributions := r.attributions ++ enchAttrs }
-    if (finishDeadOwnerEffect enchanted play.playerId).isSome then (resolved, .afterPlay play played [])
-    else
-      let (cs, wasEthereal) := finishCardSegment enchanted (env.behaviorReg enchanted) play played
-      let done := CombatHistoryEntryEx.cardPlayFinished cs.roundNumber cs.currentSide play wasEthereal
-      let listeners := if cs.isInProgress then snapshotCombatListeners cs else []
-      ({ resolved with combat := cs, history := resolved.history ++ [done] }, .afterPlay play played listeners)
+    let (cs, wasEthereal) := finishCardSegment r.combat (env.behaviorReg r.combat) play source
+    let done := CombatHistoryEntryEx.cardPlayFinished cs.roundNumber cs.currentSide play wasEthereal
+    let listeners := if cs.isInProgress then snapshotCombatListeners cs else []
+    ({ r with combat := cs, history := r.history ++ [done] }, .afterPlay play source listeners :: rest)
+
+private def resolveEnchantment (env : EffectEnv) (stepIdx : Nat) (r : HeadlessCardResult)
+    (play : CardPlay) (source : CardInstance) (rest : List CardTask) :
+    Except String (HeadlessCardResult × List CardTask) := do
+  if (finishDeadOwnerEffect r.combat play.playerId).isSome then return (r, .afterPlay play source [] :: rest)
+  let played := r.combat.cardAtPlayFinish play source
+  let reg := env.behaviorReg r.combat
+  let (enchanted, step) := runCardEnchantmentOnPlay r.combat reg played play
+  let finish := fun (events : List CombatHistoryEntryEx) (attrs : List DamageAttribution) =>
+    let resolved := { r with combat := enchanted, history := r.history ++ events,
+                             attributions := r.attributions ++ attrs }
+    beginAfterPlay env resolved play played rest
+  match step with
+  | some (.awaitDraw owner count) =>
+    let draw ← playerEffect env enchanted owner (discard (EffectM.drawFor owner count))
+    return ({ r with combat := enchanted }, draw :: .finishEnchantment play played :: rest)
+  | none => return beginAfterPlay env { r with combat := enchanted } play played rest
+  | some (.draw owner cards) => return finish (cards.map (drawEffectEntry enchanted owner)) []
+  | some (.block owner amount) =>
+    return finish [.blockGained enchanted.roundNumber enchanted.currentSide owner amount
+      BlockProps.card (some played.instanceId)] []
+  | some (.selfDamage owner amount props results) =>
+    let some target := r.combat.findCreature owner | return beginAfterPlay env { r with combat := enchanted } play played rest
+    let (hist, attr) := describeDamageHit r.combat enchanted reg stepIdx (some owner) target
+      amount props (some played) .all results
+    let active := r.combat.isInProgress && !r.combat.isEnding && !isCombatEnding r.combat reg
+    return finish (if active then hist else []) [attr]
 
 private def dispatchLateAfterPlay (env : EffectEnv) (state : CombatState) (play : CardPlay)
     (source : CardInstance) : CombatState :=
@@ -334,11 +348,6 @@ private def prependAutoPlay (cards : List CardInstance) (type : AutoPlayType) (f
     (forcedTarget : Option CreatureId := none) (upgradeBeforePlay : Bool := false)
     (rest : List CardTask) (skipXCapture : Bool := false) : List CardTask :=
   if cards.isEmpty then rest else .autoPlay cards type forceExhaust forcedTarget upgradeBeforePlay skipXCapture :: rest
-
-private def playerEffect (env : EffectEnv) (cs : CombatState) (pid : PlayerId)
-    (eff : EffectM Unit) : Except String CardTask := do
-  let some p := cs.findPlayer pid | throw "missing effect owner"
-  return .runEffect (env.toEffectCtx (some pid) p.creatureId) eff
 
 private def runOrdinaryAfterPlay (env : EffectEnv) (play : CardPlay) (source : CardInstance)
     (cs : CombatState) (listeners : List ListenerRef) :
@@ -826,8 +835,12 @@ private def runCardTasksCore (env : EffectEnv) (actionOwner : PlayerId) (stepIdx
             fun chosen => CardTask.runEffect ctx (resume chosen) :: rest
           runCardTasksCore env owner stepIdx deferAutomatic vakuuAutoSelect n queue next
   | n + 1, .finishEffect play source :: rest, r =>
-      let (next, work) := beginAfterPlay env stepIdx r play source
-      runCardTasksCore env actionOwner stepIdx deferAutomatic vakuuAutoSelect n (work :: rest) next
+      match resolveEnchantment env stepIdx r play source rest with
+      | .error msg => { r with error := some msg }
+      | .ok (next, work) => runCardTasksCore env actionOwner stepIdx deferAutomatic vakuuAutoSelect n work next
+  | n + 1, .finishEnchantment play source :: rest, r =>
+      let (next, work) := beginAfterPlay env r play source rest
+      runCardTasksCore env actionOwner stepIdx deferAutomatic vakuuAutoSelect n work next
   | n + 1, .finishEnemyMove :: rest, r =>
       let finished := endCreatureAction r.combat (env.behaviorReg r.combat)
       let (combat, outcome) := checkWinCondition (checkAllPlayersDead finished) (env.behaviorReg finished)

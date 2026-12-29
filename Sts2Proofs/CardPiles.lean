@@ -138,8 +138,26 @@ theorem disabled_resourceEnchantments_skip_command (cs : CombatState) (reg : Beh
     (entry : String) (hEntry : entry = "SWIFT" ∨ entry = "SOWN") (amount : Int) :
     (runCardEnchantmentOnPlay cs reg
       { card with enchantment := some { modelId := ModelId.mkEnchantment entry, amount, disabled := true } }
-      play subs).1 = cs := by
+      play subs) = (cs, none) := by
   rcases hEntry with rfl | rfl <;> rfl
+
+/-- An interactive Swift leaves both the draw pile and its history untouched until resumed. -/
+theorem swift_defers_entire_draw (cs : CombatState) (reg : BehaviorRegistry)
+    (card : CardInstance) (play : CardPlay) (subs : List (ModId × ModelId)) (amount : Int)
+    (interactive : hasInteractiveDrawOrShuffleHook cs reg subs = true) :
+    runCardEnchantmentOnPlay cs reg
+      { card with enchantment := some { modelId := ModelId.mkEnchantment "SWIFT", amount } } play subs =
+      (cs, some (.awaitDraw card.ownerId amount.toNat)) := by
+  simp [runCardEnchantmentOnPlay, interactive]
+
+/-- Without interactive hooks Swift performs exactly one normal draw batch. -/
+theorem swift_synchronous_draw (cs : CombatState) (reg : BehaviorRegistry)
+    (card : CardInstance) (play : CardPlay) (subs : List (ModId × ModelId)) (amount : Int)
+    (plain : hasInteractiveDrawOrShuffleHook cs reg subs = false) :
+    (runCardEnchantmentOnPlay cs reg
+      { card with enchantment := some { modelId := ModelId.mkEnchantment "SWIFT", amount } } play subs).1 =
+      (drawCards cs reg card.ownerId amount.toNat false subs).1 := by
+  simp [runCardEnchantmentOnPlay, plain]
 
 theorem countMatching_eq_allCards (p : PlayerPiles) (pred : CardInstance → Bool) :
     p.countMatching pred = p.allCards.countP pred := by

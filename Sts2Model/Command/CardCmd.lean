@@ -819,18 +819,22 @@ def startCardSegment (cs : CombatState) (reg : BehaviorRegistry) (card : CardIns
   let (started, play) := captureCardPlayObservers cs reg card play subs
   (started.recordHistory (.cardPlayStarted started.turnStamp { play with kind := card.cardType } card.tags), play)
 
-inductive CardEnchantmentReceipt where
+inductive CardEnchantmentStep where
   | block (owner : CreatureId) (amount : Int)
   | selfDamage (owner : CreatureId) (amount : Dec) (props : ValueProp) (results : List DamageResult)
   | draw (owner : PlayerId) (cards : List CardInstance)
+  | awaitDraw (owner : PlayerId) (count : Nat)
 
 /-- Resolve the attached enchantment's `OnPlay` after the card body, using
-    the same CardPlay so powered Block listeners see the correct segment. -/
+    the same CardPlay so powered Block listeners see the correct segment.
+    Swift.cs:15–20 awaits all draw hooks before CardModel.cs:2159 records completion. -/
 def runCardEnchantmentOnPlay (cs : CombatState) (reg : BehaviorRegistry) (card : CardInstance)
-    (play : CardPlay) (subs : List (ModId × ModelId) := []) : CombatState × Option CardEnchantmentReceipt := Id.run do
+    (play : CardPlay) (subs : List (ModId × ModelId) := []) : CombatState × Option CardEnchantmentStep := Id.run do
   let some enchantment := card.enchantment | return (cs, none)
   if enchantment.modelId == ModelId.mkEnchantment "SWIFT" then
     if enchantment.disabled then return (cs, none)
+    if hasInteractiveDrawOrShuffleHook cs reg subs then
+      return (cs, some (.awaitDraw card.ownerId enchantment.amount.toNat))
     let (next, drawn) := drawCards cs reg card.ownerId enchantment.amount.toNat false subs
     return (next, if drawn.isEmpty then none else some (.draw card.ownerId drawn))
   if enchantment.modelId == ModelId.mkEnchantment "SOWN" then
@@ -921,7 +925,11 @@ private def playSegments (reg : BehaviorRegistry) (actor : CreatureId) (source :
       let after := effectFn started startedPlay
       if (after.findCreature actor).any Creature.isDead then return after
       let played := after.cardAtPlayFinish startedPlay card
-      let (enchanted, _) := runCardEnchantmentOnPlay after reg played startedPlay subs
+      let (state, step) := runCardEnchantmentOnPlay after reg played startedPlay subs
+      let enchanted := match step with
+        | some (.awaitDraw owner count) => (drawCards state reg owner count false subs).1
+        | _ => state
+      if let some msg := enchanted.deathEffectError then throw msg
       if (enchanted.findCreature actor).any Creature.isDead then return enchanted
       let (finished, _) := finishCardSegment enchanted reg startedPlay played subs
       let observed ← dispatchAfterCardPlayed finished reg played startedPlay subs

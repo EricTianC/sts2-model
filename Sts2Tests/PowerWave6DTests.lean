@@ -562,6 +562,35 @@ private def emptyHandDraw : Except String Bool := do
     autoIds opening == [21] && (pilesOf opening.combat 1).hand.isEmpty &&
     (pilesOf opening.combat 1).draw.map (·.instanceId) == [22]
 
+private def swiftDrawResume : Except String Bool := do
+  let swift := fun (card : CardInstance) (amount : Int) =>
+    { card with enchantment := some { modelId := ModelId.mkEnchantment "SWIFT", amount } }
+  let p := mkPlayer (hand := [swift (defend 20) 2]) (draw := [swift (strike 21) 1, defend 22])
+    (discard := [defend 23])
+  let cs := mkState [p] [mkAlly (powers := [hellraiser, stratagem])] [mkEnemy 200]
+  let env := vanillaEffectEnv
+  let (rejected, ok) := playCard cs (env.behaviorReg cs) 1 20 (some 101)
+  let wait := execPlayCardHeadless env cs 1 20 (some 101)
+  -- The inner Strike drew #22 and finished. Take #23 on shuffle so #21 is drawn again.
+  let done ← pick wait [23]
+  let direct := execPlayCardHeadless env cs 1 20 (some 101) (choiceStream := [(1,0,.cards [23])])
+  let disabled := fun (s : CombatState) id => ((pilesOf s 1).findCard id).bind fun c => c.enchantment.map (·.disabled)
+  let events := fun (r : HeadlessCardResult) => r.history.filterMap fun
+    | .cardDrawn _ _ _ id false => some ("draw", id)
+    | .cardPlayFinished _ _ play _ => some ("end", play.cardId)
+    | _ => none
+  let plain := mkState [p] [mkAlly 101] [mkEnemy 200]
+  let fast := execPlayCardHeadless env plain 1 20 (some 101)
+  let (sync, true) := playCard plain (env.behaviorReg plain) 1 20 (some 101) | return false
+  return !ok && rejected == cs && events fast == [("draw",21), ("draw",22), ("end",20)] &&
+    (pilesOf sync 1).hand == (pilesOf fast.combat 1).hand && disabled sync 20 == some true &&
+    events wait == [("draw",21), ("draw",22), ("end",21)] && disabled wait.combat 20 == some false &&
+    disabled wait.combat 21 == some true && events done == [("draw",21), ("end",21), ("end",20)] &&
+    disabled done.combat 20 == some true && autoIds direct == [21,21] &&
+    (findC done.combat 200).currentHp == 68 && (findC done.combat 101).block == 5 &&
+    done.pending.isNone && done.combat == direct.combat && done.sync == direct.sync &&
+    wait.history ++ done.history == direct.history && wait.attributions ++ done.attributions == direct.attributions
+
 private def emptyHandShuffleResume : Except String Bool := do
   let p := { (mkPlayer (hand := [defend 20]) (draw := [strike 21]) (discard := [defend 22])) with
     relics := [{ modelId := ModelId.mkRelic "UNCEASING_TOP" }] }
@@ -606,7 +635,8 @@ def allPowerWave6DTests : List (String × Bool) :=
   , ("death_draw_resumes_before_cleanup_and_explosive_damage", deathDraw.toOption == some true)
   , ("spent_lizard_tail_clears_only_dead_orb_queue", spentTailAndDeath.toOption == some true)
   , ("empty_hand_draw_potion_preplay_and_opening", emptyHandDraw.toOption == some true)
-  , ("empty_hand_shuffle_resumes_after_early_strike", emptyHandShuffleResume.toOption == some true)
+  , ("empty_hand_shuffle_resumes_after_early_strike",
+      emptyHandShuffleResume.toOption == some true && swiftDrawResume.toOption == some true)
   ]
 
 end Sts2Tests.PowerWave6DTests
