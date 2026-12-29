@@ -172,9 +172,9 @@ private def play (request : Request) (fight : PartyBattle → List Json → Play
       observe run next .advance
   if let some seq := request.finalSeq then
     let some ended := request.endedSeq | throw "missing victory observation"
-    run ← checked (run.finishAct vanillaEffectEnv enterArchitectEncounter)
-    observe run seq .final
-    run ← checked (run.finishAct vanillaEffectEnv enterArchitectEncounter)
+    let (began, ready) ← checked (enterArchitect run)
+    observe began seq .final
+    run ← checked (ready.confirmVictory vanillaEffectEnv)
     observe run ended .ended
   else if request.endedSeq.isSome || run.allAt .nextAct then throw "missing act transition"
   observe run request.cleanupSeq .cleanup

@@ -193,27 +193,28 @@ private def bosses (n : Nat) (profile : RunConfig) : Except String Bool := do
     r := rewards
     for i in [:n] do r ← settleOffers r i
     if k < 2 then
-      if !r.allAt .nextAct || (r.finishAct env enterArchitectEncounter).isOk then return false
+      if !r.allAt .nextAct || (enterArchitect r).isOk then return false
       r ← advancePartyAct r
       let ancient ← vote r r.nav.actMap.startPoint
       -- Resume the controlled boss approach after the native ancient entry heal.
       r := { ancient with seats := ancient.seats.map fun seat => { seat with progress.phase := .map } }
     else
       let some second := map.secondBossPoint | throw "missing second boss"
-      if !r.allAt .map || (r.finishAct env enterArchitectEncounter).isOk then return false
+      if !r.allAt .map || (enterArchitect r).isOk then return false
       let endRoom ← vote r second
       if endRoom.encounter != r.rooms.secondBoss || endRoom.encounter == room.encounter then return false
       r ← (← lethal (← startPartyCombat endRoom)).settle env
       if r.nav.playerRngs != endRoom.nav.playerRngs then return false
       for i in [:n] do r ← r.choose env i .leaveRewards
-  let architect ← r.finishAct env enterArchitectEncounter
-  let win ← architect.finishAct env enterArchitectEncounter
+  let (began, architect) ← enterArchitect r
+  let win ← architect.confirmVictory env
   let rng := r.nav.runState.rngSet
   return r.allAt .nextAct && r.rooms.bossEncountersVisited == 2 && architect.allAt .finalEvent &&
-    win.allAt (.terminal .victory) && win.rooms == r.rooms.markVisited .event &&
+    began.rooms == r.rooms && began.nav.runState.rngSet == rng && architect.rooms == r.rooms.markVisited .event &&
+    architect.nav.runState.rngSet == win.nav.runState.rngSet && win.allAt (.terminal .victory) && win.rooms == architect.rooms &&
     win.nav.runState.rngSet == { rng with niche := rng.niche.nextULong.2 } &&
     win.nav.runState.players.all (fun p => p.deck.countP (·.modelId.entry == "ASCENDERS_BANE") ==
-      (if profile.mode == .dread then 3 else 1)) && !(win.finishAct env enterArchitectEncounter).isOk
+      (if profile.mode == .dread then 3 else 1)) && !(win.confirmVictory env).isOk
 
 private def economy : Except String Bool := do
   let r ← begin 2 (.standard 10)

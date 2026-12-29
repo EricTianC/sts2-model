@@ -162,16 +162,22 @@ def arrive (run : PartyRun) (env : EffectEnv) (coord : MapCoord)
   | none => return .ready arrived
   | some (kind, flight) => return .merchant arrived kind flight
 
-/-- ActChangeSynchronizer waits for everyone, including at the Architect. -/
-def finishAct (run : PartyRun) (env : EffectEnv) (finalEncounter : PartyRun → PartyRun) : Except String PartyRun := do
-  let action ← if run.allAt .nextAct && run.remainingActs.isEmpty then pure ExpeditionAction.enterFinalEvent
-    else if run.allAt .finalEvent then pure .confirmVictory
-    else throw "party is not ready for the final event"
-  -- The shared event's encounter is generated once, after BeginEvent and
-  -- before any player confirms victory (RunManager.cs:1327–1334).
-  let mut cur := if run.allAt .finalEvent then finalEncounter run else run
+/-- ActChangeSynchronizer joins the votes before entering the final event.
+    BeginEvent is observable before the shared encounter is instantiated. -/
+def beginFinalEvent (run : PartyRun) (env : EffectEnv) : Except String PartyRun := do
+  unless run.allAt .nextAct && run.remainingActs.isEmpty do throw "party is not ready for the final event"
+  let mut cur := run
   for i in [:run.seats.length] do
-    cur ← cur.updateSeat i (← (← cur.atSeat i).step env action)
+    cur ← cur.updateSeat i (← (← cur.atSeat i).step env .enterFinalEvent)
+  return cur
+
+/-- RunManager.WinRun reports the outcome before killing presentation actors.
+    The encounter has already been generated; confirmation never re-rolls it. -/
+def confirmVictory (run : PartyRun) (env : EffectEnv) : Except String PartyRun := do
+  unless run.allAt .finalEvent do throw "party is not at the final event"
+  let mut cur := run
+  for i in [:run.seats.length] do
+    cur ← cur.updateSeat i (← (← cur.atSeat i).step env .confirmVictory)
   return cur
 
 end Sts2Model.Run.PartyRun

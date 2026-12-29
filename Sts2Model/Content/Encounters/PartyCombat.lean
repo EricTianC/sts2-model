@@ -49,11 +49,18 @@ def startPartyCombat (run : PartyRun) : Except String PartyBattle := do
   let opened ← b.toDriver.opening vanillaEffectEnv rs
   return { b with toDriver := ← opened.runToInput vanillaEffectEnv }
 
-/-- TheArchitectEventEncounter spawns one Architect (9999–9999).
-    CombatState.cs:248 and Creature.cs:378–390 still sample the singleton. -/
-def enterArchitectEncounter (run : PartyRun) : PartyRun :=
-  { run with
-    rooms := run.rooms.markVisited .event
-    nav.runState.rngSet.niche := (run.nav.runState.rngSet.niche.nextInt 1).2 }
+/-- RunManager.cs:1327–1334,1435. Return the BeginEvent observation and
+    the decision boundary after MarkRoomVisited. TheArchitectEventEncounter
+    still consumes a singleton HP roll (Creature.cs:378–390). -/
+def enterArchitect (run : PartyRun) : Except String (PartyRun × PartyRun) := do
+  let began ← run.beginFinalEvent vanillaEffectEnv
+  let ready := { began with
+    rooms := began.rooms.markVisited .event
+    nav.runState.rngSet.niche := (began.nav.runState.rngSet.niche.nextInt 1).2 }
+  return (began, ready)
+
+def advanceParty (run : PartyRun) : Except String PartyRun := do
+  if run.remainingActs.isEmpty then return (← enterArchitect run).2
+  advancePartyAct run
 
 end Sts2Model.Content

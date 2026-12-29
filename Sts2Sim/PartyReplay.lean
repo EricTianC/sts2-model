@@ -130,8 +130,8 @@ private def Session.step (s : Session) (xs : List String) : Except String Sessio
   | .room r, ["open"] => return .room (← r.openTreasure env)
   | .room r, "treasure" :: votes => return .room (← r.resolveTreasure env (← votes.mapM treasureVote))
   | .room r, ["advance"] =>
-    if r.remainingActs.isEmpty then return .room (← r.finishAct env enterArchitectEncounter)
-    return .room (← advancePartyAct r)
+    if r.allAt .finalEvent then return .room (← r.confirmVictory env)
+    return .room (← advanceParty r)
   | .room r, [slot,"mend",target] => return .room (← r.mend env (← nat slot) (← nat target))
   | .room r, slot :: action => return .room (← r.choose env (← nat slot) (← personal action))
   | _, [] => throw "empty action"

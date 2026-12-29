@@ -10,10 +10,6 @@ open Run
 def vanillaDecisionRules : DecisionRules where
   env := vanillaEffectEnv
   setup := setupPartyCombat
-  rooms := {
-    travel := travelParty
-    advance := fun r => if r.remainingActs.isEmpty then r.finishAct vanillaEffectEnv enterArchitectEncounter
-                        else advancePartyAct r
-    confirm := fun r => r.finishAct vanillaEffectEnv enterArchitectEncounter }
+  rooms := { travel := travelParty, advance := advanceParty, confirm := fun r => r.confirmVictory vanillaEffectEnv }
 
 end Sts2Model.Content

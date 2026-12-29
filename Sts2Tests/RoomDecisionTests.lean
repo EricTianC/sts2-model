@@ -1,15 +1,12 @@
 import Sts2Tests.Fixtures.RunFixture
-import Sts2Model.Run.RoomDecision
+import Sts2Model.Content.Encounters.Decisions
 
 namespace Sts2Tests.RoomDecisionTests
 
 open Sts2Model.Core Sts2Model.Model Sts2Model.Run Sts2Model.Content
 open Sts2Tests.RunFixture (env start begin room vote)
 
-private def hooks : RoomHooks :=
-  { travel := travelParty
-    advance := fun r => if r.remainingActs.isEmpty then r.finishAct env enterArchitectEncounter else advancePartyAct r
-    confirm := fun r => r.finishAct env enterArchitectEncounter }
+private def hooks := vanillaDecisionRules.rooms
 
 private def prompt (r : PartyRun) (slot : Nat) (action : RoomAction) : Except String RoomSelection := do
   let some d := (← r.roomDecisions env slot).find? (·.action == action) | throw "choice not offered"
