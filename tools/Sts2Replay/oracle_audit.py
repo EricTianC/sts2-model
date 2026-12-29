@@ -96,7 +96,8 @@ def _selection(payload: dict, evidence: dict) -> int:
             if evidence["max"] != 1:
                 raise ValueError("choice screen bounds")
         elif source == "CardReward" or source in _GRID_SOURCES:
-            if source == "CardReward" and (evidence["min"], evidence["max"]) != (0, 1):
+            # Draft.OfferRewards sets CanSkip=false; CardReward defaults to true.
+            if source == "CardReward" and (evidence["min"] not in (0, 1) or evidence["max"] != 1):
                 raise ValueError("reward bounds")
             expected = selected
         else:

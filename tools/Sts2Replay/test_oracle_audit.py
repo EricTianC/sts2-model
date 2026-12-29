@@ -216,6 +216,15 @@ class OracleAuditTests(unittest.TestCase):
         reply["oracle_audit"]["min"] = 1
         self.assertEqual(_audit(rows)["oracle"], "INVALID")
 
+    def test_mandatory_draft_reward_requires_exactly_one_offered_position(self):
+        rows = _trace()
+        reply = rows[2]
+        for selected in ([2], [], [-1], [3], [0, 2]):
+            reply["oracle_audit"] = dict(source="CardReward", min=1, max=1, options=3, selected=selected)
+            reply["payload"]["indexes"] = selected
+            self.assertEqual(_audit(rows)["trusted"], selected == [2], selected)
+        reply["oracle_audit"]["max"] = 2
+        self.assertEqual(_audit(rows)["oracle"], "INVALID")
     def test_terminal_counters_and_patch_integrity_override_claimed_health(self):
         for field in ("game_errors_logged", "unobserved_task_exceptions", "network_attempts",
                       "off_thread_continuations", "deferred_calls_dropped"):
