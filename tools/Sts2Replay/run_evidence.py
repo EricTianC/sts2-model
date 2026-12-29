@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import date
 import json
 from pathlib import Path
 import re
@@ -68,6 +69,52 @@ def _historical_identity(identity: dict) -> None:
         _require(re.fullmatch('[0-9a-f]{64}', digest), 'invalid archived verifier digest')
 
 
+def validate_config(config: dict) -> None:
+    """One source of truth for the allowed reset payload. Daily has no override surface."""
+    _require(isinstance(config, dict), 'invalid natural run configuration')
+    mode = config.get('game_mode')
+    if 'ui_unlock_state' in config:
+        ui = config['ui_unlock_state']
+        required = {'number_of_runs', 'wongo_points', 'unlocked_epochs', 'encounters_seen'}
+        _require(isinstance(ui, dict) and required <= ui.keys() <= required | {'discovered_acts'}
+                 and oracle_audit._nat(ui['number_of_runs']) and oracle_audit._nat(ui['wongo_points']),
+                 'invalid account progress')
+        for key in ('unlocked_epochs', 'encounters_seen', 'discovered_acts'):
+            entries = ui.get(key, [])
+            _require(isinstance(entries, list) and all(map(oracle_audit._text, entries))
+                     and len(set(entries)) == len(entries), 'invalid profile ' + key)
+        if not ui['number_of_runs']:
+            _require('discovered_acts' in ui and not any(ui.values()), 'new account already has progress')
+    keys = config.keys() - {'ui_unlock_state'}
+    if mode == 'Daily':
+        _require(keys == {'game_mode', 'daily_date'} and isinstance(config['daily_date'], str)
+                 and date.fromisoformat(config['daily_date']).isoformat() == config['daily_date'],
+                 'expected Daily with only a YYYY-MM-DD date')
+        return
+    custom = config.get('is_custom', False)
+    required = {'seed', 'character', 'ascension', 'game_mode'}
+    _require(required <= keys <= required | {'is_custom', 'modifiers'} and type(custom) is bool
+             and oracle_audit._text(config['seed']) and oracle_audit._text(config['character'])
+             and mode in ('Standard', 'Dread', 'Blitz') and oracle_audit._nat(config['ascension'])
+             and config['ascension'] <= (5 if mode == 'Blitz' else 10)
+             and (mode != 'Dread' or config['ascension'] == 10), 'invalid natural run configuration')
+    if 'modifiers' in config:
+        rows = config['modifiers']
+        _require(custom and isinstance(rows, list), 'modifiers require a custom run')
+        found = set()
+        for row in rows:
+            _require(isinstance(row, dict) and {'id'} <= row.keys() <= {'id', 'character'}
+                     and all(map(oracle_audit._text, row.values()))
+                     and ('character' in row) == (row['id'] == 'CHARACTER_CARDS'), 'invalid modifier')
+            key = row['id'], row.get('character')
+            _require(key not in found, 'duplicate modifier')
+            found.add(key)
+
+
+def _modifier_key(row: dict) -> tuple:
+    return row['id'], row.get('character', '')
+
+
 def _header(report: dict, path: Path, *, live: bool, historical: bool) -> None:
     _require(report['schema'] == 'sts2.run-differential.v1' and oracle_audit._text(report['id'])
              and oracle_audit._text(report['policy']) and type(report['policy_seed']) is int
@@ -78,11 +125,7 @@ def _header(report: dict, path: Path, *, live: bool, historical: bool) -> None:
     _require(isinstance(report['actions'], list) and isinstance(report['frames'], list)
              and len(report['frames']) == len(report['actions']) + 1, 'incomplete decision prefix')
     config = report['config']
-    _require(config.keys() <= {'seed', 'character', 'ascension', 'game_mode', 'ui_unlock_state'}
-             and oracle_audit._text(config['seed']) and oracle_audit._text(config['character'])
-             and config['game_mode'] in ('Standard', 'Dread') and oracle_audit._nat(config['ascension'])
-             and config['ascension'] <= 10 and (config['game_mode'] != 'Dread' or config['ascension'] == 10),
-             'invalid natural run configuration')
+    validate_config(config)
     _require(oracle_audit._text(report['trace_path']) and path.suffix == '.sts2rec'
              and campaign_store.digest(path) == report['trace_sha256'], 'native trace digest mismatch')
     if historical:
@@ -94,7 +137,7 @@ def _header(report: dict, path: Path, *, live: bool, historical: bool) -> None:
 def _launch(row: dict, config: dict) -> None:
     player, = row['payload']['players']
     _require(player['player_net_id'] == '1' and oracle_audit._nat(player['number_of_runs'])
-             and player['number_of_runs'] > 0, 'invalid solo launch')
+             and (player['number_of_runs'] > 0 or 'ui_unlock_state' in config), 'invalid solo launch')
     for key in ('unlocked_epoch_ids', 'encounters_seen'):
         values = player[key]
         _require(isinstance(values, list) and all(map(oracle_audit._text, values))
@@ -103,8 +146,10 @@ def _launch(row: dict, config: dict) -> None:
         _require('oracle_audit' not in row, 'unrequested UI launch')
         return
     ui = config['ui_unlock_state']
-    _require(oracle_audit._nat(ui['wongo_points']), 'invalid Wongo points')
-    _equal(row['oracle_audit'], {'ui_unlock_state': True, 'wongo_points': ui['wongo_points']}, 'UI launch')
+    profile = {'ui_unlock_state': True, 'wongo_points': ui['wongo_points']}
+    if 'discovered_acts' in ui:
+        profile['discovered_acts'] = sorted(ui['discovered_acts'])
+    _equal(row['oracle_audit'], profile, 'UI launch')
     _equal(ui['number_of_runs'], player['number_of_runs'], 'run count')
     _equal(sorted(ui['unlocked_epochs']), sorted(player['unlocked_epoch_ids']), 'unlocked epochs')
     _equal(sorted(ui['encounters_seen']), sorted(player['encounters_seen']), 'seen encounters')
@@ -139,8 +184,27 @@ class _Trace:
     def __init__(self, report: dict):
         self.report = report
         self.config = report['config']
-        self.character = self.config['character'].strip().upper()
-        self.session = f'headless_{self.character.lower()}_{self.config["seed"]}'
+        custom = self.config.get('is_custom', False)
+        self.modifiers = []
+        if custom or self.config['game_mode'] == 'Daily':
+            setup = report['frames'][0]['observed']['setup']
+            _equal(setup['is_custom'], custom, 'custom mode')
+            self.modifiers = setup['modifiers']
+        if self.config['game_mode'] == 'Daily':
+            self.seed = '_'.join(reversed(self.config['daily_date'].split('-'))) + '_1P'
+            self.character = setup['character']
+            self.level = setup['ascension']
+            _require(len(self.modifiers) == 3, 'incomplete daily roll')
+        else:
+            self.seed = self.config['seed']
+            self.character = self.config['character'].strip().upper()
+            self.level = self.config['ascension']
+            if custom:
+                self.seed = self.seed.strip().upper().replace('O', '0').replace('I', '1')
+                expected = self.config.get('modifiers', [])
+                _equal(sorted(self.modifiers, key=_modifier_key), sorted(expected, key=_modifier_key), 'custom modifiers')
+        self.session = f'headless_{self.character.lower()}_{self.seed}'
+        self.pending = None
         self.seq = self.step = self.combat = self.history = self.reloads = 0
         self.act = -1
         self.room_entered = False
@@ -284,11 +348,12 @@ class _Trace:
         player, = run['players']
         _require(snap['is_run_in_progress'] is True and player['net_id'] == '1'
                  and player['character_id'] == 'CHARACTER.' + self.character
-                 and run['run_rng_set']['string_seed'] == self.config['seed']
+                 and run['run_rng_set']['string_seed'] == self.seed
                  and run['game_mode'] == self.config['game_mode'], 'run identity')
-        _equal(run['ascension_level'], self.config['ascension'], 'ascension')
+        _equal(run['ascension_level'], self.level, 'ascension')
         if run['run_state_mode'] == 'full':
-            _require(run['is_custom_game'] is False and run['modifiers'] == [], 'constructed run')
+            _equal(run['is_custom_game'], self.config.get('is_custom', False), 'run mode')
+            _equal(run['modifiers'], ['MODIFIER.' + m['id'] for m in self.modifiers], 'run modifiers')
         else:
             _require(run['run_state_mode'] == 'combat_dynamic' and self.audit.setup and kind not in (
                 'run_decision', 'combat_ended', 'run_cleanup', 'run_ended'), 'missing full snapshot')
@@ -331,8 +396,14 @@ class _Trace:
             elif kind in ('choose_event_option', 'confirm_victory'):
                 _equal(payload['chosen_option_index'], action.get('index', 0), 'event selection')
             elif kind == 'answer_choice':
+                _require(self.pending is not None, 'answer without a pending choice')
                 _equal(payload['choice_id'], action['choice_id'], 'choice reply')
-                _equal(event['audit']['selected'], action['option_indices'], 'choice selection')
+                evidence = event['audit']
+                if self.pending['source'] == 'CardReward':
+                    _equal([evidence[k] for k in ('source', 'min', 'max', 'options')],
+                           ['CardReward', self.pending['min_select'], self.pending['max_select'],
+                            len(self.pending['options'])], 'reward offer bounds')
+                _equal(evidence['selected'], action['option_indices'], 'choice selection')
         self.inputs.clear()
 
     def decision(self, row: dict) -> tuple[dict, dict]:
@@ -357,10 +428,14 @@ class _Trace:
         issues = oracle_audit.terminal_health_issues(audit)
         _require(not issues and audit['mode'] == 'natural_run', 'unhealthy decision: ' + ', '.join(issues))
         pending = obs['pending_choice']
+        self.pending = pending
         _equal(audit['pending_choice_id'], pending['choice_id'] if pending is not None else None, 'pending selection')
         if pending is not None:
             _require(('1', pending['choice_id']) in self.audit.pending, 'unreserved selection')
             _equal(legal['actions'], [{'kind': 'answer_choice', 'choice': pending}], 'choice domain')
+            if pending['source'] == 'CardReward':
+                _require({'id': 'DRAFT'} in self.modifiers and not pending['cancelable']
+                         and pending['min_select'] == pending['max_select'] == 1, 'missing mandatory draft pick')
         _require(oracle_audit._nat(audit['reward_depth']) and oracle_audit._nat(audit['pending_operations'])
                  and (audit['reward_depth'] > 0) == (obs['reward_set_id'] is not None)
                  and type(audit['rewards_complete']) is bool and isinstance(obs['rewards'], list),
@@ -382,6 +457,11 @@ class _Trace:
                               ('game_mode', run['game_mode']), ('ascension', run['ascension_level']),
                               ('hp', player['current_hp']), ('reloads', self.reloads)):
             _equal(progress[key], expected, 'run progress ' + key)
+        if 'seed' in progress or self.modifiers or self.config.get('is_custom'):
+            for key, expected in (('seed', self.seed), ('character', self.character),
+                                  ('is_custom', self.config.get('is_custom', False)),
+                                  ('modifiers', self.modifiers), ('daily_date', self.config.get('daily_date'))):
+                _equal(progress[key], expected, 'run setup ' + key)
         _equal(run['current_act_index'], self.act, 'current act')
         room = run['room_stack'][0]
         _equal([room['room_class'], room['room_type']], [obs['room_type'], obs['room_kind']], 'current room')
@@ -457,7 +537,53 @@ def _frames(trace: _Trace, path: Path) -> None:
              'invalid verdict error')
 
 
-def _reexecute(report: dict) -> None:
+def check_fight(run, actions: list[dict]) -> dict:
+    """Only the real solo driver may certify a nonempty, complete winning line."""
+    _require(isinstance(actions, list) and bool(actions), 'empty battle certificate')
+    answer = run({'mode': 'decision', 'op': 'check', 'actions': actions})
+    if 'error' in answer:
+        raise ValueError(answer['error'])
+    _require(answer['status'] == 'verified' and answer['outcome'] == 'victory'
+             and answer['steps'] == len(actions), 'invalid battle certificate')
+    return answer
+
+
+def _fight_roots(report: dict) -> dict[int, dict]:
+    if report['policy'] != 'search':
+        _require('search' not in report, 'unbound search claims')
+        return {}
+    search = report['search']
+    _require(search['outside_combat'] == search['on_incomplete'] == 'survival', 'invalid search policy')
+    limits = search['limits']
+    _require(all(oracle_audit._nat(limits[k]) for k in ('max_depth', 'max_nodes')), 'invalid search limits')
+    roots = {}
+    previous = -1
+    for fight in search['fights']:
+        step = fight['step']
+        _require(oracle_audit._nat(step) and step < len(report['frames']) and step not in roots, 'invalid search root')
+        frame = report['frames'][step]
+        view = frame['observed']
+        _require(view['phase'] == 'combat' and previous < fight['index'] == view['combat_index']
+                 and frame['predicted'] is not None and not frame['differences'], 'unmatched combat root')
+        previous = fight['index']
+        _require(oracle_audit._nat(fight['stats']['nodes']) and fight['stats']['nodes'] <= limits['max_nodes']
+                 and oracle_audit._nat(fight['stats']['deepest']) and fight['stats']['deepest'] <= limits['max_depth'],
+                 'search exceeded budget')
+        if fight['status'] == 'won':
+            xs = fight['actions']
+            _require(isinstance(xs, list) and 0 < len(xs) <= limits['max_depth'], 'invalid witness length')
+            prefix = report['actions'][step:step + len(xs)]
+            _equal(prefix, xs[:len(prefix)], 'played witness prefix')
+            if report['status'] == 'MATCH':
+                _require(len(prefix) == len(xs), 'truncated witness in a complete run')
+        else:
+            _require(fight['status'] == 'incomplete' and 'actions' not in fight and 'certificate' not in fight
+                     and fight['reason'] in ('node_limit', 'depth_limit', 'execution_error', 'no_decisions', 'exhausted'),
+                     'invalid incomplete search result')
+        roots[step] = fight
+    return roots
+
+def _reexecute(report: dict, roots: dict[int, dict]) -> None:
     with replay_worker.driver() as run:
         for step, frame in enumerate(report['frames']):
             try:
@@ -467,6 +593,9 @@ def _reexecute(report: dict) -> None:
                     return
                 raise
             _equal(frame['predicted'], predicted, f'Lean prediction at step {step}')
+            if step in roots and roots[step]['status'] == 'won':
+                fight = roots[step]
+                _equal(fight['certificate'], check_fight(run, fight['actions']), f'battle certificate at step {step}')
 
 
 def _check(report: dict, path: Path, *, live: bool, historical: bool) -> list[str]:
@@ -475,8 +604,9 @@ def _check(report: dict, path: Path, *, live: bool, historical: bool) -> list[st
         _header(report, path, live=live, historical=historical)
         trace = _Trace(report)
         _frames(trace, path)
+        roots = _fight_roots(report)
         if not (live or historical):
-            _reexecute(report)
+            _reexecute(report, roots)
     except (KeyError, IndexError, TypeError, AttributeError, ValueError, OverflowError, RuntimeError,
             OSError, EOFError, zlib.error, StopIteration) as exc:
         where = f'seq {trace.seq}' if trace else 'report'

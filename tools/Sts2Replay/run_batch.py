@@ -26,7 +26,7 @@ else:
     import run_reduction
 
 
-_POLICIES = ('survival', 'coverage_guided', 'survival', 'adversarial', 'random_legal')
+_POLICIES = ('survival', 'coverage_guided', 'search', 'adversarial', 'random_legal')
 
 
 def schedule(seed: int, count: int, *, policy: str | None = None) -> list[dict]:
@@ -38,7 +38,7 @@ def schedule(seed: int, count: int, *, policy: str | None = None) -> list[dict]:
         rng = random.Random(f'{seed}:{i}')
         text = ''.join(rng.choices('0123456789ABCDEFGHJKLMNPQRSTUVWXYZ', k=12))
         character = headless.ALL_CHARACTERS[i % len(headless.ALL_CHARACTERS)]
-        config = run_differential.standard(text, character, i % 11)
+        config = run_differential.seeded(text, character, i % 11)
         result.append(dict(id=f'run_{seed}_{i:05d}', config=config, policy=policy or _POLICIES[i % len(_POLICIES)],
                            policy_seed=rng.getrandbits(64)))
     return result

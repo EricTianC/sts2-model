@@ -103,7 +103,11 @@ def signature(report: Record) -> str:
         delta = {k: first[k] for k in ("category", "path", "observed", "predicted")}
         sites = [_site(frames[i]["observed"], first["path"]) for i in range(max(0, step - 1), step + 1)]
         sites.append(_site(frames[step]["predicted"], first["path"]))
-        profile = [report["config"][k] for k in ("character", "game_mode", "ascension")]
+        config = report["config"]
+        setup = frames[0]["observed"].get("setup", config)
+        profile = [setup["character"], config["game_mode"], setup["ascension"]]
+        if "modifiers" in setup:
+            profile.append(setup["modifiers"])
         return _digest([profile, delta, _trigger(frames, step), sites])
     except (KeyError, IndexError, TypeError, AttributeError) as exc:
         raise ValueError(f"malformed first divergence: {exc}") from exc
@@ -113,7 +117,7 @@ def _branch(view: Record) -> Record:
     state = view["state"]
     return {
         "location": {k: view[k] for k in ("act", "floor", "coord", "combat_index", "phase", "terminal",
-                                          "encounter", "event", "offers", "stock", "treasure", "rewards") if k in view},
+                                          "setup", "encounter", "event", "grant", "choices_remaining", "offers", "stock", "treasure", "rewards") if k in view},
         "choices": [a for a in view["legal"] if a["kind"] == "answer_choice"],
         "run": {k: state[k] for k in ("rng", "seed_u64", "room_cursors", "visited", "round_number", "current_side")
                 if k in state},

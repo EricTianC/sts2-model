@@ -49,6 +49,10 @@ def observed(observation: dict, legal_actions: dict) -> dict:
     result = {"phase": phase, "act": progress["act"], "floor": progress["floor"], "coord": progress["current"],
               "combat_index": observation["combat_index"], "terminal": progress["terminal"], "legal": actions,
               "dominion": progress["dominion"], "next_choice": next_choice}
+    if progress.get("is_custom") or progress["game_mode"] == "Daily":
+        result["setup"] = {k: progress[k] for k in ("character", "ascension", "is_custom", "modifiers")}
+    if phase in ("map", "rest") and progress.get("map") is not None:
+        result["map"] = progress["map"]
     if phase == "combat":
         result["state"] = protocol_projection.observed(source, "ongoing")
         result["encounter"] = observation["encounter"]
@@ -66,9 +70,25 @@ def observed(observation: dict, legal_actions: dict) -> dict:
         result["event"] = observation["event_id"]
         if phase == "ancient":
             result["offers"] = observation["ancient_offers"]
+        elif result["event"] == "NEOW":
+            item, = (a for a in legal_actions["actions"] if a["kind"] == "choose_event_option")
+            result["grant"] = item["text_key"]
     elif phase == "shop":
-        result["stock"] = [{k: e[k] for k in ("entry_id", "entry", "cost")}
-                           for e in observation["room_view"]["entries"] if e["stocked"]]
+        quotes = []
+        for entry in observation["room_view"]["entries"]:
+            if not entry["stocked"]:
+                continue
+            fields = ("entry_id", "entry", "cost")
+            if "choices_remaining" in observation["room_view"]:
+                fields += ("is_cursed",)
+                if entry["entry"] == "CardEnchant":
+                    fields += ("enchantment", "amount")
+                if entry["entry"] == "PrismaticCardReward":
+                    fields += ("character",)
+            quotes.append({k: entry[k] for k in fields})
+        result["stock"] = quotes
+        if "choices_remaining" in observation["room_view"]:
+            result["choices_remaining"] = observation["room_view"]["choices_remaining"]
     elif phase == "treasure":
         panel = observation["room_view"]
         result["treasure"] = [] if panel["completed"] else [r["entry"] for r in panel["relics"]]

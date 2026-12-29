@@ -125,6 +125,37 @@ class RunEvidenceTests(unittest.TestCase):
         self.repack()
         self.check('unexpected queue diagnostic')
 
+    def test_new_account_requires_witnessed_discovery_and_cannot_inherit_progress(self):
+        profile = dict(number_of_runs=0, unlocked_epochs=[], wongo_points=0, encounters_seen=[], discovered_acts=[])
+        self.report['config']['ui_unlock_state'] = profile
+        self.rows[5]['payload']['config']['ui_unlock_state'] = profile
+        self.rows[1]['payload']['players'][0].update(number_of_runs=0, unlocked_epoch_ids=[])
+        self.rows[1]['oracle_audit'] = dict(ui_unlock_state=True, wongo_points=0, discovered_acts=['ACT.UNDERDOCKS'])
+        self.repack()
+        self.check('UI launch mismatch')
+        profile['discovered_acts'] = ['ACT.UNDERDOCKS']
+        self.repack()
+        self.check('new account already has progress')
+
+    def test_lobby_rejects_mixed_dates_invalid_levels_and_broken_character_choices(self):
+        custom = dict(self.report['config'], is_custom=True)
+        cards = dict(id='CHARACTER_CARDS', character='FOOL')
+        for bad in [dict(game_mode='Daily', daily_date='2026-02-29'),
+                    dict(game_mode='Daily', daily_date='2024-02-29', seed='EXTRA'),
+                    dict(custom, game_mode='Dread', ascension=9), dict(custom, game_mode='Blitz', ascension=6),
+                    dict(custom, modifiers=[dict(id='CHARACTER_CARDS')]), dict(custom, modifiers=[cards, cards]),
+                    dict(custom, modifiers=[dict(id='DRAFT', character='FOOL')])]:
+            with self.subTest(config=bad), self.assertRaises(ValueError):
+                run_evidence.validate_config(bad)
+
+    def test_modifier_ids_cannot_attest_to_a_different_character_pool(self):
+        mods = [dict(id='CHARACTER_CARDS', character='REGENT')]
+        self.report['config'].update(is_custom=True, modifiers=mods)
+        self.rows[5]['payload']['config'].update(is_custom=True, modifiers=mods)
+        self.report['frames'][0]['observed']['setup'] = dict(is_custom=True, character='IRONCLAD', ascension=0,
+                                                            modifiers=[dict(id='CHARACTER_CARDS', character='FOOL')])
+        self.repack()
+        self.check('custom modifiers mismatch')
     def test_archived_prefix_cannot_be_promoted_or_shortened(self):
         self.check()
         self.report.update(status='MATCH', outcome='victory')

@@ -49,6 +49,8 @@ def _reward(reward: dict) -> dict:
         return {"potion": protocol.entry(reward["potion_id"], "POTION")}
     if kind == "Relic":
         return {"relic": protocol.entry(reward["relic_id"], "RELIC")}
+    if kind == "SpecialCard":
+        return {"special_card": _card(reward["card"])}
     if kind == "Card":
         return {"cards": [_card(c) for c in reward["cards"]]}
     raise ValueError(f"unsupported combat reward: {kind}")
