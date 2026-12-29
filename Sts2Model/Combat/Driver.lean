@@ -151,8 +151,8 @@ def checkInput (s : Driver) : Except String Unit := do
   unless s.outcome == .ongoing && s.combat.isInProgress do throw "combat is over"
 
 /-- Queue and execute one externally supplied player action. -/
-def step (s : Driver) (env : EffectEnv) (pid : PlayerId) (payload : ReplayActionPayload) :
-    Except String Driver := do
+def step (s : Driver) (env : EffectEnv) (pid : PlayerId) (payload : ReplayActionPayload)
+    (queued : Bool := false) : Except String Driver := do
   s.checkInput
   let cs := s.combat
   let some p := cs.findPlayer pid | throw s!"unknown player {pid}"
@@ -177,7 +177,9 @@ def step (s : Driver) (env : EffectEnv) (pid : PlayerId) (payload : ReplayAction
         if spec.isOpaque then throw s!"unmodeled card operation: {card.modelId.entry}"
         let r := execPlayCardHeadless (executable env) cs p.playerId id
           (if targetType == .self then some p.creatureId else target) 0 [] s.sync
-        if !r.accepted && r.error.isNone then throw s!"card cannot be played: {card.modelId.entry}"
+        -- PlayCardAction.cs:85–89 rechecks playability when the action reaches
+        -- the front. A cancelled play still consumes the queued action ID.
+        if !queued && !r.accepted && r.error.isNone then throw s!"card cannot be played: {card.modelId.entry}"
         pure r
     | .usePotion slot target =>
         let some pot := p.potions[slot]?.join | throw "empty potion slot"

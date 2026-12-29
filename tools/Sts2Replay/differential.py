@@ -1,4 +1,4 @@
-"""Differentially replay recorded combats or single plays against the native worker."""
+"""Differentially replay recorded runs, combats or single plays against the native worker."""
 
 from __future__ import annotations
 
@@ -17,10 +17,11 @@ from pathlib import Path
 from typing import Any
 
 if __package__:
-    from . import protocol, recording
+    from . import protocol, recording, run_replay
 else:
     import protocol
     import recording
+    import run_replay
 
 ROOT = Path(__file__).resolve().parents[2]
 Record = dict[str, Any]
@@ -57,7 +58,7 @@ def _alive_player_ids(snapshot: Record) -> set[int]:
             if p["creature_combat_id"] in alive_creatures}
 
 
-def _extract(path: Path, combat_index: int, context: Record) -> Record:
+def _extract(path: Path, combat_index: int, context: Record, *, steps_only=False) -> Record:
     first, last = recording.combat_bounds(path, combat_index)
     steps: list[Record] = []
     checkpoints = context["checkpoints"]
@@ -71,11 +72,13 @@ def _extract(path: Path, combat_index: int, context: Record) -> Record:
     in_flight: dict[int, Record] = {}
     paused: dict[int, Record] = {}
     resumed_ids: dict[int, int] = {}
+    queued_answers: dict[tuple[int, int], Record] = {}
     ready_players: set[int] = set()
     ready_round = 0
     turn_started_round = 0
     turn_start_checkpoint = None
     pending_turn_step: Record | None = None
+    awaiting_ready = False
     # Hook choice IDs are local to a chooser. An automatic pick has a
     # reservation and queue resume but no player_choice_received event.
     auto_phase_slots: dict[int, int] = {}
@@ -133,7 +136,8 @@ def _extract(path: Path, combat_index: int, context: Record) -> Record:
             if kind != "combat_setup":
                 raise ValueError("missing combat_setup")
             session = row["session_id"]
-            initial = protocol.initial(snapshot, payload)
+            if not steps_only:
+                initial = protocol.initial(snapshot, payload)
         if row["session_id"] != session:
             raise ValueError("session changed mid-combat")
         category = protocol.classify(row)
@@ -148,6 +152,12 @@ def _extract(path: Path, combat_index: int, context: Record) -> Record:
         if cs:
             enemy_turn = cs["current_side"] == "Enemy"
             _audit(snapshot, seq, previous, context["rng_audit"])
+        # Older recordings can go straight from the last ready player to
+        # the next side/round, without recording the ready action itself.
+        if awaiting_ready and (kind == "about_to_switch_to_enemy_turn" or
+                               (cs and (enemy_turn or cs["round_number"] > ready_round))):
+            pending_turn_step = emit("advance_turn")
+            awaiting_ready = False
         if category == "unknown_action":
             raise ValueError(f"seq {seq}: unsupported action {payload['action']['action_class']}")
         if kind == "action_before_execute":
@@ -187,31 +197,37 @@ def _extract(path: Path, combat_index: int, context: Record) -> Record:
                         resumed_old = matches[0]
                 if resumed_old is not None and resumed_old in paused:
                     meta = paused.pop(resumed_old)
-                    meta["action_id"] = action_id
+                    reservation = meta.pop("reservation", None)
+                    if reservation in queued_answers:
+                        meta["step"] = emit("answer", queued_answers.pop(reservation))
                     in_flight[action_id] = meta
                     continue
                 ensure_begin()
                 pending_turn_step = None
-                input_data = candidate_input
-                step = emit(input_data["kind"], {k: v for k, v in input_data.items() if k != "choices"})
-                inputs.append({"seq": seq, "action_id": action_id,
-                               **{k: v for k, v in input_data.items() if k != "choices"}})
-                in_flight[action_id] = {"kind": input_data["kind"], "class": action["action_class"],
-                                        "owner": input_data["player"], "instance_id": instance_id,
-                                        "input": input_key}
-                if input_data["kind"] in ("end_turn", "undo_end_turn"):
+                step = emit(input_key["kind"], input_key)
+                if step["kind"] == "play_card":
+                    step["queued"] = True
+                inputs.append({"seq": seq, "action_id": action_id, **input_key})
+                in_flight[action_id] = {"kind": step["kind"], "class": action["action_class"],
+                                        "owner": step["player"], "instance_id": instance_id,
+                                        "input": input_key, "step": step}
+                if step["kind"] in ("end_turn", "undo_end_turn"):
                     cur_round = cs["round_number"] if cs else turn_started_round
                     if cur_round != ready_round:
                         ready_players.clear()
                         ready_round = cur_round
-                    if input_data["kind"] == "end_turn":
-                        ready_players.add(input_data["player"])
+                    if step["kind"] == "end_turn":
+                        ready_players.add(step["player"])
                     else:
-                        ready_players.discard(input_data["player"])
+                        ready_players.discard(step["player"])
                 continue
         elif kind == "player_choice_reserved":
-            if cs and any(p["phase"] in ("AutoPrePlay", "AutoPostPlay") for p in cs["players"]):
-                auto_phase_slots[int(payload["player_net_id"])] = payload["choice_id"]
+            player = int(payload["player_net_id"])
+            meta = in_flight.get(row.get("active_action_id"))
+            if meta and meta["kind"] in ("play_card", "use_potion"):
+                meta["reservation"] = (player, payload["choice_id"])
+            elif cs and any(p["phase"] in ("AutoPrePlay", "AutoPostPlay") for p in cs["players"]):
+                auto_phase_slots[player] = payload["choice_id"]
             continue
         elif kind == "about_to_switch_to_enemy_turn" and flush_queued:
             # AutoPrePlay can end a turn without an external action returning.
@@ -225,16 +241,29 @@ def _extract(path: Path, combat_index: int, context: Record) -> Record:
             # CardSelectCmd.UndoEndTurnIfNecessary can revoke readiness
             # inside EndPlayerTurnAction before the hook starts executing.
             ready_players.discard(int(payload["player_net_id"]))
+            awaiting_ready = False
             continue
         elif kind == "action_enqueued" and (payload.get("action") or {}).get("action_class") == "ReadyToBeginEnemyTurnAction":
             # BeforeFlush has finished. The triggering action can be a card,
             # not just EndPlayerTurnAction. Never inject a player input for it.
-            flush_queued = True
+            if awaiting_ready and not in_flight and not paused:
+                if cs and not steps[-1]["observe"]:
+                    mark_observe(steps[-1], seq, snapshot, "ongoing", "before_flush")
+                pending_turn_step = emit("advance_turn")
+                awaiting_ready = False
+            else:
+                flush_queued = True
             continue
         elif kind == "action_cancelled":
             action = payload.get("action") or {}
             action_id = action.get("action_id")
             instance_id = action.get("instance_id")
+            # A queued card rechecks CanPlay during execution (PlayCardAction.cs:85–89).
+            # Compare the resulting state, without telling the simulator whether it succeeded.
+            executing = in_flight.get(action_id)
+            if (executing and executing["kind"] == "play_card" and executing["instance_id"] == instance_id
+                    and cs and not executing["step"]["observe"]):
+                mark_observe(executing["step"], seq, snapshot, "ongoing", "cancelled_play")
             if action_id is not None:
                 in_flight.pop(action_id, None)
                 paused.pop(action_id, None)
@@ -275,9 +304,19 @@ def _extract(path: Path, combat_index: int, context: Record) -> Record:
             for meta in paused.values():
                 if meta.get("auto_slot") == choice["choice"] and int(meta["owner"]) == choice["player"]:
                     del meta["auto_slot"]
-            # A BlockingPlayerChoiceContext completes inside the enemy move.
-            # A paused action instead resumes via its own answer step.
-            if pending_turn_step is not None and enemy_turn and not paused:
+            # CardSelectCmd.cs:668–705. A real answer arrives while the
+            # action is paused. It takes effect at queue execution, not at
+            # receipt; an automatic pick reserves a slot but sends nothing.
+            key = (choice["player"], choice["choice"])
+            waiting = next((m for m in paused.values() if m.get("reservation") == key), None)
+            if waiting is not None:
+                if key in queued_answers:
+                    raise ValueError(f"seq {seq}: duplicate choice {key}")
+                if cs and not in_flight and waiting["step"] is steps[-1]:
+                    mark_observe(steps[-1], seq, snapshot, "ongoing", "before_choice")
+                queued_answers[key] = choice
+            elif pending_turn_step is not None and enemy_turn and not paused:
+                # A BlockingPlayerChoiceContext completes inside the enemy move.
                 pending_turn_step.setdefault("choices", []).append(choice)
             else:
                 emit("answer", choice)
@@ -304,13 +343,17 @@ def _extract(path: Path, combat_index: int, context: Record) -> Record:
                 if cs and steps and not steps[-1]["observe"]:
                     mark_observe(steps[-1], seq, snapshot, "ongoing", "before_flush")
                 pending_turn_step = emit("advance_turn")
+                awaiting_ready = False
                 flush_queued = False
                 continue
             if meta.get("kind") == "end_turn":
                 alive = _alive_player_ids(snapshot)
                 post_play = cs and any(p["phase"] == "AutoPostPlay" for p in cs["players"])
                 if alive and alive.issubset(ready_players) and not post_play and not paused:
-                    pending_turn_step = emit("advance_turn")
+                    # CombatManager.cs:1565–1569,1693–1737. Ethereal and
+                    # other phase-one effects can finish asynchronously, or
+                    # end combat before the ready action is ever enqueued.
+                    awaiting_ready = True
                     continue
             if (cs and not in_flight and not paused and turn_started_round >= cs["round_number"] and steps):
                 last = steps[-1]
@@ -355,8 +398,12 @@ def _extract(path: Path, combat_index: int, context: Record) -> Record:
         if category == "external":
             raise ValueError(f"seq {seq}: unsupported in-combat input {kind}")
 
-    if initial is None or not steps or not any(step.get("observe") for step in steps):
+    if queued_answers:
+        raise ValueError(f"choice {next(iter(queued_answers))} never resumed")
+    if session is None or not steps or not any(step.get("observe") for step in steps):
         raise ValueError("no complete player-turn checkpoints")
+    if steps_only:
+        return {"steps": steps}
     return {"schema": REPLAY_INPUT_SCHEMA, "mode": "combat", "initial": initial, "steps": steps}
 
 
@@ -601,7 +648,18 @@ def differences(observed: Any, predicted: Any, path: str = ""):
         yield {"path": path, "observed": observed, "predicted": predicted}
 
 
-def _frame_payload(raw_frame: Any, index: int) -> tuple[int | None, Record | None, str | None]:
+def _run_combat_steps(path: Path, number: int, *, interrupted=False) -> tuple[list[Record], dict[int, Record]]:
+    context = {"inputs": [], "rng_audit": [], "checkpoints": {}, "checkpoint_issues": [], "complete": False}
+    steps = _extract(path, number, context, steps_only=True)["steps"]
+    expected = [seq for step in steps for seq in _checkpoint_seqs(step)]
+    if context["checkpoint_issues"]:
+        raise ValueError("; ".join(context["checkpoint_issues"]))
+    if context["complete"] == interrupted or expected != list(context["checkpoints"]):
+        raise ValueError(f"combat {number}: incomplete checkpoint sequence")
+    return steps, context["checkpoints"]
+
+
+def _frame_payload(raw_frame: Any, index: int, *, room=False) -> tuple[int | None, Record | None, str | None]:
     if not isinstance(raw_frame, dict):
         return None, None, f"malformed frame {index}: expected an object"
     if "seq" not in raw_frame:
@@ -614,6 +672,8 @@ def _frame_payload(raw_frame: Any, index: int) -> tuple[int | None, Record | Non
     state = raw_frame["state"]
     if not isinstance(state, dict):
         return seq, None, f"malformed checkpoint seq {seq}: state must be an object"
+    if room:
+        return seq, state, None
     missing = [key for key in ("outcome", "round_number", "current_side", "rng", "creatures", "players")
                if key not in state]
     if missing:
@@ -628,6 +688,8 @@ def _frame_payload(raw_frame: Any, index: int) -> tuple[int | None, Record | Non
 
 def _compare_frame(checkpoint: Record, predicted: Record) -> list[dict]:
     observed = checkpoint["observed"]
+    if checkpoint.get("room"):
+        return list(differences(observed, predicted))
     if not isinstance(observed, dict) or "outcome" not in observed:
         raise ValueError("observed checkpoint is malformed")
     if observed["outcome"] != "ongoing":
@@ -642,15 +704,30 @@ def _checkpoint_seqs(step: Record):
             yield step["afterTurnSeq"]
 
 
-def _analyze(path: Path, combat_index: int, run) -> tuple[Record, Record | None]:
+def _analyze(path: Path, combat_index: int | None, run, *, resume: Path | None = None) -> tuple[Record, Record | None]:
     report = {"schema": DIFFERENTIAL_SCHEMA, "source_file": path.name, "combat_index": combat_index,
               "version_metadata": None, "inputs": [], "rng_audit": [], "frames": [],
               "first_divergence": None, "status": "unsupported", "error": None, "checkpoint_issues": []}
     context = _context(path)
     report["version_metadata"] = context["version_metadata"]
     try:
-        request = _request(path, combat_index, context)
-    except ValueError as exc:
+        if combat_index is None:
+            report["schema"] = "sts2.run-differential.v1"
+            request, checkpoints = run_replay.prepare(path, _run_combat_steps, resume)
+            if resume:
+                restart, = [r["restart"] for r in request["rooms"] if "restart" in r]
+                report["continuation"] = {"file": resume.name, "seq_offset": restart["loadSeq"] - 1,
+                                          "interrupted_setup": restart["seq"]}
+            expected = list(checkpoints)
+            if expected != sorted(expected):
+                raise ValueError("non-monotonic run checkpoints")
+            context.update(checkpoints=checkpoints, complete=True, inputs=request)
+            report["combats"] = sum("steps" in room for room in request["rooms"])
+            report["attempts"] = report["combats"] + sum("restart" in room for room in request["rooms"])
+        else:
+            request = _request(path, combat_index, context)
+            expected = [seq for step in request["steps"] for seq in _checkpoint_seqs(step)]
+    except (ValueError, KeyError, TypeError, IndexError) as exc:
         report["error"] = str(exc)
         return report, None
     report["inputs"] = context["inputs"]
@@ -658,7 +735,6 @@ def _analyze(path: Path, combat_index: int, run) -> tuple[Record, Record | None]
     response = run(request)
     issues: list[str] = context["checkpoint_issues"]
     report["checkpoint_issues"] = issues
-    expected = [seq for step in request["steps"] for seq in _checkpoint_seqs(step)]
     for seq in expected:
         if type(seq) is not int:
             issues.append(f"malformed expected checkpoint seq {seq!r}")
@@ -680,7 +756,8 @@ def _analyze(path: Path, combat_index: int, run) -> tuple[Record, Record | None]
     seen: set[int] = set()
     expected_index = 0
     for index, raw_frame in enumerate(raw_frames):
-        seq, predicted, issue = _frame_payload(raw_frame, index)
+        room = expected_index < len(expected) and context["checkpoints"].get(expected[expected_index], {}).get("room")
+        seq, predicted, issue = _frame_payload(raw_frame, index, room=room)
         if issue is not None:
             issues.append(issue)
             break
@@ -710,12 +787,17 @@ def _analyze(path: Path, combat_index: int, run) -> tuple[Record, Record | None]
             break
         frame = {"seq": seq, "label": checkpoint["label"], "observed": checkpoint["observed"],
                  "predicted": predicted, "differences": frame_differences}
+        if resume:
+            continuation = report["continuation"]
+            resumed = seq > continuation["seq_offset"]
+            frame["source_file"] = continuation["file"] if resumed else path.name
+            frame["source_seq"] = seq - continuation["seq_offset"] if resumed else seq
         report["frames"].append(frame)
         if frame_differences and report["first_divergence"] is None:
             report["first_divergence"] = frame
         expected_index += 1
     if expected_index < len(expected) and (
-            not has_worker_error or expected[expected_index] == request["steps"][-1].get("afterTurnSeq")):
+            not has_worker_error or (combat_index is not None and expected[expected_index] == request["steps"][-1].get("afterTurnSeq"))):
         missing = expected[expected_index:]
         more = f" (+{len(missing) - 1} more)" if len(missing) > 1 else ""
         issues.append(f"missing checkpoint seq {missing[0]}{more}")
@@ -733,6 +815,11 @@ def _analyze(path: Path, combat_index: int, run) -> tuple[Record, Record | None]
 def analyze(path: Path, combat_index: int) -> Record:
     with _driver() as run:
         return _analyze(path, combat_index, run)[0]
+
+
+def analyze_run(path: Path, *, resume: Path | None = None) -> Record:
+    with _driver() as run:
+        return _analyze(path, None, run, resume=resume)[0]
 
 
 def _verify(case: Record, run) -> Record:
@@ -957,8 +1044,9 @@ def run_batch(directory: Path, max_combats: int, mode: str, limit_steps: int | N
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("path", type=Path, nargs="?")
-    parser.add_argument("--combat", type=int, default=1)
-    parser.add_argument("--mode", choices=("combat", "step"), default="combat")
+    parser.add_argument("--combat", type=int)
+    parser.add_argument("--mode", choices=("combat", "step", "run"), default="combat")
+    parser.add_argument("--resume", type=Path, help="continuation after quitting mid-combat (--mode run)")
     parser.add_argument("--limit", type=int)
     parser.add_argument("--batch", type=Path)
     parser.add_argument("--max-combats-per-file", type=int, default=3)
@@ -967,6 +1055,13 @@ def main() -> int:
     group.add_argument("--witness", action="store_true", help="minimize the first divergence")
     group.add_argument("--verify-witness", action="store_true", help="replay an exported witness without the recording")
     args = parser.parse_args()
+    if args.resume and args.mode != "run":
+        parser.error("--resume requires --mode run")
+    if args.mode == "run" and (args.batch or args.combat is not None or args.witness or args.verify_witness
+                               or args.limit is not None):
+        parser.error("--mode run does not take combat filters, batches or witness flags")
+    if args.combat is None:
+        args.combat = 1
     try:
         if args.batch is not None:
             result, code = run_batch(args.batch, args.max_combats_per_file, args.mode, args.limit)
@@ -990,7 +1085,10 @@ def main() -> int:
             else:
                 print(text)
             return code
-        if args.verify_witness:
+        if args.mode == "run":
+            result = analyze_run(args.path, resume=args.resume)
+            ok = result["status"] == "match"
+        elif args.verify_witness:
             with _driver() as run:
                 result = _verify(json.loads(args.path.read_bytes()), run)
             ok = result["reproduced"]

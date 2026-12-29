@@ -1,4 +1,5 @@
 import Sts2Model
+import Sts2Sim.RunReplay
 
 /-!
   Native JSON-lines replay worker for the recorded-game differential tools.
@@ -129,15 +130,18 @@ private def networkId (firstLocal : Nat) (firstNet : Option Nat) (entered : Arra
   let some offset := entered.idxOf? id | throw s!"unregistered combat card: {id}"
   return base + offset
 
-private def showPile (firstLocal : Nat) (firstNet : Option Nat) (entered : Array Nat)
+private def showPile (net : CardInstanceId → Except String Nat)
     (cards : List CardInstance) : Except String Json := do
   let values ← cards.mapM fun c => do
-    let index ← networkId firstLocal firstNet entered c.instanceId
+    let index ← net c.instanceId
     pure (Json.arr #[toJson index, toJson c.modelId.entry, toJson c.upgradeLevel])
   return toJson values
 
 private structure CombatSession extends Driver where
   firstNewCard : Nat
+  -- Restored combat snapshots already use network IDs. Seeded runs keep
+  -- local deck links intact and register the shuffled draw pile in order.
+  initialCards : Option (Array CardInstanceId) := none
   run : RunState
   -- Victory can advance Rewards; NonCombatGeneration lives on the player.
   playerStreams : List (Nat × List (String × Rng))
@@ -146,8 +150,17 @@ private structure CombatSession extends Driver where
 
 namespace CombatSession
 
+private def cardIndex (s : CombatSession) (id : CardInstanceId) : Except String Nat := do
+  if let some cards := s.initialCards then
+    if let some i := cards.idxOf? id then return i
+    return ← networkId 0 (some s.firstNewCard) s.combat.enteredCardIds id
+  networkId s.firstNewCard (some s.firstNewCard) s.combat.enteredCardIds id
+
 private def resolveCard (s : CombatSession) (index : Nat) : Except String CardInstanceId := do
-  if index < s.firstNewCard then return index
+  if index < s.firstNewCard then
+    let some cards := s.initialCards | return index
+    let some id := cards[index]? | throw s!"missing initial card {index}"
+    return id
   let some id := s.combat.enteredCardIds[index - s.firstNewCard]?
     | throw s!"unassigned combat card index: {index}"
   return id
@@ -219,7 +232,7 @@ private def combatCardState (cs : CombatState) : CardInstance → Json :=
     (grant card).foldl CardInstance.addKeyword acc) card)
 
 private def powerState (s : CombatSession) (p : PowerInstance) : Except String Json := do
-  let net := networkId s.firstNewCard (some s.firstNewCard) s.combat.enteredCardIds
+  let net := s.cardIndex
   let d := p.internalData
   let bound := (d.getOptOptNat InternalKey.boundAttackSource).isSome
   let extra : List (String × Json) ← match p.modelId.entry with
@@ -476,7 +489,7 @@ private def project (s : CombatSession) : Except String Json := do
     | .victory => "victory"
     | .defeat => "defeat"
     | .ongoing => "ongoing"
-  let pile := showPile s.firstNewCard (some s.firstNewCard) cs.enteredCardIds
+  let pile := showPile s.cardIndex
   let inCombat := combatCardState cs
   let playerJson := fun (p : Player) => do
     let some pcs := p.combatState | throw "missing player combat state"
@@ -638,10 +651,12 @@ private def decodeAnswer (s : CombatSession) (step : Json) : Except String (Play
     | other => pure other
   return (pid, choiceId, result)
 
--- CombatManager.cs:1404–1450: commit persistent changes once on the winning
--- transition, including automatic phases, before the combat-ended snapshot.
-private def commitDriver (s : CombatSession) (d : Driver) : Except String CombatSession := do
-  if d.outcome != .victory || s.outcome == .victory then return { s with toDriver := d }
+-- CombatManager.cs:1404–1450. Observe victory after persistent effects but
+-- before reward generation. PartyBattle.settle must get the original driver,
+-- never the projection with e.g. Burning Blood already applied.
+private def victoryView (s : CombatSession) : Except String CombatSession := do
+  if s.outcome != .victory then return s
+  let d := s.toDriver
   let mut cs := d.combat
   let mut playerStreams := []
   let mut nextId := cs.nextInstanceId
@@ -680,57 +695,77 @@ private def applyCombatStep (s : CombatSession) (step : Json) (first : Bool) :
     else
       let pid : Nat ← getFieldReq step "player"
       let payload ← s.decodePayload pid kind step
-      s.toDriver.step vanillaEffectEnv pid payload
-  pure (← commitDriver s d, first || kind == "advance_turn")
+      s.toDriver.step vanillaEffectEnv pid payload (queued := ← getFieldD step "queued" false)
+  pure ({ s with toDriver := d }, first || kind == "advance_turn")
 
 private def checkpointFrame (s : CombatSession) (stepId seq : Nat) : Except String Json := do
-  let state ← project s
+  let state ← project (← victoryView s)
   pure (Json.mkObj [("stepId", toJson stepId), ("seq", toJson seq),
     ("state", state), ("pending_count", toJson s.pending.length)])
 
-private def replayCombat (j : Json) : Except String Json := do
-  let schema : String ← getFieldReq j "schema"
-  unless schema == "sts2.replay-input.v4" do throw "unsupported replay input schema"
-  let initialJson ← objectField j "initial"
-  let mut session ← openSession initialJson
-  let steps : List Json ← getFieldReq j "steps"
-  let mut frames := #[]
+open Sts2Sim.RunReplay in
+private def playSteps (initial : CombatSession) (steps : List Json) : Playback Driver := do
+  let mut session := initial
   let mut first := true
   let mut lastLabel := 0
   for step in steps do
-    let stepId ← stepIdOf step
-    let observe : Bool ← getFieldD step "observe" true
-    let checkpoint : Option Nat ← getFieldOpt step "checkpointSeq"
-    let afterTurn : Option Nat ← getFieldOpt step "afterTurnSeq"
+    let stepId ← checked (stepIdOf step)
+    let observe : Bool ← checked (getFieldD step "observe" true)
+    let checkpoint : Option Nat ← checked (getFieldOpt step "checkpointSeq")
+    let afterTurn : Option Nat ← checked (getFieldOpt step "afterTurnSeq")
     lastLabel := checkpoint.getD stepId
     let label := match checkpoint with
       | some cp => s!"seq {cp}"
       | none => s!"seq {stepId}"
     match applyCombatStep session step first with
     | .error msg =>
-        return Json.mkObj [("frames", .arr frames), ("error", toJson s!"{label}: {msg}")]
+        throw s!"{label}: {msg}"
     | .ok (next, turnStarted) =>
         session := next
         first := false
-        if observe then frames := frames.push (← checkpointFrame session stepId lastLabel)
+        if observe then
+          let frame ← checked (checkpointFrame session stepId lastLabel)
+          modify (·.push frame)
         -- CombatManager.cs:858–865,1648–1701. Only a forced turn end has
         -- another transition here. An observation must never cause a flush.
         if let some seq := afterTurn then
           unless observe && checkpoint.isSome && lastLabel < seq && turnStarted && session.toDriver.canFlush do
-            return Json.mkObj [("frames", .arr frames),
-              ("error", toJson s!"seq {seq}: no automatic turn end after {label}")]
+            throw s!"seq {seq}: no automatic turn end after {label}"
         if turnStarted then
           match session.toDriver.maybeEndPlayerPhase vanillaEffectEnv with
-          | .ok d => session ← commitDriver session d
-          | .error msg => return Json.mkObj [("frames", .arr frames), ("error", toJson s!"{label}: {msg}")]
+          | .ok d => session := { session with toDriver := d }
+          | .error msg => throw s!"{label}: {msg}"
           if let some seq := afterTurn then
             lastLabel := seq
-            frames := frames.push (← checkpointFrame session stepId seq)
+            let frame ← checked (checkpointFrame session stepId seq)
+            modify (·.push frame)
   if first then throw "no replay steps"
   if let some (_, pending) := session.pending.head? then
-    return Json.mkObj [("frames", .arr frames),
-      ("error", toJson s!"seq {lastLabel}: missing choice {pending.choiceId} for {pending.chooser}")]
-  pure (Json.mkObj [("frames", .arr frames)])
+    throw s!"seq {lastLabel}: missing choice {pending.choiceId} for {pending.chooser}"
+  return session.toDriver
+
+private def replayCombat (j : Json) : Except String Json := do
+  let schema : String ← getFieldReq j "schema"
+  unless schema == "sts2.replay-input.v4" do throw "unsupported replay input schema"
+  let session ← openSession (← objectField j "initial")
+  let steps ← getFieldReq j "steps"
+  return RunReplay.response (playSteps session steps)
+
+private def playRoom (b : Sts2Model.Run.PartyBattle) (steps : List Json) : RunReplay.Playback Driver := do
+  let [p] := b.combat.players | throw "expected solo battle"
+  let some pcs := p.combatState | throw "missing combat state"
+  let nav := b.run.nav
+  let rng := nav.rngsFor p.playerId
+  let some rewards := rng.rewards | throw "missing Rewards RNG"
+  let some shops := rng.shops | throw "missing Shops RNG"
+  let some transformations := rng.transformations | throw "missing Transformations RNG"
+  let streams := [("Rewards", rewards), ("Shops", shops), ("Transformations", transformations)]
+  let ids := pcs.piles.draw.toArray.map (·.instanceId)
+  let offset := nav.currentCoord.col + nav.currentCoord.row + nav.runState.currentActIndex
+  playSteps {
+    toDriver := b.toDriver, firstNewCard := ids.size, initialCards := some ids
+    run := nav.runState, playerStreams := [(p.playerId, streams)], monsterStreams := []
+    monsterSeed := nav.runState.runSeed + offset.toUInt64 } steps
 
 private def showCreature (c : Creature) : Except String (String × Json) := do
   pure (toString c.id, Json.mkObj [
@@ -804,7 +839,7 @@ private def runStep (j : Json) : Except String Json := do
     ("combatCardGenerationRng", showRng cs.combatCardGenerationRng), ("nicheRng", showRng cs.nicheRng),
     ("combatEnergyCostsRng", showRng cs.combatEnergyCostsRng), ("combatOrbsRng", showRng cs.combatOrbsRng),
     ("combatPotionGenerationRng", showRng cs.combatPotionGenerationRng)]
-  let pile := showPile wire.nextInstanceId firstNet cs.enteredCardIds
+  let pile := showPile (networkId wire.nextInstanceId firstNet cs.enteredCardIds)
   let prediction := Json.mkObj [
     ("energy", toJson pcs.energy), ("stars", toJson pcs.stars), ("rng", rng),
     ("creatures", Json.mkObj (← (cs.allies ++ cs.enemies).mapM showCreature)),
@@ -816,6 +851,7 @@ private def runStep (j : Json) : Except String Json := do
 private def handle (j : Json) : Json :=
   match (do let mode : String ← getFieldReq j "mode"; pure mode) with
   | .error e => Json.mkObj [("error", toJson s!"unsupported worker mode: {e}"), ("frames", .arr #[])]
+  | .ok "run" => RunReplay.replay j playRoom
   | .ok "combat" =>
       match replayCombat j with
       | .ok out => out

@@ -579,6 +579,11 @@ class ReplayTest(unittest.TestCase):
         response = self.call_worker(request_from_snapshot(snap, steps))
         self.assertEqual(differential._states(response)[7]["players"]["1"]["relics"][0]["display_amount"], 6)
         self.assertIn("card cannot be played: DEFEND_SILENT", response["error"])
+        steps[-1]["queued"] = True
+        replay = self.call_worker(request_from_snapshot(snap, steps))
+        self.assertIsNone(replay.get("error"))
+        frames = differential._states(replay)
+        self.assertEqual(frames[8], frames[7])
 
     def test_activation_display_does_not_hide_subsequent_plays(self):
         relic = {"entry": "LETTER_OPENER", "status": "Normal", "display_amount": 3,
@@ -817,6 +822,75 @@ class ReplayTest(unittest.TestCase):
         self.assertEqual([c[1] for c in opened["piles"]["Hand"]].count("DAZED"), 2)
         self.assertEqual(opened["potions"][0], "FIRE_POTION")
         self.assertIsNotNone(opened["potions"][1])
+
+    def test_delayed_phase_one_and_pending_loss(self):
+        end = {"action": {"action_id": 1, "action_class": "EndPlayerTurnAction", "owner_id": "1"}}
+        ready = {"action": {"action_class": "ReadyToBeginEnemyTurnAction"}}
+        for card, side in (("ASCENDERS_BANE", "Enemy"), ("BURN", "Player")):
+            with self.subTest(card=card), tempfile.TemporaryDirectory() as temp:
+                keywords = ["Unplayable", "Ethereal"] if side == "Enemy" else ["Unplayable"]
+                snap = make_snapshot(players=[{"hp": 1, "draw": [card, "DEFEND_SILENT"],
+                                               "card_over": {card: {"keywords": keywords}}}])
+                snap["run_state"]["ascension_level"] = 10
+                terminal = copy.deepcopy(snap)
+                terminal["combat_state"].update(is_in_progress=False, current_side=side)
+                terminal["combat_state"]["creatures"][0]["current_hp"] = 0
+                rows = [event(1, "combat_setup", {}, snap), event(2, "turn_started", {}, snap),
+                        event(3, "action_before_execute", end, snap), event(4, "action_after_execute", end, snap)]
+                if side == "Enemy":
+                    rows.extend([event(5, "action_enqueued", ready, snap),
+                                 event(6, "about_to_switch_to_enemy_turn", {}, snap)])
+                n = len(rows)
+                rows.extend([event(n + 1, "run_ended", {"is_victory": False}, terminal),
+                             event(n + 2, "combat_history_entry"), event(n + 3, "combat_ended", {}, terminal)])
+                path = write_tmp_recording(Path(temp), rows)
+                steps, checkpoints = differential._run_combat_steps(path, 1)
+                self.assertEqual(list(checkpoints), [2, 5, 9] if side == "Enemy" else [2, 7])
+                self.assertEqual(checkpoints[n + 3]["observed"]["outcome"], "defeat")
+                states = differential._states(self.call_worker(request_from_snapshot(snap, steps)))
+                if side == "Enemy":
+                    self.assertEqual(states[5]["players"]["1"]["piles"]["Exhaust"], [[0, card, 0]])
+                self.assertEqual((states[n + 3]["outcome"], states[n + 3]["current_side"]), ("defeat", side))
+
+    def test_automatic_discard_reserves_a_slot_without_an_answer(self):
+        snap = make_snapshot(players=[{"draw": ["NEUTRALIZE", "SURVIVOR", "DEFEND_SILENT"]}])
+        following = copy.deepcopy(snap)
+        following["combat_state"]["round_number"] = 2
+        play = {"action_class": "PlayCardAction", "owner_id": "1", "combat_card_index": 1,
+                "card_model_id": "CARD.SURVIVOR", "target_id": None}
+        attack = {"action": {**play, "action_id": 1, "combat_card_index": 0,
+                             "card_model_id": "CARD.NEUTRALIZE", "target_id": 1}}
+        end = {"action": {"action_id": 4, "action_class": "EndPlayerTurnAction", "owner_id": "1"}}
+        rows = [event(1, "combat_setup", {}, snap), event(2, "turn_started", {}, snap),
+                event(3, "action_before_execute", attack, snap), event(4, "action_after_execute", attack, snap)]
+        for action_id, slot, state in ((2, 7, snap), (6, 8, following)):
+            action = {"action": {**play, "action_id": action_id}}
+            resumed = {"action": {**play, "action_id": action_id + 1, "state": "ReadyToResumeExecuting"}}
+            choice = {"player_net_id": "1", "choice_id": slot}
+            n = len(rows)
+            rows.extend([event(n + 1, "action_before_execute", action, state),
+                         event(n + 2, "player_choice_reserved", choice, state, active_id=action_id),
+                         event(n + 3, "action_paused_for_player_choice", action, state)])
+            if slot == 8:
+                rows.append(event(n + 4, "player_choice_received", {**choice, "choice_type": "CombatCard",
+                                  "combat_cards": [{"combat_card_index": 2}]}, state))
+            n = len(rows)
+            rows.extend([event(n + 1, "action_resumed_in_queue", {"resumed_action_id": action_id,
+                                                                "new_action_id": action_id + 1}, state),
+                         event(n + 2, "action_before_execute", resumed, state),
+                         event(n + 3, "action_after_execute", resumed, state)])
+            if slot == 7:
+                rows.extend([event(11, "action_before_execute", end, snap), event(12, "action_after_execute", end, snap),
+                             event(13, "turn_started", {}, following)])
+        with tempfile.TemporaryDirectory() as temp:
+            request, _ = differential.prepare(write_tmp_recording(Path(temp), rows), 1)
+        self.assertEqual([s["choice"] for s in request["steps"] if s["kind"] == "answer"], [8])
+        result = self.call_worker(request)
+        self.assertNotIn("error", result)
+        states = differential._states(result)
+        self.assertEqual(states[10]["players"]["1"]["piles"]["Hand"], [])
+        self.assertEqual(states[17]["players"]["1"]["piles"]["Play"], [[1, "SURVIVOR", 0]])
+        self.assertEqual(states[20]["players"]["1"]["piles"]["Hand"], [[0, "NEUTRALIZE", 0]])
 
     def test_forced_turn_keeps_both_flush_and_next_round_checkpoints(self):
         snapshot = make_snapshot()
