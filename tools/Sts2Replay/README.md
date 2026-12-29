@@ -102,13 +102,19 @@ play --id daily --daily-date 2026-01-02
 play --id standard-win --seed KA2HZ6TMHNGT --character DEFECT --ascension 0 \
   --policy search --policy-seed 3714684086004835426 --max-nodes 4800 --max-depth 160
 play --id same-input --replay "$D/normal.json"
+
+# 同一自订 A10 开局，两种不同的检验：复现固定输入 / 自主选牌、走图和战斗。
 play --id double-boss --replay contrib/examples/DoubleBossA10.json
+play --id auto-boss --seed CLAW0025 --character DEFECT --ascension 10 \
+  --modifier SEALED_DECK --modifier SPECIALIZED --modifier FLIGHT --modifier VINTAGE \
+  --policy search --max-nodes 10000 --max-depth 160
 ```
 
 - 标准局 A0–A10，恐惧固定 A10，闪击 A0–A5。`--custom` 是独立开关，不是第四种可选难度；重复 `--modifier` 会自动打开它。自订开局先按原版菜单排序并检查互斥组。每日挑战只给服务器日期，角色、进阶、修饰符和种子由两端各自计算，不能另传种子或角色。
 - 默认使用完整解锁账号。`--profile FILE` 读取 `number_of_runs`、`unlocked_epochs`、`encounters_seen`、`wongo_points`；部分进度还要提供 `discovered_acts`。遭遇和幕使用带类别的原生 ID。新档的两个数为零、三个列表为空。不能用缺失进度冒充已解锁。
 - `--recording FILE [--resume FILE]` 把 UI 实录翻译成玩家命令，在全新的无头宿主和 Lean 工作进程中同步执行。只要离线检查点，改用[单人连续回放](#单人连续回放)。`--replay REPORT` 只复用建局输入和命令，不信任原报告的结论。
-- 自动策略有 `survival`、`random_legal`、`coverage_guided`、`adversarial`、`search`。`--policy-seed` 与游戏种子独立；`--limit` 限制整局命令数。搜索在单人战斗入口读取模型状态，用原始动作重放至战斗胜利才执行该方案。局外和未求解战斗改用生存策略，报告单列每场搜索的预算、结果和检查器凭据。
+- 自动策略有 `survival`、`random_legal`、`coverage_guided`、`adversarial`、`search`。`--policy-seed` 与游戏种子独立；`--limit` 限制整局命令数。生存策略只读取可见信息，如卡面费用、公开地图和修饰符，不预知问号房间。
+- `search` 在单人战斗入口用模型状态规划，不是盲打。每场战斗的 `--max-nodes` 由所有分支和加宽搜索共享，`--max-depth` 限制单条路径的动作数。只有从原始战斗状态重放至胜利才执行该方案。局外和未求解战斗改用生存策略。检查 `search.fights` 中每场的状态和证书；整局 `MATCH` 不等于每场都找到了胜线。
 - 每一步比较可操作集合、房间状态、牌与实例、资源、进度和随机流。挂起的交易先比较预留编号与可选项，完成后再比结算结果。看 `first_divergence`、对应 `frames[step]` 和 `audit.issues`；前缀一致不算整局成功。状态与覆盖口径见[证据分级](../../docs/verification_roadmap.md)。
 - 选择套包时 `option_indices` 指整个包，不是包内牌的位置。水晶球分 `sphere_tool` 与 `sphere_click` 两种动作，点过的中心不能再点。差分会核对隐藏物件，但自动策略只看格子、工具和次数，不读物件位置。
 
@@ -121,7 +127,9 @@ uv run python -m tools.Sts2Replay.run_campaign summary --dir "$D/archive" --no-c
 uv run python -m tools.Sts2Replay.run_campaign recheck --dir "$D/archive" --id run_20261230_00000
 ```
 
-每 66 局覆盖六角色 × 十一档标准进阶。固定轮次结束后才更新反馈，工作进程的完成次序不影响后续选择。重复同一建局方案和目录可以续跑，身份或轮次反馈改变则拒绝。采集期间不要在同一目录重建可执行文件。批次的 `summary.json` 统计六种状态、可信结局和实际进入的第三幕首领；`coverage.json` 与 `priorities.json` 分别记录覆盖与下一批优先级。
+每 66 局覆盖六角色 × 十一档标准进阶。指定 `--campaign` 后，每局独立重验一次，结果同时用于归档和覆盖；不可信记录单独保留，不计分。归档可先于轮次完成，反馈只在整轮结束后更新，因此工作进程的完成次序不影响后续选择。
+
+使用同一方案和目录续跑，可以改变进程数，但不能更换验证器或轮次反馈。采集期间不要在同一目录重建可执行文件。批次的 `summary.json` 统计六种状态、可信结局和实际进入的第三幕首领；`coverage.json` 与 `priorities.json` 分别记录覆盖与下一批优先级。
 
 对确有首差的报告执行 `run_reduction reduce REPORT --out DIR`，随后用 `run_reduction verify DIR/witness.json --out NEW_DIR` 双端复验。对符合条件的归档执行 `run_campaign promote --dir ARCHIVE --id ID`。此处及下文的模块短名均以 `uv run python -m tools.Sts2Replay.` 为前缀。修复后的前缀保留原停止点，不改写旧失败。
 
