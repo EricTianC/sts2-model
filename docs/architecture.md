@@ -8,15 +8,17 @@
 
 `Core.RunConfig` 统一模式和进阶。`RunState.config` 和 `CombatState.config` 投影同一对字段，机制使用 `has` 判断命名进阶，战斗数值用 `meets` 解释阈值。Blitz 顺序不同，不能直接比较标准等级。
 
-`Content.Encounters.SeededRun` 按席位保存玩家、个人遗物袋和 `PlayerRngSet`。`act_selection` 独立决定首幕；`UpFront` 依次处理一次共享袋、每席个人袋、共享古神、三幕队列和 A10 末幕第二首领。恐惧与标准 A10 在入幕前共享这套顺序。`SeededRun.toExpedition` 只接收 Standard 单人 A0–A10 与外部地图，不把多人压缩成单人；通用 `Run` 层不依赖原版目录。
+[prepareRunRequest](../Sts2Model/Content/Encounters/SeededRun.lean) 接收种子、模式和有序席位，或每日日期与人数。`none` 表示非自订，`some []` 表示自订但没勾选修饰符，两者的种子处理不同。[内容层](../Sts2Model/Content/Modifiers/)校验资格、排序并编译为 [RunRules](../Sts2Model/Model/Modifier.lean)。`Run` 只消费规则值和已构造的池。账号输入区分首局、已解锁和已发现；未传账号表示完全解锁，不代表空档。
+
+`act_selection` 独立决定首幕。`UpFront` 依次处理共享袋、逐席个人袋、共享古神、三幕队列和 A10 末幕第二首领。每席独有 `PlayerRngSet`。`SeededRun.begin` 负责入幕；给定外部地图的 `toExpedition` 仅接受标准单人，不能替代自然入幕。
 
 [lakefile.toml](../lakefile.toml) 将仓库划分为四个职责隔离的 Lake 构建目标：
 
 | Lake 目标 | 类型 | 职责与依赖边界 |
 |---|---|---|
 | `Sts2Model` | `lean_lib` | 核心规则引擎 + 局外状态机 + 原版静态/行为内容库（零 `Sts2Proofs` / `Sts2Tests` / `Sts2Sim` / `contrib/` 导入） |
-| `Sts2Proofs` | `lean_lib` | 12 个独立形式化证明模块（单向依赖 `Sts2Model`，不参与运行时体积） |
-| `Sts2Tests` / `sts2test` | `lean_lib` / `testDriver` | `lake test` 一键执行 901 项 Lean 单元/见证测试 + 881 条活跃语料（`Sts2Tests/Data/*.tsv` 另保留 2,205 条 `Legacy v0.113.1` 向量供 `--legacy` 诊断） |
+| `Sts2Proofs` | `lean_lib` | [独立证明模块](../Sts2Proofs.lean)（单向依赖 `Sts2Model`，不参与运行时体积） |
+| `Sts2Tests` / `sts2test` | `lean_lib` / `testDriver` | `lake test` 一键执行 Lean 单元/见证测试 + 881 条活跃语料（`Sts2Tests/Data/*.tsv` 另保留 2,205 条 `Legacy v0.113.1` 向量供 `--legacy` 诊断） |
 | `Sts2Sim` / `sts2sim` | `lean_lib` / `lean_exe` | 种子开局、选路和队伍动作 CLI；常驻 `--worker` 处理战斗、单步与整局回放；Trace 导出/校验、卡牌与原生 `.run`/`.save` 审计 |
 
 严格无环依赖顺序如下：
@@ -31,10 +33,10 @@ flowchart TD
     Multiplayer["Multiplayer (ActionQueueSet · PlayerChoiceSynchronizer)"]
     Combat["Combat (EffectM · CardExec · GameAction · MonsterAI · TurnLoop)"]
     Replay["Replay (Timeline · TraceCodec/{Wire,Encode,Decode,Verify})"]
-    Run["Run (地图与房间 · Acquisition · Expedition · Party · PartyCombat · PartyTreasure)"]
-    Content["Content (Cards/* · Powers/* · Relics/* · Potions/* · Monsters/* · Characters/* · Events/* · Encounters/* · CombatPools · Registry)"]
-    Proofs["Sts2Proofs (12 个独立证明模块)"]
-    Tests["Sts2Tests (901 单元/见证 + 881 活跃语料 / 2,205 Legacy)"]
+    Run["Run (地图与房间 · Acquisition · Expedition · Party · PartyCombat · PartyTreasure · Decision · CombatSearch)"]
+    Content["Content (Cards/* · Powers/* · Relics/* · Potions/* · Monsters/* · Characters/* · Events/* · Encounters/* · Modifiers/* · CombatPools · Registry)"]
+    Proofs["Sts2Proofs (独立证明模块)"]
+    Tests["Sts2Tests (单元/见证 + 881 活跃语料 / 2,205 Legacy)"]
     CLI["Sts2Sim (sts2sim 种子 CLI 与回放 Worker)"]
 
     Core --> Model --> Hook --> Command --> Mechanics --> Combat
@@ -73,6 +75,8 @@ flowchart TD
 | 5 · 中：协议与性能 | [ReplayWorker](../Sts2Sim/ReplayWorker.lean) 只管请求路由与传输；[子模块](../Sts2Sim/ReplayWorker) 分管 Session、Snapshot、Intents、Execution、Projection。 | 永久身份索引只在对应战斗中复用，临时牌随当前状态投影。Python 侧按行读取，不反复扫描已检查的响应前缀。 |
 
 [RunReplay](../Sts2Sim/RunReplay.lean) 从真实录制还原动作顺序，[PartyReplay](../Sts2Sim/PartyReplay.lean) 接受文本动作。二者调用模型，不在适配器解释遗物、事件 ID 或药水是否可拿。只有独立战斗回放从战斗快照恢复；整局回放从种子推演，存档仅作比较。
+
+[RunSession](../Sts2Sim/RunSession.lean) 与 [PartySession](../Sts2Sim/PartySession.lean) 在持久工作进程中处理单人和多席请求。`DecisionPoint` 把待选、投票与战斗分开；候选只描述当前可提交输入，不承诺所有后续效果均可执行。`solve` 搜索不写回状态，`check` 从同一战斗根独立重放。只有显式提交动作才推进会话。搜索失败或超预算不能推断没有解。
 
 ## 2. 四大核心抽象设计
 

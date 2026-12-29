@@ -50,7 +50,7 @@ lake exe sts2sim --inspect .agent_works/sample_trace.json --verify --viewer 2 --
 
 ## 队伍重放
 
-`lake exe sts2sim --seeded-replay 种子 [选项] 动作文件 角色...` 从 Neow 开始，用**原版环境**重演动作文本，不加载上面的 `modEffectEnv`。种子为非空 ASCII，去首尾空白、转大写并将 O/I 换成 0/1。按席位给 1–4 个角色，默认全解锁、已发现；换位会改变个人随机流。标准模式默认 A0，`--ascension N` 取 0–10，`--a10` 等价于 `--ascension 10`；`--dread` 固定 10。选项放在动作文件之前，`-` 表示标准输入。
+`lake exe sts2sim --seeded-replay 种子 [选项] 动作文件 角色...` 从 Neow 开始，用**原版环境**重演动作文本，不加载上面的 `modEffectEnv`。种子为非空 ASCII，去首尾空白、转大写并将 O/I 换成 0/1。按席位给 1–4 个角色，默认全解锁、已发现；换位会改变个人随机流。标准模式默认 A0，`--ascension N` 取 0–10，`--a10` 等价于 `--ascension 10`；`--dread` 固定 10，`--blitz` 取 0–5。选项放在动作文件之前，`-` 表示标准输入。
 
 ```sh
 lake exe sts2sim --seeded-replay FJCF0ZF4J1M1 --dread - SILENT FOOL <<'ACTIONS'
@@ -68,7 +68,7 @@ ACTIONS
 2. 席位 0 打出实例 36（Survivor），`combat.pending` 显示 `player: 1`、`choice: 0`，要求选一张牌。对应关系查 `players[].slot` 与 `players[].player`。在 `ACTIONS` 前追加 `0 answer 0 cards 30` 和 `0 play 28 103` 两行，再运行：选牌清空，敌人 103 剩 44 HP。此时还可用 `0 end`、`0 undo`；队友尚未结束回合才有撤销窗口。
 3. 换种子时先用空文件看 `players[].phase`，逐行追加并从头重放。看 `deck`、`hand` 和 `combat.enemies` 取对应实例或生物 ID；不要把永久牌 ID、战斗牌 ID、下标和玩家 ID 混用。`ledger` 记录逐席金币变化，`rng` 和 `players[].rng` 是随机流计数。输出是观测结果，不是下一次调用的输入。
 
-只查入幕前的队伍和房间队列用 `--seeded-start 种子 [选项] 角色...`（另支持 `--blitz` A0–5）；只预览地图用 `--seeded-map 种子 幕号 [选项] 角色... [--path 列,行 ...]`。CLI 幕号从 1 开始，Lean `generateMap` 从 0 开始。预览路径包含起点，不结算此前奖励。上例第一幕从 `3,0` 起步；重放已自动进入 Neow，不要为起点再投票。
+只查入幕前的队伍和房间队列用 `--seeded-start 种子 [选项] 角色...`；只预览地图用 `--seeded-map 种子 幕号 [选项] 角色... [--path 列,行 ...]`。CLI 幕号从 1 开始，Lean `generateMap` 从 0 开始。预览路径包含起点，不结算此前奖励。上例第一幕从 `3,0` 起步；重放已自动进入 Neow，不要为起点再投票。
 
 ### 动作语法
 
@@ -84,7 +84,7 @@ ACTIONS
 - 古神与事件：`ancient 选项 [牌ID ...]`、`event 选项 [牌ID ...]`、`pick 下标或-`、`bundle 下标`、`grid [下标 ...]`、`tool small|big`、`click x y`、`subroom monster|elite|boss`、`leave`。`grid` 按本次展示顺序，不按永久牌组排序。先结清后续选择，再离房。
 - 战斗：`play 牌ID [目标]`、`use 药槽 [目标]`、`discard 药槽`、`end [玩家ID,选择号,结果 ...]`、`undo`、`answer 选择号 结果`。`answer` 结果用 `cards [牌ID ...]`、`index 下标`、`creature 编号` 或 `skip`。`end` 随附的每个答案用紧凑格式，如 `1,0,cards:30+31`，结果可为 `cards:`（空列表）、`cards:N+M`、`index:N`、`creature:N` 或 `skip`。
 - 奖励：`gold|potion 奖励 [分支]`、`card 奖励 选项 [分支]`、`remove 奖励 牌ID [分支]`、`relic|sacrifice 奖励 [分支 [牌ID ...]]`、`skip|reroll 奖励`、`done`。战斗外也可 `discard 药槽`。
-- 商店：`buy-card|buy-potion 槽位`、`buy-relic 槽位 [牌ID ...]`、`purge 牌ID`。营火：`heal`、`mend 队友席位`、`smith 牌ID`、`lift`、`dig [牌ID ...]`、`cook 牌ID 牌ID`、`clone`、`kindle`、`evolve`、`restore`、`hatch`。用 `leave` 离开。
+- 商店：`buy-card|buy-potion 槽位`、`buy-relic 槽位 [牌ID ...]`、`purge 牌ID`。闪击用 `buy-blitz 槽位 [牌ID ...]`，读取 `players[].merchant.slots` 的原编号与 `choices_remaining`，而非把已选项移除后重新编号。营火：`heal`、`mend 队友席位`、`smith 牌ID`、`lift`、`dig [牌ID ...]`、`cook 牌ID 牌ID`、`clone`、`kindle`、`evolve`、`restore`、`hatch`。用 `leave` 离开。
 
 ### 在 Lean 中恢复同一次选择
 

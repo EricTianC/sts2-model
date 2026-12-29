@@ -21,7 +21,7 @@
 | 怪物 `MonsterDef` | 114 | [Monsters/Verify](../Sts2Model/Content/Monsters/Verify.lean)：`allMonsterDefs_length`、`allMonsterDefs_nodup`、`allMonsterDefs_wellFormed`。源码清单有 **122** 个 Monster 类，不以类数代替蓝图数；良构也不等于所有招式都经原生验证。 |
 | 普通与共享事件 | 62 | [注册表](../Sts2Model/Content/Registry.lean)：`vanillaEventEntries_length`、`vanillaEventEntries_nodup`。跨池事件按 ID 去重；古神单列。 |
 | 幕遭遇 | 80 | [Overgrowth](../Sts2Model/Content/Encounters/Overgrowth.lean) 22、[Underdocks](../Sts2Model/Content/Encounters/Underdocks.lean) 20、[Hive](../Sts2Model/Content/Encounters/Hive.lean) 20、[Glory](../Sts2Model/Content/Encounters/Glory.lean) 18。两种首幕是备选，不能把表长当作一次旅程的房间数。 |
-| 古神 | 8 | [`ancientSpecsForAct_exact`](../Sts2Model/Content/Encounters/Ancients.lean#L211) 列出三幕候选；Darv 跨幕去重。`ancientPickups_registered` 核对拾取登记。 |
+| 古神 | 8 | [`ancientSpecsForAct_exact`](../Sts2Model/Content/Encounters/Ancients.lean#L243) 列出三幕候选；Darv 跨幕去重。`ancientPickups_registered` 核对拾取登记。 |
 | 角色池 | 6 | [Characters/Verify](../Sts2Model/Content/Characters/Verify.lean)：`allCharacterPoolData_length`、`allCharacterPoolData_nodup`、`allCharacterRelicPools_valid`、`allCharacterClassPotions_valid`；战斗生成另看 [CombatPools](../Sts2Model/Content/CombatPools.lean) 的解锁、模式与生成过滤。 |
 | 钩子名录 | 155 | [`hookCatalog_total`](../Sts2Model/Hook/Registry.lean#L111) 统计 `allHookEntries` 的长度，不是 155 个已证明等价的派发路径。 |
 

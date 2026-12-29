@@ -1,42 +1,44 @@
-# 黄金语料重构与无头差分验证体系路线图（Phases A–F）
+# 验证边界与证据晋升
 
-本文档记录 `sts2_ideal` 升级至 STS2 **`v0.115.0`（`5b7e59a8`）** 后的下一阶段验证基础设施架构、已锁定技术决策及分阶段交付边界。
+当前参考版本：STS2 `v0.115.0`（`5b7e59a8`）。查一条规则时先区分三个问题：Lean 在哪些前提下证明了它？原生运行实际走过哪个分支？两端是否在相同输入下给出了相同结果？三者不能互相替代。
 
-## 1. 核心分层与依赖边界
+## 选择验证入口
 
-| 层级 | 组件 | 外部依赖 |
+| 要回答的问题 | 入口 | 结论的范围 |
 |---|---|---|
-| **Tier 0** | `Sts2Model`、`Sts2Proofs`、`lake build` | 纯 Lean `v4.36.0`（`Std`，零 `Mathlib`、零 `sorry`/`axiom`/`native_decide`） |
-| **Tier 1** | `Sts2Tests` 单元与见证（901 项） | 纯 Lean，离线确定性执行 |
-| **Tier 2** | 离线语料重放（`InternalContract` 196 + `QUEUE_SET` 60 + **原生 `v0.115.0` `MicroProbe` 核证语料 `micro_v01150.tsv` 625 条** + `micro_v01150.provenance.json`）；只读 `Legacy v0.113.1`（2,205 条，经 `--legacy` 独立诊断）；`Sts2CoreExtractor` / `Sts2StateRecorderMod` / `Sts2VersionAudit` | 纯 Lean / 零第三方 NuGet `.NET 9` / Python 标准库 |
-| **Tier 3** | `tools/Sts2HeadlessOracle`（复用 MIT `YuuLuo/spirenet` `SpireHost` 的 `NullGodot` / `PatchLedger` / `Fidelity` / `Scheduling` / `NetworkGuard` / `HostSaveStore` / `VeteranProfile` 架构，内置 `MicroProbe --export-verified` 与 `--worker`）、`tools/Sts2Replay/headless.py` | 本机合法 `sts2.dll` + 真实 `GodotSharp.dll` 及同目录运行库（只读引用，零磁盘改写、零 `Mono.Cecil`、零手写 GodotStubs、零提交游戏 DLL） |
-| **Tier 4** | `tools/Sts2Replay/batch_oracle.py`（多进程常驻 Oracle+Lean 执行器、`sts2.scenario-spec.v1` 严格校验、零 LLM 结构化 Fuzzer、观测驱动语义覆盖度报告与分歧签名聚类） | 本机 Tier 3 + Python 标准库 |
-| **Tier 5** | `tools/Sts2Replay/omp_shards.py`（Harness-Agnostic OMP DeepSeek 分片 Prompt 生成、`--validate-specs` 静态过滤与 `--triage-divergences` 聚类归因包） | CLI / JSONL 接口，不绑定特定供应商或框架 |
+| 对所有满足前提的状态是否成立？ | `Sts2Proofs/`、内容目录定理，`lake build` | 纯 Lean 4.36.0 内核；以定理的假设和结论为限 |
+| 具体边界是否回归？ | `lake test` | 离线确定性的单元、见证和活跃语料；不需要游戏安装 |
+| 一个原生动作在哪里偏离？ | [战斗与单步差分](../tools/Sts2Replay/README.md#战斗差分) | 从录制恢复战斗与卡牌身份，按执行检查点比较；不证明进战前的路线 |
+| 建局、决策和终局是否一致？ | [连续决策](../tools/Sts2Replay/README.md#连续决策差分) | 两端从同一建局输入独立前进；原生快照不能替换 Lean 中间状态 |
+| 无头结果能否代表玩家实际看到的行为？ | [单人 UI 校准](../tools/Sts2Replay/README.md#单人-ui-校准) | 用真实录制的同一账号进度与选择校准；无头自洽不等于 UI 等价 |
+| 如何扩大覆盖、固定反例？ | [采集手册](omp_fuzz_runbook.md)、[修复手册](omp_repair_runbook.md) | 区分独立战斗、自然局、复验和重复输入；不要把检查点相加当成样本量 |
 
-## 2. 已锁定的关键技术决策
+## 黄金语料不是一张总分表
 
-1. **无头宿主路线（与 SpireAdvisor / SpireNet 主流一致）**：直接复用 MIT [YuuLuo/spirenet](https://github.com/YuuLuo/spirenet) `SpireHost` 的核心底层方案（见 `tools/Sts2HeadlessOracle/LICENSE.upstream-spirenet`）——只读加载本机真实 `sts2.dll` + 真实 `GodotSharp.dll`，通过 `NullGodot` 225 项计数 no-op thunk 表屏蔽原生引擎调用（零手写 `GodotStubs`、零 `Mono.Cecil`、零改写磁盘 DLL），并以 `PatchLedger` 强制保证 `Behaviour = 0` 与排序 SHA-256 指纹。
-2. **共享状态提取**：从 `tools/Sts2StateRecorderMod/` 抽离零 Godot 依赖的 `tools/Sts2CoreExtractor/`，供实机 UI Mod、无头宿主与 `MicroProbe` 共用同一份 `sts2_ideal.recorder.v2` 状态与 RNG 提取契约。
-3. **`TestMode.IsOn` 保真与长跑防护**：保留 `TestMode.IsOn = true` 跳过 UI 节点，同时采用 fail-closed 单指令 Harmony Transpiler（`GatePatch`）恢复 9 处受 `TestMode` 影响的真实原版分支（`MerchantPotionEntry.CalcCost` 商店 RNG 滚轮、`CallingBell`、`Cauldron`、`MerchantRoom.Exit`、`UpdatePlayerStatsInMapPointHistory`、`ActModel.GetRandomList`、`TryGetRoomTypeForTutorial`、`RollingBoulderPower` 逐目标伤害、`CreatureCmd.Kill` 自然战败 `OnEnded(false)`），并补齐 `HostSaveStore`、`VeteranProfile`、`NetLoadingHandle.Release`、`SaveManager.SaveRun` 泵步边界、`ActionExecutor.WaitForUnpause` 即时唤醒、`ActionQueueSynchronizer` 内联延续、`NetworkGuard` 与 `LivelockGuard`。
-4. **语料治理原则**：严禁以 Lean 输出覆盖原版黄金预期。881 条活跃语料分为625 条原生 `v0.115.0` Micro、196 条自洽 `InternalContract`、60 条非引擎 `QUEUE_SET` 矩阵。`MicroProbe` 明确跳过后 60 条；2,205 条 `Legacy v0.113.1` 保留原文，只用 `--legacy` 独立诊断。新正式语料须记录版本、程序集 SHA-256、补丁指纹和投影版本。
+默认的 881 条活跃向量包括：
 
-## 3. 分阶段交付计划
+- **625 条原生 Micro**：`Sts2Tests/Data/micro_v01150.tsv`，同目录的 `micro_v01150.provenance.json` 保留导出身份。`MicroProbe` 只读核验同版原生行为。费用向量把 `HasEnoughResourcesFor` 的可支付性和一次性战斗中 `SpendResources` 的索取值分开；无法支付时，索取值不是实际扣款，也不证明出牌合法。
+- **196 条 InternalContract**：模型内部契约。可用于回归，不能计作原生旁证。
+- **60 条 QUEUE_SET**：队列矩阵，不由游戏引擎生成，不能与 Micro 混称原生向量。
 
-- **Phase A（已完成）**：`v0.115.0` 核心建模/证明迁移零警告通过，`874/874` 单测全绿，旧 TSV 按层级隔离（默认 `lake test` 只计入单测及活跃语料，`--legacy` 透明报告 2,205 旧向量），文档基线对齐。
-- **Phase B + B.1 语义修复与批量底座（已完成）**：
-  - 抽离零 Godot / 零 Harmony 的共享 `tools/Sts2CoreExtractor/`（`Sts2StateRecorderMod` 通过 `Sts2CoreExtractor.props` 保持单 DLL 部署，`27/27` 测试通过）。
-  - 建成 `tools/Sts2HeadlessOracle/`（复用 MIT `YuuLuo/spirenet` `SpireHost` 的 `NullGodot` 225-thunk + `PatchLedger` + `GatePatch` 9 项 `Fidelity` 恢复 + 7 项 `Scheduling` 修复 + `HostSaveStore` + `VeteranProfile` + `NetworkGuard` + `LivelockGuard`，退役 `Sts2GodotStubs`；零 `Mono.Cecil`、零磁盘改写、`Behaviour = 0`、`failed_harmony_patches = []`、`network_attempts = 0`、`schema_health.ok = true`），并在 `constructed_combat` 补齐 `draw_order`（在 `CombatSetUp` 快照前经原版 `CardPile.MoveToTopInternal` 置顶，确保与 Lean 100% 对齐）与 `keep_starting_relics`。
-  - **修复全部 5 项由原生 `v0.115.0` `sts2.dll` 捕获的真实 Lean 模型语义 Bug**并补齐纯内核证明（`Sts2Proofs/{PowerSystem,TurnMachine}.lean`）：
-    1. `CombatState.nextCreatureId` / `allocCreatureId` 与卡牌 `nextInstanceId` 隔离（`CombatState.cs:264-269`），修复 Osty/宠物/生怪 `combat_id` 顺序分配。
-    2. `CreatureCmd.cleanupDeadPlayer`（`CreatureCmd.cs:780-787`）：玩家死亡同步清空球槽（容量归零）并击杀存活的 Osty。
-    3. `PowerCmd.lean` 移除错误 `isFixedSingle` 钳制（`PowerStackType.Single` 仅影响 UI 与 `GetTypeForAmount`，`PowerCmd.cs:139,240` 仍正常累加）。
-    4. `PowerCmd.installPower` 对齐 `PowerModel.cs:571`：首次 `Apply` 仅跳过 `modified == 0`，不调用 `ShouldRemoveDueToAmount`（仅 `ModifyAmount` 调用）。
-    5. `EffectM.resolveEffectTargets .allAllies` 对齐 `MonsterModel.cs:449`（`CombatState.PlayerCreatures`），排除 Osty/Wuppy/Byrdpip 等非玩家宠物（防止怪物 Debuff 误挂到 Osty）。
-  - 以 `--probe-micro Sts2Tests/Data/micro_v01150.tsv` 只读复核 625 条原生向量。费用由 `HasEnoughResourcesFor` 判断可支付性，再在一次性战斗上读取 `CardModel.SpendResources` 的返回值。不可支付向量表示假设结算时索取的资源，不是实际扣款差值，亦不证明出牌合法。
-  - `AUDIT001` 冒烟覆盖六角色、Survivor、连续拾取后败北、Sea Glass 选两张和空选。健康证据按局取增量；Observer 补丁计入哈希。原生匹配不是 UI 校准：[单人原始实录](../tools/Sts2Replay/README.md#单人-ui-校准)按开局解锁状态和同动作逐帧比较。地图移动走原生投票队列，选牌挂起时保留执行器动作（`ActionExecutor.cs:139–157,211–224`、`GameAction.cs:137–148`，计入 Fidelity 账本）。展示差异单列，不提升为严格通过。
-  - `TestMode.IsOn` 剩余边界：`CardSelectCmd.cs:815–817` 直接取 ScrollBoxes 的 `bundles[0]`；`CombatState.cs:639–648` 的 GodotTimerTask 走墙钟 `Task.Delay`；`RunManager.cs:525–542` 不启动 UI 校验追踪器。不能从普通单人战斗外推这些分支等价。
-  - **批量运行与 OMP DeepSeek 协作底座就绪**：交付 `tools/Sts2Replay/batch_oracle.py`（多进程常驻 Oracle+Lean 执行器 + 零 LLM 结构化 Fuzzer + 观测语义覆盖度 + 签名去重；18 场景 2-worker 冒烟 25.9 秒跑完、`0 ORACLE_ERROR`、当场捕获 6 簇真实模型分歧）与 `tools/Sts2Replay/omp_shards.py`（`--make-shards` / `--validate-specs` / `--triage-divergences`），`tools/Sts2Replay` 全部 `26/26` 单测通过。
-- **Phase B.5 / C / D / E / F（后续演进）**：
-  - 消化 `batch_oracle.py` 与 OMP DeepSeek 批量探索发现的真实分歧簇（如首轮冒烟已捕获的 `INIT_MOVE`、MonsterAi RNG、`IMPALED_POWER` 等），并建立双端反例缩减晋升 `Regression Witnesses`。
-  - [单人连续差分](../tools/Sts2Replay/README.md#单人连续回放)已覆盖 A0 铁甲战士（40 个检查点）、A10 静默猎手（383）、A5 故障机器人（280）与 A5 静默猎手跨幕、重进房间及通关（800）。1,503 个是四条标准局路线的检查点，不是独立对局。种子队伍测试覆盖多人及 Dread，但还需要真实多人和 Dread 连续实录验证。
-  - 升级 `Sts2VersionAudit` 记录类主体 AST 哈希与 `--diff --json`，联动新旧原版 DLL 实现三方差分与靶向重验。
+另有只读 `v0.113.1` 历史向量 2,205 条。`lake exe sts2test --legacy` 单独诊断，不能计入默认通过数。发现差异应核对同版 C# 和原生运行，禁止用 Lean 结果覆盖黄金值。
+
+## 原生可信边界
+
+`Sts2CoreExtractor` 是录制 Mod 与无头宿主共享的状态提取器。宿主只读加载本机游戏程序集和配套 `GodotSharp.dll`；不改写磁盘 DLL。`NullGodot`、补丁账本和调度方案源自 [SpireNet](https://github.com/YuuLuo/spirenet) 的 `SpireHost`，许可见 [上游声明](../tools/Sts2HeadlessOracle/LICENSE.upstream-spirenet)。
+
+- 记录游戏版本、提交、程序集哈希、补丁集合与验证器身份。原生行为替代补丁、补丁失败、网络尝试、未观察异常和健康检查失败都不能当作有效匹配。换二进制或处理脚本后，不得把旧批次当作同版本续跑。
+- `TestMode.IsOn` 跳过场景树。宿主仅恢复已核对的原生分支（如商店价格 RNG 和自然战败回调）。任务调度、呈现、计时和网络不是由单机轨迹证明的。多人同进程多席还需与真实联机录制区分。
+- 既有四条 UI 路线：A0 铁甲战士 40、A10 静默猎手 383、A5 故障机器人 280、A5 静默猎手 800 个回放检查点。共 1,503 个检查点，包含跨幕、重进与通关；按玩家可操作边界重放是另一种计数，不能与之相加。
+
+## 连续差分与覆盖
+
+只有可信的原生 `OnEnded`、非放弃结局、清理完成、两端状态和可选动作一致，才记整局 `MATCH`。失败在第一处分歧停止。`DIVERGED` 是可比结果不同；`UNSUPPORTED` 是缺少可执行语义；`ORACLE_ERROR` 是原生执行或采集失败；`TRUNCATED` 是预算或输入用尽；`UNTRUSTED` 是身份、健康或证据链未通过。中断前缀即使逐步吻合也不是完整通关。
+
+`run_coverage.py` 的 **L0** 是目录，**L1** 是有实现，**L2** 是观察到执行或效果，**L3** 是位于连续匹配前缀。**L4**（已声明分支）、**L5**（同一步联动）、**L6**（独立复现）分别细化 L3，并非逐级蕴含；重复一条路线不证明所有分支。策略只能使用当时的合法选项；显式搜索策略可以读取模型战斗状态，必须单列，不与仅用玩家可见信息的策略混报。
+
+缩减以首差类别、路径、触发动作和前后语境为约束。保留原始失败、命令、原生轨迹和复验证据。修复后的相同前缀可晋升回归见证，不会自动成为胜局。战斗搜索只为交给独立检查器并可重放至胜利的动作序列背书；超预算、剪枝、求解失败都不是无解证明。
+
+## 换版时先找受影响的见证
+
+用 `Sts2VersionAudit --inventory` 分别生成两个版本的清单，`--diff --json` 输出变化。`tools.Sts2Replay.version_impact` 按命中内容选取战斗和自然局证据，公共引擎变化扩大复验范围。执行前用目标 `decompilation.json` 绑定新源码与程序集；新报告写到新目录。未执行、受限抽样、缺少对应证据或未再次经过目标行为都不能声称整批通过。详见[版本迁移入口](handoff.md)。

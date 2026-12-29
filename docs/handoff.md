@@ -22,4 +22,6 @@
 
 现有四条标准单人 UI 路线共 1,503 个检查点，不是 1,503 局。可按本地录制中的种子定位：`MJHXZR7MVPYZ`（故障机器人 A5）含嵌套奖励、取消出牌和首幕首领败北；`UDAY7FP3EKAR`（静默猎手 A5）含续录重进、两次换幕、建筑师与胜利清场。**种子不是动作脚本**。这些实录不证明其他选择、多人或恐惧整局等价；无头宿主与 UI 也要单独校准。证据口径见[验证说明](verification_roadmap.md)。
 
-可独立认领的输入缺口见 [SeededRun](../Sts2Model/Content/Encounters/SeededRun.lean)：首局教程的赔率与奖励、已解锁 Underdocks 但缺少到访证明时的首幕选择。后者缺的是发现记录，不能把“未见该幕遭遇”直接判成“从未到访”。Blitz 有开局抽签，不等于有其专用地图；每日挑战需原版修饰符。扩展时先补足原版输入和拒收反例，再替换对应守卫。账号连胜、轮换选角、联网与断线恢复不属于现有种子重放的验收范围。
+**进度或模式不同**：先查 `prepareRunRequest`，再看 [RunModeTests](../Sts2Tests/RunModeTests.lean)、[教学奖励](../Sts2Model/Content/Encounters/Tutorial.lean)与[闪击商店](../Sts2Model/Run/Expedition/BlitzMerchant.lean)。解锁 Underdocks 不代表到访过；缺少到访记录且无法由遭遇证明时必须补录 `discovered_acts`，不能猜。每日局比较服务器日期、人数与两端独立抽到的配置。自订局先核对修饰符的实际顺序及角色参数。
+
+仍需区分三类证据：闪击、恐惧和不同账号的本地原生轨迹；真实 UI 对同一输入的录制；真实联机的时序与断线恢复。前者不能替代后两者。优先补齐缺失分支和第一处分歧，不重复抄录持续变化的测试总数。

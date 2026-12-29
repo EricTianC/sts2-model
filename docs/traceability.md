@@ -55,6 +55,9 @@
 |---|---|---|
 | [SeededRun](../Sts2Model/Content/Encounters/SeededRun.lean) · [Rng](../Sts2Model/Core/Rng.lean) | `SeedHelper.cs:36–43`、`StartRunLobby.cs:544–548,870–871`、`RunRngSet.cs:104–118`、`ActModel.cs:339–395,564–590`、`RunManager.cs:578–582,808–830` | `prepareSeededRun` 处理种子与首幕；`prepareRecordedRun` 接收录制的账户进度。共享古神、遗物袋和各幕房间要按初始化顺序复核。 |
 | [SeededRun](../Sts2Model/Content/Encounters/SeededRun.lean) · [Rooms](../Sts2Model/Run/Rooms.lean) | `NDreadScreen.cs:370,597,645`、`RunState.cs:351–356,385–388`、`Player.cs:330–335`、`RunManager.cs:576–595,826–830`、`RelicGrabBag.cs:69–114`、`AscensionManager.cs:80–92`、`ActModel.cs:261–268,331–336` | `RunRngSet.fromNativeSeed` 与 `PlayerRngSet.fromNativeSeed` 区分整局和槽位；共享袋与个人袋分开，双首领在末幕处理。 |
+| [Catalog](../Sts2Model/Content/Modifiers/Catalog.lean) · [Daily](../Sts2Model/Content/Modifiers/Daily.lean) | `ModelDb.cs:391–422`、`NCustomRunModifiersList.cs:165–185`、`NDailyRunScreen.cs:432–484`、`DailyRunUtility.cs:68–81` | 日期本身驱动角色、进阶与修饰符的独立抽样；对局种子另含人数。自订列表按菜单顺序和互斥组校验。 |
+| [Tutorial](../Sts2Model/Content/Encounters/Tutorial.lean) · [StartingGrants](../Sts2Model/Run/Expedition/StartingGrants.lean) | `UnlockState.cs:146–150,190–209`、`RewardsSet.cs:259–393`、`CardFactory.cs:215–237`、`Draft.cs:19–35` | 首局固定奖励和有序抽取分开处理。选秀逐次强制选择；独立均匀抽牌排除基础和远古。 |
+| [ModeMaps](../Sts2Model/Content/Encounters/ModeMaps.lean) · [BlitzMerchant](../Sts2Model/Run/BlitzMerchant.lean) · [购物](../Sts2Model/Run/Expedition/BlitzMerchant.lean) | `BlitzActMap.cs:10–50,91–111`、`RunManager.cs:1543–1608`、`MerchantInventory.cs:132–155,209–236`、`BlitzMerchantEntry.cs:193–201` | 按席备货、槽位不重排；闪击的终场继续直接投唯一下一节点，非终场奖励可返回事件。 |
 | [Rooms](../Sts2Model/Run/Rooms.lean) · [Acts](../Sts2Model/Content/Encounters/Acts.lean) | `StringHelper.cs:139–152`、`ActModel.cs:339–456`、`EncounterModel.cs:255–282`、`RunManager.cs:819–839` | `Rng.forEncounter`、`GrabBag`、`generateActRooms`：标签去重、教学换位、发现顺序、Epoch 门控、Blitz 与多人的房间序列。 |
 | [Map](../Sts2Model/Run/Map.lean) · [MapGeneration](../Sts2Model/Run/MapGeneration.lean) | `StandardActMap.cs:91–105,115–239`、`ActModel.cs:261–268`、`Rng.cs:271–293`、`MapPointTypeCounts.cs:12–38`、`ListExtensions.cs:22–31,44–61` | `ActMap` / `generateRaw`：按幕派生局部流，先抽点型配额，再生成不交叉的原始路径，保留边的插入顺序。 |
 | [StandardMaps](../Sts2Model/Content/Encounters/StandardMaps.lean) · [MapFinalization](../Sts2Model/Run/MapFinalization.lean) | `Overgrowth.cs:134–138`、`Underdocks.cs:114–118`、`Hive.cs:117–121`、`Glory.cs:108–112`、`StandardActMap.cs:105–112,252–500`、`MapPathPruning.cs:22–385`、`MapPostProcessing.cs:20–273` | `standardMapSpec` 选幕参数；`assignTypes`、`pruneAndRepair`、`postProcess` 继续使用原始地图流，分配点型、剪重复路径、修复并平移。 |
@@ -130,6 +133,10 @@
 | [`combat_choice_answer_sound`](../Sts2Proofs/CombatDecision.lean#L30) | 非自动预留且玩家、选择号匹配时，紧凑选择器接受的回复也通过原 `PendingCardChoice.accepts`。 |
 | [`combat_answer_has_reservation`](../Sts2Proofs/CombatDecision.lean#L52) | 能提交选牌回复 ⇒ 回答者是观察席位，存在 `prepareResume` 成功且接受回复的挂起项；不保证后续效果成功。 |
 
+### 战斗搜索
+
+[CombatSearch](../Sts2Model/Run/CombatSearch.lean) 是消费原版动作域的下游算法，不对应原版 AI。解决方案经 [RunSearch](../Sts2Sim/RunSearch.lean) 编码后可从原根重新提交。[`combat_plan_sound`](../Sts2Proofs/CombatSearch.lean#L131)、`combat_search_sound` 与 `combat_check_victory` 只断言成功返回时的执行结果；`combat_check_prefix` 和 `combat_replay_append` 说明可按输入前缀分解。节点或深度耗尽都不是不可胜证明。
+
 ## 回放边界
 
 | 入口 | 参考源或输入 | 能回答的问题 |
@@ -160,7 +167,7 @@
 | DamagePipeline | `CreatureCmd.Damage` 穿甲、特定输入下的守恒与溢伤 | [`unblockable_bypasses_block`](../Sts2Proofs/DamagePipeline.lean#L263)、`truncate_ofNat`、`damage_block_hp_conservation`、`osty_redirection_conservation`、`damagePreBlockStage_overkill_conservation` |
 | DamagePipeline | 易伤、虚弱及特定倍率；严格增加项以自然数伤害 ≥ 2 为前提 | [`vulnerable_factor_bounds`](../Sts2Proofs/DamagePipeline.lean#L397)、`vulnerable_damage_ge_unvulnerable`、`vulnerable_damage_strictly_gt_for_ge_two`、`vulnerable_with_paper_phrog_powered_and_unpowered`、`undyingSigil_requires_powered_doomed_other`、`conductorsBatonPower_powered_and_unpowered`、`weak_with_paper_krane_powered_and_unpowered`、`cruelty_and_debilitate_scale_vulnerable_and_weak` |
 | [HookSafety](../Sts2Proofs/HookSafety.lean) | 监听快照、移除、Mod 冻结与排序 | [`runSnapshotHooksTraced_fst_eq`](../Sts2Proofs/HookSafety.lean#L27)、`snapshot_ignores_newly_added_listeners`、`snapshot_skips_removed_listeners`、`snapshot_cons_skips_dead`、`modHelper_pool_freeze_monotonic`、`modHelper_combat_sort_order_independent`、`modHelper_run_sort_order_independent` |
-| HookSafety | 同类修饰与混合次序；Chemical X、Banshee’s Cry 的牌主隔离 | [`mod_additive_hooks_commute`](../Sts2Proofs/HookSafety.lean#L395)、`mod_multiplicative_hooks_commute`、`mod_mixed_add_mul_noncommutative`、`chemicalX_owner_order_and_melted`、`bansheesCry_live_discount`、`bansheesCry_ignores_teammate` |
+| HookSafety | 同类修饰与混合次序；Chemical X、Banshee’s Cry 的牌主隔离 | [`mod_additive_hooks_commute`](../Sts2Proofs/HookSafety.lean#L421)、`mod_multiplicative_hooks_commute`、`mod_mixed_add_mul_noncommutative`、`chemicalX_owner_order_and_melted`、`bansheesCry_live_discount`、`bansheesCry_ignores_teammate` |
 
 ### 牌堆与能力
 
@@ -210,16 +217,21 @@
 
 | 证明文件 | 与原版对照的性质 | 定理或计算见证 |
 |---|---|---|
+| [Daily](../Sts2Proofs/Daily.lean) | 日期阵容和修饰符校验 | [`validateCustomModifiers_admission`](../Sts2Proofs/Daily.lean#L53)、`dailyCharacters_roster`、`dailyCharacters_take`、`pick2Good1Bad_count` |
+| [ModeMaps](../Sts2Proofs/ModeMaps.lean) | 线性后继、行号递增与倍率取整 | [`blitz_strictly_increasing`](../Sts2Proofs/ModeMaps.lean#L25)、`blitz_successor`、`bigGameHunter_nearest_even` |
+| [ModePools](../Sts2Proofs/ModePools.lean) | 奖励池前缀、跨角色并集、商店首个外来类别和移除幂等 | [`cardRewardPools_preserves_prefix`](../Sts2Proofs/ModePools.lean#L8)、`cardRewardPools_prior_union`、`merchant_first_foreign_class`、`pruneRelicBag_idempotent` |
+| [BlitzMerchant](../Sts2Proofs/BlitzMerchant.lean) | 商品身份、领取标记和最后一次领取关闭余项 | [`blitz_last_pick_exhausts_stock`](../Sts2Proofs/BlitzMerchant.lean#L32)、`blitz_slot_payload_stable`、`blitz_purchase_marks_used`、`blitz_earlier_pick_preserves_others` |
+| [EventSettlement](../Sts2Proofs/EventSettlement.lean) | 致死事件、后续效果短路与终局提交 | [`event_terminal_commit`](../Sts2Proofs/EventSettlement.lean#L36)、`event_lethal_gold`、`event_return_skips_suffix` |
 | [MapTopology](../Sts2Proofs/MapTopology.lean) | 合法路径与行递增前提下的拓扑 | [`validPath_row_strictly_increasing`](../Sts2Proofs/MapTopology.lean#L28)、`validMap_acyclic`、`validPath_length_bounded`、`validPath_from_zero_le_bound`、`linearActMap_step`、`eventOnlyAct_roll` |
 | MapTopology | 赔率不变量针对 `Dec` 版本，不是 Float32 逐位证明 | [`cardRarityOdds_offset_invariant`](../Sts2Proofs/MapTopology.lean#L124)、`cardRarityOdds_rare_resets`、`cardRarityOdds_boss_always_rare`、`unknownMapPointOdds_never_rolls_negative`、`relicGrabBag_pullFromFront_decreases_count` |
 | MapTopology | 原始方向、剪枝入边、平移层号、导航预览 | [`rawStep_exists`](../Sts2Proofs/MapTopology.lean#L304)、`rawStep_local`、`nextCoord_succeeds`、`prunePoint_incidence`、`relocate_preserves_layers`、`previewStep_iff`、`previewStep_preserves_draws` |
 | [RoomInvariants](../Sts2Proofs/RoomInvariants.lean) | 幕队列长度、双首领与共享古神 | [`generateActRooms_lengths`](../Sts2Proofs/RoomInvariants.lean#L556)、`generateActRooms_doubleBoss_distinct`、`sharedAncients_prefix`、`sharedAncients_nodup`、`doubleBoss_distinct`、`doubleBoss_draw`、`standard_poverty_without_scarcity`、`blitz_enemy_scaling` |
 | RoomInvariants | 奖励抽取的消耗、边界、成员与去重 | [`monsterGold_rng_consumption`](../Sts2Proofs/RoomInvariants.lean#L609)、`monsterGold_bounds`、`rollDistinctPotions_length`、`rollDistinctPotions_subset`、`rollDistinctPotions_nodup`、`sampleDistinctCards_consumption`、`sampleDistinctCards_subset_nodup`、`rollMixedClassRewards_shape`、`rollMixedClassRewards_nonCombat` |
-| RoomInvariants | 升级、牌组身份、选择与寄存 | [`stableUpgradeTargets_size_and_stream`](../Sts2Proofs/RoomInvariants.lean#L621)、`stableUpgradeTargets_subset`、`selectDeckInstances_exact`、`chosenTransform_eligible`、`freshDeckId_bounds`、`deckGainMaxHp_preserves_deficit`、`tickDeckCard_expires_iff`、`tickDeckCard_preserves_identity` |
-| RoomInvariants | 附魔、临时副本与牌的费用 | [`deckEnchantment_fromModelId_roundtrip`](../Sts2Proofs/RoomInvariants.lean#L737)、`tezcatarasEmber_sets_zero_cost_and_eternal`、`slither_rejects_unplayable_and_costsX`、`spiral_requires_basic_strike_or_defend`、`steady_adds_retain_keyword`、`soulsPower_requires_and_removes_exhaust`、`perfectFit_shuffle_preserves_length`、`allocCombatCardDupe_marks_dupe_strips_exhaust_and_vanishes` |
+| RoomInvariants | 升级、牌组身份、选择与寄存 | [`stableUpgradeTargets_size_and_stream`](../Sts2Proofs/RoomInvariants.lean#L632)、`stableUpgradeTargets_subset`、`selectDeckInstances_exact`、`chosenTransform_eligible`、`freshDeckId_bounds`、`deckGainMaxHp_preserves_deficit`、`tickDeckCard_expires_iff`、`tickDeckCard_preserves_identity` |
+| RoomInvariants | 附魔、临时副本与牌的费用 | [`deckEnchantment_fromModelId_roundtrip`](../Sts2Proofs/RoomInvariants.lean#L748)、`tezcatarasEmber_sets_zero_cost_and_eternal`、`slither_rejects_unplayable_and_costsX`、`spiral_requires_basic_strike_or_defend`、`steady_adds_retain_keyword`、`soulsPower_requires_and_removes_exhaust`、`perfectFit_shuffle_preserves_length`、`allocCombatCardDupe_marks_dupe_strips_exhaust_and_vanishes` |
 | RoomInvariants | 拾取、免费购买与营火 | [`ancient_reset_missing_hp`](../Sts2Proofs/RoomInvariants.lean#L135)、`ancient_entry_hp_bounds`、`freeRemoval_consumes_one`、`freeCardPurchase_preserves_gold`、`cookRestSite_requires_two_removable`、`restoreRestSiteRelic_restores_all_and_preserves_inventory`、`meltFirstWax_first_live`、`meltFirstWax_inventory` |
-| RoomInvariants | 事件、地图和稀有度筛选 | [`hatchRestSiteOption_deduplicated`](../Sts2Proofs/RoomInvariants.lean#L955)、`forcedEventQuest_forces_event_only_in_target_act`、`pullNextEvent_records_visit_and_applies_override`、`attachSpoilsMapToActMap_marks_first_treasure`、`crystalSphere_click_decrements_divinations`、`wingedBoots_exhausted_no_freeTravel`、`applyRunGoldGainDec_zero_multiplier_blocks_gain`、`relicGrabBag_hasAvailableRelics_iff_pullable`、`pullFromFrontMatching_eligible` |
-| [Expedition](../Sts2Model/Run/Expedition.lean) | 单席位派发边界 | [`lastAct_defaultBossRewards_rejected`](../Sts2Model/Run/Expedition.lean#L171)、`pendingAncient_cannot_leave`、`architect_proceed_records_victory`、`lockedEventOption_rejected` |
+| RoomInvariants | 事件、地图和稀有度筛选 | [`hatchRestSiteOption_deduplicated`](../Sts2Proofs/RoomInvariants.lean#L966)、`forcedEventQuest_forces_event_only_in_target_act`、`pullNextEvent_records_visit_and_applies_override`、`attachSpoilsMapToActMap_marks_first_treasure`、`crystalSphere_click_decrements_divinations`、`wingedBoots_exhausted_no_freeTravel`、`applyRunGoldGainDec_zero_multiplier_blocks_gain`、`relicGrabBag_hasAvailableRelics_iff_pullable`、`pullFromFrontMatching_eligible` |
+| [Expedition](../Sts2Model/Run/Expedition.lean) | 单席位派发边界 | [`lastAct_defaultBossRewards_rejected`](../Sts2Model/Run/Expedition.lean#L186)、`pendingAncient_cannot_leave`、`architect_proceed_records_victory`、`lockedEventOption_rejected` |
 
 ### 多人、回放与结算
 
@@ -229,11 +241,11 @@
 | ReplayTimeline | 有效关键帧前提下定位、分叉和切换观察者 | [`replayEvents_nil`](../Sts2Proofs/ReplayTimeline.lean#L198)、`replayEvents_append`、`list_take_split`、`buildArchive_validKeyframes`、`keyframe_seek_exact_equivalence`、`forkTimeline_exact_equivalence`、`viewer_switch_preserves_seek_and_checksum` |
 | ReplayTimeline | 列出的事件载荷往返、错误版本与已给定校验值；不是任意快照的往返 | [`decodeChoiceResult_encodeChoiceResult`](../Sts2Proofs/ReplayTimeline.lean#L411)、`decodeActionPayload_encodeActionPayload`、`decodeCombatReplayEvent_encodeCombatReplayEvent`、`decodeOutOfCombatSync_encodeOutOfCombatSync`、`decodeOpaqueDelta_encodeOpaqueDelta`、`decodeTimelineEvent_encodeTimelineEvent`、`decodeArchiveBundle_rejects_bad_version`、`verifyTraceChecksums_of_validKeyframes` |
 | ReplayTimeline | 选择者、自动回复、药水目标与历史隔离 | [`execUsePotionResumable_rejects_automatic`](../Sts2Proofs/ReplayTimeline.lean#L590)、`fairyInABottle_shouldDie_false_for_owner`、`pendingCardChoice_rejects_wrong_chooser`、`pendingCardChoice_automatic_never_accepts_answer`、`ownFinishedThisTurn_ignores_other_player`、`ostyAttackCount_ignores_other_attacker` |
-| [RoomInvariants](../Sts2Proofs/RoomInvariants.lean) | 多人投票抽取与席位隔离 | [`party_vote_draw`](../Sts2Proofs/RoomInvariants.lean#L1374)、`party_update_other_slot` |
+| [RoomInvariants](../Sts2Proofs/RoomInvariants.lean) | 多人投票抽取与席位隔离 | [`party_vote_draw`](../Sts2Proofs/RoomInvariants.lean#L1385)、`party_update_other_slot` |
 | [PartyCombat](../Sts2Proofs/PartyCombat.lean) | 多人缩放与回合边界 | [`party_block_unscaled`](../Sts2Proofs/PartyCombat.lean#L9)、`party_block_matches_hp`、`party_ally_power`、`party_waiting_iff`、`driver_flush_iff`、`driver_flush_excludes_input` |
 | PartyCombat | 动作恢复与自动监听 | [`driver_post_join_without_vote`](../Sts2Proofs/PartyCombat.lean#L59)、`driver_paused_blocks_both`、`party_resume_fresh`、`automatic_resume_preserves_stream`、`automatic_hook_blocks_answer_and_flush` |
-| [PartySettlement](../Sts2Proofs/PartySettlement.lean) | 待领奖励阻止全队转场；战斗流回写与其他席位隔离 | [`party_rewards_block_transition`](../Sts2Proofs/PartySettlement.lean#L8)、`party_combat_streams`、`party_other_seat_unchanged` |
-| PartySettlement | 交互领取与严格领取的两种失败后继；同种子内更新与会话重建 | [`full_potion_preserves_reward`](../Sts2Proofs/PartySettlement.lean#L50)、`prohibited_potion_resolves_reward`、`party_reservation_scope`、`party_session_commutes_with_update` |
+| [PartySettlement](../Sts2Proofs/PartySettlement.lean) | 待领奖励阻止全队转场；战斗流回写与其他席位隔离 | [`party_rewards_block_transition`](../Sts2Proofs/PartySettlement.lean#L9)、`party_combat_streams`、`party_other_seat_unchanged` |
+| PartySettlement | 交互领取与严格领取的两种失败后继；同种子内更新与会话重建 | [`full_potion_preserves_reward`](../Sts2Proofs/PartySettlement.lean#L51)、`prohibited_potion_resolves_reward`、`party_reservation_scope`、`party_session_commutes_with_update` |
 
 ### 注册与名册
 
@@ -242,15 +254,15 @@
 | [Hook/Registry](../Sts2Model/Hook/Registry.lean) | 钩子名录分组 | [`hookCatalog_before_count`](../Sts2Model/Hook/Registry.lean#L106)、`hookCatalog_after_count`、`hookCatalog_modify_count`、`hookCatalog_should_count`、`hookCatalog_try_count` |
 | [Content/Registry](../Sts2Model/Content/Registry.lean) | 监听与能力条目去重 | [`potionHookEntries_nodup`](../Sts2Model/Content/Registry.lean#L242)、`powerEntries_nodup`、`relicEntries_nodup`、`cardHookEntries_nodup`、`enchantmentEntries_nodup`、`monsterHookEntries_nodup` |
 | Registry | 职业、古神拾取及战后替换 | [`allCharacterStarterRelics_modeled`](../Sts2Model/Content/Registry.lean#L331)、`allCharacterClassRelics_modeled`、`eventAncientPickups_modeled`、`relicDeckGrants_modeled`、`victoryReplacements_modeled` |
-| [Run](../Sts2Model/Content/Relics/Run.lean) | 可叠加名单 | [`stackableRelics_exact`](../Sts2Model/Content/Relics/Run.lean#L667) |
+| [Run](../Sts2Model/Content/Relics/Run.lean) | 可叠加名单 | [`stackableRelics_exact`](../Sts2Model/Content/Relics/Run.lean#L668) |
 | [Monsters/Verify](../Sts2Model/Content/Monsters/Verify.lean) | 怪物 ID 归属（含召唤） | [`overgrowthRosterIds_length`](../Sts2Model/Content/Monsters/Verify.lean#L77)、`allOvergrowthMonsters_modeled`、`hiveRoster_matches_act2`、`allHiveMonsters_modeled`、`allUnderdocksMonsters_modeled`、`allGloryMonsters_modeled` |
 | [Overgrowth](../Sts2Model/Content/Encounters/Overgrowth.lean) | 遭遇及共享事件 | [`overgrowthEncounterCounts`](../Sts2Model/Content/Encounters/Overgrowth.lean#L297)、`overgrowthEncounters_length`、`overgrowthEncounters_nodup`、`allOvergrowthEncounterMonsters_modeled`、`allOvergrowthEvents_modeled`、`allSharedEvents_modeled` |
 | [Underdocks](../Sts2Model/Content/Encounters/Underdocks.lean) | 遭遇组成、怪物与事件 | [`underdocksEncounterCounts`](../Sts2Model/Content/Encounters/Underdocks.lean#L147)、`underdocksEncounterRoster_exact`、`allUnderdocksEvents_modeled` |
 | [Hive](../Sts2Model/Content/Encounters/Hive.lean) | 遭遇组成、怪物与事件 | [`hiveEncounterCounts`](../Sts2Model/Content/Encounters/Hive.lean#L139)、`hiveEncounterRoster_exact`、`allHiveEvents_modeled` |
 | [Glory](../Sts2Model/Content/Encounters/Glory.lean) | 遭遇组成、怪物生命区间与事件 | [`gloryEncounterCounts`](../Sts2Model/Content/Encounters/Glory.lean#L122)、`gloryEncounters_nodup`、`allGloryEncounterMonsters_modeled`、`gloryEncounterRoster_exact`、`gloryEncounterHp_complete`、`allGloryEvents_modeled` |
-| [Ancients](../Sts2Model/Content/Encounters/Ancients.lean) | 基础牌池下界 | [`scrollBoxes_basePools_sufficient`](../Sts2Model/Content/Encounters/Ancients.lean#L70) |
+| [Ancients](../Sts2Model/Content/Encounters/Ancients.lean) | 基础牌池下界 | [`scrollBoxes_basePools_sufficient`](../Sts2Model/Content/Encounters/Ancients.lean#L91) |
 | [Encounters/PartyCombat](../Sts2Model/Content/Encounters/PartyCombat.lean) | 领域的战斗钩子 | [`allActDominions_haveCombatHooks`](../Sts2Model/Content/Encounters/PartyCombat.lean#L8) |
-| [Quests](../Sts2Model/Content/Events/Quests.lean) | 任务事件计数与去重 | [`questEventEntries_length`](../Sts2Model/Content/Events/Quests.lean#L121)、`questEventEntries_nodup` |
+| [Quests](../Sts2Model/Content/Events/Quests.lean) | 任务事件计数与去重 | [`questEventEntries_length`](../Sts2Model/Content/Events/Quests.lean#L124)、`questEventEntries_nodup` |
 
 ## 出牌与选牌
 
