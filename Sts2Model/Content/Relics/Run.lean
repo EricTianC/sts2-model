@@ -141,7 +141,7 @@ def eventAncientRunEntries : List (String × RunRelicBehavior) :=
                        , modeledInStandardRoom := true, modeledInStandardReward := true })
   , combatRunStd "THE_BOOT" .event
   , ("WONGOS_MYSTERY_TICKET",
-      { rarity := some .event, initialCounter := 5, combatRelicBonus := some (.onCountdown 3)
+      { rarity := some .event, initialCounter := 0, combatRelicBonus := some (.afterCombats 5 3)
         modeledInStandardRoom := true, modeledInStandardReward := true })
   , pickup "ARCANE_SCROLL" .ancient (.generatedDeck .singleRare)
   , pickup "ASTROLABE" .ancient (.transformDeck (.chosen 3 true))

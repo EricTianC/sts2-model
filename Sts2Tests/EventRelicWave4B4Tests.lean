@@ -193,7 +193,8 @@ private def ticket : Except String Bool := do
   for i in [:6] do
     let won ← win (← fight current)
     let [ticket] := (← player won).relics | throw "missing ticket"
-    unless ticket.counter == Int.ofNat (4-i) && drops won == (if i == 4 then ["MANGO", "GIRYA", "SHOVEL"] else []) do return false
+    unless ticket.counter == Int.ofNat (i+1) && ticket.internalData.getBoolD InternalKey.relicUsedUp == (i ≥ 4) &&
+        drops won == (if i == 4 then ["MANGO", "GIRYA", "SHOVEL"] else []) do return false
     current ← finish won
   return (current.nav.rngsFor 1).rewards == some (after rewardStream 3) && current.nav.grabBag.rare == bag.rare.drop 3
 

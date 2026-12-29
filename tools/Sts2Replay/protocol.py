@@ -40,7 +40,7 @@ TAGS = {
     "ostyattack": "ostyAttack", "shiv": "shiv", "wah": "wah", "cho": "cho",
     "ki": "ki", "shoot": "shoot",
 }
-_RELIC_USE_FLAGS = {"MAW_BANK": "HasItemBeenBought", "WONGOS_MYSTERY_TICKET": "GaveRelic"}
+_RELIC_USE_FLAGS = {"MAW_BANK": "HasItemBeenBought", "WONGOS_MYSTERY_TICKET": "GaveRelic", "SILKEN_TRESS": "IsUsed"}
 
 
 def entry(model: Any, category: str) -> str:
@@ -518,6 +518,28 @@ _RELIC_COUNTERS = {
 }
 
 
+# DoActivateVisuals temporarily shows the threshold for one second, even
+# when another play already advanced the underlying count (LetterOpener.cs:27–39,73–84,109–135).
+_PLAY_COUNTERS = {
+    "KUNAI": ("attacksPlayedThisTurn", 3), "KUSARIGAMA": ("attacksPlayedThisTurn", 3),
+    "SHURIKEN": ("attacksPlayedThisTurn", 3), "ORNAMENTAL_FAN": ("attacksPlayedThisTurn", 3),
+    "LETTER_OPENER": ("skillsPlayedThisTurn", 3), "NUNCHAKU": ("attacksPlayed", 10),
+    "IRON_CLUB": ("cardsPlayed", 4),
+}
+
+
+def _relic_state(relic: Record) -> Record:
+    state = {k: relic[k] for k in ("entry", "display_amount", "status", "is_used_up", "is_melted", "is_wax")}
+    private = relic.get("custom_fields") or {}
+    if private.get("isActivating") and relic["entry"] in _PLAY_COUNTERS:
+        key, threshold = _PLAY_COUNTERS[relic["entry"]]
+        if state["display_amount"] != threshold or state["status"] != "Normal":
+            raise ValueError(f"inconsistent activation display: {relic['entry']}")
+        count = private[key] % threshold
+        state.update(display_amount=count, status="Active" if count == threshold - 1 else "Normal")
+    return state
+
+
 def _relic_counter(relic: Record, display: int, run: Record) -> int:
     if relic["entry"] == "FUR_COAT" and not relic["is_melted"]:
         saved = relic.get("saved_properties") or {}
@@ -539,6 +561,15 @@ def _relic_counter(relic: Record, display: int, run: Record) -> int:
     key = _RELIC_COUNTERS.get(relic["entry"])
     if key in counters:
         return counters[key]
+    private = relic.get("custom_fields") or {}
+    if relic["entry"] in _PLAY_COUNTERS:
+        field, _ = _PLAY_COUNTERS[relic["entry"]]
+        if field in private:
+            return private[field]
+    if relic["entry"] == "PERMAFROST" and "activatedThisCombat" in private:
+        return int(private["activatedThisCombat"])
+    if relic["entry"] == "SILKEN_TRESS":
+        return int(relic["is_used_up"])
     if relic["entry"] == "SILVER_CRUCIBLE" or relic["entry"] == "WINGED_BOOTS":
         return 3 - display
     if relic["entry"] == "WONGOS_MYSTERY_TICKET":
@@ -820,8 +851,7 @@ def observed(snapshot: Record, outcome: str, base_run_state: Record | None = Non
             "orb_queue": {"capacity": queue["capacity"], "orbs": [
                 [o["entry"], o["passive_val"], o["evoke_val"]] for o in queue["orbs"]]},
             "arrows": [[a["status"], a["is_available"]] for a in p["arrows"]],
-            "relics": [{key: r[key] for key in ("entry", "display_amount", "status", "is_used_up", "is_melted", "is_wax")}
-                       for r in player["relics"]],
+            "relics": [_relic_state(r) for r in player["relics"]],
             "card_state": {k: [_card_state(c) for c in p["piles"][k]] for k in PILES},
             "turn_number": p["turn_number"], "energy": p["energy"], "stars": p["stars"],
             "potions": [slot.get("entry") for slot in players[pid]["potion_slots"]],

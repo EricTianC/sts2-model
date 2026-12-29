@@ -580,6 +580,15 @@ class ReplayTest(unittest.TestCase):
         self.assertEqual(differential._states(response)[7]["players"]["1"]["relics"][0]["display_amount"], 6)
         self.assertIn("card cannot be played: DEFEND_SILENT", response["error"])
 
+    def test_activation_display_does_not_hide_subsequent_plays(self):
+        relic = {"entry": "LETTER_OPENER", "status": "Normal", "display_amount": 3,
+                 "is_used_up": False, "is_wax": False, "is_melted": False,
+                 "custom_fields": {"isActivating": True, "skillsPlayedThisTurn": 8}}
+        state = protocol._relic_state(relic)
+        self.assertEqual((state["display_amount"], state["status"]), (2, "Active"))
+        with self.assertRaisesRegex(ValueError, "inconsistent activation"):
+            protocol._relic_state(dict(relic, display_amount=2))
+
     def test_global_keywords_apply_to_combat_copies_without_duplicates(self):
         snap = make_snapshot(players=[{"draw": ["PHANTOM_BLADES", "SHIV", "SHIV"],
                                       "card_over": {"SHIV": {"tags": ["Shiv"]}}}])

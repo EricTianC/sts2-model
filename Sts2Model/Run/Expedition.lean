@@ -466,8 +466,9 @@ private def bonusRelicDrops (rule : CombatRelicBonus) (rs : RunState) (r : Relic
     if rs.currentActIndex == act && rs.currentRoom == room && r.counter == 0 then
       (n, { r with counter := 1 })
     else (0, r)
-  | .onCountdown n =>
-    if r.counter > 0 then (if r.counter == 1 then n else 0, { r with counter := r.counter - 1 })
+  | .afterCombats threshold n =>
+    if r.counter ≥ Int.ofNat threshold && !r.internalData.getBoolD InternalKey.relicUsedUp then
+      (n, { r with internalData := r.internalData.setBool InternalKey.relicUsedUp true })
     else (0, r)
 
 private def classCandidates (env : EffectEnv) (p : Player) (id : ModelId) :

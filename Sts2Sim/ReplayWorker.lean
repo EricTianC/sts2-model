@@ -652,13 +652,7 @@ private def commitDriver (s : CombatSession) (d : Driver) : Except String Combat
     let some rng := stream | throw "lost player Rewards RNG"
     playerStreams := (p.playerId, ("Rewards", rng) :: rest) :: playerStreams
     nextId := after.nextId
-    -- WongosMysteryTicket.cs:72–111 increments even after use. GaveRelic
-    -- changes only during reward generation, outside the recorded combat.
-    let relics := after.owner.relics.map fun r =>
-      if p.isActiveForHooks && !r.isMelted && r.modelId.entry == "WONGOS_MYSTERY_TICKET" then
-        { r with counter := r.counter + 1 }
-      else r
-    cs := cs.updatePlayer p.playerId fun _ => { after.owner with relics, gold := after.gold }
+    cs := cs.updatePlayer p.playerId fun _ => { after.owner with gold := after.gold }
     if after.hp != hero.currentHp || after.maxHp != hero.maxHp then
       cs := cs.updateCreature hero.id fun c => { c with currentHp := after.hp, maxHp := after.maxHp }
   return { s with toDriver := { d with combat := cs }, playerStreams }

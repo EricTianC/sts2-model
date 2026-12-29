@@ -587,6 +587,9 @@ def applyVictoryRelics (runRelics : RunRelicRegistry) (lookup : CardUpgradeLooku
     let some r := owner.relics[i]? | throw "lost victory listener"
     if r.isMelted then continue
     let behavior := runRelics r.modelId
+    -- WongosMysteryTicket.cs:72–111: CombatsFinished continues after redemption.
+    if let some (.afterCombats ..) := behavior.combatRelicBonus then
+      owner := { owner with relics := owner.relics.set i { r with counter := r.counter + 1 } }
     match behavior.pickup with
     | .waxRelics count interval => owner := advanceWax owner i count interval r
     | .storeDeckCards _ =>
@@ -1240,9 +1243,12 @@ def modifyRunCards (runRelics : RunRelicRegistry) (upgradeSpec : CardUpgradeLook
                   continue
         if let some modify := passiveCardModifier runRelics upgradeSpec stage relic then
           result := { result with cards := ← result.cards.mapM modify }
-      -- Successful modifiers consume their charge in AfterModifyingCardRewardOptions.
       let relics := consumed.reverse.foldl (fun rs (index, counter) =>
-        rs.modify index fun r => { r with counter }) result.relics
+        rs.modify index fun r =>
+          let next := { r with counter }
+          match (runRelics r.modelId).cardModifier with
+          | .consumeRewardEnchant .. => { next with internalData := r.internalData.setBool InternalKey.relicUsedUp true }
+          | _ => next) result.relics
       return { result with relics }
 
 def hasUnknownPointQuest (players : List Player) : Bool :=

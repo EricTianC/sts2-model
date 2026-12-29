@@ -183,7 +183,7 @@ inductive GeneratedDeckPickup where
 inductive CombatRelicBonus where
   | inRoom (room : RoomType) (count : Nat)
   | onceInAct (act : Nat) (room : RoomType) (count : Nat)
-  | onCountdown (count : Nat)
+  | afterCombats (threshold count : Nat)
   deriving Repr, DecidableEq
 
 inductive RunRelicPickup where
