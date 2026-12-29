@@ -199,11 +199,14 @@ class _Archive:
         elif trace is not None and campaign_store.digest(trace) != report["trace_sha256"]:
             raise ValueError("corrupt quarantined trace")
 
-    def admit(self, report: Record, source_dir: Path | None) -> str:
+    def store_trace(self, report: Record, source_dir: Path | None) -> None:
         trace = self.trace(report)
         if trace is not None:
             source = _source(report["trace_path"], source_dir)
             _publish(trace, source, digest=report["trace_sha256"])
+
+    def admit(self, report: Record, source_dir: Path | None) -> str:
+        self.store_trace(report, source_dir)
         self.validate(report)
         return self.put("reports", report)
 
@@ -213,7 +216,7 @@ class _Archive:
         self.validate(report, historical=archived or report["verifier"] != self.verifier)
         return report
 
-    def ingest(self, report: Record, source_dir: Path | None) -> Record:
+    def existing(self, report: Record) -> str | None:
         self.check_header(report)
         if report["verifier"] != self.verifier:
             raise ValueError("stale run verifier")
@@ -221,11 +224,18 @@ class _Archive:
         if prior is not None:
             if prior["original"] != _sha(_encode(report)):
                 raise ValueError(f"run ID already used: {report['id']}")
-            stored = self.load(prior["original"])
-            return {**_detail(stored, prior["original"]), "already_ingested": True}
+            return prior["original"]
         if _trusted(report) and any(r["capture_id"] == report["capture_id"] for r in self.runs.values()):
             raise ValueError("native capture already ingested under another ID")
-        digest = self.admit(report, source_dir)
+        return None
+
+    def ingest(self, report: Record, source_dir: Path | None) -> Record:
+        prior = self.existing(report)
+        if prior is not None:
+            return {**_detail(self.load(prior), prior), "already_ingested": True}
+        return self.register(report, self.admit(report, source_dir))
+
+    def register(self, report: Record, digest: str) -> Record:
         detail = _detail(report, digest)
         self.runs[report["id"]] = {"original": digest, "capture_id": report.get("capture_id"),
                                    "checks": [], "promotions": {}, "pending": False}
@@ -274,6 +284,32 @@ def ingest(root: Path, report: Record, *, source_dir: Path | None = None) -> Rec
     """Admit a scheduler result. Confine external input with source_dir as the CLI does."""
     with _locked(root) as archive:
         return archive.ingest(report, source_dir)
+
+
+def ingest_batch(root: Path, report: Record, *, source_dir: Path) -> Record | None:
+    """One independent replay per trusted batch result, outside the index lock."""
+    if not _trusted(report):
+        ingest(root, report, source_dir=source_dir)
+        return None
+    if __package__:
+        from . import run_coverage
+    else:
+        import run_coverage
+
+    # collect checks the live verifier, trace digest and independent Lean replay.
+    # Another lane may publish this ID or capture while the replay is running.
+    source = _source(report["trace_path"], source_dir)
+    coverage = run_coverage.collect(report, trace_path=source)
+    with _locked(root) as archive:
+        prior = archive.existing(report)
+        if prior is None:
+            # Publication hashes the copied bytes again before linking them.
+            archive.store_trace(report, source_dir)
+            archive.register(report, archive.put("reports", report))
+        elif (campaign_store.digest(archive.path("reports", prior)) != prior
+              or campaign_store.digest(archive.trace(report)) != report["trace_sha256"]):
+            raise ValueError(f"corrupt archived run: {report['id']}")
+    return coverage
 
 
 def _verdict(original: Record, replay: Record) -> str:

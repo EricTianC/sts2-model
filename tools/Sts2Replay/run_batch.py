@@ -82,7 +82,7 @@ def _totals(rows: list[dict]) -> dict:
                 double_boss=[r['id'] for r in rows if len(set(r['final_bosses'])) == 2])
 
 
-def _lane(root: Path, cases: list[dict], plan: dict, priorities: dict) -> tuple[list[dict], dict]:
+def _lane(root: Path, cases: list[dict], plan: dict, priorities: dict, campaign: Path | None) -> tuple[list[dict], dict]:
     rows = []
     with ExitStack() as stack:
         pair = None
@@ -113,10 +113,14 @@ def _lane(root: Path, cases: list[dict], plan: dict, priorities: dict) -> tuple[
                     raise ValueError(f'{name}: stored result does not belong to this plan')
                 if report['trace_path'] and not Path(report['trace_path']).resolve().is_relative_to(root / 'captures'):
                     raise ValueError(f'{name}: trace outside batch')
-                if report['audit']['trusted']:
+                if report['audit']['trusted'] is not (report['status'] not in ('ORACLE_ERROR', 'UNTRUSTED')):
+                    raise ValueError(f'{name}: verdict and audit disagree')
+                if campaign:
+                    evidence = run_campaign.ingest_batch(campaign, report, source_dir=root / 'captures')
+                    if evidence is not None:
+                        yield evidence
+                elif report['audit']['trusted']:
                     yield run_coverage.collect(report)
-                elif report['status'] not in ('ORACLE_ERROR', 'UNTRUSTED'):
-                    raise ValueError(f'{name}: invalid verdict without evidence')
                 rows.append(_row(report))
         coverage = run_coverage.merge(validated())
     return rows, coverage
@@ -155,15 +159,11 @@ def batch(root: Path, *, count: int, seed: int, workers: int, round_size: int = 
             digest = hashlib.sha256(json.dumps(priorities, sort_keys=True).encode()).hexdigest()
             _pin(root / 'feedback' / f'{offset}.json', {'priorities_sha256': digest})
             width = min(workers, len(group))
-            jobs = [pool.submit(_lane, root, group[i::width], plan, priorities) for i in range(width)]
+            jobs = [pool.submit(_lane, root, group[i::width], plan, priorities, campaign) for i in range(width)]
             parts = [job.result() for job in jobs]
             coverage = run_coverage.merge([coverage, *(c for _, c in parts)])
             finished = sorted((r for results, _ in parts for r in results), key=lambda r: r['id'])
             rows.extend(finished)
-            if campaign:
-                for case in group:
-                    report = campaign_store.read_json(root / 'runs' / (case['id'] + '.json'))
-                    run_campaign.ingest(campaign, report, source_dir=root / 'captures')
             summary = dict(schema='sts2.run-batch-summary.v1', complete=len(rows) == count, totals=_totals(rows),
                            coverage=coverage['metrics'], runs=rows)
             campaign_store.write_json(root / 'summary.json', summary)
