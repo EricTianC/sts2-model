@@ -362,7 +362,8 @@ inductive EventEffect where
   | addCard (entry : String)
   | addRandomCard (entries : List String)
   | addGeneratedRewardCard (kind : EventGeneratedCardKind)
-  | addMadScience (cardType : CardType) (rider : String)
+  | addConfiguredCard (entry : String) (cardType : CardType) (target : TargetType)
+      (gainsBlock : Bool) (key value : String)
   | addRandomCurse
   | removeChosenCards (count : Nat)
   | removeChosenCardsMatching (tag : CardTag) (basicOnly : Bool) (count : Nat)
@@ -390,8 +391,8 @@ inductive EventEffect where
   | offerPotionOfRarity (rarity : PotionRarity)
   | offerEventRngRelic
   | chooseGeneratedCardsGrid (kind : EventGeneratedGridKind) (generatedCount pickCount : Nat)
-  | startCrystalSphere (divinationCount : Nat)
-  | addWongoPoints (points : Nat)
+  | startCrystalSphere (divinationCount : Nat) (curse : String)
+  | addWongoPoints (points : Nat) (reward : ModelId)
   | abandonRun
   | completeAndRemoveDeckCards (modelId : ModelId) (firstOnly : Bool)
   | setExtraFlag (flag : String)
@@ -434,6 +435,8 @@ structure EventOptionSpec where
 structure EventSpec where
   id            : String
   isShared      : Bool := false
+  /-- A custom screen can exit without using EventSynchronizer's ballot. -/
+  customExit    : Option String := none
   /-- `Owner.CanUseOrRemovePotions = false` during active event (`RanwidTheElder`, `StoneOfAllTime`, `TheFutureOfPotions`). -/
   locksPotions  : Bool := false
   /-- `EventModel.IsAllowed`: receives `runState`, `currentHp`, `maxHp`, and `hasAvailableRelics`. -/

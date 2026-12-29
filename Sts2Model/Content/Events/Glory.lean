@@ -203,7 +203,8 @@ def tinkerTimeEvent : EventSpec :=
           let ct := tinkerCardTypeOf ((vars.getStr? "chosenType").getD "ATTACK")
           (List.range (vars.getNatD "riderCount" 0)).filterMap fun i =>
             (vars.getStr? s!"rider{i}").map fun r =>
-              { optionId := r, effects := [.addMadScience ct r] }
+              { optionId := r, effects := [.addConfiguredCard "MAD_SCIENCE" ct
+                  (if ct == .attack then .anyEnemy else .self) (ct == .skill) InternalKey.madScienceRider r] }
       | _ => [] }
 
 /-- `Trial.cs:26–218`:

@@ -51,6 +51,7 @@ structure CrystalSpherePlacedItem where
   deriving Repr, DecidableEq
 
 structure CrystalSphereState where
+  curse           : String
   width           : Nat := 11
   height          : Nat := 11
   /-- Coordinates currently visible (fog cleared). -/
@@ -123,10 +124,10 @@ private def populateOnce (g : CrystalSphereState) : CrystalSphereState × Bool :
 
 /-- Construct a new 11×11 Crystal Sphere board with `divinationCount` (`3` or `6`) using Event `Rng`.
     Ref: `CrystalSphereMinigame.cs:94-137`. -/
-def init (rng : Rng) (divinationCount : Nat) : CrystalSphereState := Id.run do
+def init (rng : Rng) (divinationCount : Nat) (curse : String) : CrystalSphereState := Id.run do
   let mut g : CrystalSphereState :=
     { width := 11, height := 11, cleared := initialClearedCoords 11 11
-    , divinationCount, tool := .big, rng }
+    , curse, divinationCount, tool := .big, rng }
   let mut attempts := 0
   let mut placedAll := false
   while !placedAll && attempts < 10 do

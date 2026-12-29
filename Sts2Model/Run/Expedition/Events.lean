@@ -1,0 +1,247 @@
+import Sts2Model.Run.Expedition.EventEffects
+import Sts2Model.Run.Expedition.Battle
+
+namespace Sts2Model.Run
+
+open Sts2Model.Multiplayer
+open Sts2Model.Core Sts2Model.Model Sts2Model.Hook Sts2Model.Combat Sts2Model.Command
+
+namespace Expedition
+
+protected def settleResumedEventCombat (env : EffectEnv) (s : Expedition) : Except String Expedition := do
+  match s.phase with
+  | .event (.resumingCombat evId page evRng escaped) =>
+      let extraRewards := s.rewards
+      let parentRest := match s.parentRooms with | .event :: rest => rest | rest => rest
+      let base := { s.setRoom .event with
+        phase := .event (.active evId page evRng InternalData.empty)
+        rewards := [], encounter := none, parentRooms := parentRest }
+      if escaped then
+        return { base with phase := .event (.settled evId), rewards := [] }
+      let some spec := env.eventSpec evId | throw s!"unknown event: {evId}"
+      let mut cur := base
+      let mut curRng := evRng
+      for eff in spec.onCombatResume page escaped do
+        let (next, nextRng, _) ← Expedition.applyEventEffect env cur curRng none eff
+        cur := next
+        curRng := nextRng
+      let combined := cur.rewards ++ extraRewards
+      if !combined.isEmpty then
+        pure { cur with phase := .rewards, rewards := Expedition.displayOrder combined, resumeEvent := some (.settled evId) }
+      else
+        pure { cur with phase := .event (.settled evId) }
+  | _ => pure s
+
+/-- One seat of a completed party battle. The caller has already committed
+    combat RNGs and threads the allocator through all recipients in slot order. -/
+def settleBattleSeat (s : Expedition) (env : EffectEnv) (cs : CombatState) (outcome : CombatOutcome) :
+    Except String Expedition := do
+  let p ← s.singlePlayer
+  let streams := s.nav.rngsFor p.playerId
+  unless streams.rewards.isSome && (cs.findPlayer p.playerId).any (·.nonCombatGenerationRng.isSome) do
+    throw "missing player combat settlement RNG"
+  if outcome == .victory && s.shouldGiveRewards then
+    s.checkStandardRun true
+    unless s.standardRewardPools.isSome && s.personalRelicBag.isSome && s.nativeOddsMatch do
+      throw "missing native combat reward context"
+    if let some relic := p.relics.find? (fun r => !r.isMelted && !(env.runRelic r.modelId).modeledInStandardReward) then
+      throw s!"unmodeled native reward relic: {relic.modelId.entry}"
+  Expedition.settleResumedEventCombat env (← Expedition.acceptCombat env s cs outcome)
+
+private def completeCrystalSphere (env : EffectEnv) (s : Expedition) (game : CrystalSphereState)
+    (eventId : String) : Except String Expedition := do
+  let p ← s.singlePlayer
+  let mut curRng := game.rng
+  let mut sharedBag := s.nav.grabBag
+  let mut personalBag := s.personalRelicBag
+  let mut curOwner := p
+  let mut offers : List ExpeditionReward := []
+  for kind in game.revealedOrder do
+    match kind with
+    | .curse => pure ()
+    | .gold isBig =>
+        offers := .independent (.gold (CrystalSphereItemKind.goldAmount isBig)) :: offers
+    | .relic =>
+        let (mid, shared1, personal1, nextRng) := Expedition.pullRewardRelic s sharedBag personalBag curRng
+        sharedBag := shared1
+        personalBag := personal1
+        curRng := nextRng
+        offers := .independent (.relic mid) :: offers
+    | .potion rarity =>
+        let matching := (env.outOfCombatPotionPool curOwner).filter (·.2 == rarity)
+        let (picked?, nextRng) := curRng.nextItem matching
+        curRng := nextRng
+        if let some (entry, _) := picked? then
+          offers := .independent (.potion (ModelId.mkPotion entry)) :: offers
+    | .cardReward rarity =>
+        let some pool := s.standardRewardPools | throw "missing standard reward pools for crystal sphere"
+        let (rolled, nextRng) ← rollUniformCards pool.cards rarity 3 curRng
+        let (offer, relics, after) ← Expedition.finishCardOffer env curOwner rolled false nextRng
+        curOwner := { curOwner with relics }
+        curRng := after
+        offers := Expedition.cardReward (Expedition.canReroll env curOwner) (.uniform rarity) offer :: offers
+  let updated := { s with
+    nav.grabBag := sharedBag, personalRelicBag := personalBag
+    nav.runState.players := [curOwner] }
+  if offers.isEmpty then
+    pure { updated with phase := .event (.settled eventId) }
+  else
+    pure { updated with
+      phase := .rewards, rewards := Expedition.displayOrder offers.reverse
+      resumeEvent := some (.settled eventId) }
+
+protected def enterEventRoom (env : EffectEnv) (s : Expedition) (eventId : String) : Except String Expedition := do
+  let p ← s.standardRoomPlayer env .event
+  let some spec := env.eventSpec eventId | throw s!"unknown event: {eventId}"
+  let context := s.eventContext
+  let forced := ActRoomSet.isForcedEventForAct context.players s.nav.runState.currentActIndex (ModelId.mkEvent spec.id)
+  let hasRelics := (s.personalRelicBag.getD s.nav.grabBag).hasAvailableRelics
+  let allowed := spec.isAllowed context s.currentHp s.maxHp hasRelics &&
+    spec.isAllowedWithEnv env.unlockedClasses env.isRelicTradable context s.currentHp s.maxHp hasRelics
+  unless allowed || forced do
+    throw s!"event is not allowed: {spec.id}"
+  let rng0 := ActRoomSet.eventRng s.nav.runState.runSeed spec.isShared s.playerSlot spec.id
+  let (vars0, rng1) := match spec.calculateVarsWithEnv with
+    | some fn => fn env.unlockedClasses env.isRelicTradable context s.currentHp s.maxHp rng0
+    | none => spec.calculateVars context s.currentHp s.maxHp rng0
+  let mut vars := vars0
+  let mut curRng := rng1
+  let mut nav := s.nav
+  let mut sharedBag := s.nav.grabBag
+  let mut personalBag := s.personalRelicBag
+  for act in spec.initActions do
+    match act with
+    | .pullRelicsFromFront count keyPrefix =>
+        for i in [:count] do
+          let (mid, shared1, personal1, nextRng) := Expedition.pullRewardRelic s sharedBag personalBag curRng
+          sharedBag := shared1
+          personalBag := personal1
+          curRng := nextRng
+          vars := vars.set s!"{keyPrefix}{i}" (.str mid.entry)
+    | .pullShopRelicOfRarity rarity key =>
+        let (mid, shared1, personal1) := Expedition.pullRelicOfRarity s sharedBag personalBag rarity
+          env.isRelicAllowedInShops
+        sharedBag := shared1
+        personalBag := personal1
+        vars := vars.set key (.str mid.entry)
+    | .rollShopRelicPrices count base keyPrefix =>
+        -- MerchantRelicEntry.cs:30–52: constructing each slot prices it immediately.
+        let streams := nav.rngsFor p.playerId
+        let some shops := streams.shops | throw "missing player Shops RNG"
+        let mut rng := shops
+        for i in [:count] do
+          let (price, next) := merchantPrice base 0.85 1.15 rng
+          vars := vars.set s!"{keyPrefix}{i}" (.nat price)
+          rng := next
+        nav := nav.setPlayerRngs p.playerId { streams with shops := some rng }
+  pure { s with
+    nav := { nav with grabBag := sharedBag, runState := nav.runState.addVisitedEvent (ModelId.mkEvent spec.id) }
+    personalRelicBag := personalBag
+    phase := .event (.active spec.id "INITIAL" curRng vars) }
+
+private def launchEventCombat (env : EffectEnv) (s : Expedition) (spec : EventSpec)
+    (page : String) (rng : Rng) (vars : InternalData) (launch : EventCombatLaunch) : Except String Expedition := do
+  unless spec.isShared do throw s!"cannot enter combat in non-shared event: {spec.id}"
+  let p ← s.singlePlayer
+  let members := launch.members.map fun m => EncounterMember.mk m.entry m.minHp m.maxHp
+  let rs := s.nav.runState
+  let act ← if h : rs.currentActIndex < 3 then pure (⟨rs.currentActIndex, h⟩ : Fin 3) else throw "invalid combat act"
+  let (rawEnemies, niche') ← match s.eventEnemies with
+    | some enemies => pure (enemies, rs.rngSet.niche)
+    | none =>
+      prepareEncounterEnemies env members rs.rngSet.niche 200 launch.openingMove
+        (fun i => launch.slots[i]?.getD "")
+        (CombatState.enemyScale (1 + s.companions.length) act .monster)
+  let enemies := List.zipWith (fun (e : Creature) (m : EventCombatMember) =>
+    if s.eventEnemies.isNone && m.startingHpReduction > 0 then { e with currentHp := max 1 (e.currentHp - m.startingHpReduction) }
+    else e) rawEnemies launch.members
+  let mut nextId := freshDeckId p.deck s.nextInstanceId
+  let mut rewardsRev : List ExpeditionReward := []
+  for entry in launch.extraSpecialCards do
+    let some card := Expedition.pickupCardFactory env entry p.playerId nextId | throw s!"unknown event reward card: {entry}"
+    nextId := nextId + 1
+    rewardsRev := .independent (.cards [card] true true) :: rewardsRev
+  let specialRewards := rewardsRev.reverse
+  let resumeEv := if launch.shouldResume then
+    some (EventRoomPhase.active spec.id (launch.resumePage.getD page) rng vars)
+  else none
+  let parentRooms := if launch.shouldResume then .event :: s.parentRooms else s.parentRooms
+  let preCombat : Expedition :=
+    { s.setRoom .monster with
+      phase := .room
+      nav.runState.rngSet.niche := niche'
+      nextInstanceId := nextId
+      parentRooms
+      resumeEvent := resumeEv }
+  if s.partyControlled then
+    return { preCombat with
+      encounter := some launch.encounterId, eventEnemies := some enemies,
+      extraRewards := specialRewards, extraRewardSpecs := launch.extraRunRewards,
+      shouldGiveRewards := launch.shouldGiveRewards, fixedGoldReward := launch.fixedGoldReward }
+  let started ← Expedition.startEncounter env preCombat
+    { id := launch.encounterId, enemies, slots := launch.slots, extraRewards := specialRewards
+    , extraRewardSpecs := launch.extraRunRewards
+    , shouldGiveRewards := launch.shouldGiveRewards
+    , fixedGoldReward := launch.fixedGoldReward
+    , resumeParent := false }
+  Expedition.settleResumedEventCombat env started
+
+protected def clickCrystalSphere (env : EffectEnv) (s : Expedition) (game : CrystalSphereState)
+    (eventId : String) (x y : Nat) : Except String Expedition := do
+  let (game', newCurses) ← game.clickCell x y
+  let mut cur := { s with phase := .crystalSphere game' eventId }
+  for _ in [:newCurses] do
+    let (next, _, _) ← Expedition.applyEventEffect env cur game'.rng none (.addCard game'.curse)
+    cur := next
+  if game'.isFinished then completeCrystalSphere env cur game' eventId else pure cur
+
+/-- One live offer, used for projection, ballot validation and execution.
+    Options depend on the current deck, purse, HP and per-page variables. -/
+structure EventPage where
+  spec : EventSpec
+  id : String
+  page : String
+  rng : Rng
+  vars : InternalData
+  options : List EventOptionSpec
+
+def eventPage (s : Expedition) (env : EffectEnv) : Except String EventPage := do
+  let .event (.active id page rng vars) := s.phase | throw "no active event"
+  let some spec := env.eventSpec id | throw s!"unknown event: {id}"
+  return ⟨spec, id, page, rng, vars, spec.options page s.eventContext s.currentHp s.maxHp vars⟩
+
+def EventPage.unlocked (view : EventPage) (slot : Nat) : Except String EventOptionSpec := do
+  let some opt := view.options[slot]? | throw "event option index out of range"
+  if opt.isLocked then throw s!"event option is locked: {opt.optionId}"
+  pure opt
+
+protected def chooseEventOptionStep (env : EffectEnv) (s : Expedition) (slot : Nat)
+    (selected : Option (List CardInstanceId)) : Except String Expedition := do
+  let view ← s.eventPage env
+  let opt ← view.unlocked slot
+  let mut cur := s
+  let mut curRng := view.rng
+  for eff in opt.effects do
+    let (next, nextRng, stop) ← Expedition.applyEventEffect env cur curRng selected eff
+    cur := next
+    curRng := nextRng
+    if cur.phase == .terminal .defeat || cur.phase == .terminal .abandoned then return cur
+    if stop then break
+  let (nextVars, nextRng) := opt.postVars cur.eventContext cur.currentHp cur.maxHp view.vars curRng
+  if let some mkLaunch := opt.enterCombat then
+    return ← launchEventCombat env cur view.spec view.page nextRng nextVars (mkLaunch cur.nav.runState)
+  let nextPhase : EventRoomPhase := match opt.nextPage cur.nav.runState with
+    | some nextPage => .active view.id nextPage nextRng nextVars
+    | none => .settled view.id
+  -- A suspended choice owns the next page until it is answered.
+  match cur.phase with
+  | .rewards => pure { cur with resumeEvent := some nextPhase }
+  | .event _ => pure { cur with phase := .event nextPhase }
+  | .relicCardChoice cards extra _ => pure { cur with phase := .relicCardChoice cards extra (.event nextPhase) }
+  | .relicBundleChoice bundles _ => pure { cur with phase := .relicBundleChoice bundles (.event nextPhase) }
+  | .relicCardGrid cards _ => pure { cur with phase := .relicCardGrid cards (.event nextPhase) }
+  | .eventCardGrid cards pickCount _ => pure { cur with phase := .eventCardGrid cards pickCount (.event nextPhase) }
+  | _ => pure cur
+
+end Expedition
+end Sts2Model.Run

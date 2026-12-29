@@ -28,9 +28,9 @@ def crystalSphereEvent : EventSpec :=
       match page with
       | "INITIAL" =>
           [ { optionId := "UNCOVER_FUTURE"
-            , effects := [.loseGold (vars.getNatD "cost" 51), .startCrystalSphere 3] }
+            , effects := [.loseGold (vars.getNatD "cost" 51), .startCrystalSphere 3 "DOUBT"] }
           , { optionId := "PAYMENT_PLAN"
-            , effects := [.addCard "DEBT", .startCrystalSphere 6] } ]
+            , effects := [.addCard "DEBT", .startCrystalSphere 6 "DOUBT"] } ]
       | _ => [] }
 
 /-- Exact `_inventoryRelics` order (`FakeMerchant.cs:28–39`). -/
@@ -50,6 +50,7 @@ def fakeMerchantEvent : EventSpec :=
     p.potions.any fun slot => slot.any (·.modelId == ModelId.mkPotion "FOUL_POTION")
   { id := "FAKE_MERCHANT"
   , isShared := true
+  , customExit := some "LEAVE"
   , isAllowed := fun rs _ _ _ =>
       rs.currentActIndex ≥ 1 && rs.players.length == 1 &&
         rs.players.all fun p => rs.gold ≥ 100 || hasFoulPotion p
@@ -347,6 +348,7 @@ def theFutureOfPotionsEvent : EventSpec :=
     `MYSTERY_BOX` (`300g`, `WONGOS_MYSTERY_TICKET`, `+8` Wongo points),
     `LEAVE` (downgrade 1 random upgraded deck card). Reaching `2000` points awards `WONGO_CUSTOMER_APPRECIATION_BADGE`. -/
 def welcomeToWongosEvent : EventSpec :=
+  let points := fun n => EventEffect.addWongoPoints n (ModelId.mkRelic "WONGO_CUSTOMER_APPRECIATION_BADGE")
   { id := "WELCOME_TO_WONGOS"
   , isShared := false
   , isAllowed := fun rs _ _ _ => rs.currentActIndex == 1 && rs.gold ≥ 100
@@ -357,15 +359,15 @@ def welcomeToWongosEvent : EventSpec :=
           let featured := (vars.getStr? "featuredRelic").getD "CIRCLET"
           [ if rs.gold ≥ 100 then
               { optionId := "BARGAIN_BIN"
-              , effects := [.loseGold 100, .pullAndObtainShopRelic .common, .addWongoPoints 32] }
+              , effects := [.loseGold 100, .pullAndObtainShopRelic .common, points 32] }
             else { optionId := "BARGAIN_BIN_LOCKED", isLocked := true }
           , if rs.gold ≥ 200 then
               { optionId := "FEATURED_ITEM"
-              , effects := [.loseGold 200, .obtainRelic (ModelId.mkRelic featured), .addWongoPoints 16] }
+              , effects := [.loseGold 200, .obtainRelic (ModelId.mkRelic featured), points 16] }
             else { optionId := "FEATURED_ITEM_LOCKED", isLocked := true }
           , if rs.gold ≥ 300 then
               { optionId := "MYSTERY_BOX"
-              , effects := [.loseGold 300, .obtainRelic (ModelId.mkRelic "WONGOS_MYSTERY_TICKET"), .addWongoPoints 8] }
+              , effects := [.loseGold 300, .obtainRelic (ModelId.mkRelic "WONGOS_MYSTERY_TICKET"), points 8] }
             else { optionId := "MYSTERY_BOX_LOCKED", isLocked := true }
           , { optionId := "LEAVE", effects := [.downgradeRandomDeckCards 1] } ]
       | _ => [] }

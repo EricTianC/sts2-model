@@ -1122,9 +1122,9 @@ theorem attachSpoilsMapToActMap_marks_first_treasure
         | some q' =>
             if q'.actIndex == actIndex then
               let c' := { card with spoilsMapQuest := some { q' with coord := some (coord.col, coord.row) } }
-              (accDeck ++ [c'], mapCur.addQuest coord card.modelId)
-            else (accDeck ++ [card], mapCur)
-        | none => (accDeck ++ [card], mapCur)) (accDeck, m)).2.questsAt coord).contains c.modelId = true := by
+              (c' :: accDeck, mapCur.addQuest coord card.modelId)
+            else (card :: accDeck, mapCur)
+        | none => (card :: accDeck, mapCur)) (accDeck, m)).2.questsAt coord).contains c.modelId = true := by
     intro cs
     induction cs with
     | nil => intro _ _ h; exact h
@@ -1146,9 +1146,9 @@ theorem attachSpoilsMapToActMap_marks_first_treasure
         | some q' =>
             if q'.actIndex == actIndex then
               let c' := { card with spoilsMapQuest := some { q' with coord := some (coord.col, coord.row) } }
-              (accDeck ++ [c'], mapCur.addQuest coord card.modelId)
-            else (accDeck ++ [card], mapCur)
-        | none => (accDeck ++ [card], mapCur)) (accDeck, m)).2.questsAt coord).contains c.modelId = true := by
+              (c' :: accDeck, mapCur.addQuest coord card.modelId)
+            else (card :: accDeck, mapCur)
+        | none => (card :: accDeck, mapCur)) (accDeck, m)).2.questsAt coord).contains c.modelId = true := by
     intro cs
     induction cs with
     | nil => intro _ _ h; cases h
