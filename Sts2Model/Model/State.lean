@@ -76,6 +76,16 @@ structure PlayerTurnReadyState where
   readyForEnemyTurn : Bool := false
   deriving Repr, DecidableEq, Inhabited
 
+/-- CombatManager.cs:963–980: a second end signal cannot change an existing vote. -/
+def PlayerTurnReadyState.markReady (votes : List PlayerTurnReadyState) (pid : PlayerId)
+    (canBackOut : Bool) : List PlayerTurnReadyState :=
+  match votes.find? (·.playerId == pid) with
+  | none => votes ++ [{ playerId := pid, readyToEnd := true, canBackOut }]
+  | some r =>
+      if r.readyToEnd then votes
+      else votes.map fun v =>
+        if v.playerId == pid then { v with readyToEnd := true, canBackOut } else v
+
 /-- Complete mutable combat state. Ref: `Core.Combat/CombatState.cs`. -/
 structure CombatState where
   combatId         : CombatId := 1
@@ -89,6 +99,9 @@ structure CombatState where
   encounterSlots   : List String := []
   /-- Synchronous attacks and monster moves, innermost first. No frame survives an action boundary. -/
   actingCreatures  : List CreatureId := []
+  /-- CombatManager.cs:418–442. One entry per open effect, including suspended
+      choices. A different player's action can finish first. -/
+  cardOrPotionOwners : List PlayerId := []
   /-- Detached living creatures, in escape order; not combat targets or hook listeners. -/
   escapedCreatures : List Creature := []
   /-- Enemy references at detachment, before power cleanup, newest first. Only for
@@ -224,6 +237,12 @@ def updateCreature (cs : CombatState) (cid : CreatureId) (f : Creature → Creat
 
 def findPlayer (cs : CombatState) (pid : PlayerId) : Option Player :=
   cs.players.find? (·.playerId == pid)
+
+def playerIsDead (cs : CombatState) (pid : PlayerId) : Bool :=
+  ((cs.findPlayer pid).bind fun p => cs.findCreature p.creatureId).any Creature.isDead
+
+def beginCardOrPotionEffect (cs : CombatState) (pid : PlayerId) : CombatState :=
+  { cs with cardOrPotionOwners := pid :: cs.cardOrPotionOwners }
 
 def updatePlayer (cs : CombatState) (pid : PlayerId) (f : Player → Player) : CombatState :=
   { cs with players := cs.players.map fun p => if p.playerId == pid then f p else p }

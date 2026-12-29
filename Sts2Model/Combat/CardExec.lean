@@ -269,7 +269,7 @@ private def enterCardPlay (env : EffectEnv) (cs : CombatState) (player : Player)
   let (resolved, play) := resolveCardPlayResultLocation inPlay (env.behaviorReg inPlay) player card play
   let source := resolved.cardAtPlayFinish play card
   let (prepared, play) := resolveCardPlayCount resolved (env.behaviorReg resolved) source play
-  (prepared, play, source)
+  (prepared.beginCardOrPotionEffect player.playerId, play, source)
 
 private def playerEffect (env : EffectEnv) (cs : CombatState) (pid : PlayerId)
     (eff : EffectM Unit) : Except String CardTask := do
@@ -278,7 +278,7 @@ private def playerEffect (env : EffectEnv) (cs : CombatState) (pid : PlayerId)
 
 private def beginAfterPlay (env : EffectEnv) (r : HeadlessCardResult) (play : CardPlay)
     (source : CardInstance) (rest : List CardTask) : HeadlessCardResult × List CardTask :=
-  if (finishDeadOwnerEffect r.combat play.playerId).isSome then (r, .afterPlay play source [] :: rest)
+  if r.combat.playerIsDead play.playerId then (r, .afterPlay play source [] :: rest)
   else
     let (cs, wasEthereal) := finishCardSegment r.combat (env.behaviorReg r.combat) play source
     let done := CombatHistoryEntryEx.cardPlayFinished cs.roundNumber cs.currentSide play wasEthereal
@@ -288,7 +288,7 @@ private def beginAfterPlay (env : EffectEnv) (r : HeadlessCardResult) (play : Ca
 private def resolveEnchantment (env : EffectEnv) (stepIdx : Nat) (r : HeadlessCardResult)
     (play : CardPlay) (source : CardInstance) (rest : List CardTask) :
     Except String (HeadlessCardResult × List CardTask) := do
-  if (finishDeadOwnerEffect r.combat play.playerId).isSome then return (r, .afterPlay play source [] :: rest)
+  if r.combat.playerIsDead play.playerId then return (r, .afterPlay play source [] :: rest)
   let played := r.combat.cardAtPlayFinish play source
   let reg := env.behaviorReg r.combat
   let (enchanted, step) := runCardEnchantmentOnPlay r.combat reg played play
@@ -314,7 +314,7 @@ private def resolveEnchantment (env : EffectEnv) (stepIdx : Nat) (r : HeadlessCa
 
 private def dispatchLateAfterPlay (env : EffectEnv) (state : CombatState) (play : CardPlay)
     (source : CardInstance) : CombatState :=
-  if !state.isInProgress || (finishDeadOwnerEffect state play.playerId).isSome then state
+  if !state.isInProgress || state.playerIsDead play.playerId then state
   else runSnapshotHooks (snapshotCombatListeners state) state fun cs ref =>
     runAfterCardPlayedLateListener cs (env.behaviorReg cs) ref source play
 
@@ -351,14 +351,15 @@ private def settleAction (env : EffectEnv) (pid : PlayerId) (rest : List CardTas
   let (cs, outcome) := match rest with
     | .repeatHand _ :: _ => (r.combat, r.outcome)
     | _ => checkWinCondition (checkAllPlayersDead r.combat) (env.behaviorReg r.combat)
-  (scheduleEmptyHand env cs pid rest, { r with combat := cs, outcome })
+  let work := if r.combat.playerIsDead pid then rest else scheduleEmptyHand env cs pid rest
+  (work, { r with combat := cs, outcome })
 
 private def finishCardSeries (env : EffectEnv) (play : CardPlay)
     (r : HeadlessCardResult) (rest : List CardTask) : List CardTask × HeadlessCardResult :=
-  let after := r.combat
-  let (moved, post) := match finishDeadOwnerEffect after play.playerId with
-    | some cleaned => (if CardTask.seriesBoundary rest then cleaned else after, [])
-    | none =>
+  let after := endCardOrPotionEffect r.combat play.playerId
+  let (moved, post) :=
+    if after.playerIsDead play.playerId then (after, [])
+    else
         let (moved, exhausted) := movePlayedCard after (env.behaviorReg after) play
         (moved, if exhausted.isSome then
           [.cardExhausted moved.roundNumber moved.currentSide play.playerId play.cardId] else [])
@@ -735,7 +736,7 @@ private def phaseStep (env : EffectEnv) (step : AutoPhaseStep) (rest : List Card
   match step with
   | .enter pid post =>
       let some p := cs.findPlayer pid | throw "missing phase owner"
-      unless (cs.findCreature p.creatureId).any Creature.isAlive do return (rest, r)
+      if !post && !(cs.findCreature p.creatureId).any Creature.isAlive then return (rest, r)
       let s := setPlayerPhase cs pid (if post then .autoPostPlay else .autoPrePlay)
       -- CombatManager.cs:894: await empty-hand listeners before taking the first phase snapshot.
       let passes : List AutoPass := if post then [.post] else [.early, .normal, .late]
@@ -813,8 +814,9 @@ private def runCardTasksCore (env : EffectEnv) (actionOwner : PlayerId) (stepIdx
       | .ok (combat, none) =>
           let after := dispatchLateAfterPlay env combat play source
           let next := { r with combat := after }
-          let liveCard := ((after.findPlayer play.playerId).bind (·.combatState)).bind
-            (·.piles.play.find? (·.instanceId == play.cardId))
+          let liveCard := if after.playerIsDead play.playerId then none else
+            ((after.findPlayer play.playerId).bind (·.combatState)).bind
+              (·.piles.play.find? (·.instanceId == play.cardId))
           match liveCard.bind (fun c => c.internalData.getStr? InternalKey.transformAfterPlay) with
           | some entry =>
               match transformCombatCard env.behaviorReg after play.playerId play.cardId entry .none with
@@ -873,10 +875,9 @@ private def runCardTasksCore (env : EffectEnv) (actionOwner : PlayerId) (stepIdx
       let (combat, outcome) := checkWinCondition (checkAllPlayersDead r.combat) (env.behaviorReg r.combat)
       runCardTasksCore env actionOwner stepIdx deferAutomatic vakuuAutoSelect n rest { r with combat, outcome }
   | n + 1, .afterPotion ownerPid pot target :: rest, r =>
-      let csAfterEff := r.combat
+      let csAfterEff := endCardOrPotionEffect r.combat ownerPid
       let (afterUse, extraHist) :=
-        if let some cleaned := finishDeadOwnerEffect csAfterEff ownerPid then
-          (if rest.isEmpty then cleaned else csAfterEff, [])
+        if csAfterEff.playerIsDead ownerPid then (csAfterEff, [])
         else
           let refs := snapshotRunListeners { players := csAfterEff.players } (some csAfterEff)
           let afterHook := refs.foldl (fun state ref =>
@@ -1111,7 +1112,7 @@ def execUsePotionResumable (env : EffectEnv) (cs : CombatState) (pid : PlayerId)
             let ctx := env.toEffectCtx recipient player.creatureId target none none applier stepIdx (some pid)
             runCardTasks env pid stepIdx deferAutomatic cardWorkLimit
               [.runEffect ctx prog.effect, .afterPotion pid pot target]
-              { combat := csBefore, accepted := true, stream := choiceStream, sync := sync }
+              { combat := csBefore.beginCardOrPotionEffect pid, accepted := true, stream := choiceStream, sync := sync }
         | none => rejected
 
 /-- Execute using a potion at `slotIdx` headlessly (synchronous wrapper over `execUsePotionResumable`). -/
@@ -1266,7 +1267,7 @@ private def takeEnemyTurn (env : EffectEnv) (stepIdx : Nat) (acc : HeadlessCardR
         stunMoveId := none, stateLog := if log.isEmpty && !transientMove moveId then [moveId] else log } }
   let target := (acting.allies.find? (fun c => c.isAlive && c.isPlayer)).map (·.id)
   let ctx := env.toEffectCtx none eid target (stepIdx := stepIdx)
-  let targets := acting.allies.filterMap fun c => if c.isPlayer then some c.id else none
+  let targets := monsterPlayerTargets acting
   let entry := CombatHistoryEntryEx.monsterPerformedMove acting.roundNumber .enemy eid mi.modelId moveId targets
   let some first := acting.players.head? | throw "missing combat players"
   runPhases env first.playerId stepIdx [.runEffect ctx move.effect, .finishEnemyMove]
@@ -1320,10 +1321,8 @@ def execAfterPlayerTurnPhaseOne (env : EffectEnv) (phaseOne : HeadlessCardResult
       return result csSide postHist postAttrs postStream outcome
     else if csSide.currentSide == .player then
       let activePids := csSide.extraTurnPlayers
-      let csExtraMarked := csSide.players.foldl (fun acc p =>
-        if activePids.contains p.playerId then acc else setReadyToEndTurn acc p.playerId false) csSide
-      if deferPlayerSetup then return result csExtraMarked postHist postAttrs postStream .ongoing
-      let next ← setupTurns env csExtraMarked activePids 5 stepIdx postStream sync false true
+      if deferPlayerSetup then return result csSide postHist postAttrs postStream .ongoing
+      let next ← setupTurns env csSide activePids 5 stepIdx postStream sync false true
       return { next with history := postHist ++ next.history, attributions := postAttrs ++ next.attributions }
     else if csSide.currentSide != .enemy then
       return result csSide postHist postAttrs postStream outcome

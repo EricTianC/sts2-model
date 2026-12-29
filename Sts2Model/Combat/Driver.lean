@@ -44,7 +44,6 @@ def executable (env : EffectEnv) : EffectEnv :=
     cardEffect := fun c => (env.cardEffect c).filter (!·.isOpaque)
     potionEffect := fun id => (env.potionEffect id).filter (!·.isOpaque) }
 
-/-- CombatManager.cs:833–836, 963–983: dead seats cannot undo. -/
 private def finishAction (s : Driver) (id : Option Nat) (r : HeadlessCardResult) :
     Except String Driver := do
   if let some err := r.error then throw err
@@ -66,13 +65,10 @@ private def finishAction (s : Driver) (id : Option Nat) (r : HeadlessCardResult)
     pending := pending ++ [(actionId, choice)]
   else if let some action := id then
     qs := qs.popAction action
-  let cs := if r.outcome == .ongoing then r.combat.players.foldl (fun state p =>
-      if (state.findCreature p.creatureId).any Creature.isDead then setReadyToEndTurn state p.playerId false
-      else state) r.combat else r.combat
   if r.outcome != .ongoing then
     qs := qs.combatEnded
     pending := []
-  pure { s with combat := cs, queues := qs, sync := r.sync, pending, outcome := r.outcome }
+  pure { s with combat := r.combat, queues := qs, sync := r.sync, pending, outcome := r.outcome }
 
 private def enterPlay (s : Driver) (env : EffectEnv) (pid : PlayerId) :
     Except String Driver := do
@@ -86,7 +82,7 @@ private def enterPlay (s : Driver) (env : EffectEnv) (pid : PlayerId) :
 /-- CombatManager.cs:799–865. Set up every participant to first pause or
     completion. The side starts once, before any paused setup is resumed. -/
 private def setupTurn (s : Driver) (env : EffectEnv) : Except String Driver := do
-  let active := s.combat.players.filter (waitingFor s.combat)
+  let active := s.combat.turnPlayers
   let mut next := s
   for p in active do
     let r ← setupPlayerTurnResumable env next.combat p.playerId 5 next.queues.nextActionId [] next.sync

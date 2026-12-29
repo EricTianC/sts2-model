@@ -24,6 +24,53 @@ theorem party_ally_power (cs : CombatState) (c : Creature) (mid : ModelId) (amt 
     (h : c.side ≠ .enemy) : initialPowerAmount cs c mid amt = amt := by
   simp [initialPowerAmount, h]
 
+/-- Finishing a nested effect cannot strip its owner's cards while any
+    enclosing effect for that same seat is still running. -/
+theorem party_nested_effect_keeps_cards (cs : CombatState) (pid : PlayerId)
+    (outer : pid ∈ cs.cardOrPotionOwners) :
+    endCardOrPotionEffect (cs.beginCardOrPotionEffect pid) pid = cs := by
+  simp only [endCardOrPotionEffect, CombatState.beginCardOrPotionEffect, List.erase_cons_head]
+  split
+  · simp [removeDeadPlayerCards, outer]
+  · rfl
+
+/-- At the outermost return, a dead owner's cards leave even if another seat
+    is suspended. All other combat resources keep their post-effect values. -/
+theorem party_outer_effect_removes_only_cards (cs : CombatState) (p : Player)
+    (mem : p ∈ cs.players) (dead : cs.playerIsDead p.playerId = true)
+    (live : continuesAfterPlayerDeath cs = true) (last : p.playerId ∉ cs.cardOrPotionOwners) :
+    { p with combatState := p.combatState.map fun pcs => { pcs with piles := {} } } ∈
+      (endCardOrPotionEffect (cs.beginCardOrPotionEffect p.playerId) p.playerId).players := by
+  have died : (cs.beginCardOrPotionEffect p.playerId).playerIsDead p.playerId = true := dead
+  have ongoing : continuesAfterPlayerDeath (cs.beginCardOrPotionEffect p.playerId) = true := live
+  simp only [endCardOrPotionEffect, died, ongoing, Bool.and_self, ↓reduceIte]
+  simp only [CombatState.beginCardOrPotionEffect, List.erase_cons_head, removeDeadPlayerCards,
+    List.contains_iff_mem, last, ↓reduceIte, CombatState.updatePlayer]
+  exact List.mem_map.mpr ⟨p, mem, by simp⟩
+
+/-- Handling death cannot change the hand, items or resources of any other player. -/
+theorem party_partial_death_keeps_peer (cs : CombatState) (pid : PlayerId)
+    (reg : Sts2Model.Hook.BehaviorRegistry) (subs : List (ModId × ModelId))
+    (peer : Player) (mem : peer ∈ cs.players) (other : peer.playerId ≠ pid) :
+    peer ∈ (handlePlayerDeath cs reg pid subs).players := by
+  have keep (s : CombatState) (f : Player → Player) (h : peer ∈ s.players) :
+      peer ∈ (s.updatePlayer pid f).players :=
+    List.mem_map.mpr ⟨peer, h, by simp [other]⟩
+  have piles : peer ∈ (removeDeadPlayerCards cs pid).players := by
+    unfold removeDeadPlayerCards
+    split
+    · exact mem
+    · exact keep _ _ mem
+  unfold handlePlayerDeath
+  split
+  · exact mem
+  · dsimp only
+    split
+    · exact piles
+    · split
+      · split <;> exact keep _ _ piles
+      · exact keep _ _ piles
+
 /-- Only living participants can delay the next side. Extra turns need no
     vote from seats outside the current cohort. -/
 theorem party_waiting_iff (cs : CombatState) :

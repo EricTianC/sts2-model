@@ -747,13 +747,25 @@ def escapeCreature (cs : CombatState) (reg : BehaviorRegistry) (target : Creatur
     enemies := released.enemies.filter (·.id != target)
     escapedCreatures := released.escapedCreatures ++ [escaped] }
 
+/-- Creature.cs:494–502: a revived player listens to their own HP change. -/
+def activateRevivedPlayer (cs : CombatState) (target : Creature) : CombatState :=
+  match target.playerId with
+  | some pid =>
+      if target.isDead && (cs.findCreature target.id).any Creature.isAlive then
+        cs.updatePlayer pid fun p => { p with isActiveForHooks := true }
+      else cs
+  | none => cs
+
 /-- Heal `targetId` and emit `Hook.AfterCurrentHpChanged` when `amount > 0`. -/
 def healWithHooks (cs : CombatState) (reg : BehaviorRegistry) (targetId : CreatureId)
     (amount : Dec) (subs : List (ModId × ModelId) := []) : CombatState :=
-  if !(cs.findCreature targetId).any (fun c => canHeal cs reg c subs) then cs
-  else
-    let healed := cs.updateCreature targetId (fun c => c.healInternal amount)
-    if Dec.zero < amount then dispatchCurrentHpChanged healed reg targetId amount subs else healed
+  match cs.findCreature targetId with
+  | none => cs
+  | some target =>
+      if !canHeal cs reg target subs then cs
+      else
+        let healed := activateRevivedPlayer (cs.updateCreature targetId (·.healInternal amount)) target
+        if Dec.zero < amount then dispatchCurrentHpChanged healed reg targetId amount subs else healed
 
 def shouldStripPowerForPlow (powerId : PowerInstanceId) (p : PowerInstance) : Bool :=
   p.instanceId == powerId || p.modelId == ModelId.mkPower "STRENGTH_POWER" ||
@@ -965,6 +977,41 @@ def killRemainingSecondaries {m : Type → Type} [Monad m] (cs : CombatState) (r
               Prod.fst <$> resolveConfirmedDeath checked reg live.id source subs onDraw onDamageTargets
       | none => pure s) cs
 
+/-- CombatManager.cs:1307–1344. The last death takes the loss path instead. -/
+def continuesAfterPlayerDeath (cs : CombatState) : Bool :=
+  cs.isInProgress && cs.players.any fun p => (cs.findCreature p.creatureId).any Creature.isAlive
+
+/-- Remove all five combat piles, not the deck or the network card assignments.
+    Never discard or exhaust the removed cards. -/
+def removeDeadPlayerCards (cs : CombatState) (pid : PlayerId) : CombatState :=
+  if cs.cardOrPotionOwners.contains pid then cs
+  else cs.updatePlayer pid fun p =>
+    { p with combatState := p.combatState.map fun pcs => { pcs with piles := {} } }
+
+/-- Only card removal waits for the outermost effect. Resource loss happens
+    now, so the rest of OnPlay can still gain energy (e.g. Bloodletting). -/
+def handlePlayerDeath (cs : CombatState) (reg : BehaviorRegistry) (pid : PlayerId)
+    (subs : List (ModId × ModelId)) : CombatState :=
+  if !continuesAfterPlayerDeath cs then cs
+  else
+    let cleared := removeDeadPlayerCards cs pid
+    -- PlayerCmd.cs:69–83,119–133 and PlayerCombatState.cs:106–120.
+    if cleared.isEnding || isCombatEnding cleared reg subs then cleared
+    else
+      let reset := cleared.updatePlayer pid fun p =>
+        { p with combatState := p.combatState.map fun pcs => { pcs with energy := 0, stars := 0 } }
+      match (cleared.findPlayer pid).bind (·.combatState) with
+      | some pcs => if pcs.stars == 0 then reset
+        else reset.recordHistory (.starsModified cleared.turnStamp pid (-(pcs.stars : Int)))
+      | none => reset
+
+/-- CombatManager.cs:429–442: close just this owner's frame. Cleanup rechecks
+    life and combat status, not whether this was the last task on the queue. -/
+def endCardOrPotionEffect (cs : CombatState) (pid : PlayerId) : CombatState :=
+  let next := { cs with cardOrPotionOwners := cs.cardOrPotionOwners.erase pid }
+  if cs.playerIsDead pid && continuesAfterPlayerDeath cs then removeDeadPlayerCards next pid
+  else next
+
 /-- `CreatureCmd.KillWithoutCheckingWinCondition` (`CreatureCmd.cs:780-787`):
     when a player dies, clear their orb queue (including capacity; OrbQueue.Clear) and kill their living Osty. -/
 def cleanupDeadPlayer {m : Type → Type} [Monad m] (cs : CombatState) (reg : BehaviorRegistry) (deadId : CreatureId)
@@ -984,7 +1031,7 @@ def cleanupDeadPlayer {m : Type → Type} [Monad m] (cs : CombatState) (reg : Be
                   { pcs with orbQueue := pcs.orbQueue.clear } }
             -- A living Osty is killed recursively *before* deactivation. An Osty
             -- already killed by this hit has a later entry in the death batch.
-            let finish := fun s => deactivatePlayerHooks s deadId pid
+            let finish := fun s => handlePlayerDeath (deactivatePlayerHooks s deadId pid) reg pid subs
             match clearedOrbs.allies.find? fun c =>
                 c.modelId == ModelId.mkMonster "OSTY" && c.petOwnerId == some pid && c.isAlive with
             | none => pure (finish clearedOrbs)
@@ -1001,6 +1048,17 @@ def checkAllPlayersDead (cs : CombatState) : CombatState :=
       !(cs.findCreature p.creatureId).any Creature.isAlive) then
     { cs with pendingLoss := some ⟨0⟩ }
   else cs
+
+/-- CreatureCmd.cs:672–706. End turns only after the whole batch, including
+    any death prevention for teammates that were also reduced to zero. -/
+def finishPlayerDeathBatch (cs : CombatState) (killed : CreatureId → Bool) : CombatState :=
+  let checked := checkAllPlayersDead cs
+  if !checked.isInProgress || checked.pendingLoss.isSome || checked.currentSide != .player then checked
+  else
+    { checked with turnReady := checked.players.foldl (fun votes p =>
+        if killed p.creatureId && (checked.findCreature p.creatureId).any Creature.isDead then
+          PlayerTurnReadyState.markReady votes p.playerId false
+        else votes) checked.turnReady }
 
 /-- Resolve post-hit hooks in source order before cleaning up dead pets. -/
 def settleDamageResultsM {m : Type → Type} [Monad m] (hit : CombatState × List DamageResult) (reg : BehaviorRegistry)
@@ -1030,7 +1088,8 @@ def settleDamageResultsM {m : Type → Type} [Monad m] (hit : CombatState × Lis
     else pure state) givenAndReceived
   let killedPlayer := hit.2.any fun r =>
     r.wasTargetKilled && (hit.1.findCreature r.receiverId).any Creature.isPlayer
-  return (if killedPlayer then checkAllPlayersDead afterDeath else afterDeath, hit.2)
+  return (if killedPlayer then finishPlayerDeathBatch afterDeath (fun cid =>
+    hit.2.any fun r => r.wasTargetKilled && r.receiverId == cid) else afterDeath, hit.2)
 
 def settleDamageResults (hit : CombatState × List DamageResult) (reg : BehaviorRegistry)
     (dealerId : Option CreatureId) (source : Option CardInstance)
@@ -1101,7 +1160,8 @@ def confirmDeathCleanup {m : Type → Type} [Monad m] (cs : CombatState) (reg : 
     else
       cleanupDeadPlayer finalized reg targetId force none modSubscribers
         (fun s receiver lost => dispatchHpLost s reg receiver lost modSubscribers) onDraw onDamageTargets
-  return (if (cs.findCreature targetId).any Creature.isPlayer then checkAllPlayersDead closed else closed, true)
+  return (if (cs.findCreature targetId).any Creature.isPlayer then
+    finishPlayerDeathBatch closed (· == targetId) else closed, true)
 
 /-- Ref: `CreatureCmd.Kill`. Respects `Hook.ShouldDie` unless `force = true`. -/
 def killM {m : Type → Type} [Monad m] (cs : CombatState) (reg : BehaviorRegistry) (targetId : CreatureId)

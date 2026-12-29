@@ -723,14 +723,21 @@ theorem pendingLoss_blocks_nonplayer_heal (cs : CombatState) (reg : BehaviorRegi
 theorem healWithHooks_preserves_orbCapacities (cs : CombatState) (reg : BehaviorRegistry)
     (targetId : CreatureId) (amount : Dec) (subs : List (ModId × ModelId)) :
     playerOrbCapacities (healWithHooks cs reg targetId amount subs) = playerOrbCapacities cs := by
+  have activates (s : CombatState) (target : Creature) :
+      playerOrbCapacities (activateRevivedPlayer s target) = playerOrbCapacities s := by
+    unfold activateRevivedPlayer
+    split
+    · split
+      · exact updatePlayer_preserves_orbCapacities _ _ _ (fun _ => ⟨rfl, rfl⟩)
+      · rfl
+    · rfl
   unfold healWithHooks
   split
   · rfl
-  · dsimp only
-    split
-    · rw [dispatchCurrentHpChanged_preserves_orbCapacities]
-      exact orbCapacities_of_players (updateCreature_preserves_players _ _ _)
-    · exact orbCapacities_of_players (updateCreature_preserves_players _ _ _)
+  · split
+    · rfl
+    · dsimp only
+      split <;> simp only [dispatchCurrentHpChanged_preserves_orbCapacities, activates] <;> rfl
 
 private theorem recycleCombatPiles_preserves_orbCapacities (cs : CombatState) (pid : PlayerId)
     (piles : PlayerPiles) : playerOrbCapacities (recycleCombatPiles cs pid piles) = playerOrbCapacities cs := by
@@ -1366,6 +1373,32 @@ private theorem deactivatePlayerHooks_preserves_orbCapacities (cs : CombatState)
   · rfl
   · exact updatePlayer_preserves_orbCapacities cs pid _ (fun _ => ⟨rfl, rfl⟩)
 
+private theorem handlePlayerDeath_preserves_orbCapacities (cs : CombatState) (reg : BehaviorRegistry)
+    (pid : PlayerId) (subs : List (ModId × ModelId)) :
+    playerOrbCapacities (handlePlayerDeath cs reg pid subs) = playerOrbCapacities cs := by
+  have piles : playerOrbCapacities (removeDeadPlayerCards cs pid) = playerOrbCapacities cs := by
+    unfold removeDeadPlayerCards
+    split
+    · rfl
+    · apply updatePlayer_preserves_orbCapacities
+      intro p
+      simp [Option.map_map, Function.comp_def]
+  have resources : playerOrbCapacities ((removeDeadPlayerCards cs pid).updatePlayer pid fun p =>
+      { p with combatState := p.combatState.map fun pcs => { pcs with energy := 0, stars := 0 } }) =
+      playerOrbCapacities cs := by
+    refine Eq.trans (updatePlayer_preserves_orbCapacities _ _ _ ?_) piles
+    intro p
+    simp [Option.map_map, Function.comp_def]
+  unfold handlePlayerDeath
+  split
+  · rfl
+  · dsimp only
+    split
+    · exact piles
+    · split
+      · split <;> exact resources
+      · exact resources
+
 private theorem cleanupDeadPlayer_preserves_orbCapacities (cs : CombatState) (reg : BehaviorRegistry)
     (deadId : CreatureId) (force : Bool) (source : Option CardInstance) (subs : List (ModId × ModelId))
     (afterHpLost : CombatState → CreatureId → Nat → CombatState)
@@ -1387,15 +1420,16 @@ private theorem cleanupDeadPlayer_preserves_orbCapacities (cs : CombatState) (re
         | some pid =>
             dsimp only
             split
-            · rw [Id.run_pure, deactivatePlayerHooks_preserves_orbCapacities]
+            · rw [Id.run_pure, handlePlayerDeath_preserves_orbCapacities, deactivatePlayerHooks_preserves_orbCapacities]
               exact clearPlayerOrbs_clears_slots cs pid
             · rename_i osty _
               split
-              · rw [Id.run_pure, deactivatePlayerHooks_preserves_orbCapacities, tryPreventDeath_preserves_orbCapacities]
+              · rw [Id.run_pure, handlePlayerDeath_preserves_orbCapacities, deactivatePlayerHooks_preserves_orbCapacities,
+                  tryPreventDeath_preserves_orbCapacities]
                 refine slotsTrans (h _ _ _) ?_
                 rw [orbCapacities_of_players (updateCreature_preserves_players _ _ _)]
                 exact clearPlayerOrbs_clears_slots cs pid
-              · simp only [Id.run_map, deactivatePlayerHooks_preserves_orbCapacities]
+              · simp only [Id.run_map, handlePlayerDeath_preserves_orbCapacities, deactivatePlayerHooks_preserves_orbCapacities]
                 refine slotsTrans (resolveConfirmedDeath_preserves_orbCapacities _ _ _ _ _ onDamageTargets hDmgTgt) ?_
                 rw [tryPreventDeath_preserves_orbCapacities]
                 refine slotsTrans (h _ _ _) ?_
@@ -1411,10 +1445,17 @@ theorem death_batch_pending_iff (cs : CombatState) (live : cs.isInProgress = tru
   simp [checkAllPlayersDead, live, clear, List.all_eq_true]
   split <;> simp_all
 
-private theorem deathBatch_preserves_orbCapacities (cs : CombatState) (killed : Bool) :
-    playerOrbCapacities (if killed then checkAllPlayersDead cs else cs) = playerOrbCapacities cs := by
-  unfold checkAllPlayersDead
-  cases killed <;> simp only [Bool.false_eq_true, ↓reduceIte] <;> first | rfl | split <;> rfl
+private theorem deathBatch_preserves_orbCapacities (cs : CombatState) (killed : Bool)
+    (victims : CreatureId → Bool) :
+    playerOrbCapacities (if killed then finishPlayerDeathBatch cs victims else cs) = playerOrbCapacities cs := by
+  have h : playerOrbCapacities (checkAllPlayersDead cs) = playerOrbCapacities cs := by
+    unfold checkAllPlayersDead
+    split <;> rfl
+  split
+  · unfold finishPlayerDeathBatch
+    dsimp only
+    split <;> exact h
+  · rfl
 
 private theorem settleDamageResults_preserves_orbCapacities (hit : CombatState × List DamageResult)
     (reg : BehaviorRegistry) (dealerId : Option CreatureId) (cardSource : Option CardInstance)
@@ -2553,15 +2594,32 @@ theorem orderEnemies_pairwise (slots : List String) (enemies : List Creature) (h
     (by intro a b c; simp; omega) (by intro a b; simp; omega) enemies
   simpa [CombatState.orderEnemies, h] using sorted
 
-/-- Monster moves targeting `.allAllies` match `MonsterModel.PerformMove` (`MonsterModel.cs:449` ->
-    `CombatState.PlayerCreatures`), so every resolved creature is an alive player and never a pet (e.g. Osty). -/
+/-- Monster move effects reach every player still in the roster, even with hooks disabled. -/
+theorem resolveEffectTargets_allAllies_iff_player (cs : CombatState) (actorCid : CreatureId)
+    (chosenTarget : Option CreatureId) (cid : CreatureId) (enemy : cs.enemies.any (·.id == actorCid) = true) :
+    cid ∈ (resolveEffectTargets cs actorCid chosenTarget .allAllies).1 ↔
+      ∃ c ∈ cs.allies, c.isPlayer = true ∧ c.id = cid := by
+  simp only [resolveEffectTargets, enemy, monsterPlayerTargets, List.mem_filterMap]
+  refine exists_congr fun c => and_congr_right fun _ => ?_
+  cases c.isPlayer <;> simp
+
+/-- Each attack hit uses the living subset of the roster; neither a dead seat
+    nor a pet becomes a direct target of an area attack. -/
+theorem monsterAttackTargets_iff_living_player (cs : CombatState) (cid : CreatureId) :
+    cid ∈ monsterPlayerTargets cs (onlyLiving := true) ↔
+      ∃ c ∈ cs.allies, c.isPlayer = true ∧ c.isAlive = true ∧ c.id = cid := by
+  simp only [monsterPlayerTargets, List.mem_filterMap]
+  refine exists_congr fun c => and_congr_right fun _ => ?_
+  cases c.isPlayer <;> cases c.isAlive <;> simp
+
+/-- Player effects still only target living players. -/
 theorem resolveEffectTargets_allAllies_only_living_players (cs : CombatState) (actorCid : CreatureId)
-    (chosenTarget : Option CreatureId) (cid : CreatureId)
+    (chosenTarget : Option CreatureId) (cid : CreatureId) (other : cs.enemies.any (·.id == actorCid) = false)
     (hMem : cid ∈ (resolveEffectTargets cs actorCid chosenTarget .allAllies).1) :
     ∃ c ∈ cs.allies, c.id = cid ∧ c.isAlive = true ∧ c.isPlayer = true := by
-  simp only [resolveEffectTargets, List.mem_map, List.mem_filter, Bool.and_eq_true] at hMem
-  rcases hMem with ⟨c, ⟨hIn, hAlive, hPlayer⟩, rfl⟩
-  exact ⟨c, hIn, rfl, hAlive, hPlayer⟩
+  simp only [resolveEffectTargets, other, Bool.not_false, monsterAttackTargets_iff_living_player] at hMem
+  obtain ⟨c, hc, player, alive, id⟩ := hMem
+  exact ⟨c, hc, id, alive, player⟩
 
 /-- `HardToKillPower` caps non-zero HP lost before Osty strictly for its owner (`HardToKillPower.ModifyHpLostBeforeOstyLate`). -/
 theorem hardToKill_caps_damage (cs : CombatState) (ctx : ListenerCtx) (target : Creature)

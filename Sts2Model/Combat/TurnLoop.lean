@@ -67,20 +67,20 @@ def checkWinCondition (cs : CombatState) (reg : BehaviorRegistry)
     let cs' := { cs with
       isInProgress := false
       isEnding := true
-      pendingLoss := none }
+      pendingLoss := none
+      cardOrPotionOwners := [] }
     (setPhaseForAllPlayers cs' .none, .defeat)
   else if isCombatEnding cs reg modSubscribers then
     let cs' := { cs with
       isInProgress := false
-      isEnding := true }
+      isEnding := true
+      cardOrPotionOwners := []
+      extraTurnPlayers := [] }
     let ready := setPhaseForAllPlayers cs' .none
     let revived := ready.players.foldl (fun s player =>
       match s.findCreature player.creatureId with
       | some c =>
-          if c.isDead && c.maxHp > 0 then
-            (healWithHooks s reg c.id Dec.one modSubscribers).updatePlayer player.playerId fun p =>
-              { p with isActiveForHooks := true }
-          else s
+          if c.isDead then healWithHooks s reg c.id Dec.one modSubscribers else s
       | none => s) ready
     let ended := runCombatClosePhase revived reg modSubscribers true HookBehavior.afterCombatEnd
     -- Ended timelines retain the final combat projection; victory hooks see run listeners,
@@ -134,7 +134,7 @@ def prepareSideTurn (cs : CombatState) (reg : BehaviorRegistry) (side : CombatSi
     (modSubscribers : List (ModId × ModelId) := []) (only : Option (List CreatureId) := none) : CombatState :=
   if !cs.isInProgress then cs
   else
-    let prepared := snapshotTurnStartPowers cs side only
+    let prepared := snapshotTurnStartPowers (setPhaseForAllPlayers cs .none) side only
     let participants := match only with
       | some ids => ids
       | none => (cs.getTeammatesOf side).map (·.id)
@@ -143,9 +143,14 @@ def prepareSideTurn (cs : CombatState) (reg : BehaviorRegistry) (side : CombatSi
       let hook := reg ref.modelId
       let next := executeHookEffects s reg (hook.beforeSideTurnStart ctx s side participants) modSubscribers
       executeCardPileHookSteps next reg (hook.beforeSideTurnStartPile ctx next side participants) modSubscribers
+    -- CombatManager.cs:748–760. Start applies even to downed or extra-turn
+    -- spectators; only SetupPlayerTurn and auto-pre-play skip a dead owner.
+    let started := if side == .player then
+        { setPhaseForAllPlayers before .start with turnReady := [] }
+      else before
     let cleared := participants.foldl (fun s cid =>
       (s.findCreature cid).elim s fun c =>
-        clearTurnStartBlock.clearCreatureTurnStartBlock s reg side c modSubscribers) before
+        clearTurnStartBlock.clearCreatureTurnStartBlock s reg side c modSubscribers) started
     participants.foldl (fun state cid =>
       runSnapshotHooks (turnHookListeners state reg modSubscribers) state fun s ref =>
         match s.findCreature cid with
@@ -322,7 +327,7 @@ def setupPlayerTurnEnergy (cs : CombatState) (reg : BehaviorRegistry) (pid : Pla
       match original.combatState with
       | none => cs
       | some pcs =>
-          let cs1 := setPlayerPhase cs pid .start
+          let cs1 := if pcs.phase == .start then cs else setPlayerPhase cs pid .start
           let maxEnergy := (modifyMaxEnergy cs1 reg original (Dec.ofNat pcs.baseMaxEnergy) modSubscribers).truncate.toNat
           let energy := if shouldPlayerResetEnergy cs1 reg original modSubscribers then maxEnergy
                         else pcs.energy + maxEnergy
@@ -394,7 +399,9 @@ def finishPlayerTurnSetup (cs : CombatState) (reg : BehaviorRegistry) (pid : Pla
         let effects ← (reg ref.modelId).afterPlayerTurnStartLate (resolveListenerCtx current ref) current player
         unless effects.isEmpty do
           current := executeHookEffects current reg effects modSubscribers
-  return setPlayerPhase (setPlayerPhase current pid .autoPrePlay) pid .play
+  -- Resumable setup stays in Start through AfterSideTurnStart. A seat
+  -- that dies there must not enter Play (CombatManager.cs:805–856).
+  return current
 
 /-- Reset energy, modify and draw the opening hand, then move to `AutoPrePlay`/`Play`.
     Ref: `CombatManager.SetupPlayerTurn` and `CardPileCmd.DrawInternal`. -/
@@ -422,24 +429,20 @@ def setupPlayerTurn (cs : CombatState) (reg : BehaviorRegistry) (pid : PlayerId)
       let (discarded, _, sly) := discardCombatCards started (fun _ => reg) pcs.piles.hand modSubscribers
       unless sly.isEmpty do throw "Sly discard requires setupPlayerTurnResumable"
       started := discarded
-  finishPlayerTurnSetup started reg pid modSubscribers
+  let finished ← finishPlayerTurnSetup started reg pid modSubscribers
+  if finished.playerIsDead pid then return finished
+  return setPlayerPhase finished pid .play
 
 /-- Mark player ready to end turn. Ref: `CombatManager.SetReadyToEndTurn`. -/
 def setReadyToEndTurn (cs : CombatState) (pid : PlayerId) (canBackOut : Bool := true) : CombatState :=
-  let updated :=
-    if cs.turnReady.any (·.playerId == pid) then
-      cs.turnReady.map fun r =>
-        if r.playerId == pid then { r with readyToEnd := true, canBackOut := canBackOut } else r
-    else
-      cs.turnReady ++ [{ playerId := pid, readyToEnd := true, canBackOut := canBackOut }]
-  { cs with turnReady := updated }
+  { cs with turnReady := PlayerTurnReadyState.markReady cs.turnReady pid canBackOut }
 
 /-- Undo ready-to-end-turn if `canBackOut = true`. Ref: `CombatManager.TryUndoReadyToEndTurn`. -/
 def tryUndoReadyToEndTurn (cs : CombatState) (pid : PlayerId) : CombatState × Bool :=
   match cs.turnReady.find? (·.playerId == pid) with
   | none => (cs, false)
   | some r =>
-      if !r.readyToEnd || !r.canBackOut then (cs, false)
+      if !r.readyToEnd || !r.canBackOut || !cs.takesPlayerTurn pid || cs.playerIsDead pid then (cs, false)
       else
         let updated := cs.turnReady.map fun x =>
           if x.playerId == pid then { x with readyToEnd := false } else x
@@ -455,8 +458,7 @@ def endPlayerTurnPhaseOne (cs : CombatState) (reg : BehaviorRegistry)
     (modSubscribers : List (ModId × ModelId) := []) : CombatState :=
   if !cs.isInProgress || cs.currentSide != .player then cs
   else
-    let cs1 := setPhaseForAllPlayers cs .autoPostPlay
-    let cs2 := setPhaseForAllPlayers cs1 .«end»
+    let cs2 := cs.turnPlayers.foldl (fun s p => setPlayerPhase s p.playerId .«end») cs
     cs2.turnPlayers.foldl (fun acc p =>
       let state := triggerTurnEndOrbs acc reg p.playerId modSubscribers
       if isCombatEnding state reg modSubscribers then state
@@ -513,8 +515,7 @@ private def runAfterSideTurnEnd (cs : CombatState) (reg : BehaviorRegistry)
 private def runBeforeFlush (cs : CombatState) (reg : BehaviorRegistry)
     (modSubscribers : List (ModId × ModelId)) : CombatState :=
   cs.turnPlayers.foldl (fun state p =>
-    if !(state.findCreature p.creatureId).any Creature.isAlive then state
-    else runSnapshotHooks (snapshotCombatListeners state modSubscribers) state fun acc ref =>
+    runSnapshotHooks (snapshotCombatListeners state modSubscribers) state fun acc ref =>
       match acc.findPlayer p.playerId with
       | none => acc
       | some player =>
@@ -575,7 +576,7 @@ def endPlayerTurnPhaseTwo (cs : CombatState) (reg : BehaviorRegistry)
           | none => pr
           | some st => { pr with combatState := some { st with turnNumber := st.turnNumber + 1 } }) cs1
       let csSwitched := { csExtra with
-        currentSide := .player, turnReady := [], extraTurnPlayers := extraTurnPlayers.map (·.playerId) }
+        currentSide := .player, extraTurnPlayers := extraTurnPlayers.map (·.playerId) }
       let csAfterExtra := extraTurnEntries.foldl (fun acc (p, src?) =>
         match src? with
         | none => acc
@@ -588,10 +589,9 @@ def endPlayerTurnPhaseTwo (cs : CombatState) (reg : BehaviorRegistry)
       return (prepareSideTurn csAfterExtra reg .player modSubscribers
         (some (extraTurnPlayers.map (·.creatureId))), .ongoing)
     else
-      let csEnemy := { setPhaseForAllPlayers cs1 .none with
-        currentSide := .enemy
-        extraTurnPlayers := []
-        turnReady := [] }
+      -- CombatManager.cs:756–758,1095–1108: end votes survive the enemy
+      -- side and expire together when the next player turn starts.
+      let csEnemy := { cs1 with currentSide := .enemy, extraTurnPlayers := [] }
       return (prepareSideTurn csEnemy reg .enemy modSubscribers, .ongoing)
 
 /-- End enemy turn: clean up & switch back to Player side (`roundNumber + 1`, `turnNumber + 1`).
@@ -659,8 +659,9 @@ def runSideTurnStartLifecycle (cs : CombatState) (reg : BehaviorRegistry) (side 
   if !cs.isInProgress then (cs, .ongoing)
   else
     let participants := match onlyParticipants with
-      | some ids => ids.filter fun id => (cs.findCreature id).any Creature.isAlive
-      | none => (cs.getTeammatesOf side).filter (·.isAlive) |>.map (·.id)
+      | some ids => if side == .player then ids else ids.filter fun id => (cs.findCreature id).any Creature.isAlive
+      | none => (cs.getTeammatesOf side).filterMap fun c =>
+          if side == .player || c.isAlive then some c.id else none
     let cs1 :=
       if cs.isEnding || isCombatEnding cs reg modSubscribers then cs
       else runSnapshotHooks (snapshotCombatListeners cs modSubscribers) cs fun state ref =>
@@ -682,7 +683,13 @@ def runSideTurnStartLifecycle (cs : CombatState) (reg : BehaviorRegistry) (side 
             triggerTurnStartOrbs acc reg p.playerId modSubscribers
           else acc) late
       else late
-    checkWinCondition (checkAllPlayersDead cs2) reg modSubscribers
+    -- CombatManager.cs:830–851. Forced votes precede the first auto-pre-play.
+    let ready := if side == .player then cs2.players.foldl (fun s p =>
+        if !s.takesPlayerTurn p.playerId || (s.findCreature p.creatureId).any Creature.isDead then
+          setReadyToEndTurn s p.playerId false
+        else s) cs2
+      else cs2
+    checkWinCondition (checkAllPlayersDead ready) reg modSubscribers
 
 /-- A finished Attack in the observed suffix proves that Ripple Basin does
     not trigger; otherwise an incomplete prefix cannot prove its absence. -/
@@ -723,8 +730,8 @@ def runSideTurnEndHooks (cs : CombatState) (reg : BehaviorRegistry) (side : Comb
     (modSubscribers : List (ModId × ModelId) := []) : CombatState × CombatOutcome := Id.run do
   if !cs.isInProgress then return (cs, .ongoing)
   else
-    let participants := (cs.getTeammatesOf side).filterMap fun c =>
-      if c.isAlive && (side != .player || c.playerId.any cs.takesPlayerTurn) then some c.id else none
+    let participants := if side == .player then cs.turnPlayers.map (·.creatureId)
+      else (cs.getTeammatesOf side).filterMap fun c => if c.isAlive then some c.id else none
     let phase := fun s hook => runSideEndHookPhase s reg side participants modSubscribers hook
     let sampled := phase cs (·.beforeSideTurnEndVeryEarly)
     let early := runSnapshotHooks (snapshotCombatListeners sampled modSubscribers) sampled fun s ref =>

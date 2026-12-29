@@ -148,6 +148,99 @@ private def down : Except String Bool := do
     lost.combat.players.all (!·.isActiveForHooks) &&
     (lost.act env 1 .endTurn).toOption.isNone
 
+/-- A lethal enemy turn empties only the fallen seat. The next round still
+    advances its turn counter and locks its vote, without refilling it. -/
+private def partialDeath : Except String Bool := do
+  let b ← first 2 (.standard 10)
+  let some p := b.combat.findPlayer 2 | throw "missing second player"
+  let some pcs := p.combatState | throw "missing second combat state"
+  let a :: d :: hand := pcs.piles.hand | throw "missing opening hand"
+  let injured := b.combat.updateCreature p.creatureId fun c => { c with currentHp := 1 }
+  let prepared := { pcs with stars := 4, piles.hand := hand, piles.exhaust := [a], piles.discard := [d] }
+  let cs := injured.updatePlayer 2 fun x => { x with combatState := some prepared }
+  let one ← PartyBattle.act { b with combat := cs } env 0 .endTurn
+  let downed ← one.act env 1 .endTurn
+  let again ← downed.act env 0 .endTurn
+  let some left := (again.combat.findPlayer 1).bind (·.combatState) | throw "missing survivor"
+  let (won, outcome) := checkWinCondition { again.combat with enemies := [] } (env.behaviorReg again.combat)
+  return [downed, again].all (fun state =>
+      state.outcome == .ongoing && state.combat.playerIsDead 2 &&
+      state.combat.turnReady.any (fun v => v.playerId == 2 && v.readyToEnd && !v.canBackOut) &&
+      (state.combat.findPlayer 2).any fun x => !x.isActiveForHooks && x.deck == p.deck &&
+        x.combatState.any fun st => st.phase == .start && st.turnNumber == state.combat.roundNumber &&
+          st.energy == 0 && st.stars == 0 && st.piles == {}) &&
+    again.combat.roundNumber == cs.roundNumber + 2 && left.phase == .play && !left.piles.hand.isEmpty &&
+    outcome == .victory && (won.findCreature p.creatureId).any (·.currentHp == 1) &&
+    (won.findPlayer 2).any (fun x => x.isActiveForHooks && x.combatState.any (·.piles == {}))
+
+/-- Distilled Chaos belongs to the teammate. The lethal Bloodletting gains
+    energy *after* the reset; only a suspended play of the victim delays removal. -/
+private def deferredDeath : Except String Bool := do
+  let b ← first 2 (.standard 10)
+  let some survivor := (← hand b 0).find? (·.modelId.entry == "SURVIVOR") | throw "missing Survivor"
+  let some blood := instantiateCard "BLOODLETTING" 1 1000 | throw "missing Bloodletting"
+  let cs := b.combat.updateCreature 101 fun c => { c with currentHp := 3 }
+  let cs := cs.updatePlayer 1 fun p => { p with combatState := p.combatState.map fun pcs =>
+    { pcs with stars := 4, piles.draw := blood :: pcs.piles.draw } }
+  let cs := cs.updatePlayer 2 fun p => { p with potions := [some { modelId := .mkPotion "DISTILLED_CHAOS" }] }
+  let ready := { b with combat := cs }
+  let direct ← ready.act env 1 (.usePotion 0 (some 101))
+  let paused ← ready.act env 0 (.playCard survivor.instanceId)
+  let [(_, pick)] := paused.pending | throw "missing Survivor choice"
+  let chosen :: _ := pick.candidates | throw "missing discard candidate"
+  let mid ← paused.act env 1 (.usePotion 0 (some 101))
+  let some held := (mid.combat.findPlayer 1).bind (·.combatState) | throw "missing downed owner"
+  let done ← mid.act env 0 (.answerCardChoice 1 pick.choiceId (.cards [chosen]))
+  return held.piles.play.any (·.instanceId == survivor.instanceId) &&
+    held.piles.play.any (·.instanceId == blood.instanceId) && held.energy == 2 && held.stars == 0 &&
+    Driver.ready mid.combat 1 && !(tryUndoReadyToEndTurn mid.combat 1).2 &&
+    [direct, done].all (fun state =>
+      state.outcome == .ongoing && state.pending.isEmpty && state.combat.playerIsDead 1 &&
+      ((state.combat.findPlayer 2).bind (·.combatState)) == ((cs.findPlayer 2).bind (·.combatState)) &&
+      ((state.combat.findPlayer 1).bind (·.combatState)).any (fun st =>
+        st.piles == {} && st.energy == 2 && st.stars == 0) &&
+      state.combat.history.any fun e => match e with
+        | .starsModified _ 1 (-4) => true
+        | _ => false)
+
+/-- Flyconid's attack skips a previously fallen player, but both spore moves
+    affect that player and the one killed by the attack. Inactive powers don't tick. -/
+private def sporesAfterDeath : Except String Bool := do
+  let b ← first 4 (.standard 10)
+  let mid := ModelId.mkMonster "FLYCONID"
+  let fly : Creature :=
+    { id := 200, modelId := mid, side := .enemy, currentHp := 211, maxHp := 211,
+      monster := some { modelId := mid, nextMoveId := "FRAIL_SPORES_MOVE" } }
+  let cs := { b.combat with enemies := [fly] }
+  let (fallen, true) := kill cs (env.behaviorReg cs) 102 | throw "first death prevented"
+  let injured := fallen.updateCreature 104 fun c => { c with currentHp := 1 }
+  let (hit, _, damage, _, .ongoing) ← execEnemyTurnHeadless env injured | throw "expected surviving players"
+  let ready := hit.updateCreature 200 fun c => { c with monster := c.monster.map fun m =>
+    { m with nextMoveId := "VULNERABLE_SPORES_MOVE" } }
+  let (after, history, _, _, .ongoing) ← execEnemyTurnHeadless env ready | throw "unexpected combat end"
+  -- DieForYouPower.cs:35–38 vetoes every dead target, not just Osty.
+  -- This changes PowerCmd's recipients, not the move's player list.
+  let (pets, summon) := summonOsty ready (env.behaviorReg ready) 1 (Dec.ofNat 2)
+  let some pet := summon.creatureId | throw "missing Osty"
+  let (vetoed, withPet, _, _, .ongoing) ← execEnemyTurnHeadless env pets | throw "unexpected combat end with Osty"
+  let vulnerable := ModelId.mkPower "VULNERABLE_POWER"
+  let frail := ModelId.mkPower "FRAIL_POWER"
+  let targets := fun (entries : List CombatHistoryEntryEx) => entries.filterMap fun
+    | .powerReceived _ .enemy power cid (some 200) 2 => if power == vulnerable then some cid else none
+    | _ => none
+  let seats := after.allies.filter Creature.isPlayer
+  return (damage.filter (·.dealerId == some 200)).map (·.targetId) == [101,103,104] &&
+    hit.playerIsDead 2 && hit.playerIsDead 4 &&
+    (hit.allies.filter Creature.isPlayer).all (fun c => c.getPowerAmount frail == 2) &&
+    targets history == [101,102,103,104] && seats.all (fun c => c.getPowerAmount vulnerable == 2) &&
+    seats.map (·.getPowerAmount frail) == [1,2,1,2] &&
+    targets withPet == [101,103] && (vetoed.findCreature pet).any (fun c => c.isAlive && !c.hasPower vulnerable) &&
+    (withPet.any fun
+      | .monsterPerformedMove _ .enemy 200 _ "VULNERABLE_SPORES_MOVE" ids => ids == [101,102,103,104]
+      | _ => false) &&
+    [2,4].all (fun pid => (after.findPlayer pid).any fun p =>
+      !p.isActiveForHooks && p.combatState.any (·.piles == {}))
+
 private def revive : Except String Bool := do
   let b ← first 2 (.standard 10)
   let some atk := (← hand b 1).find? (·.modelId.entry == "STRIKE_FOOL") | throw "missing strike"
@@ -281,6 +374,9 @@ def allPartyCombatTests : List (String × Bool) :=
   , ("party_discard_while_peer_targets", interleaved)
   , ("party_automatic_discard_resumes", automaticDiscards)
   , ("party_downed_player_and_defeat", down)
+  , ("party_dead_seat_skips_setup_until_victory", partialDeath)
+  , ("party_only_downed_owners_effect_defers_cleanup", deferredDeath)
+  , ("party_spores_include_downed_players_not_pets", sporesAfterDeath)
   , ("party_victory_revives_downed", revive)
   , ("party_first_application_and_queen", powers)
   , ("party_final_act_boss", finalBoss) ]

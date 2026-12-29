@@ -977,11 +977,13 @@ def playCard (cs : CombatState) (reg : BehaviorRegistry) (pid : PlayerId)
                   , starsSpent := sSpent }
                 let (resolved, playInfo) := resolveCardPlayResultLocation csInPlay reg player card playInfo modSubscribers
                 let (prepared, playInfo) := resolveCardPlayCount resolved reg card playInfo modSubscribers
-                match playSegments reg player.creatureId card effectFn modSubscribers playInfo.playCount prepared playInfo with
+                let active := prepared.beginCardOrPotionEffect pid
+                match playSegments reg player.creatureId card effectFn modSubscribers playInfo.playCount active playInfo with
                 | .error _ => (cs, false)
                 | .ok observed =>
-                    if (observed.findCreature player.creatureId).any Creature.isDead then (observed, true)
-                    else ((movePlayedCard observed reg playInfo modSubscribers).1, true)
+                    let finished := endCardOrPotionEffect observed pid
+                    if (finished.findCreature player.creatureId).any Creature.isDead then (finished, true)
+                    else ((movePlayedCard finished reg playInfo modSubscribers).1, true)
 
 /-- Generate and insert `count` cards into `pid`'s `pile` with full `afterCardEnteredCombat` / `afterCardGenerated` hooks. -/
 def addGeneratedCardsFull (behaviorReg : CombatState → BehaviorRegistry) (cs : CombatState)

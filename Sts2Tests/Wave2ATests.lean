@@ -232,6 +232,36 @@ private def hexedPlayHistory : Bool := Id.run do
     pull.accepted && count pull.combat == 1 && (findCreature pull.combat 201).currentHp == 75 &&
     cardCost generated cry == 7
 
+-- A lethal spill publishes the owner first. A direct kill recursively kills a
+-- living Osty before deactivation. Prepared's discard choice keeps the owner's
+-- Melancholy observable until the play returns (CombatManager.cs:429–442,1307–1344).
+private def melancholyDeath (mel : CardInstance) : Bool := Id.run do
+  let pair := mkState [mkPlayer 1 101 (discard := [mel]), mkPlayer 2 102 (draw := [mkCard! "MELANCHOLY" 2 20])]
+    [mkAlly 101 1 3, mkAlly 102 2] [mkEnemy 200]
+  let (pets, _) := summonOsty pair (vanillaBehaviorRegistry pair) 1 (Dec.ofNat 2)
+  let ready := pets.updatePlayer 1 fun p => { p with combatState := p.combatState.map fun pcs =>
+    { pcs with piles.hand := [mkCard! "PREPARED" 1 11, mkCard! "STRIKE_NECROBINDER" 1 12],
+               piles.draw := [mkCard! "DEFEND_NECROBINDER" 1 13] } }
+  let paused := execPlayCardHeadless vanillaEffectEnv ready 1 11 none
+  let some pick := paused.pending | return false
+  let discounts := fun (cards : List CardInstance) =>
+    cards.map fun c => (c.instanceId, c.energyCost.localModifiers.length)
+  let check := fun (resolve : CombatState → CombatState) (count : Nat) => Id.run do
+    let immediate := resolve pets
+    let held := resolve paused.combat
+    let .ok done := resumeCardPlay vanillaEffectEnv held pick 0 [(1, pick.choiceId, .cards [12])] paused.sync
+      | return false
+    return done.pending.isNone && discounts (playerPiles held 1).discard == [(10, count)] &&
+      [immediate, held, done.combat].all (fun s =>
+        s.playerIsDead 1 && (findOsty s 1).any Creature.isDead &&
+        (s.findPlayer 1).any (!·.isActiveForHooks) && discounts (playerPiles s 2).allCards == [(20, 2)]) &&
+      [immediate, done.combat].all (fun s =>
+        ((s.findPlayer 1).bind (·.combatState)).any (·.piles == {}) && s.cardOrPotionOwners.isEmpty)
+  let spill := fun s => (damageSingleTarget s (vanillaBehaviorRegistry s) 101 (Dec.ofNat 5)
+    DamageProps.monsterMove (some 200) none).1
+  let direct := fun s => (kill s (vanillaBehaviorRegistry s) 101 true).1
+  return paused.accepted && check spill 1 && check direct 2
+
 private def checkReactiveHooksWave2A : Bool :=
   -- 1. STOMP: beforeCardPlayed discount for turn, afterCardEnteredCombat on non-clone, expires after turn
   let strike1 := mkCard! "STRIKE_IRONCLAD" 1 10
@@ -312,21 +342,9 @@ private def checkReactiveHooksWave2A : Bool :=
   let melAfterReattach := ((playerPiles rKillReattach.combat).hand.find? (·.instanceId == 10)).getD mel
   let rKillReal := execPlayCardHeadless vanillaEffectEnv rKillReattach.combat 1 12 (some 201)
   let melAfterReal := ((playerPiles rKillReal.combat).hand.find? (·.instanceId == 10)).getD mel
-  -- A lethal spill publishes the owner first. A direct kill instead kills a
-  -- living Osty recursively while the owner's listeners are still active.
-  let pair := mkState [mkPlayer 1 101 (discard := [mel]), mkPlayer 2 102 (draw := [mkCard! "MELANCHOLY" 2 20])]
-    [mkAlly 101 1 3, mkAlly 102 2] [mkEnemy 200]
-  let (pets, _) := summonOsty pair (vanillaBehaviorRegistry pair) 1 (Dec.ofNat 2)
-  let (spill, _) := damageSingleTarget pets (vanillaBehaviorRegistry pets) 101 (Dec.ofNat 5)
-    DamageProps.monsterMove (some 200) none
-  let (direct, _) := kill pets (vanillaBehaviorRegistry pets) 101 true
-  let discounts := fun (s : CombatState) pid =>
-    (playerPiles s pid).allCards.map (·.energyCost.localModifiers.length)
   let melOk := rKillReattach.accepted && rKillReal.accepted &&
     cardCost rKillReattach.combat melAfterReattach == 2 &&
-    cardCost rKillReal.combat melAfterReal == 1 &&
-    discounts spill 1 == [1] && discounts spill 2 == [2] &&
-    discounts direct 1 == [2] && discounts direct 2 == [2]
+    cardCost rKillReal.combat melAfterReal == 1 && melancholyDeath mel
   -- 6. MAKE_IT_SO: returns from discard on 3rd Skill played this turn
   let mis := mkCard! "MAKE_IT_SO" 1 10
   let sk1 := mkCard! "DEFEND_REGENT" 1 11

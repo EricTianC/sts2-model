@@ -116,18 +116,30 @@ private def dampenOwnerDeath : Bool := Id.run do
   let one := hit both 500 200
   let neither := hit one 500 201
   let reg := vanillaBehaviorRegistry both
-  let (dead, _) := kill both reg 101
   let retain : BehaviorRegistry := fun id =>
     if id == mid then { reg id with shouldPowerBeRemovedOnDeath := fun _ _ => false } else reg id
-  let (retained, _) := kill both retain 101
   let removed := removePowerWithHooks both reg 101 dampen.instanceId
-  let (afterRemoval, _) := kill removed (vanillaBehaviorRegistry removed) 101
+  -- CreatureCmd.cs:764–793 restores upgrades before HandlePlayerDeath removes
+  -- the cards. Only a suspended owner effect exposes that intermediate level.
+  let some survivor := instantiateCard "SURVIVOR" 1 900 | return false
+  let checkDeath := fun (cs : CombatState) (rules : BehaviorRegistry) (kept : Bool) (level : Nat) => Id.run do
+    let (immediate, true) := kill cs rules 101 | return false
+    let ready := finishGeneratedCard vanillaBehaviorRegistry cs survivor (some 1) .hand .bottom
+    let paused := execPlayCardHeadless vanillaEffectEnv ready 1 900 none
+    let some pick := paused.pending | return false
+    let chosen :: _ := pick.candidates | return false
+    let (held, true) := kill paused.combat rules 101 | return false
+    let .ok done := resumeCardPlay vanillaEffectEnv held pick 0 [(1, pick.choiceId, .cards [chosen])] paused.sync
+      | return false
+    return paused.accepted && done.pending.isNone && levelIs held level &&
+      [immediate, held, done.combat].all (fun s => hp s 0 && hasPower s 101 "DAMPEN_POWER" == kept &&
+        hasPower s 102 "DAMPEN_POWER") &&
+      [immediate, done.combat].all (fun s => (piles s).any (· == {}) && s.cardOrPotionOwners.isEmpty)
   return levelIs both 0 && power one 101 "DAMPEN_POWER" 1 && levelIs one 0 &&
     !hasPower neither 101 "DAMPEN_POWER" && levelIs neither 1 &&
-    hp dead 0 && !hasPower dead 101 "DAMPEN_POWER" && levelIs dead 1 &&
-    hasPower dead 102 "DAMPEN_POWER" && hp retained 0 && hasPower retained 101 "DAMPEN_POWER" &&
-    levelIs retained 0 && !hasPower removed 101 "DAMPEN_POWER" && levelIs removed 1 &&
-    hp afterRemoval 0 && levelIs afterRemoval 1
+    checkDeath both reg false 1 && checkDeath both retain true 0 &&
+    !hasPower removed 101 "DAMPEN_POWER" && levelIs removed 1 &&
+    checkDeath removed (vanillaBehaviorRegistry removed) false 1
 
 -- 3. SpectralKnight Hex lifecycle (afflicts every card, dies with its caster) and attacks.
 private def spectralKnight : Bool := Id.run do

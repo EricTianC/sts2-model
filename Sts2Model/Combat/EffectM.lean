@@ -373,6 +373,13 @@ def applyOpaqueDelta (cs : CombatState) (d : OpaqueStateDelta) : CombatState :=
       | some pcs =>
           { p with combatState := some { pcs with stars := applyIntDeltaClamped pcs.stars delta Creature.statCap } }) csEnergy
 
+/-- `MonsterModel.cs:449` takes every player, including downed seats, but no pets.
+    Only `AttackCommand.cs:163–174,600–602` filters for life again on each hit;
+    `Creature.cs:301–322` explicitly allows dead creatures to receive powers. -/
+def monsterPlayerTargets (cs : CombatState) (onlyLiving : Bool := false) : List CreatureId :=
+  cs.allies.filterMap fun c =>
+    if c.isPlayer && (!onlyLiving || c.isAlive) then some c.id else none
+
 def resolveEffectTargets (cs : CombatState) (actorCid : CreatureId)
     (chosenTarget : Option CreatureId) (t : EffectTarget) : List CreatureId × CombatState :=
   match t with
@@ -399,9 +406,10 @@ def resolveEffectTargets (cs : CombatState) (actorCid : CreatureId)
       let victim := cs.hittableEnemies.foldl (fun best c =>
         if best.all (fun (other : Creature) => c.currentHp < other.currentHp) then some c else best) none
       (victim.toList.map (·.id), cs)
-  -- Monster moves pass `combatState.PlayerCreatures` (`MonsterModel.cs:449`, `CombatState.cs:76`),
-  -- excluding non-player pets such as Osty/Wuppy/Byrdpip.
-  | .allAllies => ((cs.allies.filter fun c => c.isAlive && c.isPlayer).map (·.id), cs)
+  | .allAllies =>
+      -- Only enemy move effects receive MonsterModel's full player roster.
+      let enemy := cs.enemies.any (·.id == actorCid)
+      (monsterPlayerTargets cs (onlyLiving := !enemy), cs)
   | .livingTeammates =>
       let ids := (cs.findCreature actorCid).elim [] fun caster =>
         (cs.getTeammatesOf caster.side).filterMap fun c => if c.isAlive then some c.id else none
@@ -486,18 +494,6 @@ def resolvePotionTarget (cs : CombatState) (owner : CreatureId) (ty : TargetType
           | .anyAlly => id != owner && (cs.findCreature owner).any (·.side == target.side)
           | _ => false
         if valid then some (some id) else none
-
-def finishDeadOwnerEffect (cs : CombatState) (pid : PlayerId) : Option CombatState := do
-  let owner ← cs.findPlayer pid
-  if !(cs.findCreature owner.creatureId).any Creature.isDead then none
-  else if !cs.isInProgress || !cs.players.any (fun p => (cs.findCreature p.creatureId).any Creature.isAlive) then
-    some cs
-  else
-    -- CombatManager.HandlePlayerDeath / EndCardOrPotionEffect:
-    -- remove combat cards and resources only when a living teammate can continue.
-    some (cs.updatePlayer pid fun p =>
-      { p with isActiveForHooks := false, combatState := p.combatState.map fun pcs =>
-          { pcs with energy := 0, stars := 0, piles := {} } })
 
 def livingAllyPlayer (cs : CombatState) (pid : PlayerId)
     (target : Option CreatureId) : Option PlayerId := do
@@ -1109,8 +1105,7 @@ private def resolveDamageOp (tgt : EffectTarget) (amt : Dec) (hits : Nat) (props
           | n + 1 => pickLiving n rest
   let resolve := fun (s : CombatState) =>
     if areaAttack then (s.enemies.filterMap fun c => if c.isAlive then some c.id else none, s)
-    else if monsterArea then
-      (s.allies.filterMap fun c => if c.isPlayer && c.isAlive then some c.id else none, s)
+    else if monsterArea then (monsterPlayerTargets s (onlyLiving := true), s)
     else if isAttackCommand && random then
       let count := s.enemies.countP Creature.isAlive
       if count == 0 then ([], s)
