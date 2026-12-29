@@ -236,6 +236,7 @@ private def observe (point : DecisionPoint) (fight : Option CombatSession) (inde
   if s.nav.rules.custom || rs.gameMode == .daily then
     identity := [("setup", Json.mkObj ([("character", toJson (← s.singlePlayer).characterId.entry),
       ("ascension", toJson rs.ascensionLevel)] ++ modifierFields s.nav.rules))]
+  if outcome.isSome then identity := ("terminal_block", toJson s.block) :: identity
   let view := Json.mkObj ([("phase", toJson name), ("act", toJson rs.currentActIndex),
     ("floor", toJson rs.totalFloors), ("coord", location), ("combat_index", toJson index),
     ("terminal", toJson outcome), ("dominion", toJson (rs.dominion.map (·.entry))),

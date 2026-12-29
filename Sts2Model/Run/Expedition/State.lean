@@ -228,6 +228,8 @@ structure ExpeditionProgress where
   escapeGoldRule : Option EscapeGoldRule := none
   parentRooms : List RoomType := []
   battle : Option Driver := none
+  /-- Pending loss ends combat without Player.AfterCombatEnd clearing block. -/
+  block : Nat := 0
   /-- TurnNumber remains observable on PlayerCombatState until the next combat. -/
   lastCombatTurn : Nat := 1
   encounter : Option ModelId := none

@@ -224,7 +224,7 @@ class RunEvidenceTests(unittest.TestCase):
         obs = tail['payload']['observation']
         tail['payload']['legal_actions']['actions'].clear()
         obs.update(recorded_events=tail['seq'], run_ended=True)
-        proof = dict(win=False, was_abandoned=False, killed_by_event='NEOW', killed_by_encounter=None,
+        proof = dict(win=False, block=0, was_abandoned=False, killed_by_event='NEOW', killed_by_encounter=None,
                      save_deleted=True, combat_stopped=True, healthy=True, health=tail['oracle_audit']['health'])
         obs['run_progress'].update(hp=0, terminal='defeat', has_run_ended=True, is_game_over=True,
                                    has_run_save=False, can_reload_room=False, proof=proof)
@@ -238,6 +238,10 @@ class RunEvidenceTests(unittest.TestCase):
         self.repack()
         self.check('moved after OnEnded')
         self.rows[-2]['state_snapshot'] = snap
+        proof['block'] = 15
+        self.repack()
+        self.check('observed mismatch: terminal_block')
+        proof['block'] = 0
         proof['save_deleted'] = False
         self.repack()
         self.check('termination proof')

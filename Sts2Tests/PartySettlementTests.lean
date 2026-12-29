@@ -30,6 +30,19 @@ private def loss (n : Nat) (profile : RunConfig) : Except String Bool := do
     some rs.rngSet.niche == b.combat.nicheRng && rs.rngSet.combatTargets == b.combat.rng &&
     r.mapSelection.counter == 1 && !(r.choose env 0 .leaveRoom).isOk && !(advancePartyAct r).isOk
 
+-- Breakthrough.cs:23–31: lethal unblocked self-damage skips victory cleanup.
+private def blockedLoss : Except String Bool := do
+  let b ← first 1 (.standard 0)
+  let some hit := instantiateCard "BREAKTHROUGH" 1 1000 | throw "missing Breakthrough"
+  let cs := b.combat.updateCreature 101 fun c => { c with currentHp := 1, block := 15 }
+  let cs := cs.updatePlayer 1 fun p => { p with combatState := p.combatState.map fun pcs =>
+    { pcs with piles.hand := [hit] } }
+  let lost ← PartyBattle.act { b with combat := cs } env 0 (.playCard hit.instanceId)
+  let r ← lost.settle env
+  let s ← r.atSeat 0
+  return s.phase == .terminal .defeat && s.currentHp == 0 && s.block == 15 &&
+    s.rewards.isEmpty && s.battle.isNone
+
 -- Controlled last-hit boundary. Exercise the actual win hooks and action queue,
 -- independently of the strategy needed to reach lethal against a particular boss.
 private def lethal (b : PartyBattle) : Except String PartyBattle := do
@@ -234,7 +247,8 @@ def allPartySettlementTests : List (String × Bool) :=
     (s!"settlement_{name}_{n}_defeat", loss n mode)
   let wins := modes.flatMap fun (name,mode) => [1,2].map fun n =>
     (s!"settlement_{name}_{n}_double_boss", bosses n mode)
-  (losses ++ wins ++ [("settlement_personal_rewards",rewardFlow (.standard 10)),
+  (losses ++ wins ++ [("settlement_defeat_retains_block",blockedLoss),
+    ("settlement_personal_rewards",rewardFlow (.standard 10)),
     ("settlement_swipe_owner_claim_and_skip",swipeRewards),
     ("settlement_dread_rewards",rewardFlow ⟨.dread,10⟩),("settlement_shop_and_mend",shopRest),
     ("settlement_chest_skip",do return (← chest 1) && (← chest 3)),

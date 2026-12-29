@@ -65,6 +65,8 @@ protected def acceptCombat (env : EffectEnv) (s : Expedition) (cs : CombatState)
     pure { s with
       nav := { nav with runState := rs' }, personalRelicBag := personalBag, nextInstanceId := after.nextId
       currentHp := after.hp, maxHp := after.maxHp, battle := none
+      -- CombatManager.cs:1362–1372,1387–1415; Player.cs:850–852.
+      block := if won then 0 else creature.block
       lastCombatTurn := p.combatState.elim 1 (·.turnNumber)
       phase := nextPhase
       rewards := rewards, resumeEvent := finalResumeEv

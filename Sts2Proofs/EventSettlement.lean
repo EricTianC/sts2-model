@@ -59,4 +59,23 @@ theorem sphere_cleared_no_successor (env : EffectEnv) (s after : Expedition)
     s.step env (.crystalSphereClick x y) ≠ .ok after := by
   simp [Expedition.step, phase, cleared, bind, Except.bind, throw, MonadExcept.throw]
 
+/-- The losing seat keeps the actual creature's block and HP. The shared RNG
+    commit already happened once, before iterating over players. -/
+theorem party_loss_projection (env : EffectEnv) (s after : Expedition) (cs : CombatState)
+    (owner p : Player) (c : Creature) (party : s.partyControlled = true)
+    (original : s.singlePlayer = .ok owner) (actor : cs.findPlayer owner.playerId = some p)
+    (body : cs.findCreature owner.creatureId = some c)
+    (accepted : Expedition.acceptCombat env s cs .defeat = .ok after) :
+    after.phase = .terminal .defeat ∧ after.currentHp = c.currentHp ∧ after.block = c.block ∧
+    after.battle = none ∧ after.rewards = [] ∧ after.nav.runState.rngSet = s.nav.runState.rngSet := by
+  simp [Expedition.acceptCombat, original, actor, body, party, bind, Except.bind,
+    pure, Except.pure] at accepted
+  subst after
+  simp
+
+/-- A loss in a child combat cannot resume the event or consume a reward roll. -/
+theorem lost_child_combat_no_resume (env : EffectEnv) (s : Expedition)
+    (lost : s.phase = .terminal .defeat) :
+    Expedition.settleResumedEventCombat env s = .ok s := by
+  simp [Expedition.settleResumedEventCombat, lost, pure, Except.pure]
 end Sts2Proofs

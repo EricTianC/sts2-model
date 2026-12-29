@@ -131,7 +131,7 @@ private def player (session : Session) (entered : CardOffsets) (slot : Nat) (p :
     | none =>
       -- TheArchitect.WinRun calls WinRun only on the owning peer.
       let won := r.allAt (.terminal .victory) || vote == some .confirmVictory
-      pure (if won then 0 else s.currentHp, s.maxHp, 0, Json.null)
+      pure (if won then 0 else s.currentHp, s.maxHp, s.block, Json.null)
     | some f => do
       let some c := f.combat.findCreature p.creatureId | throw "missing player creature"
       pure (c.currentHp, c.maxHp, c.block, ← combatPlayer f (f.cardIndex entered) p c)

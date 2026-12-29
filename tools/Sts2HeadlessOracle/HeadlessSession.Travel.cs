@@ -143,6 +143,7 @@ internal sealed partial class HeadlessSession
             proof = new JsonObject
             {
                 ["win"] = history.Win, ["was_abandoned"] = history.WasAbandoned,
+                ["block"] = _player!.Creature.Block,
                 ["killed_by_encounter"] = history.KilledByEncounter == ModelId.none ? null : history.KilledByEncounter.Entry,
                 ["killed_by_event"] = history.KilledByEvent == ModelId.none ? null : history.KilledByEvent.Entry,
                 ["save_deleted"] = !saved, ["combat_stopped"] = stopped,

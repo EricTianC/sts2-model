@@ -184,6 +184,7 @@ def _terminal(obs: dict, snap: dict, won: bool, action: dict, legal: dict) -> No
              and (action['kind'] == 'confirm_victory') == won and progress['hp'] == 0,
              'missing native termination proof')
     _equal(proof['health'], audit['health'], 'terminal health')
+    _require(oracle_audit._nat(proof['block']), 'invalid terminal block')
     _require(audit['rewards_complete'] is True and audit['pending_operations'] == audit['reward_depth'] == 0
              and obs['pending_choice'] is None and obs['rewards'] == [] and legal['actions'] == []
              and snap['synchronizer_ids']['pending_choices'] == [] and snap['is_combat_in_progress'] is False
