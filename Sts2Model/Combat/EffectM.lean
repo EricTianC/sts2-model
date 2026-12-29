@@ -2352,7 +2352,7 @@ private def fatalAttackWith (damage : Dec) (onFatal : PlayerId → EffectM Unit)
 def fatalAttackForCardReward (damage : Dec) (powerId : ModelId) : EffectM Unit := do
   let ctx ← getCtx
   fatalAttackWith damage fun pid => do
-    modifyCombat fun s => { s with extraCardRewards := s.extraCardRewards ++ [pid] }
+    modifyCombat (·.recordRoomDrop pid .cardChoice)
     applyPower .self
       { instanceId := 0, modelId := powerId, ownerId := ctx.actorCid,
         powerType := .buff, stackType := .counter } (Dec.ofInt 1)

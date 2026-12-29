@@ -142,7 +142,7 @@ private def appendCombatBonus (env : EffectEnv) (p : Player) (pool : List Reward
     Except String (List RolledRewardCard × CardRarityOddsF32 × Rng) := do
   let active := p.isActiveForHooks && p.relics.any fun r =>
     !r.isMelted && match (env.runRelic r.modelId).bonusPowerCardEveryNCombats with
-      | some (n, key) => n > 0 && r.internalData.getNatD key % n == n - 1
+      | some n => n > 0 && r.counter.toNat % n == n - 1
       | none => false
   if !active then return (cards, odds, rng)
   let typeOf := fun (id : ModelId) => do
@@ -206,17 +206,25 @@ protected def finishCardOffer (env : EffectEnv) (p : Player) (rolled : List Roll
   return (.rolledCards rolled, p.relics, rng)
 
 /-- Reuse the original creation options, not the visible cards or map point. -/
-private def generateCardOffer (env : EffectEnv) (s : Expedition) (p : Player) (source : CardRewardRoll)
+protected def generateCardOffer (env : EffectEnv) (s : Expedition) (p : Player) (source : CardRewardRoll)
     (count : Nat) (odds : CardRarityOddsF32) (rng : Rng) :
     Except String (ExpeditionOffer × Player × CardRarityOddsF32 × Rng) := do
   let some pool := s.standardRewardPools | throw "missing card reward pools"
-  let candidates ← if source == .defaultOdds true then
-      pure (s.nativeCharacterPools.elim pool.colorlessCards fun spec => spec.cardRewardPools [] pool.colorlessCards)
-    else rewardCardsFor env s p pool
+  let candidates ← match source with
+    | .defaultOdds true => pure (s.nativeCharacterPools.elim pool.colorlessCards fun spec => spec.cardRewardPools [] pool.colorlessCards)
+    | .fixedClass id _ => Expedition.classCandidates env p id
+    | .filtered rarity kind _ => pool.cards.filterM fun cand => do
+      if cand.rarity != rarity then return false
+      let some card := cand.template.orElse (fun _ => env.cardFactory cand.modelId.entry p.playerId 0)
+        | throw s!"unknown reward card: {cand.modelId.entry}"
+      return card.cardType == kind
+    | _ => rewardCardsFor env s p pool
   let act := s.nav.runState.currentActIndex
   let combat := Expedition.isCombatRoom s.nav.runState.currentRoom
   let (rolled, odds, rng) ← match source with
-    | .uniform rarity => do
+    | .fixedClass _ rarity | .eventUniform rarity =>
+        rollFixedRarityCards rarity env.upgradeSpec candidates act odds rng count
+    | .uniform rarity | .filtered rarity .. => do
         let (cards, next) ← rollUniformCards candidates rarity count rng
         pure (cards, odds, next)
     | .other => rollStandardCombatCardsCount env.upgradeSpec candidates act .regularEncounter odds rng count true
@@ -224,10 +232,18 @@ private def generateCardOffer (env : EffectEnv) (s : Expedition) (p : Player) (s
         rollStandardCombatCardsCount env.upgradeSpec candidates act .regularEncounter odds rng count true (rollUpgrade := false)
     | .encounter kind fromCombat => do
         let (cards, odds, rng) ← if kind == .eliteEncounter && s.nav.rules.bigGameHunter then
-            rollEliteRares env.upgradeSpec candidates act odds rng count
+            rollFixedRarityCards .rare env.upgradeSpec candidates act odds rng count
           else rollStandardCombatCardsCount env.upgradeSpec candidates act kind odds rng count
         if fromCombat then appendCombatBonus env p candidates cards act kind odds rng
         else pure (cards, odds, rng)
+  if let .filtered _ _ upgradeAll := source then
+    -- TheFutureOfPotions.cs:127–138: AfterGenerated runs after reward hooks,
+    -- also on Driftwood reroll (CardReward.cs:153–171,328–337).
+    let cards ← rolled.mapM fun c => Expedition.materializeOfferedCard env p.playerId "reward" c.candidate
+    let result ← modifyRunCards env.runRelic env.upgradeSpec p (.reward false true false false) cards (some rng)
+    let some after := result.rewardsRng | throw "missing player Rewards RNG"
+    let cards ← if upgradeAll then result.cards.mapM (upgradeCardWith env.upgradeSpec) else pure result.cards
+    return (.cards cards, { p with relics := result.relics }, odds, after)
   let (offer, relics, next) ← Expedition.finishCardOffer env p rolled combat rng
   return (offer, { p with relics }, odds, next)
 
@@ -264,42 +280,23 @@ private def rollExtraRunRewardSpecs (env : EffectEnv) (s : Expedition) (owner : 
       let (candidate, next) ← rollPotionCandidate pool.potions stream
       curRng := some next
       offers := ExpeditionReward.independent (.potion candidate.modelId) :: offers
-    | .cards _ | .uniformCards _ | .defaultOddsCards | .colorlessCards =>
+    | .cards _ | .uniformCards _ | .defaultOddsCards | .colorlessCards
+    | .classUniformCards .. | .filteredClassCards .. =>
       let some stream := curRng | throw "missing player Rewards RNG"
       let source ← match spec with
         | .uniformCards rarity => pure (CardRewardRoll.uniform rarity)
+        | .classUniformCards id rarity => pure (.fixedClass id rarity)
+        | .filteredClassCards rarity kind upgrade => pure (.filtered rarity kind upgrade)
         | .cards true => pure (.encounter .regularEncounter false)
         | .cards false => pure .other
         | .defaultOddsCards => pure (.defaultOdds false)
         | .colorlessCards => pure (.defaultOdds true)
         | _ => throw "expected a card reward"
-      let (offer, updated, nextOdds, next) ← generateCardOffer env s curOwner source 3 curOdds stream
+      let (offer, updated, nextOdds, next) ← Expedition.generateCardOffer env s curOwner source 3 curOdds stream
       curOdds := nextOdds
       curRng := some next
       curOwner := updated
       offers := Expedition.cardReward (Expedition.canReroll env curOwner) source offer :: offers
-    | .classUniformCards charId rarity =>
-      let some stream := curRng | throw "missing player Rewards RNG"
-      let candidates ← Expedition.classCandidates env curOwner charId
-      let (rolled, next) ← rollUniformCards candidates rarity 3 stream
-      let (offer, relics, after) ← Expedition.finishCardOffer env curOwner rolled false next
-      curOwner := { curOwner with relics }
-      curRng := some after
-      offers := Expedition.cardReward (Expedition.canReroll env curOwner) (.uniform rarity) offer :: offers
-    | .filteredClassCards rarity cardType upgradeAll =>
-      let some stream := curRng | throw "missing player Rewards RNG"
-      let some pool := s.standardRewardPools | throw "missing card reward pools"
-      let filtered ← pool.cards.filterM fun cand => do
-        let some prefab := cand.template.orElse (fun _ => env.cardFactory cand.modelId.entry curOwner.playerId 0)
-          | throw s!"unknown reward card: {cand.modelId.entry}"
-        return cand.rarity == rarity && prefab.cardType == cardType
-      let (rolled, next) ← rollUniformCards filtered rarity 3 stream
-      let cards ← rolled.mapM fun c => Expedition.materializeOfferedCard env curOwner.playerId "reward" c.candidate upgradeAll
-      let result ← modifyRunCards env.runRelic env.upgradeSpec curOwner (.reward false true false false) cards (some next)
-      let some after := result.rewardsRng | throw "missing player Rewards RNG"
-      curOwner := { curOwner with relics := result.relics }
-      curRng := some after
-      offers := Expedition.cardReward (Expedition.canReroll env curOwner) (.uniform rarity) (.cards result.cards) :: offers
   return (offers.reverse, curOwner, curShared, curPersonal, curOdds, curRng)
 
 /-- Index only histories considered by RewardsSet.TryGenerateTutorialRewards.
@@ -389,31 +386,61 @@ private def lateRewards (s : Expedition) (nav : RunNavigationState) (personal : 
     else out := row :: out
   return ({ nav with grabBag := shared }, bag, Expedition.displayOrder out.reverse, items, cursor)
 
+private def roomOdds (room : RoomType) : CardRarityOddsType :=
+  if room == .boss then .bossEncounter else if room == .elite then .eliteEncounter else .regularEncounter
+
+private def blitzTier (room : RoomType) : CardRarity :=
+  if room == .monster then .common else if room == .elite then .uncommon else .rare
+
+/-- CombatRoom.cs:188–194, RewardsSet.cs:97–100,133–146. Populate in the order
+    of AddExtraReward, *then* sort for display. Even a fixed GoldReward consumes
+    a draw (GoldReward.cs:69–73); a SpecialCardReward keeps its deck identity. -/
+private def populateRoomDrops (env : EffectEnv) (s : Expedition) (p : Player)
+    (drops : List (RoomDrop CardInstance)) (odds : CardRarityOddsF32) (rng : Option Rng) :
+    Except String (List ExpeditionReward × List RelicInstance × CardRarityOddsF32 × Option Rng) := do
+  let rs := s.nav.runState
+  let mut owner := p
+  let mut curOdds := odds
+  let mut stream := rng
+  let mut rows := []
+  for drop in drops do
+    match drop with
+    | .cardRemoval => rows := ExpeditionReward.independent .cardRemoval :: rows
+    | .returnedCard card => rows := .independent (.cards [card] true true) :: rows
+    | .gold n _ =>
+      let some source := stream | throw "missing player Rewards RNG for extra gold"
+      stream := some (source.nextInt 1).2
+      rows := .independent (.gold n) :: rows
+    | .cardChoice =>
+      -- TheHunt.cs:49 uses ForRoom without IsFromCombat outside Blitz.
+      let some source := stream | throw "missing player Rewards RNG for extra card reward"
+      let spec : CardRewardRoll := if rs.isBlitz then .uniform (blitzTier rs.currentRoom)
+        else .encounter (roomOdds rs.currentRoom) false
+      let (offer, updated, nextOdds, after) ← Expedition.generateCardOffer env s owner spec 3 curOdds source
+      let (offer, next) ← if rs.isBlitz then upgradeBlitz s env offer after else pure (offer, after)
+      stream := some next
+      curOdds := nextOdds
+      owner := updated
+      rows := Expedition.cardReward (Expedition.canReroll env owner) spec offer :: rows
+  return (rows.reverse, owner.relics, curOdds, stream)
+
 protected def resolveCombatRewards (env : EffectEnv) (s : Expedition) (p : Player)
     (rng : Option Rng) (cs : CombatState) :
     Except String (RunNavigationState × Option RelicGrabBag × List ExpeditionReward × List RelicInstance × Option Rng) := do
   let rs := s.nav.runState
   let finalBoss := rs.currentRoom == .boss && rs.currentActIndex == 2
-  -- RewardsSet.cs:97–100,133–136: ExtraRewards are appended before Populate.
-  -- A fixed GoldReward still draws once (GoldReward.cs:69–73), before reward hooks.
-  let fixedGold := cs.returnedGoldFor p.playerId ++ cs.extraGoldRewardsFor p.playerId
-  let populateGold := fun (r : Rng) => fixedGold.foldl (fun acc _ => (acc.nextInt 1).2) r
-  let roomExtras :=
-    fixedGold.map (fun amount => ExpeditionReward.independent (.gold amount)) ++
-    (cs.returnedCardsFor p.playerId).map (fun card => ExpeditionReward.independent (.cards [card] true true)) ++
-    List.replicate (cs.extraCardRemovalCountFor p.playerId) (ExpeditionReward.independent .cardRemoval)
+  let drops := cs.roomDropsFor p.playerId
   if s.standardRewardPools.isNone || finalBoss || !s.shouldGiveRewards then
     -- Resolved defaults and the last boss can still receive relic-generated rewards and CombatRoom.ExtraRewards.
     let (offers, relics, next) ← Expedition.populateCardRewards env.runRelic env.upgradeSpec p (s.rewards ++ s.extraRewards) rng
-    let mut nav := s.nav
+    let (roomExtras, items, odds, stream) ← populateRoomDrops env s { p with relics } drops s.nav.rarityOdds next
+    let mut nav := { s.nav with rarityOdds := odds }
     let mut personal := s.personalRelicBag
-    let mut stream ← if fixedGold.isEmpty then pure next else do
-      let some r := next | throw "missing player Rewards RNG for extra gold"
-      pure (some (populateGold r))
-    let mut items := relics
+    let mut stream := stream
+    let mut items := items
     let mut extras := []
     if p.isActiveForHooks then
-      for r in relics, i in [:relics.length] do
+      for r in items, i in [:items.length] do
         if r.isMelted then continue
         if let some rule := (env.runRelic r.modelId).combatRelicBonus then
           let (n, updated) := bonusRelicDrops rule rs r
@@ -428,7 +455,8 @@ protected def resolveCombatRewards (env : EffectEnv) (s : Expedition) (p : Playe
     let (specOffers, ownerSpec, sharedSpec, personalSpec, oddsSpec, streamSpec) ←
       rollExtraRunRewardSpecs env s { p with relics := items } nav.grabBag personal nav.rarityOdds stream s.extraRewardSpecs
     let navSpec := { nav with grabBag := sharedSpec, rarityOdds := oddsSpec }
-    return ← lateRewards s navSpec personalSpec (offers ++ extras.reverse ++ specOffers ++ roomExtras) ownerSpec.relics streamSpec
+    let rows := offers ++ roomExtras ++ extras.reverse ++ specOffers
+    return ← lateRewards s navSpec personalSpec (Expedition.displayOrder rows) ownerSpec.relics streamSpec
   let some pool := s.standardRewardPools | throw "missing standard combat reward pools"
   -- Only the Monster branch of RewardsSet.cs:225–242 scales gold. Blitz
   -- replaces these drops outright and doesn't depend on transfer history.
@@ -447,9 +475,7 @@ protected def resolveCombatRewards (env : EffectEnv) (s : Expedition) (p : Playe
   let force := p.isActiveForHooks && p.relics.any fun r => !r.isMelted && (env.runRelic r.modelId).forcePotionReward
   let intro := if rs.isBlitz then none else tutorialOffer s
   let rolled ← if rs.isBlitz then do
-      let tier := if rs.currentRoom == .monster then CardRarity.common
-        else if rs.currentRoom == .elite then .uncommon else .rare
-      let (cards, next) ← rollUniformCards activePoolCards tier 3 stream
+      let (cards, next) ← rollUniformCards activePoolCards (blitzTier rs.currentRoom) 3 stream
       pure ({ cards, rewardsRng := next, potionOdds := s.nav.potionOdds, rarityOdds := s.nav.rarityOdds } : RolledCombatRewards)
     else if let some table := intro then tutorialDrop s env p table stream
     else
@@ -469,10 +495,7 @@ protected def resolveCombatRewards (env : EffectEnv) (s : Expedition) (p : Playe
   let mut offers := (goldAmount.toList.map fun n => ExpeditionReward.independent (.gold n)) ++
     goldExtras ++
     (rolled.potion.toList.map fun mid => ExpeditionReward.independent (.potion mid))
-  let baseKind : CardRarityOddsType :=
-    if rs.currentRoom == .boss then .bossEncounter
-    else if rs.currentRoom == .elite then .eliteEncounter
-    else .regularEncounter
+  let baseKind := roomOdds rs.currentRoom
   let (mainCards, nextOdds0, nextRng0) ← if intro.isSome || rs.isBlitz then pure (rolled.cards, curOdds, curRng)
     else appendCombatBonus env p activePoolCards rolled.cards rs.currentActIndex baseKind curOdds curRng
   curOdds := nextOdds0
@@ -496,18 +519,13 @@ protected def resolveCombatRewards (env : EffectEnv) (s : Expedition) (p : Playe
         personalBag := personal
         curRng := next
         offers := offers ++ [.independent (.relic mid)]
-  curRng := populateGold curRng
-  let extraCount := cs.extraCardRewards.countP (· == p.playerId)
-  for _ in [:extraCount] do
-    let (extraCards, nextOdds, nextRng) ←
-      if baseKind == .eliteEncounter && s.nav.rules.bigGameHunter then
-        rollEliteRares env.upgradeSpec activePoolCards rs.currentActIndex curOdds curRng 3
-      else rollStandardCombatCards env.upgradeSpec activePoolCards rs.currentActIndex baseKind curOdds curRng
-    let (offer, updated, after) ← Expedition.finishCardOffer env { p with relics := items } extraCards true nextRng
+  if !drops.isEmpty then
+    let (extra, updated, nextOdds, some next) ← populateRoomDrops env s { p with relics := items } drops curOdds (some curRng)
+      | throw "missing player Rewards RNG after combat rewards"
+    offers := offers ++ extra
     items := updated
-    offers := offers ++ [Expedition.cardReward reroll (.encounter baseKind false) offer]
     curOdds := nextOdds
-    curRng := after
+    curRng := next
   if p.isActiveForHooks then
     for relic in p.relics, i in [:p.relics.length] do
       if !relic.isMelted then
@@ -526,7 +544,7 @@ protected def resolveCombatRewards (env : EffectEnv) (s : Expedition) (p : Playe
             let k := toCardRarityOddsType spec.offerKind
             let (extraCards, nextOdds, nextRng) ←
               if k == .eliteEncounter && s.nav.rules.bigGameHunter then
-                rollEliteRares env.upgradeSpec activePoolCards rs.currentActIndex curOdds curRng 3
+                rollFixedRarityCards .rare env.upgradeSpec activePoolCards rs.currentActIndex curOdds curRng 3
               else rollStandardCombatCards env.upgradeSpec activePoolCards rs.currentActIndex k curOdds curRng
             let (offer, updated, after) ← Expedition.finishCardOffer env { p with relics := items } extraCards true nextRng
             items := updated
@@ -541,22 +559,16 @@ protected def resolveCombatRewards (env : EffectEnv) (s : Expedition) (p : Playe
     if !p.isActiveForHooks || !hasCardOffer then items
     else items.map fun r =>
       if r.isMelted then r
-      else match (env.runRelic r.modelId).bonusPowerCardEveryNCombats with
-        | some (n, key) =>
-            if n == 0 then r
-            else
-              let seen := r.internalData.getNatD key 0 + 1
-              { r with
-                counter := Int.ofNat (seen % n)
-                internalData := r.internalData.setNatNonZero key seen }
-        | none => r
+      else if (env.runRelic r.modelId).bonusPowerCardEveryNCombats.any (· > 0) then
+        { r with counter := r.counter + 1 }
+      else r
   let (extraOffers, relicsFinal, extraRng) ←
     if s.extraRewards.isEmpty then pure ([], relicsAfter, some curRng)
     else Expedition.populateCardRewards env.runRelic env.upgradeSpec { p with relics := relicsAfter } s.extraRewards (some curRng)
   let (specOffers, ownerSpec, sharedSpec, personalSpec, oddsSpec, finalRng) ←
     rollExtraRunRewardSpecs env s { p with relics := relicsFinal } sharedBag personalBag curOdds extraRng s.extraRewardSpecs
   let nav := { s.nav with potionOdds := rolled.potionOdds, rarityOdds := oddsSpec, grabBag := sharedSpec }
-  lateRewards s nav personalSpec (Expedition.displayOrder (offers ++ extraOffers ++ specOffers ++ roomExtras)) ownerSpec.relics finalRng
+  lateRewards s nav personalSpec (Expedition.displayOrder (offers ++ extraOffers ++ specOffers)) ownerSpec.relics finalRng
 
 protected def rewardAt (s : Expedition) (i : Nat) : Except String ExpeditionReward := do
   let some r := s.rewards[i]? | throw "reward index out of range"
@@ -586,9 +598,11 @@ protected def rerollCardReward (env : EffectEnv) (s : Expedition) (i : Nat) : Ex
     | .cards cards .. => pure (cards.map (·.modelId))
     | _ => throw "not a card reward"
   let streams := s.nav.rngsFor p.playerId
-  let some rng := streams.rewards | throw "missing player Rewards RNG"
-  let (next, owner, odds, rng) ← generateCardOffer env s p source count s.nav.rarityOdds rng
-  let nav := s.nav.setPlayerRngs p.playerId { streams with rewards := some rng }
+  let eventStream := match source with | .eventUniform _ => true | _ => false
+  let some rng := (if eventStream then s.eventRewardRng else streams.rewards) | throw "missing card reward RNG"
+  let (next, owner, odds, rng) ← Expedition.generateCardOffer env s p source count s.nav.rarityOdds rng
+  let s := if eventStream then { s with eventRewardRng := some rng } else s
+  let nav := if eventStream then s.nav else s.nav.setPlayerRngs p.playerId { streams with rewards := some rng }
   let rs := nav.runState
   let entries := ids.map fun id => RunHistoryEntryEx.cardChoice rs.currentActIndex rs.totalFloors p.playerId id false
   return { s with

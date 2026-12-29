@@ -371,6 +371,15 @@ class RelicReplayTest(WorkerTestCase):
             self.assertEqual((box["display_amount"], box["is_used_up"], box["status"]), (0, True, "Disabled"))
             self.assertEqual([x["is_melted"] for x in (old, first, last)], [True, seen == 14, False])
 
+    def test_melted_wax_listener_can_still_reset_its_status_on_that_victory(self):
+        snap = make_snapshot(players=[{"draw": ["STRIKE_SILENT"],
+                                       "relics": ["TOY_BOX", "PENDULUM", "MERCURY_HOURGLASS"]}])
+        box, clock, _ = snap["run_state"]["players"][0]["relics"]
+        box.update(saved_properties={"ints": {"CombatsSeen": 2}})
+        clock.update(is_wax=True, saved_properties={"ints": {"TurnsSeen": 1}})
+        melted = self._opening_win(snap)["players"]["1"]["relics"][1]
+        self.assertEqual((melted["is_melted"], melted["status"]), (True, "Normal"))
+
     def test_ticket_counts_victory_even_after_redemption_without_rolling_rewards(self):
         snap = make_snapshot(players=[{"draw": ["STRIKE_SILENT"],
                                        "relics": ["WONGOS_MYSTERY_TICKET", "MERCURY_HOURGLASS"]}])
@@ -398,6 +407,8 @@ class RelicReplayTest(WorkerTestCase):
         self.assertEqual((owner["gold"], result["creatures"]["1"]["current_hp"]), (114, 50))
         empty = owner["relics"][0]
         self.assertEqual((empty["display_amount"], empty["status"], empty["is_used_up"]), (0, "Disabled", False))
+        # Nine previously saved additions plus the returned card: one heal, HUD wraps to zero.
+        self.assertEqual(owner["relics"][1]["display_amount"], 0)
         self.assertEqual(owner["player_rng_set"]["Rewards"]["counter"], 1)
         self.assertEqual(owner["player_rng_set"]["NonCombatGeneration"], RNG)
         self.assertEqual(result["players"]["1"]["player_rng_set"]["Rewards"], RNG)
@@ -450,7 +461,7 @@ class RelicReplayTest(WorkerTestCase):
         crucible["saved_properties"] = {"ints": {"TreasureRoomsEntered": 2, "TimesUsed": 1}}
         nib["custom_fields"] = {"attackToDouble": {"instance_id": 1000}}
         relics = protocol_restore.initial(snap)["players"][0]["relics"]
-        keys = ("waxCombats", "jossPaperEtherealCount", "pocketwatchPlayedLastTurn",
+        keys = ("counter", "jossPaperEtherealCount", "pocketwatchPlayedLastTurn",
                 "treasureRoomsEntered", "attackToDoubleCardId")
         self.assertEqual([r[k] for k, r in zip(keys, relics)], [8, 2, 4, 2, 19])
         nib["custom_fields"]["attackToDouble"]["instance_id"] = 999

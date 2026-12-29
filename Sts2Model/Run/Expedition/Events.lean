@@ -71,54 +71,71 @@ def settleBattleSeat (s : Expedition) (env : EffectEnv) (cs : CombatState) (outc
       throw s!"unmodeled native reward relic: {relic.modelId.entry}"
   Expedition.settleResumedEventCombat env (← Expedition.acceptCombat env s cs outcome)
 
+private inductive SphereReward where
+  | potion (id : ModelId)
+  | gold (amount : Nat)
+  | relic
+  | cards (rarity : CardRarity)
+
 private def completeCrystalSphere (env : EffectEnv) (s : Expedition) (game : CrystalSphereState)
     (eventId : String) : Except String Expedition := do
   let p ← s.singlePlayer
   let mut curRng := game.rng
+  -- OneOffSynchronizer.cs:161–165 converts *all* items first. Only
+  -- CrystalSpherePotion.ToReward draws now, before any Populate call.
+  let mut pending : List SphereReward := []
+  for kind in game.revealedOrder do
+    match kind with
+    | .curse => pure ()
+    | .gold big => pending := .gold (CrystalSphereItemKind.goldAmount big) :: pending
+    | .relic => pending := .relic :: pending
+    | .cardReward rarity => pending := .cards rarity :: pending
+    | .potion rarity =>
+        let matching := (env.outOfCombatPotionPool p).filter (·.2 == rarity)
+        let (some (entry, _), next) := curRng.nextItem matching | throw "no eligible sphere potion"
+        curRng := next
+        pending := .potion (ModelId.mkPotion entry) :: pending
   let mut sharedBag := s.nav.grabBag
   let mut personalBag := s.personalRelicBag
   let mut curOwner := p
   let mut offers : List ExpeditionReward := []
-  for kind in game.revealedOrder do
-    match kind with
-    | .curse => pure ()
-    | .gold isBig =>
-        offers := .independent (.gold (CrystalSphereItemKind.goldAmount isBig)) :: offers
+  -- RewardsSet.cs:133–146 calls Populate in reveal order before sorting.
+  for reward in pending.reverse do
+    match reward with
+    | .potion id => offers := .independent (.potion id) :: offers
+    | .gold amount =>
+        -- GoldReward.cs:69–73 still rolls [amount, amount + 1) on the event RNG.
+        curRng := (curRng.nextInt 1).2
+        offers := .independent (.gold amount) :: offers
     | .relic =>
         let (mid, shared1, personal1, nextRng) := Expedition.pullRewardRelic s sharedBag personalBag curRng
         sharedBag := shared1
         personalBag := personal1
         curRng := nextRng
         offers := .independent (.relic mid) :: offers
-    | .potion rarity =>
-        let matching := (env.outOfCombatPotionPool curOwner).filter (·.2 == rarity)
-        let (picked?, nextRng) := curRng.nextItem matching
-        curRng := nextRng
-        if let some (entry, _) := picked? then
-          offers := .independent (.potion (ModelId.mkPotion entry)) :: offers
-    | .cardReward rarity =>
-        let some pool := s.standardRewardPools | throw "missing standard reward pools for crystal sphere"
-        let (rolled, nextRng) ← rollUniformCards pool.cards rarity 3 curRng
-        let (offer, relics, after) ← Expedition.finishCardOffer env curOwner rolled false nextRng
-        curOwner := { curOwner with relics }
-        curRng := after
-        offers := Expedition.cardReward (Expedition.canReroll env curOwner) (.uniform rarity) offer :: offers
+    | .cards rarity =>
+        let source := CardRewardRoll.eventUniform rarity
+        let (offer, owner, _, next) ← Expedition.generateCardOffer env s curOwner source 3 s.nav.rarityOdds curRng
+        curOwner := owner
+        curRng := next
+        offers := Expedition.cardReward (Expedition.canReroll env owner) source offer :: offers
+  let resumePage := EventRoomPhase.settled eventId
   let updated := { s with
-    nav.grabBag := sharedBag, personalRelicBag := personalBag
+    phase := .event resumePage, nav.grabBag := sharedBag, personalRelicBag := personalBag
     nav.runState.players := [curOwner] }
-  if offers.isEmpty then
-    pure { updated with phase := .event (.settled eventId) }
-  else
-    pure { updated with
-      phase := .rewards, rewards := Expedition.displayOrder offers.reverse
-      resumeEvent := some (.settled eventId) }
+  if offers.isEmpty then return updated
+  return { Expedition.showCustomRewards updated offers.reverse with
+    eventRewardRng := some curRng, resumeEvent := some resumePage }
 
 private def eventCreatures (env : EffectEnv) (s : Expedition) (launch : EventCombatLaunch) :
     Except String (List Creature × Rng) := do
   let members := launch.members.map fun m => EncounterMember.mk m.entry m.minHp m.maxHp
   let rs := s.nav.runState
   let act ← if h : rs.currentActIndex < 3 then pure (⟨rs.currentActIndex, h⟩ : Fin 3) else throw "invalid combat act"
-  let (rawEnemies, niche') ← prepareEncounterEnemies env members rs.rngSet.niche 200 launch.openingMove
+  -- CombatState.cs:267–268 assigns IDs sequentially after all players,
+  -- including for an encounter materialized by EventCombatSynchronizer.
+  let next := s.eventContext.players.foldl (fun n p => max n (p.creatureId + 1)) 0
+  let (rawEnemies, niche') ← prepareEncounterEnemies env members rs.rngSet.niche next launch.openingMove
     (fun i => launch.slots[i]?.getD "") (CombatState.enemyScale (1 + s.companions.length) act .monster)
   let enemies := List.zipWith (fun (e : Creature) (m : EventCombatMember) =>
     if m.startingHpReduction > 0 then { e with currentHp := max 1 (e.currentHp - m.startingHpReduction) }

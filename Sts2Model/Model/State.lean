@@ -86,6 +86,22 @@ def PlayerTurnReadyState.markReady (votes : List PlayerTurnReadyState) (pid : Pl
       else votes.map fun v =>
         if v.playerId == pid then { v with readyToEnd := true, canBackOut } else v
 
+/-- CombatRoom.ExtraRewards records the insertion order per player. Fixed gold
+    still consumes a Rewards draw, so grouping these by type changes later cards.
+    The card parameter distinguishes a runtime deck instance from a wire card. -/
+inductive RoomDrop (α : Type) where
+  | gold (amount : Nat) (stolen : Bool)
+  | returnedCard (card : α)
+  | cardChoice
+  | cardRemoval
+  deriving Repr, DecidableEq, Inhabited
+
+def RoomDrop.mapCardM [Monad m] (f : α → m β) : RoomDrop α → m (RoomDrop β)
+  | .gold amount stolen => pure (.gold amount stolen)
+  | .returnedCard c => RoomDrop.returnedCard <$> f c
+  | .cardChoice => pure .cardChoice
+  | .cardRemoval => pure .cardRemoval
+
 /-- Complete mutable combat state. Ref: `Core.Combat/CombatState.cs`. -/
 structure CombatState where
   combatId         : CombatId := 1
@@ -132,12 +148,7 @@ structure CombatState where
   ascensionLevel   : Nat := 0
   gameMode         : GameMode := .standard
   deathEffectError : Option String := none
-  returnedGold : List (PlayerId × Nat) := []
-  /-- Original deck instances offered as SpecialCardRewards, not yet claimed. -/
-  returnedCards : List CardInstance := []
-  extraGoldRewards : List (PlayerId × Nat) := []
-  extraCardRewards : List PlayerId := []
-  extraCardRemovalRewards : List PlayerId := []
+  roomDrops : List (PlayerId × RoomDrop CardInstance) := []
   pendingPowerReactions : List PowerAmountReaction := []
   /-- Independent run streams; legacy v1 traces may omit them. -/
   shuffleRng        : Option Rng := none
@@ -197,29 +208,12 @@ def blockScale (cs : CombatState) (target : Creature) (props : ValueProp) : Dec 
   else if cs.players.length ≤ 2 then Dec.ofNat cs.players.length
   else enemyScale cs.players.length cs.actIndex cs.roomType
 
-def recordReturnedGold (cs : CombatState) (pid : PlayerId) (amount : Nat) : CombatState :=
-  { cs with returnedGold := cs.returnedGold ++ [(pid, amount)] }
+def recordRoomDrop (cs : CombatState) (pid : PlayerId) (drop : RoomDrop CardInstance)
+    (count : Nat := 1) : CombatState :=
+  { cs with roomDrops := cs.roomDrops ++ List.replicate count (pid, drop) }
 
-def returnedGoldFor (cs : CombatState) (pid : PlayerId) : List Nat :=
-  cs.returnedGold.filterMap fun (owner, amount) => if owner == pid then some amount else none
-
-def recordReturnedCard (cs : CombatState) (card : CardInstance) : CombatState :=
-  { cs with returnedCards := cs.returnedCards ++ [card] }
-
-def returnedCardsFor (cs : CombatState) (pid : PlayerId) : List CardInstance :=
-  cs.returnedCards.filter (·.ownerId == pid)
-
-def recordExtraGoldReward (cs : CombatState) (pid : PlayerId) (amount : Nat) : CombatState :=
-  { cs with extraGoldRewards := cs.extraGoldRewards ++ [(pid, amount)] }
-
-def extraGoldRewardsFor (cs : CombatState) (pid : PlayerId) : List Nat :=
-  cs.extraGoldRewards.filterMap fun (owner, amount) => if owner == pid then some amount else none
-
-def recordExtraCardRemovalReward (cs : CombatState) (pid : PlayerId) (count : Nat) : CombatState :=
-  { cs with extraCardRemovalRewards := cs.extraCardRemovalRewards ++ List.replicate count pid }
-
-def extraCardRemovalCountFor (cs : CombatState) (pid : PlayerId) : Nat :=
-  cs.extraCardRemovalRewards.countP (· == pid)
+def roomDropsFor (cs : CombatState) (pid : PlayerId) : List (RoomDrop CardInstance) :=
+  cs.roomDrops.filterMap fun (owner, drop) => if owner == pid then some drop else none
 
 def allCreatures (cs : CombatState) : List Creature :=
   cs.allies ++ cs.enemies

@@ -50,9 +50,11 @@ private def colorfulPhilosophersTest : Except String Bool := do
     | .event (.active "COLORFUL_PHILOSOPHERS" "INITIAL" _ vars) => pure (vars.getNatD "poolCount" 0)
     | _ => throw "expected active colorful philosophers"
   let offered ← step ev (.chooseEventOption 0)
-  return soloBlocked &&
-    poolCount == 3 &&
-    offered.phase == .rewards && offered.rewards.length == 3
+  let some before := (ev.nav.rngsFor hero.playerId).rewards | throw "missing initial rewards stream"
+  let some after := (offered.nav.rngsFor hero.playerId).rewards | throw "missing final rewards stream"
+  return soloBlocked && poolCount == 3 && offered.phase == .rewards && offered.rewards.length == 3 &&
+    after.counter == before.counter + 18 &&
+    offered.nav.rarityOdds.currentValue.toBits == ev.nav.rarityOdds.currentValue.toBits
 
 /-- 4. `COLOSSAL_FLOWER`: `CurrentHp ≥ 19` gate; 3-stage dig (`5, 6, 7` dmg) with `35 / 75 / 135` gold
     cash-out or `POLLINOUS_CORE` relic on dig 3. -/

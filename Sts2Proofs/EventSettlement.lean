@@ -1,4 +1,4 @@
-import Sts2Model.Run.Expedition.Events
+import Sts2Model.Run.Expedition
 
 namespace Sts2Proofs
 
@@ -42,5 +42,21 @@ theorem event_terminal_commit (env : EffectEnv) (s after : Expedition) (slot : N
     Expedition.chooseEventOptionStep env s slot selected = .ok after := by
   simp [Expedition.chooseEventOptionStep, openPage, available, resolved, ended,
     bind, Except.bind, pure, Except.pure]
+
+/-- OfferCustom suspends an event. A queued completion is not permission to
+    discard a different potion, irrespective of the pending card choice. -/
+theorem event_potion_lock_during_reward (env : EffectEnv) (s : Expedition) (id : String)
+    (phase : s.phase = .rewards) (resumeEv : s.resumeEvent = some (.settled id))
+    (locked : (env.eventSpec id).any (·.locksPotions) = true) :
+    s.canDiscardPotion env = false := by
+  simp [Expedition.canDiscardPotion, phase, resumeEv, locked]
+
+/-- UI admission must protect charges even though CellClicked itself would
+    spend one before discovering that this center is clear. -/
+theorem sphere_cleared_no_successor (env : EffectEnv) (s after : Expedition)
+    (game : CrystalSphereState) (id : String) (x y : Nat)
+    (phase : s.phase = .crystalSphere game id) (cleared : game.isHidden x y = false) :
+    s.step env (.crystalSphereClick x y) ≠ .ok after := by
+  simp [Expedition.step, phase, cleared, bind, Except.bind, throw, MonadExcept.throw]
 
 end Sts2Proofs

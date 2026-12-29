@@ -273,17 +273,17 @@ private def checkStormOfSteel : Bool :=
 private def checkTheHuntAndRewards : Bool :=
   let hunt := mkCard! "THE_HUNT" 1 10
   let huntUp := mkCard! "THE_HUNT" 1 11 true
-  -- Kill enemy 200 while enemy 201 lives: grants extraCardRewards + THE_HUNT_POWER 1
+  -- Kill enemy 200 while enemy 201 lives: grants a card reward + THE_HUNT_POWER 1
   let csTwo := mkState 4242 [mkSilentPlayer 1 101 5 [hunt]] [mkSilentCreature 101 1] [mkEnemy 200 10, mkEnemy 201 80]
   let rTwo := execPlayCardHeadless vanillaEffectEnv csTwo 1 10 (some 200)
   let twoOk := rTwo.accepted &&
-    rTwo.combat.extraCardRewards == [1] &&
+    rTwo.combat.roomDrops == [(1, .cardChoice)] &&
     (findSilent rTwo.combat).getPowerAmount (ModelId.mkPower "THE_HUNT_POWER") == 1
   -- Non-fatal MinionPower blocks Fatal reward & power
   let minion := mkPow 80 200 "MINION_POWER" 1 .buff .single
   let csMinion := mkState 4242 [mkSilentPlayer 1 101 5 [huntUp]] [mkSilentCreature 101 1] [mkEnemy 200 10 0 [minion], mkEnemy 201 80]
   let rMinion := execPlayCardHeadless vanillaEffectEnv csMinion 1 11 (some 200)
-  let minionOk := rMinion.accepted && rMinion.combat.extraCardRewards.isEmpty &&
+  let minionOk := rMinion.accepted && rMinion.combat.roomDrops.isEmpty &&
     !(findSilent rMinion.combat).hasPower (ModelId.mkPower "THE_HUNT_POWER")
   -- ReattachPower blocks Fatal while another Reattach segment lives, allows on the last living one
   let reattach1 := mkPow 81 200 "REATTACH_POWER" 1
@@ -291,7 +291,7 @@ private def checkTheHuntAndRewards : Bool :=
   let csRe := mkState 4242 [mkSilentPlayer 1 101 5 [hunt, huntUp]] [mkSilentCreature 101 1] [mkEnemy 200 10 0 [reattach1], mkEnemy 201 15 0 [reattach2]]
   let rRe1 := execPlayCardHeadless vanillaEffectEnv csRe 1 10 (some 200)
   let rRe2 := execPlayCardHeadless vanillaEffectEnv rRe1.combat 1 11 (some 201)
-  let reOk := rRe1.combat.extraCardRewards.isEmpty && rRe2.combat.extraCardRewards == [1]
+  let reOk := rRe1.combat.roomDrops.isEmpty && rRe2.combat.roomDrops == [(1, .cardChoice)]
   -- Expedition resolveCombatRewards rolls extra 3-card reward on winning via THE_HUNT
   let start : MapCoord := ⟨3, 0⟩
   let room : MapCoord := ⟨3, 1⟩
@@ -322,7 +322,22 @@ private def checkTheHuntAndRewards : Bool :=
           (e.rewards.countP fun
             | .independent (.rolledCards xs) _ => xs.length == 3
             | _ => false) == 2
-  twoOk && minionOk && reOk && expOk
+  -- The Hunt kills the mercenary first; only the spawned Fat Gremlin
+  -- returns the stolen gold. Sorting that gold prematurely shifts all cards.
+  let ordered := Id.run do
+    let player := mkSilentPlayer 1 101 5 [hunt]
+    let rewards := fun (cs : CombatState) => exp0.resolveCombatRewards vanillaEffectEnv player (some (Rng.ofSeed 99)) cs
+    let withCards := csWin.recordRoomDrop 1 .cardChoice
+    let .ok (_, _, baseline, _, some beforeGold) := rewards withCards | return false
+    let .ok (_, _, after, _, some next) := rewards (withCards.recordRoomDrop 1 (.gold 60 true)) | return false
+    let .ok (_, _, prior, _, some next') := rewards ((csWin.recordRoomDrop 1 (.gold 60 true)).recordRoomDrop 1 .cardChoice)
+      | return false
+    let choices := fun (rows : List ExpeditionReward) => rows.filterMap fun
+      | .independent (.rolledCards xs) _ => some (xs.map (·.candidate.modelId))
+      | _ => none
+    return choices after == choices baseline && choices prior != choices after &&
+      next == (beforeGold.nextInt 1).2 && next' == next
+  twoOk && minionOk && reOk && expOk && ordered
 
 private def checkGrandFinalePaperKraneCunningPotion : Bool :=
   let gf := mkCard! "GRAND_FINALE" 1 10

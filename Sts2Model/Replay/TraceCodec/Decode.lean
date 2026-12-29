@@ -274,7 +274,6 @@ def decodeRelic (w : WireRelic) : Except String RelicInstance := do
     |> (·.setBool (if w.modelEntry == "LIZARD_TAIL" then InternalKey.lizardTailUsed else InternalKey.relicUsedUp) w.isUsedUp)
     |> (·.setBool InternalKey.venerableTeaSetArmed w.teaSetArmed)
     |> (·.setOptNat InternalKey.wuppyMaxHp w.wuppyMaxHp)
-    |> (·.setNatNonZero InternalKey.waxCombats w.waxCombats)
     |> (·.setNatNonZero InternalKey.jossPaperEtherealCount
           (if w.modelEntry == "JOSS_PAPER" then w.jossPaperEtherealCount else 0))
     |> (·.setNatNonZero InternalKey.pocketwatchPlayedLastTurn
@@ -429,9 +428,12 @@ def decodeCombatSnapshot (w : WireCombatSnapshot) (runConfig : Option RunConfig 
       else throw s!"missing {r.modelId.entry} counter for player {p.playerId}"
     return { p with relics }
   validateCombatDeckVersions pl
-  let returnedCards ← w.returnedCards.mapM decodeCard
-  for card in returnedCards do
-    unless pl.any (·.playerId == card.ownerId) do throw s!"unknown returned card owner: {card.ownerId}"
+  let roomDrops ← w.roomDrops.mapM fun (pid, drop) => do
+    unless pl.any (·.playerId == pid) do throw s!"unknown combat reward owner: {pid}"
+    let decoded ← drop.mapCardM decodeCard
+    if let .returnedCard card := decoded then
+      unless card.ownerId == pid do throw s!"returned card does not belong to player {pid}"
+    return (pid, decoded)
   let monsterAiRng ← w.monsterAiRng.mapM decodeRng
   let shuffleRng ← w.shuffleRng.mapM decodeRng
   let combatEnergyCostsRng ← w.combatEnergyCostsRng.mapM decodeRng
@@ -515,8 +517,7 @@ def decodeCombatSnapshot (w : WireCombatSnapshot) (runConfig : Option RunConfig 
       , allies := al
       , enemies := en
       , encounterSlots := w.encounterSlots
-      , returnedGold := w.returnedGold
-      , returnedCards
+      , roomDrops
       , escapedCreatures := escaped.map fun c => { c with isHittableFlag := false }
       , deathSnapshots
       , players := pl }

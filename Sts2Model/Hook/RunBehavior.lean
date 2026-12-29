@@ -252,7 +252,7 @@ inductive RunRoomEnteredEffect where
   deriving Repr, DecidableEq
 
 inductive RunDeckCardAddedEffect where
-  | healEveryNCards (every : Nat) (heal : Nat) (key : String)
+  | healEveryNCards (every : Nat) (heal : Nat)
   | gainGold (amount : Nat)
   | gainMaxHpFor (cardType : CardType) (amount : Nat)
   | cloneOnce
@@ -299,7 +299,7 @@ structure RunRelicBehavior where
   addClassesToCardRewards     : Bool := false
   sacrificeCardsForRelicEvery : Option Nat := none
   rerollCardRewards          : Bool := false
-  bonusPowerCardEveryNCombats : Option (Nat × String) := none
+  bonusPowerCardEveryNCombats : Option Nat := none
   unknownRoomBlacklist        : List RoomType := []
   addsRestSiteOption          : Option RestSiteOptionKind := none
   restSiteLiftMax             : Option (Nat × String) := none

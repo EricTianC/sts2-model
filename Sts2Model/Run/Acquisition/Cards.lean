@@ -93,15 +93,13 @@ private def runDeckAdded (reg : RunRelicRegistry) (s : DeckAcquisition) (card : 
           if card.cardType == kind then acc := acc.gainMaxHp amount
       | .cloneOnce =>
           if let some addClone := cloneCard then acc ← addClone acc card
-      | .healEveryNCards every heal key =>
+      | .healEveryNCards every heal =>
           if acc.hp == 0 then continue
           let some live := acc.owner.relics[i]? | throw "lost deck listener"
-          let n := live.internalData.getNatD key 0 + 1
-          let counter := n % every
-          let updated := { live with counter := Int.ofNat counter,
-                                     internalData := live.internalData.setNatNonZero key n }
-          acc := { acc with owner.relics := acc.owner.relics.set i updated,
-                            hp := if counter == 0 then min acc.maxHp (acc.hp + heal) else acc.hp }
+          -- BookOfFiveRings.cs:22–30,71–86 saves CardsAdded, not its HUD remainder.
+          let n := live.counter.toNat + 1
+          acc := { acc with owner.relics := acc.owner.relics.set i { live with counter := n },
+                            hp := if n % every == 0 then min acc.maxHp (acc.hp + heal) else acc.hp }
   return acc
 
 /-- The appended card has already passed `ModifyCardBeingAddedToDeck`. A hook-created

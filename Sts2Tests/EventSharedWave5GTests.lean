@@ -1,5 +1,6 @@
 import Sts2Tests.Fixtures.EventFixture
 import Sts2Model.Content.Encounters.StandardMaps
+import Sts2Model.Run.Party.Choices
 
 namespace Sts2Tests.EventSharedWave5GTests
 
@@ -21,6 +22,41 @@ private def startRun (ids : List String) (actIdx : Nat := 1) (hp : Nat := 60) (m
     Except String Expedition := do
   atUnknown ids { hero with relics, potions }
     { currentActIndex := actIdx, totalFloors := floors, gold, runSeed := seed, wongoPoints } hp maxHp sampleBag
+
+/-- KQD0002: the two fixed gold draws straddle the relic in reveal order.
+    Potion identity precedes both; the card choices follow both. -/
+private def crystalSphereMixedRewards : Except String Bool := do
+  let owner := { hero with characterId := defectCharacterId, potions := [none, none], gold := 108 }
+  let bag := { sampleBag with common := ModelId.mkRelic "REGAL_PILLOW" :: sampleBag.common }
+  let s ← atUnknown ["STRIKE_DEFECT"] owner
+    { currentActIndex := 1, totalFloors := 24, ascensionLevel := 10, gold := 108, runSeed := xxh64String "KQD0002" }
+    47 81 bag
+  let pools ← defectPoolData.rewardPools
+    { char2 := true, char4 := true, char5 := true, char7 := true, potion1 := true, potion2 := true }
+  let ev ← enterEvent { s with standardRewardPools := some pools, nav.rarityOdds.isScarcity := true } "CRYSTAL_SPHERE"
+  let run : PartyRun :=
+    { toRunSession := RunSession.start ev.nav.runState.runSeed, nav := ev.nav
+      seats := [⟨ev.toExpeditionProgress, ev.nav.rarityOdds, ev.nav.potionOdds⟩]
+      nextInstanceId := ev.nextInstanceId, rooms := {}, actId := "HIVE", remainingActs := [] }
+  let start ← run.soloEvent vanillaEffectEnv (some 1) none
+  let .crystalSphere game _ := (← start.atSeat 0).phase | throw "expected payment plan board"
+  let clicks : List (Nat × Nat) := [(4, 8), (6, 8), (4, 10), (6, 10), (4, 5), (4, 0)]
+  let ready ← clicks.foldlM (fun cur (x, y) => cur.choose vanillaEffectEnv 0 (.crystalSphereClick x y)) start
+  let offered ← ready.atSeat 0
+  let [.independent (.gold 10) _, .independent (.gold 10) _, .independent (.potion potion) _,
+       .independent (.relic relic) _, .independent (.rolledCards cards) _] := offered.rewards
+    | throw "unexpected mixed sphere rewards"
+  let some rng := offered.eventRewardRng | throw "missing sphere reward stream"
+  let claimed ← (List.range 4).foldlM (fun cur i => cur.selectReward vanillaEffectEnv 0 i none) ready
+  let picked ← claimed.selectReward vanillaEffectEnv 0 4 (some (0, 0))
+  let done ← (← picked.choose vanillaEffectEnv 0 .leaveRewards).atSeat 0
+  let recipient ← player done
+  return potion == ModelId.mkPotion "SKILL_POTION" && relic == ModelId.mkRelic "REGAL_PILLOW" &&
+    cards.map (·.modelId.entry) == ["SIGNAL_BOOST", "ICE_LANCE", "VOLTAIC"] && cards.all (!·.upgraded) &&
+    rng.counter == game.rng.counter + 10 && done.nav.playerRngs == s.nav.playerRngs &&
+    done.phase == .event (.settled "CRYSTAL_SPHERE") && done.eventRewardRng.isNone &&
+    recipient.potions == [some ⟨potion⟩, none] && recipient.relics.any (·.modelId == relic) &&
+    recipient.deck.any (·.modelId == ModelId.mkCard "SIGNAL_BOOST")
 
 /-- 1. `CRYSTAL_SPHERE`: Act > 0 & `gold ≥ 100` gate; `UNCOVER_FUTURE` (rolled cost + 3 divinations);
     `PAYMENT_PLAN` (`DEBT` + 6 divinations); clearing a Curse item adds `DOUBT` immediately and clearing
@@ -44,6 +80,7 @@ private def crystalSphereTest : Except String Bool := do
   -- Big tool centered on (curseItem.posX, curseItem.posY) clears all 4 cells of the 2×2 curse in 1 click!
   let g1 ← step g0 (.crystalSphereClick curseItem.posX curseItem.posY)
   let doubtAdded := (← player g1).deck.any (·.modelId == ModelId.mkCard "DOUBT")
+  let blocked := !(step g1 (.crystalSphereClick curseItem.posX curseItem.posY)).isOk
   -- Switch to small tool and click the 1×1 gold item, then click (5, 5) to finish 3rd divination.
   let g1s ← step g1 (.crystalSphereSetTool .small)
   let g2 ← step g1s (.crystalSphereClick goldItem.posX goldItem.posY)
@@ -54,7 +91,7 @@ private def crystalSphereTest : Except String Bool := do
   let pp ← step ev (.chooseEventOption 1)
   let ppOk := (← player pp).deck.any (·.modelId == ModelId.mkCard "DEBT") &&
     (match pp.phase with | .crystalSphere game "CRYSTAL_SPHERE" => game.divinationCount == 6 | _ => false)
-  return gatesOk && goldOk && doubtAdded && finishedRewardsOk && ppOk
+  return gatesOk && goldOk && doubtAdded && blocked && finishedRewardsOk && ppOk && (← crystalSphereMixedRewards)
 
 /-- 2. `FAKE_MERCHANT` shopping: `actIdx ≥ 1` & (`gold ≥ 100` or `FOUL_POTION`) gate;
     shuffles 6 of 9 fake relics, quotes all slots on entry, allows repeatable `BUY_<i>`, then `LEAVE`. -/
@@ -210,7 +247,10 @@ private def theFutureOfPotionsTest : Except String Bool := do
      | some (.rerollable (.cards cs _ _) _ _) =>
          !cs.isEmpty && cs.all (fun c => c.rarity == .rare && c.upgradeLevel == 1)
      | _ => false)
-  return oneBlocked && lockOk && p0.potions[0]! == none && p0.potions[1]!.isSome && rareUpgradedOk
+  let done ← step (← step trade0 (.skipReward 0)) .leaveRewards
+  let resumed ← step done (.discardPotion 1)
+  return oneBlocked && lockOk && p0.potions[0]! == none && p0.potions[1]!.isSome && rareUpgradedOk &&
+    !(step trade0 (.discardPotion 1)).isOk && (← player resumed).potions[1]! == none
 
 /-- 9. `WELCOME_TO_WONGOS`: Act 2 & `gold ≥ 100` gate; `featuredRelic` skips `IsAllowedInShops=false` (`OLD_COIN`);
     `BARGAIN_BIN` (+32 pts, badge at ≥ 2000), `FEATURED_ITEM` (+16), `MYSTERY_BOX` (+8, ticket), `LEAVE` (downgrade 1). -/

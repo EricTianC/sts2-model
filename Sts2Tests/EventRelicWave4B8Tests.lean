@@ -121,8 +121,8 @@ private def wax : Except String Bool := do
   for i in [1:17] do
     cur ← step (← win cur) .leaveRewards
     let box :: rest := (← player cur).relics | throw "missing Toy Box"
-    unless box.internalData.getNatD InternalKey.waxCombats == min i 15 &&
-        box.counter == Int.ofNat (min i 15 % 3) && rest.map (·.modelId) == picked.map (·.modelId) &&
+    unless box.counter == Int.ofNat (min i 15) && relicUsedUp box == decide (15 ≤ i) &&
+        rest.map (·.modelId) == picked.map (·.modelId) &&
         rest.map (·.isMelted) == (List.range 5).map (fun k => decide (k < i / 3)) do return false
   return cur.maxHp == 94 && cur.nav.playerRngs == offered.nav.playerRngs
 
@@ -136,7 +136,7 @@ private def skipWax : Except String Bool := do
   let owner ← player cur
   let some strike := instantiateCard "STRIKE_IRONCLAD" 1 0 | throw "missing card"
   let added ← addNewCardToDeck vanillaRunRelicRegistry lookupCardUpgrade owner strike cur.nextInstanceId
-  return egg.isWax && egg.isMelted && box.internalData.getNatD InternalKey.waxCombats == 6 &&
+  return egg.isWax && egg.isMelted && box.counter == 6 &&
     added.deck.getLast?.any (·.upgradeLevel == 0) && cur.nav.grabBag.rare.isEmpty
 
 private def orobas (s : Expedition) : Except String Expedition :=
@@ -185,8 +185,7 @@ private def traceState : Except String Bool := do
   let some scythe := instantiateCard "THE_SCYTHE" 1 32 | throw "no scythe"
   let tooth : RelicInstance := { modelId := ModelId.mkRelic "PAELS_TOOTH", rarity := .ancient,
                                  counter := 1, storedCards := [{ scythe with baseDamage := Dec.ofNat 23 }] }
-  let box : RelicInstance := { modelId := ModelId.mkRelic "TOY_BOX", rarity := .ancient, counter := 1,
-                               internalData := InternalData.empty.setNatNonZero InternalKey.waxCombats 4 }
+  let box : RelicInstance := { modelId := ModelId.mkRelic "TOY_BOX", rarity := .ancient, counter := 4 }
   let wax : RelicInstance := { modelId := ModelId.mkRelic "MANGO", rarity := .rare, isWax := true, isMelted := true }
   let wireRelics : List WireRelic ← Lean.fromJson? (Lean.toJson ([tooth, box, wax].map encodeRelic))
   let restored ← wireRelics.mapM decodeRelic

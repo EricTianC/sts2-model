@@ -13,6 +13,20 @@ open Sts2Model.Core
 open Sts2Model.Model
 open Sts2Model.Hook
 
+/-- Live RelicModel.IsUsedUp is computed from saved state, including relics
+    that have no serialized boolean (e.g. BoneTea.cs:22, SilverCrucible.cs:22–33). -/
+def relicUsedUp (r : RelicInstance) : Bool :=
+  let data := r.internalData
+  match r.modelId.entry with
+  | "LIZARD_TAIL" => data.getBoolD InternalKey.lizardTailUsed
+  | "BATH_ROBES" => r.counter == 1
+  | "MAW_BANK" => data.getBoolD InternalKey.mawBankBought
+  | "TOY_BOX" => r.counter >= 15
+  | "WINGED_BOOTS" => r.counter >= 3
+  | "SILVER_CRUCIBLE" => r.counter >= 3 && data.getNatD InternalKey.treasureRoomsEntered > 0
+  | "BONE_TEA" | "EMBER_TEA" | "TEA_OF_DISCOURTESY" => r.counter <= 0
+  | _ => data.getBoolD InternalKey.relicUsedUp
+
 private def starterStd (id : String) : String × RunRelicBehavior :=
   (id, { modeledInStandardRoom := true, modeledInStandardReward := true })
 
@@ -273,7 +287,8 @@ private def baseRunRelicEntries : List (String × RunRelicBehavior) :=
   , ("GLITTER",
       { rarity := some .ancient
       , cardModifier := .enchantDetached .glam 1 true
-      , modeledInStandardRoom := true })
+      , modeledInStandardRoom := true
+      , modeledInStandardReward := true })
   , ("GOLDEN_PEARL",
       { rarity := some .ancient
       , pickup := .gainGold 150
@@ -565,7 +580,7 @@ private def baseRunRelicEntries : List (String × RunRelicBehavior) :=
   , ("BOOK_OF_FIVE_RINGS",
       { rarity := some .common
       , initialCounter := 0
-      , onDeckCardAdded := [.healEveryNCards 5 20 InternalKey.bookOfFiveRingsCardsAdded]
+      , onDeckCardAdded := [.healEveryNCards 5 20]
       , modeledInStandardRoom := true
       , modeledInStandardReward := true })
   , ("BOWLER_HAT",
@@ -608,7 +623,7 @@ private def baseRunRelicEntries : List (String × RunRelicBehavior) :=
   , ("LASTING_CANDY",
       { rarity := some .uncommon
       , initialCounter := 0
-      , bonusPowerCardEveryNCombats := some (2, InternalKey.lastingCandyRewardsSeen)
+      , bonusPowerCardEveryNCombats := some 2
       , modeledInStandardRoom := true
       , modeledInStandardReward := true })
   , ("LUCKY_FYSH",

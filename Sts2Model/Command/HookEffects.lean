@@ -421,9 +421,9 @@ private def executeHookEffectOne (acc : CombatState) (reg : BehaviorRegistry) (e
   | .setPowerAmount oid instId newAmt =>
       setPowerAmountDirect acc oid instId newAmt
   | .addExtraGoldReward pid amount =>
-      acc.recordExtraGoldReward pid amount
+      acc.recordRoomDrop pid (.gold amount false)
   | .addExtraCardRemovalReward pid count =>
-      acc.recordExtraCardRemovalReward pid count
+      acc.recordRoomDrop pid .cardRemoval count
   | .killCreature target force =>
       (kill acc reg target force modSubscribers).1
 

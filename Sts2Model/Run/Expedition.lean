@@ -58,6 +58,19 @@ private def openTreasureChestRoom (env : EffectEnv) (s : Expedition) : Except St
     currentHp := hp, maxHp := maxHp
     openedTreasureChest := true }
 
+/-- While an event awaits OfferCustom its continuation is stored, not yet
+    finished (TheFutureOfPotions.cs:90–99,124–144). -/
+def canDiscardPotion (s : Expedition) (env : EffectEnv) : Bool :=
+  let free := fun id => !(env.eventSpec id).any (·.locksPotions)
+  match s.phase with
+  | .room => !Expedition.isCombatRoom s.nav.runState.currentRoom
+  | .event (.active id ..) => free id
+  | .rewards => s.activeCardReward.isNone && match s.resumeEvent with
+    | some (.active id ..) | some (.settled id) => free id
+    | _ => true
+  | .map | .ancient _ | .event _ | .crystalSphere .. | .nextAct | .finalEvent => true
+  | _ => false
+
 /-- The sole transition entry point. An error carries no successor state. -/
 def step (env : EffectEnv) (s : Expedition) (action : ExpeditionAction) : Except String Expedition := do
   match s.phase, action with
@@ -77,7 +90,9 @@ def step (env : EffectEnv) (s : Expedition) (action : ExpeditionAction) : Except
   | .event (.settled _), .leaveRoom => pure s.resolved
   | .crystalSphere game eventId, .crystalSphereSetTool tool =>
       pure { s with phase := .crystalSphere { game with tool } eventId }
-  | .crystalSphere game eventId, .crystalSphereClick x y => Expedition.clickCrystalSphere env s game eventId x y
+  | .crystalSphere game eventId, .crystalSphereClick x y =>
+      unless game.isHidden x y do throw "crystal sphere cell already cleared"
+      Expedition.clickCrystalSphere env s game eventId x y
   | .relicCardChoice cards extra resume, .chooseRelicCard slot =>
       Expedition.settlePickupChoice env { s with phase := resume } cards extra slot
   | .relicBundleChoice bundles resume, .chooseRelicBundle slot =>
@@ -148,12 +163,8 @@ def step (env : EffectEnv) (s : Expedition) (action : ExpeditionAction) : Except
   | .rewards, .selectPotion i j => s.claimPotion env i j true
   | .rewards, .claimRelic i j selected => s.claimRelic env i j selected
   | .rewards, .claimCardRemoval i cid j => Expedition.claimRemoval s i cid j
-  | .map, .discardPotion slot | .room, .discardPotion slot | .ancient _, .discardPotion slot
-  | .event _, .discardPotion slot
-  | .rewards, .discardPotion slot | .nextAct, .discardPotion slot | .finalEvent, .discardPotion slot =>
-      if let .event (.active evId ..) := s.phase then
-        if (env.eventSpec evId).any (·.locksPotions) then
-          throw "potions cannot be discarded during this event"
+  | _, .discardPotion slot =>
+      unless s.canDiscardPotion env do throw "potions cannot be discarded now"
       let p ← s.singlePlayer
       s.checkStandardRun s.partyControlled
       let some (some _) := p.potions[slot]? | throw "empty potion slot"

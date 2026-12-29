@@ -103,7 +103,7 @@ private def talon : Except String Bool := do
   let cards ← added injured
   return full.maxHp == 71 && full.currentHp == 71 && injured.maxHp == 71 && injured.currentHp == 52 &&
     cards.map (·.instanceId) == [6,7,8,9,10,11] && cards.all (·.modelId == ModelId.mkCard "WISH") &&
-    (← player injured).relics.any (fun r => r.modelId == ModelId.mkRelic "BOOK_OF_FIVE_RINGS" && r.counter == 1)
+    (← player injured).relics.any (fun r => r.modelId == ModelId.mkRelic "BOOK_OF_FIVE_RINGS" && r.counter == 6)
 
 private def talonDeath : Except String Bool := do
   let base ← initial 2

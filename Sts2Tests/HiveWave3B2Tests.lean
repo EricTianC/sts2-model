@@ -224,7 +224,7 @@ private def decimillipedeDeathReviveAndLastKillTest : Bool := Id.run do
   let cs0 := { entered with enemies := entered.enemies.map fun c => { c with currentHp := 10 } }
   let rKill1 := execPlayCardHeadless vanillaEffectEnv cs0 1 10 (some 200)
   let seg200Dead := (rKill1.combat.findCreature 200).getD default
-  let nonFatal1 := rKill1.accepted && rKill1.combat.isInProgress && rKill1.combat.extraCardRewards.isEmpty &&
+  let nonFatal1 := rKill1.accepted && rKill1.combat.isInProgress && rKill1.combat.roomDrops.isEmpty &&
     seg200Dead.isDead && seg200Dead.monster.any (·.nextMoveId == "DEAD_MOVE")
   -- While reviving, applyPower is blocked by ShouldAllowHitting = false
   let (_, blockedPow) := applyPower rKill1.combat (vanillaBehaviorRegistry rKill1.combat)
@@ -257,7 +257,7 @@ private def decimillipedeDeathReviveAndLastKillTest : Bool := Id.run do
   let .error "missing MonsterAi stream" := execEnemyTurnHeadless env { down with monsterAiRng := none }
     | return false
   return nonFatal1 && blockedPow.isNone && revivedOk && rFinal.accepted && rFinal.outcome == .victory &&
-    rFinal.combat.extraCardRewards == [1] && !rFinal.combat.isInProgress &&
+    rFinal.combat.roomDrops == [(1, .cardChoice)] && !rFinal.combat.isInProgress &&
     rFinal.combat.monsterAiRng == cs0.monsterAiRng && announced tDead && announced down &&
     down.monsterAiRng == cs0.monsterAiRng && moves == [(200, "REATTACH_MOVE"), (201, "BULK_MOVE")] &&
     (back.findCreature 200).any (·.currentHp == 25) && Driver.legalTarget back player .anyEnemy (some 200) &&
@@ -460,7 +460,7 @@ private def thievingHopperPriorityStealAndReturnTest : Bool :=
   let rKill := execPlayCardHeadless vanillaEffectEnv t1 1 10 (some 200)
   let returnedOk := rKill.accepted && rKill.outcome == .victory &&
     (rKill.combat.findPlayer 1).any (·.deck == [quest, imbued, basic, rare]) &&
-    rKill.combat.returnedCardsFor 1 == [uncommon]
+    rKill.combat.roomDropsFor 1 == [.returnedCard uncommon]
   -- EscapeArtist decrements 5 -> 4 -> 3 -> 2 -> 1 and stays 1 on BigDummy
   let csEsc := mkState [mkPlayer] [mkAlly]
     [mkEnemy 200 "BIG_DUMMY" 80 80 "" "" [mkPow 10 200 "ESCAPE_ARTIST_POWER" 5]]
@@ -502,7 +502,7 @@ private def thievingHopperFlutterStunAndEscapeTest : Bool :=
   let escapedDeck := ((t5.findPlayer 1).getD default).deck
   stunnedOk && creatureMove t3 200 == "STUNNED" && creatureMove t4 200 == "NAB_MOVE" &&
     playerHp t3 == playerHp t4 + 14 && t5.enemies.isEmpty && t5.escapedCreatures.length == 1 &&
-    !escapedDeck.contains uncDeck && t5.returnedCards.isEmpty
+    !escapedDeck.contains uncDeck && t5.roomDrops.isEmpty
 
 private def swipe (owner : CreatureId) (card : CardInstance) : PowerInstance :=
   { mkPow 51 owner "SWIPE_POWER" 1 .buff .single with
@@ -514,15 +514,16 @@ private def swipeBeforePrevention : Bool :=
   let player := { mkPlayer with potions := [some { modelId := ModelId.mkPotion "FAIRY_IN_A_BOTTLE" }] }
   let cs := mkState [player] [{ mkAlly with powers := [swipe 101 card, heist] }] [mkEnemy]
   let (saved, died) := kill cs (vanillaBehaviorRegistry cs) 101
-  !died && (saved.findCreature 101).any Creature.isAlive && saved.returnedCardsFor 1 == [card] &&
-    saved.returnedGoldFor 1 == [15] && (saved.findPlayer 1).any (fun p => p.deck.isEmpty && p.potions == [none])
+  !died && (saved.findCreature 101).any Creature.isAlive &&
+    saved.roomDropsFor 1 == [.returnedCard card, .gold 15 true] &&
+    (saved.findPlayer 1).any (fun p => p.deck.isEmpty && p.potions == [none])
 
 private def swipeLastSecondary : Bool :=
   let card := mkCard! "INFLAME" 1 3
   let minion := { mkPow 52 201 "MINION_POWER" 1 .buff .single with ownerIsSecondaryEnemy := true }
   let cs := mkState [mkPlayer] [mkAlly] [mkEnemy, mkEnemy 201 "THIEVING_HOPPER" 50 79 "" "" [swipe 201 card, minion]]
   let dead := (kill cs (vanillaBehaviorRegistry cs) 200).1
-  dead.enemies.isEmpty && dead.returnedCardsFor 1 == [card] && (dead.findPlayer 1).any (·.deck.isEmpty)
+  dead.enemies.isEmpty && dead.roomDropsFor 1 == [.returnedCard card] && (dead.findPlayer 1).any (·.deck.isEmpty)
 
 private def swipeSnapshot : Bool := Id.run do
   let card := { mkCard! "STRIKE_IRONCLAD" 1 3 with
@@ -533,8 +534,10 @@ private def swipeSnapshot : Bool := Id.run do
     decodeCombatSnapshot (← Lean.fromJson? (Lean.toJson (encodeCombatSnapshot s)))
   let .ok restored := roundTrip cs | return false
   let dead := (kill restored (vanillaBehaviorRegistry restored) 200 true).1
-  let .ok claimedLater := roundTrip dead | return false
-  let [reward] := claimedLater.returnedCardsFor 1 | return false
+  let queued := (dead.recordRoomDrop 1 .cardChoice).recordRoomDrop 1 (.gold 19 false)
+  let .ok claimedLater := roundTrip (queued.recordRoomDrop 1 .cardRemoval 2) | return false
+  let [.returnedCard reward, .cardChoice, .gold 19 false, .cardRemoval, .cardRemoval] := claimedLater.roomDropsFor 1
+    | return false
   return reward.modelId == card.modelId && reward.instanceId == 3 && reward.upgradeLevel == 1 &&
     reward.enchantment == card.enchantment && (claimedLater.findPlayer 1).any (·.deck.isEmpty)
 
@@ -545,7 +548,8 @@ private def invalidSwipeSnapshot : Bool :=
   let snapshot := encodeCombatSnapshot cs
   !(decodePower 200 { power with storedCard := none }).isOk &&
     !(decodeCombatSnapshot snapshot).isOk &&
-    !(decodeCombatSnapshot { snapshot with enemies := [], returnedCards := [encodeCard card] }).isOk
+    !(decodeCombatSnapshot { snapshot with enemies := [], roomDrops := [(2, .returnedCard (encodeCard card))] }).isOk &&
+    !(decodeCombatSnapshot { snapshot with enemies := [], roomDrops := [(1, .returnedCard (encodeCard card))] }).isOk
 
 -- 11. 2-player multiplayer scaling: Reattach 60, Flutter 12, KnowledgeDemon Ponder heal 60 & independent Curse choices
 private def hiveWave3B2MultiplayerScalingTest : Bool :=

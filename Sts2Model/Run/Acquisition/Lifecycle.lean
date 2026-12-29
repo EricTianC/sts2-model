@@ -78,12 +78,11 @@ def meltFirstWax : List RelicInstance → List RelicInstance
 
 /-- ToyBox.cs:99–116 counts even fights on which no wax relic remains. -/
 def advanceWax (owner : Player) (index count interval : Nat) (relic : RelicInstance) : Player :=
-  let prior := relic.internalData.getNatD InternalKey.waxCombats
+  let prior := relic.counter.toNat
   if prior ≥ count * interval then owner
   else
     let seen := prior + 1
-    let item := { relic with counter := Int.ofNat (seen % interval)
-                             internalData := relic.internalData.setNatNonZero InternalKey.waxCombats seen }
+    let item := { relic with counter := Int.ofNat seen }
     let relics := owner.relics.set index item
     { owner with relics := if seen % interval == 0 then meltFirstWax relics else relics }
 

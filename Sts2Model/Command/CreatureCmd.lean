@@ -929,8 +929,8 @@ def dispatchBeforeDeath (cs : CombatState) (reg : BehaviorRegistry) (target : Cr
   refs.foldl (fun s ref =>
     match (reg ref.modelId).beforeDeath (resolveListenerCtx s ref) s target with
     | none => s
-    | some (.returnGold pid n) => s.recordReturnedGold pid n
-    | some (.returnCard card) => s.recordReturnedCard card) cs
+    | some (.returnGold pid n) => s.recordRoomDrop pid (.gold n true)
+    | some (.returnCard card) => s.recordRoomDrop card.ownerId (.returnedCard card)) cs
 
 def tryPreventDeath (fuel : Nat) (cs : CombatState) (reg : BehaviorRegistry) (targetId : CreatureId)
     (force : Bool) (subs : List (ModId × ModelId) := []) : CombatState × Bool :=

@@ -170,7 +170,6 @@ def encodeRelic (r : RelicInstance) : WireRelic :=
       (if r.modelId.entry == "LIZARD_TAIL" then InternalKey.lizardTailUsed else InternalKey.relicUsedUp)
   , teaSetArmed := r.internalData.getBoolD InternalKey.venerableTeaSetArmed
   , wuppyMaxHp := r.internalData.getNat? InternalKey.wuppyMaxHp
-  , waxCombats := r.internalData.getNatD InternalKey.waxCombats
   , storedCards := r.storedCards.map encodeCard
   , counter := r.counter
   , attackToDoubleCardId := r.internalData.getNat? InternalKey.attackToDoubleCardId
@@ -272,8 +271,8 @@ def encodeCombatSnapshot (cs : CombatState) : WireCombatSnapshot :=
   , allies := cs.allies.map encodeCreature
   , enemies := cs.enemies.map encodeCreature
   , encounterSlots := cs.encounterSlots
-  , returnedGold := cs.returnedGold
-  , returnedCards := cs.returnedCards.map encodeCard
+  , roomDrops := cs.roomDrops.map fun (pid, drop) =>
+      (pid, Id.run (drop.mapCardM (m := Id) encodeCard))
   , escapedCreatures := cs.escapedCreatures.map encodeCreature
   , deathSnapshots := cs.deathSnapshots.map encodeCreature
   , players := cs.players.map encodePlayer }

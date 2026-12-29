@@ -60,6 +60,9 @@ inductive CardRewardRoll where
   | other
   | defaultOdds (colorless : Bool)
   | uniform (rarity : CardRarity)
+  | fixedClass (character : ModelId) (rarity : CardRarity)
+  | filtered (rarity : CardRarity) (kind : CardType) (upgradeAll : Bool)
+  | eventUniform (rarity : CardRarity)
   deriving Repr, DecidableEq
 
 inductive ExpeditionRewardState where
@@ -225,9 +228,13 @@ structure ExpeditionProgress where
   escapeGoldRule : Option EscapeGoldRule := none
   parentRooms : List RoomType := []
   battle : Option Driver := none
+  /-- TurnNumber remains observable on PlayerCombatState until the next combat. -/
+  lastCombatTurn : Nat := 1
   encounter : Option ModelId := none
   rewards : List ExpeditionReward := []
   extraRewards : List ExpeditionReward := []
+  /-- An event can supply its own shared RngOverride to a set of rerollable offers. -/
+  eventRewardRng : Option Rng := none
   extraRewardSpecs : List RunRewardSpec := []
   shouldGiveRewards : Bool := true
   fixedGoldReward : Option Nat := none

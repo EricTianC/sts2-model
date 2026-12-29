@@ -284,7 +284,9 @@ private def phaseOptions (run : PartyRun) (env : EffectEnv) (s : Expedition) (p 
   | .event (.active ..) => eventOptions run env s
   | .event (.resumingCombat ..) => throw "event combat has not been settled"
   | .crystalSphere game _ =>
-    let clicks := (List.range game.width).flatMap fun x => (List.range game.height).map fun y => plain (.click x y)
+    -- NCrystalSphereCell.cs:101–109,129–133 disables cleared centers.
+    let clicks := (List.range game.width).flatMap fun x => (List.range game.height).filterMap fun y =>
+      if game.isHidden x y then some (plain (.click x y)) else none
     return plain (.tool .small) :: plain (.tool .big) :: clicks
   | .relicCardChoice cards .. =>
     return ((List.range cards.length).map fun i => plain (.relicCard (some i))) ++ [plain (.relicCard none)]
@@ -310,13 +312,6 @@ private def phaseOptions (run : PartyRun) (env : EffectEnv) (s : Expedition) (p 
   | .finalEvent => return if run.allAt .finalEvent then [plain .confirmVictory] else []
   | .terminal outcome => return [plain (.terminal outcome)]
 
-private def canDiscard (s : Expedition) (env : EffectEnv) : Bool :=
-  match s.phase with
-  | .room => !Expedition.isCombatRoom s.nav.runState.currentRoom
-  | .event (.active id ..) => !(env.eventSpec id).any (·.locksPotions)
-  | .rewards => s.activeCardReward.isNone
-  | .map | .ancient _ | .event _ | .nextAct | .finalEvent => true
-  | _ => false
 
 end RoomDecision
 
@@ -327,7 +322,7 @@ def PartyRun.roomDecisions (run : PartyRun) (env : EffectEnv) (slot : Nat) : Exc
   let s ← run.atSeat slot
   let p ← s.singlePlayer
   let options ← RoomDecision.phaseOptions run env s p
-  if !RoomDecision.canDiscard s env then return options
+  if !s.canDiscardPotion env then return options
   let potions := p.potions.zipIdx.filterMap fun (item, i) => item.map fun _ => RoomDecision.plain (.discardPotion i)
   return options ++ potions
 

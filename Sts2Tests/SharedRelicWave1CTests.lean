@@ -224,9 +224,11 @@ private def testBookOfFiveRings : Bool :=
     for _ in [:4] do fourth ← add fourth
     let fifth ← add fourth
     let dead ← add { fourth with hp := 0 }
-    let ring5 := fifth.owner.relics[0]!
+    let mut tenth := fifth
+    for _ in [:5] do tenth ← add tenth
     return fourth.hp == 30 && fourth.owner.relics[0]!.counter == 4 &&
-      fifth.hp == 50 && ring5.counter == 0 && ring5.internalData.getNatD InternalKey.bookOfFiveRingsCardsAdded 0 == 5 &&
+      fifth.hp == 50 && fifth.owner.relics[0]!.counter == 5 &&
+      tenth.hp == 70 && tenth.owner.relics[0]!.counter == 10 &&
       dead.hp == 0 && dead.owner.relics[0]!.counter == 4
   run.toOption == some true
 
@@ -372,10 +374,8 @@ private def testLastingCandy : Bool :=
   let cardCountOf := fun (rs : List ExpeditionReward) => rs.findSome? fun
     | .independent (.rolledCards cs) _ => some cs
     | _ => none
-  let candyState (s : Expedition) : Int × Nat :=
-    match (s.nav.runState.players[0]!).relics.find? (·.modelId == ModelId.mkRelic "LASTING_CANDY") with
-    | some r => (r.counter, r.internalData.getNatD InternalKey.lastingCandyRewardsSeen 0)
-    | none => (-1, 0)
+  let candyState (s : Expedition) :=
+    ((s.nav.runState.players[0]!).relics.find? (·.modelId == ModelId.mkRelic "LASTING_CANDY")).map (·.counter)
   let nav := mkNav [candy] 500 deck
   let sStart : Expedition :=
     { nav := { nav with visited := [⟨3, 0⟩] }, currentHp := 70, maxHp := 70, actCount := 3
@@ -389,7 +389,7 @@ private def testLastingCandy : Bool :=
       let orreryCheck := match settleRewardsToMap sW1 >>=
           (·.step vanillaEffectEnv (.enterPoint ⟨3, 1⟩ .shop)) >>=
           (·.step vanillaEffectEnv (.obtainRelic (ModelId.mkRelic "ORRERY"))) with
-        | .ok sOrr => candyState sOrr == (1, 1)
+        | .ok sOrr => candyState sOrr == some 1
         | .error _ => false
       match settleRewardsToMap sW1 >>= fun m1 => winBludgeonFight m1 ⟨3, 4⟩ .monster with
       | .error _ => false
@@ -403,9 +403,9 @@ private def testLastingCandy : Bool :=
           | .ok sW3 =>
               let c3 := (cardCountOf sW3.rewards).elim 0 List.length
               let st3 := candyState sW3
-              c1 == 3 && st1 == (1, 1) && orreryCheck &&
-                cards2.length == 4 && lastIsPower && st2 == (0, 2) &&
-                c3 == 3 && st3 == (1, 3)
+              c1 == 3 && st1 == some 1 && orreryCheck &&
+                cards2.length == 4 && lastIsPower && st2 == some 2 &&
+                c3 == 3 && st3 == some 3
 
 private def testLuckyFysh : Bool :=
   let fysh : RelicInstance := { modelId := ModelId.mkRelic "LUCKY_FYSH", rarity := .uncommon }

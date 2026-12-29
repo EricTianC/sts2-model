@@ -144,6 +144,18 @@ private def powerState (net : CardInstanceId → Except String Nat)
       | _ => []
   return Json.mkObj (("skip", toJson p.skipNextDurationTick) :: extra)
 
+/-- Player.cs:532–533 sets Disabled, then the already captured listeners
+    in Hook.cs:379–385 still execute. These relics acquired from Toy Box
+    reset their own status in AfterCombatEnd (e.g. Pendulum.cs:112–116).
+    They remain melted and do not participate in subsequent combats. -/
+private def resetsAfterMelting : String → Bool
+  | "ART_OF_WAR" | "BELT_BUCKLE" | "BURNING_STICKS" | "EMOTION_CHIP" | "HAPPY_FLOWER"
+  | "JOSS_PAPER" | "KUNAI" | "KUSARIGAMA" | "LETTER_OPENER" | "METRONOME" | "ORNAMENTAL_FAN"
+  | "PENDULUM" | "POCKETWATCH" | "POLLINOUS_CORE" | "RAINBOW_RING" | "RED_SKULL"
+  | "RIPPLE_BASIN" | "SHURIKEN" | "STONE_CALENDAR" | "THROWING_AXE" | "UNSETTLING_LAMP"
+  | "VAMBRACE" => true
+  | _ => false
+
 private def relicState (cs : CombatState) (p : Player) (hero : Creature) (turn : Nat) (outcome : CombatOutcome)
     (r : RelicInstance) : Json :=
   let ended := outcome != .ongoing
@@ -168,14 +180,7 @@ private def relicState (cs : CombatState) (p : Player) (hero : Creature) (turn :
     | "BONE_TEA" | "EMBER_TEA" | "POCKETWATCH" | "TUNING_FORK" | "PUMPKIN_CANDLE" | "SWORD_OF_STONE"
     | "BRILLIANT_SCARF" | "PAELS_TOOTH" | "WUPPY" => ↑n
     | _ => 0
-  let used := match name with
-    | "LIZARD_TAIL" => data.getBoolD InternalKey.lizardTailUsed
-    | "BATH_ROBES" => n == 1
-    | "TOY_BOX" => data.getNatD InternalKey.waxCombats >= 15
-    | "WINGED_BOOTS" => n >= 3
-    | "SILVER_CRUCIBLE" => n >= 3 && data.getNatD InternalKey.treasureRoomsEntered > 0
-    | "BONE_TEA" | "EMBER_TEA" | "TEA_OF_DISCOURTESY" => n == 0
-    | _ => data.getBoolD InternalKey.relicUsedUp
+  let used := relicUsedUp r
   -- Persistent counters keep their armed state across victory. Only the
   -- combat-scoped group below receives AfterCombatEnd; PendingLoss skips it.
   let active := data.getBoolD InternalKey.venerableTeaSetArmed || match name with
@@ -202,10 +207,11 @@ private def relicState (cs : CombatState) (p : Player) (hero : Creature) (turn :
       | "ART_OF_WAR" => !data.getBoolD InternalKey.artOfWarAttacksThisTurn &&
           !data.getBoolD InternalKey.artOfWarAttacksLastTurn
       | _ => data.getBoolD InternalKey.relicActive
-  let disabled := used || r.isMelted || (name == "PAELS_TOOTH" && r.storedCards.isEmpty) ||
-    (name == "WUPPY" && n == 0)
+  let disabled := used || (name == "PAELS_TOOTH" && r.storedCards.isEmpty) || (name == "WUPPY" && n == 0)
+  let status := if r.isMelted then (if resetsAfterMelting name then "Normal" else "Disabled")
+    else if disabled then "Disabled" else if active then "Active" else "Normal"
   Json.mkObj [("entry", toJson name), ("display_amount", toJson display),
-    ("status", toJson (if disabled then "Disabled" else if active then "Active" else "Normal")),
+    ("status", toJson status),
     ("is_used_up", toJson used), ("is_melted", toJson r.isMelted), ("is_wax", toJson r.isWax)]
 
 -- Native snapshots expose live words and counter, not the initial seed.

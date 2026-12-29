@@ -65,7 +65,7 @@ private def mercTheft : Bool := Id.run do
     fat.modelId.entry == "FAT_GREMLIN" && fat.maxHp == 14 + rollFat &&
     fat.id == 201 && sneaky.id == 202 &&
     dead.nicheRng == some r' && dead.rng == third.rng && power dead fat.id "HEIST_POWER" 37 &&
-    restored.returnedGoldFor 1 == [37] && restored.returnedGoldFor 2 == []
+    restored.roomDropsFor 1 == [.gold 37 true] && restored.roomDropsFor 2 == []
 
 private def sharedTheft : Bool := Id.run do
   let base := combat []
@@ -81,8 +81,8 @@ private def sharedTheft : Bool := Id.run do
   let some fat := dead.enemies.find? (·.modelId.entry == "FAT_GREMLIN") | return false
   let recovered := hit dead 50 fat.id
   return (first.findPlayer 1).any (·.gold == 0) && (first.findPlayer 2).any (·.gold == 30) &&
-    fat.maxHp ≥ 28 && fat.maxHp ≤ 37 && recovered.returnedGoldFor 1 == [7] &&
-    recovered.returnedGoldFor 2 == [20]
+    fat.maxHp ≥ 28 && fat.maxHp ≤ 37 && recovered.roomDropsFor 1 == [.gold 7 true] &&
+    recovered.roomDropsFor 2 == [.gold 20 true]
 
 private def blitzAndEscape : Bool := Id.run do
   let cs := (combat [enemy 200 "GREMLIN_MERC" 47]).updatePlayer 1 fun p => { p with gold := 50 }
@@ -95,7 +95,7 @@ private def blitzAndEscape : Bool := Id.run do
   let some flee := turn wake | return false
   let some repeatAttack := turn flee | return false
   return (first.findPlayer 1).any (·.gold == 50) && hp wake 186 && hp flee 177 && hp repeatAttack 168 &&
-    flee.escapedCreatures.map (·.modelId.entry) == ["FAT_GREMLIN"] && flee.returnedGold.isEmpty &&
+    flee.escapedCreatures.map (·.modelId.entry) == ["FAT_GREMLIN"] && flee.roomDrops.isEmpty &&
     !rejected.accepted && rejected.error == some "missing Niche stream for monster spawn"
 
 private def matriarch : Bool := Id.run do

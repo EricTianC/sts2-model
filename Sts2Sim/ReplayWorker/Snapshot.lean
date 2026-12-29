@@ -81,8 +81,6 @@ private def materializeRelic (pid : PlayerId) (r : RelicInstance) : Except Strin
   match name with
   | "MAW_BANK" =>
     return { r with internalData := data.setBool InternalKey.mawBankBought (data.getBoolD InternalKey.relicUsedUp) }
-  | "BOOK_OF_FIVE_RINGS" =>
-    return { r with internalData := data.setNatNonZero InternalKey.bookOfFiveRingsCardsAdded r.counter.toNat }
   | "PAELS_TOOTH" =>
     unless r.counter == (r.storedCards.length : Int) do throw "inconsistent PAELS_TOOTH storage"
     let storedCards ← r.storedCards.mapM fun saved => do

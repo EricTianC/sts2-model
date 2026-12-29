@@ -356,21 +356,22 @@ def rollMonsterGold (share : MonsterGoldShare) (rng : Rng) (poverty : Bool := fa
     let (offset, next) := rng.nextInt (spread + 1)
     (some (low + offset), next)
 
-/-- BigGameHunter.cs:54–85 changes the eligible pool and disables rarity
-    rolls, but each elite choice still receives its own upgrade sample. -/
-def rollEliteRares (upgradeSpec : CardUpgradeLookup) (pool : List RewardCardCandidate) (actIndex : Nat)
-    (odds : CardRarityOddsF32) (rng : Rng) (count : Nat) :
+/-- BigGameHunter.cs:54–85 and ColorfulPhilosophers.cs:55–64 restrict the pool,
+    not the upgrade roll. Each choice consumes a selection then an upgrade
+    sample, including rares; the pity offset remains unchanged. -/
+def rollFixedRarityCards (rarity : CardRarity) (upgradeSpec : CardUpgradeLookup)
+    (pool : List RewardCardCandidate) (actIndex : Nat) (odds : CardRarityOddsF32) (rng : Rng) (count : Nat) :
     Except String (List RolledRewardCard × CardRarityOddsF32 × Rng) := do
-  let mut candidates := pool.filter (·.rarity == .rare)
+  let mut candidates := pool.filter (·.rarity == rarity)
   let mut cards := []
   let mut stream := rng
-  for _ in [:count] do
-    let (some pick, next) := stream.nextItem candidates | throw "missing rare elite choice"
-    let some (cap, _) := upgradeSpec pick.modelId.entry | throw s!"missing rare upgrade: {pick.modelId}"
+  for i in [:count] do
+    let (some pick, next) := stream.nextItem candidates | throw "missing reward choice of required rarity"
+    let some (cap, _) := upgradeSpec pick.modelId.entry | throw s!"missing reward upgrade: {pick.modelId}"
     let (sample, after) := CardRarityOddsF32.nextFloat next
-    let upgraded := cap > 0 && rollsCombatRewardUpgrade actIndex .rare sample odds.isScarcity
+    let upgraded := cap > 0 && rollsCombatRewardUpgrade actIndex rarity sample odds.isScarcity
     cards := RolledRewardCard.mk pick upgraded :: cards
-    candidates := candidates.filter (·.modelId != pick.modelId)
+    if i + 1 < count then candidates := candidates.filter (·.modelId != pick.modelId)
     stream := after
   return (cards.reverse, odds, stream)
 
@@ -404,7 +405,7 @@ def rollStandardCombatRewards (upgradeSpec : CardUpgradeLookup)
     pure (some potion.modelId, next)
   else pure (none, afterGold)
   let (cards, rarityOdds, rewardsRng) ← if rareElite && room == .elite then
-      rollEliteRares upgradeSpec pool.cards actIndex rarityOdds afterPotion 3
+      rollFixedRarityCards .rare upgradeSpec pool.cards actIndex rarityOdds afterPotion 3
     else rollStandardCombatCards upgradeSpec pool.cards actIndex kind rarityOdds afterPotion
   return { gold, potion, cards, potionOdds, rarityOdds, rewardsRng }
 

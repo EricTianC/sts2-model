@@ -543,7 +543,6 @@ structure WireRelic where
   isUsedUp   : Bool := false
   teaSetArmed : Bool := false
   wuppyMaxHp : Option Nat := none
-  waxCombats : Nat := 0
   storedCards : List WireCard := []
   counter    : Int := -1
   jossPaperEtherealCount : Nat := 0
@@ -560,7 +559,6 @@ instance : ToJson WireRelic where
     (if r.isUsedUp then [("isUsedUp", toJson true)] else []) ++
     (if r.teaSetArmed then [("teaSetArmed", toJson true)] else []) ++
     (r.wuppyMaxHp.elim [] fun hp => [("wuppyMaxHp", toJson hp)]) ++
-    (if r.waxCombats != 0 then [("waxCombats", toJson r.waxCombats)] else []) ++
     (if r.storedCards.isEmpty then [] else [("storedCards", toJson r.storedCards)]) ++
     (if r.counter != -1 then [("counter", toJson r.counter)] else []) ++
     (if r.jossPaperEtherealCount != 0 then [("jossPaperEtherealCount", toJson r.jossPaperEtherealCount)] else []) ++
@@ -577,7 +575,7 @@ instance : FromJson WireRelic where
     let isUsedUp ← getFieldD j "isUsedUp" false
     let teaSetArmed ← getFieldD j "teaSetArmed" false
     let wuppyMaxHp ← getFieldOpt j "wuppyMaxHp"
-    let waxCombats ← getFieldD j "waxCombats" 0
+    if (j.getObjVal? "waxCombats").isOk then throw "TOY_BOX requires the cumulative counter field"
     let storedCards ← getFieldD j "storedCards" []
     let counter ← getFieldD j "counter" (-1 : Int)
     let jossPaperEtherealCount ← getFieldD j "jossPaperEtherealCount" 0
@@ -585,7 +583,7 @@ instance : FromJson WireRelic where
     let treasureRoomsEntered ← getFieldD j "treasureRoomsEntered" 0
     let attackToDoubleCardId ← getFieldOpt j "attackToDoubleCardId"
     .ok { modelEntry := ent, rarity := rar, isMelted := melted, counter, jossPaperEtherealCount, pocketwatchPlayedLastTurn,
-          attackToDoubleCardId, treasureRoomsEntered, isWax, isUsedUp, teaSetArmed, wuppyMaxHp, waxCombats, storedCards }
+          attackToDoubleCardId, treasureRoomsEntered, isWax, isUsedUp, teaSetArmed, wuppyMaxHp, storedCards }
 
 structure WirePotion where
   modelEntry : Option String := none
@@ -779,6 +777,8 @@ instance : FromJson WirePlayer where
         , hand := hd, draw := dr, discard := ds, exhaust := ex, deck, relics := rel, potions := pot
         , arrows, unlockedEpochIds, nonCombatGenerationRng }
 
+deriving instance ToJson, FromJson for RoomDrop
+
 structure WireCombatSnapshot where
   combatId       : Nat := 1
   roundNumber    : Nat := 1
@@ -803,8 +803,7 @@ structure WireCombatSnapshot where
   allies         : List WireCreature := []
   enemies        : List WireCreature := []
   encounterSlots : List String := []
-  returnedGold : List (Nat × Nat) := []
-  returnedCards : List WireCard := []
+  roomDrops : List (Nat × RoomDrop WireCard) := []
   escapedCreatures : List WireCreature := []
   deathSnapshots : List WireCreature := []
   players        : List WirePlayer := []
@@ -838,8 +837,7 @@ instance : ToJson WireCombatSnapshot where
     (c.combatCardGenerationRng.elim [] fun rng => [("combatCardGenerationRng", toJson rng)]) ++
     (c.combatPotionGenerationRng.elim [] fun rng => [("combatPotionGenerationRng", toJson rng)]) ++
     (c.nicheRng.elim [] fun rng => [("nicheRng", toJson rng)]) ++
-    (if c.returnedGold.isEmpty then [] else [("returnedGold", toJson c.returnedGold)]) ++
-    (if c.returnedCards.isEmpty then [] else [("returnedCards", toJson c.returnedCards)]) ++
+    (if c.roomDrops.isEmpty then [] else [("roomDrops", toJson c.roomDrops)]) ++
     (if c.escapedCreatures.isEmpty then [] else [("escapedCreatures", toJson c.escapedCreatures)]) ++
     (if c.deathSnapshots.isEmpty then [] else [("deathSnapshots", toJson c.deathSnapshots)]) ++
     (if c.historyStartsAtCombatStart then [("historyStartsAtCombatStart", toJson true)] else []))
@@ -871,16 +869,17 @@ instance : FromJson WireCombatSnapshot where
     let al ← getFieldD j "allies" []
     let en ← getFieldD j "enemies" []
     let encounterSlots ← getFieldD j "encounterSlots" []
-    let returnedGold ← getFieldD j "returnedGold" []
-    let returnedCards ← getFieldD j "returnedCards" []
+    if (j.getObjVal? "returnedGold").isOk || (j.getObjVal? "returnedCards").isOk then
+      throw "combat rewards require roomDrops in delivery order"
+    let roomDrops ← getFieldD j "roomDrops" []
     let escaped ← getFieldD j "escapedCreatures" []
     let deathSnapshots ← getFieldD j "deathSnapshots" []
     let pl ← getFieldD j "players" []
     let historyStartsAtCombatStart ← getFieldD j "historyStartsAtCombatStart" false
     .ok { combatId := cid, roundNumber := rn, currentSide := cs, isInProgress := ip
         , isEnding := ie, nextInstanceId := nid, nextCreatureId := ncid, ascensionLevel := asc
-        , extraTurnPlayers, enteredCardIds, returnedCards
-        , rng := rng, monsterAiRng, shuffleRng, combatEnergyCostsRng, allies := al, enemies := en, escapedCreatures := escaped, returnedGold, players := pl
+        , extraTurnPlayers, enteredCardIds, roomDrops
+        , rng := rng, monsterAiRng, shuffleRng, combatEnergyCostsRng, allies := al, enemies := en, escapedCreatures := escaped, players := pl
         , combatCardSelectionRng, combatOrbsRng, combatCardGenerationRng, combatPotionGenerationRng, nicheRng
         , historyStartsAtCombatStart, gameMode, deathSnapshots, encounterSlots }
 

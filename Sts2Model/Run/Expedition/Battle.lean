@@ -65,6 +65,7 @@ protected def acceptCombat (env : EffectEnv) (s : Expedition) (cs : CombatState)
     pure { s with
       nav := { nav with runState := rs' }, personalRelicBag := personalBag, nextInstanceId := after.nextId
       currentHp := after.hp, maxHp := after.maxHp, battle := none
+      lastCombatTurn := p.combatState.elim 1 (·.turnNumber)
       phase := nextPhase
       rewards := rewards, resumeEvent := finalResumeEv
       extraRewards := [], extraRewardSpecs := []

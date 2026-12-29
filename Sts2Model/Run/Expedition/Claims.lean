@@ -129,7 +129,8 @@ protected def leaveRewards (env : EffectEnv) (s : Expedition) : Except String Ex
   else if let some evPhase := s.resumeEvent then
     let parentRest := match s.parentRooms with | .event :: rest => rest | rest => rest
     pure { s.setRoom .event with
-      phase := .event evPhase, resumeEvent := none, rewards := [], encounter := none, parentRooms := parentRest }
+      phase := .event evPhase, resumeEvent := none, rewards := [], eventRewardRng := none
+      encounter := none, parentRooms := parentRest }
   else if s.resumeParent then
     match s.parentRooms with
     | room :: rest => do

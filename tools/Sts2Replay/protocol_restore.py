@@ -172,9 +172,7 @@ def _wire_relic(r: Record, run: Record, card_ids: dict[int, int], owner: int) ->
         raise ValueError(f"inconsistent {name} use state")
     out = {"modelEntry": name, "rarity": r["rarity"].lower(), "isMelted": r["is_melted"],
            "isUsedUp": used, "isWax": r["is_wax"], "counter": protocol.relic_counter(r, r["display_amount"], run)}
-    if name == "TOY_BOX":
-        out["waxCombats"] = out["counter"]
-    elif name == "PAELS_TOOTH":
+    if name == "PAELS_TOOTH":
         cards = (saved.get("cardArrays") or {}).get("SerializableCards")
         if not isinstance(cards, list) or len(cards) != out["counter"]:
             raise ValueError("missing or inconsistent PAELS_TOOTH SerializableCards")

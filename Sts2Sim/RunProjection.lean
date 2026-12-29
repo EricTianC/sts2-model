@@ -55,18 +55,29 @@ private def card (id : ModelId) (upgrade : Nat) (enchantment : Option Enchantmen
 private def cards (xs : List CardInstance) : Json :=
   toJson (xs.map fun c => card c.modelId c.upgradeLevel c.enchantment)
 
-private def relic (r : RelicInstance) : Json :=
-  let w := encodeRelic r
-  -- RelicModel.cs:349–351: the default display amount is zero. The internal
-  -- -1 denotes an uninitialized counter, not a negative number of charges.
-  let count := if w.counter == -1 then 0 else w.counter
-  Json.mkObj [("entry", toJson w.modelEntry), ("counter", toJson count), ("is_used_up", toJson w.isUsedUp),
-    ("is_melted", toJson w.isMelted), ("is_wax", toJson w.isWax)]
+private def relic (turn : Nat) (r : RelicInstance) : Json :=
+  -- Recorder protocol.relic_counter: saved values (not animated thresholds)
+  -- and explicit HUD counters only. Private hook flags such as HadLeftoverEnergy
+  -- do not override RelicModel.cs:351's default display amount of zero.
+  let count := match r.modelId.entry with
+    | "STONE_CALENDAR" | "PAELS_LEGION" => -1
+    | "PAELS_FLESH" => Int.ofNat turn
+    | "BONE_TEA" | "BOOK_OF_FIVE_RINGS" | "BRILLIANT_SCARF" | "BYRDPIP" | "EMBER_TEA"
+    | "FAKE_HAPPY_FLOWER" | "FISHING_ROD" | "FUR_COAT" | "GALACTIC_DUST" | "GIRYA"
+    | "GOLDEN_COMPASS" | "HAPPY_FLOWER" | "IRON_CLUB" | "JOSS_PAPER" | "KUNAI" | "KUSARIGAMA"
+    | "LASTING_CANDY" | "LETTER_OPENER" | "METRONOME" | "NUNCHAKU" | "ORNAMENTAL_FAN"
+    | "PAELS_TOOTH" | "PAELS_WING" | "PEN_NIB" | "PENDULUM" | "PERMAFROST" | "POCKETWATCH"
+    | "POLLINOUS_CORE" | "PUMPKIN_CANDLE" | "SHURIKEN" | "SILKEN_TRESS" | "SILVER_CRUCIBLE"
+    | "SWORD_OF_STONE" | "TEA_OF_DISCOURTESY" | "TOY_BOX" | "TUNING_FORK" | "VELVET_CHOKER"
+    | "WINGED_BOOTS" | "WONGOS_MYSTERY_TICKET" | "WUPPY" => Int.ofNat r.counter.toNat
+    | _ => 0
+  Json.mkObj [("entry", toJson r.modelId.entry), ("counter", toJson count), ("is_used_up", toJson (relicUsedUp r)),
+    ("is_melted", toJson r.isMelted), ("is_wax", toJson r.isWax)]
 
 private def player (p : Player) (seat : PartySeat) (streams : PlayerRunRngs) (hp : Nat) : Except String Json := do
   return Json.mkObj [("character", toJson p.characterId.entry), ("hp", toJson hp),
     ("max_hp", toJson seat.progress.maxHp), ("gold", toJson p.gold), ("deck", cards p.deck),
-    ("relics", toJson (p.relics.map relic)), ("potions", toJson (p.potions.map (·.map (·.modelId.entry)))),
+    ("relics", toJson (p.relics.map (relic seat.progress.lastCombatTurn))), ("potions", toJson (p.potions.map (·.map (·.modelId.entry)))),
     ("rarity_bits", toJson seat.rarityOdds.currentValue.toBits.toNat),
     ("potion_bits", toJson seat.potionOdds.currentValue.toBits.toNat), ("rng", ← playerRng streams)]
 

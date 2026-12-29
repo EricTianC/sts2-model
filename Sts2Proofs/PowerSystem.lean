@@ -361,19 +361,21 @@ theorem reattach_blocks_hitting_while_reviving_and_allows_otherwise (ctx : Liste
       simp [reattachBehavior, hBeq]
     · simp [reattachBehavior, hNotRev]
 
-theorem returnedGold_recipient (cs : CombatState) (pid : PlayerId) (n : Nat) :
-    (cs.recordReturnedGold pid n).returnedGoldFor pid = cs.returnedGoldFor pid ++ [n] := by
-  simp [CombatState.recordReturnedGold, CombatState.returnedGoldFor]
+/-- A block of rewards is appended without disturbing any previous roll. -/
+theorem roomDrop_recipient (cs : CombatState) (pid : PlayerId) (d : RoomDrop CardInstance) (n : Nat) :
+    (cs.recordRoomDrop pid d n).roomDropsFor pid = cs.roomDropsFor pid ++ List.replicate n d := by
+  have roll : (List.replicate n (pid, d)).filterMap
+      (fun (owner, drop) => if owner == pid then some drop else none) = List.replicate n d := by
+    simp
+  simp only [CombatState.recordRoomDrop, CombatState.roomDropsFor, List.filterMap_append, roll]
 
-theorem returnedGold_other (cs : CombatState) (pid other : PlayerId) (n : Nat) (h : pid ≠ other) :
-    (cs.recordReturnedGold pid n).returnedGoldFor other = cs.returnedGoldFor other := by
-  simp [CombatState.recordReturnedGold, CombatState.returnedGoldFor, h]
-
-theorem returnedCard_owner_and_isolation (cs : CombatState) (card : CardInstance)
-    (other : PlayerId) (h : card.ownerId ≠ other) :
-    (cs.recordReturnedCard card).returnedCardsFor card.ownerId = cs.returnedCardsFor card.ownerId ++ [card] ∧
-    (cs.recordReturnedCard card).returnedCardsFor other = cs.returnedCardsFor other := by
-  simp [CombatState.recordReturnedCard, CombatState.returnedCardsFor, h]
+theorem roomDrop_other (cs : CombatState) (pid other : PlayerId) (d : RoomDrop CardInstance)
+    (n : Nat) (h : pid ≠ other) :
+    (cs.recordRoomDrop pid d n).roomDropsFor other = cs.roomDropsFor other := by
+  have skip : (List.replicate n (pid, d)).filterMap
+      (fun (owner, drop) => if owner == other then some drop else none) = [] := by
+    simp [h]
+  simp only [CombatState.recordRoomDrop, CombatState.roomDropsFor, List.filterMap_append, skip, List.append_nil]
 
 /-- Only a loss applied by the possessor updates its per-player ledger. -/
 theorem possess_records_loss (ctx : ListenerCtx) (stat power : PowerInstance)
@@ -439,31 +441,14 @@ theorem drainPowerReactions_clears_pending (cs : CombatState) (reg : BehaviorReg
     exact List.isEmpty_iff.mp hEmpty
   · exact drainPowerReactionsFuel_clears_pending reg subs onDraw 16 cs
 
-/-- Recording an extra combat gold reward (`RoyaltiesPower`) appends for its recipient and isolates other players. -/
-theorem extraGoldRewards_record_and_isolate (cs : CombatState) (pid other : PlayerId) (amt : Nat)
-    (hNe : pid ≠ other) :
-    (cs.recordExtraGoldReward pid amt).extraGoldRewardsFor pid = cs.extraGoldRewardsFor pid ++ [amt] ∧
-    (cs.recordExtraGoldReward pid amt).extraGoldRewardsFor other = cs.extraGoldRewardsFor other := by
-  constructor
-  · simp [CombatState.recordExtraGoldReward, CombatState.extraGoldRewardsFor]
-  · simp [CombatState.recordExtraGoldReward, CombatState.extraGoldRewardsFor, hNe]
+/-- Separate players' rewards may interleave, but their populated lists cannot. -/
+theorem roomDrop_interleave (cs : CombatState) (pid other : PlayerId) (h : pid ≠ other)
+    (a b c : RoomDrop CardInstance) (n : Nat) :
+    (((cs.recordRoomDrop pid a).recordRoomDrop other b n).recordRoomDrop pid c).roomDropsFor pid =
+      cs.roomDropsFor pid ++ [a, c] := by
+  rw [roomDrop_recipient, roomDrop_other _ _ _ _ _ (Ne.symm h), roomDrop_recipient]
+  simp
 
-/-- Recording extra card-removal rewards (`ForbiddenGrimoirePower`) adds `n` for its recipient and isolates other players. -/
-theorem extraCardRemovalCount_record_and_isolate (cs : CombatState) (pid other : PlayerId) (n : Nat)
-    (hNe : pid ≠ other) :
-    (cs.recordExtraCardRemovalReward pid n).extraCardRemovalCountFor pid = cs.extraCardRemovalCountFor pid + n ∧
-    (cs.recordExtraCardRemovalReward pid n).extraCardRemovalCountFor other = cs.extraCardRemovalCountFor other := by
-  have hRepEq : (List.replicate n pid).countP (· == pid) = n := by
-    induction n with
-    | zero => rfl
-    | succ k ih => simp [List.replicate_succ, ih]
-  have hRepNe : (List.replicate n pid).countP (· == other) = 0 := by
-    induction n with
-    | zero => rfl
-    | succ k _ => simp [List.replicate_succ, hNe]
-  constructor
-  · simp [CombatState.recordExtraCardRemovalReward, CombatState.extraCardRemovalCountFor, List.countP_append, hRepEq]
-  · simp [CombatState.recordExtraCardRemovalReward, CombatState.extraCardRemovalCountFor, List.countP_append, hRepNe]
 
 /-- `PowerModel.GetTypeForAmount` (`PowerModel.cs:461`): for a negative `AllowNegative` buff,
     only `PowerStackType.counter` flips to `.debuff` (blocked by Artifact); `PowerStackType.single` stays `.buff`. -/
