@@ -208,7 +208,12 @@ private def relicState (cs : CombatState) (p : Player) (hero : Creature) (turn :
       | "ART_OF_WAR" => !data.getBoolD InternalKey.artOfWarAttacksThisTurn &&
           !data.getBoolD InternalKey.artOfWarAttacksLastTurn
       | _ => data.getBoolD InternalKey.relicActive
-  let disabled := used || (name == "PAELS_TOOTH" && r.storedCards.isEmpty) || (name == "WUPPY" && n == 0)
+  -- PumpkinCandle.cs:35–46 derives the status from KindleCount. It is
+  -- disabled at zero, not spent: a later rest can light it again.
+  let disabled := used || match name with
+    | "PAELS_TOOTH" => r.storedCards.isEmpty
+    | "WUPPY" | "PUMPKIN_CANDLE" => n == 0
+    | _ => false
   let status := if r.isMelted then (if resetsAfterMelting name then "Normal" else "Disabled")
     else if disabled then "Disabled" else if active then "Active" else "Normal"
   Json.mkObj [("entry", toJson name), ("display_amount", toJson display),

@@ -160,6 +160,18 @@ class RelicReplayTest(WorkerTestCase):
             self.assertEqual(end["outcome"], "defeat")
             self.assertEqual([r["status"] for r in end["players"]["1"]["relics"]], ["Active", "Active", chip])
 
+    def test_candle_uses_live_kindle_count_after_exhaustion_and_rekindling(self):
+        for count, status, energy in ((1, "Normal", 4), (0, "Disabled", 3), (5, "Normal", 4)):
+            with self.subTest(count=count):
+                snap = make_snapshot(players=[{"draw": ["STRIKE_SILENT"], "relics": ["PUMPKIN_CANDLE"]}])
+                candle, = snap["run_state"]["players"][0]["relics"]
+                candle["saved_properties"] = {"ints": {"KindleCount": count}}
+                response = self.call_worker(request_from_snapshot(snap, opening_steps()[:1]))
+                player = replay_compare.states(response)[8]["players"]["1"]
+                relic, = player["relics"]
+                self.assertEqual((relic["display_amount"], relic["status"], relic["is_used_up"], player["energy"]),
+                                 (count, status, False, energy))
+
     def test_wuppy_zero_hp_disables_without_spending(self):
         for hp, status in ((0, "Disabled"), (1, "Normal")):
             snap = make_snapshot(players=[{"draw": ["STRIKE_SILENT"], "relics": ["WUPPY"]}])
