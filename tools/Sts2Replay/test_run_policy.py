@@ -260,6 +260,9 @@ class RunPolicyTest(unittest.TestCase):
         points[0]["children"][0]["monster"] = "unrevealed"
         obs["state_snapshot"]["run_state"]["room_cursors"] = {"elite": 2}
         self.assertEqual(visible(obs), public)
+        obs["run_progress"]["modifiers"] = [{"id": "FLIGHT"}]
+        self.assertEqual(self.decide([a, b], obs), a)  # both lead to the camp
+        del obs["run_progress"]["modifiers"]
         points[0]["children"], points[1]["children"] = points[1]["children"], points[0]["children"]
         self.assertEqual(self.decide([b, a], obs), a)
 
@@ -274,6 +277,11 @@ class RunPolicyTest(unittest.TestCase):
         obs["run_progress"] = {"current": here, "map": [dict(here, point_type="RestSite", children=[boss]),
                                                          dict(boss, point_type="Boss", children=[])]}
         self.assertEqual(self.decide(actions, obs), heal)
+        obs["run_progress"]["map"].append(dict(col=1, row=15, point_type="Shop", children=[]))
+        obs["run_progress"]["map"][1]["point_type"] = "Elite"
+        self.assertEqual(self.decide(actions, obs), heal)
+        obs["run_progress"]["modifiers"] = [{"id": "FLIGHT"}]
+        self.assertEqual(self.decide(actions, obs), smith)
 
     def test_avoids_hp_taxes_and_repeated_decipher_on_real_option_keys(self):
         a, b = [{"kind": "choose_event_option", "index": i} for i in (0, 2)]

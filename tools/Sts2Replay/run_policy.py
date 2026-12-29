@@ -387,6 +387,17 @@ def _deck_choice(action: dict, view: dict, deck: _Deck) -> dict:
     return _answer(action, picked)
 
 
+def _successors(view: dict) -> dict:
+    # Flight grants free travel on every map row, unlike limited-use boots.
+    points = view["map"]
+    if "FLIGHT" not in view["modifiers"]:
+        return {(p["col"], p["row"]): p["children"] for p in points}
+    rows = {}
+    for p in points:
+        rows.setdefault(p["row"], []).append(p)
+    return {(p["col"], p["row"]): rows.get(p["row"] + 1, ()) for p in points}
+
+
 def _route(exits: list[dict], view: dict, hurt: bool) -> dict:
     """Best discounted suffix per public map coordinate; no room generation."""
     if len(exits) == 1:
@@ -401,11 +412,13 @@ def _route(exits: list[dict], view: dict, hurt: bool) -> dict:
     # Price in one shopping opportunity with current funds, not a fresh
     # purse at every shop. Replan after each actual purchase, fight or heal.
     suffix = {}
+    edges = _successors(view)
     for point in sorted(view["map"], key=lambda p: p["row"], reverse=True):
         shop = point["point_type"] == "Shop"
         value = values[point["point_type"]]
+        children = edges[point["col"], point["row"]]
         for spent in (False, True):
-            future = max((suffix[c["col"], c["row"], spent or shop] for c in point["children"]), default=0)
+            future = max((suffix[c["col"], c["row"], spent or shop] for c in children), default=0)
             suffix[point["col"], point["row"], spent] = (0 if shop and spent else value) + .8 * future
     return max(exits, key=lambda a: suffix.get((a["col"], a["row"], False), values[a["point_type"]]))
 
@@ -414,11 +427,11 @@ def _rest_heal(view: dict) -> bool:
     # HealRestSiteOption.GetBaseHealAmount: 30% of max HP. Allow some
     # overheal before an unavoidable boss or elite, especially a double boss.
     current = view["current"]
-    here = next((p for p in view["map"] if p["col"] == current.get("col") and p["row"] == current.get("row")), None)
+    children = _successors(view).get((current.get("col"), current.get("row")))
     danger = False
-    if here:
+    if children is not None:
         types = {(p["col"], p["row"]): p["point_type"] for p in view["map"]}
-        danger = not here["children"] or all(types[c["col"], c["row"]] in ("Elite", "Boss") for c in here["children"])
+        danger = all(types[c["col"], c["row"]] in ("Elite", "Boss") for c in children)
     return 100 * view.get("current_hp", 1) <= (85 if danger else 70) * view.get("max_hp", 1)
 
 
