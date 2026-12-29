@@ -85,12 +85,14 @@ private def setupTurn (s : Driver) (env : EffectEnv) : Except String Driver := d
   let active := s.combat.turnPlayers
   let mut next := s
   for p in active do
-    let r ← setupPlayerTurnResumable env next.combat p.playerId 5 next.queues.nextActionId [] next.sync
+    let r ← setupPlayerTurnResumable env next.combat p.playerId 5 next.queues.nextActionId [] next.sync true
     next ← next.finishAction none r
     if next.outcome != .ongoing then return next
   let (combat, outcome) := runSideTurnStartLifecycle next.combat (env.behaviorReg next.combat)
     .player [] (some (active.map (·.creatureId)))
   next ← next.finishAction none { combat, outcome, sync := next.sync }
+  if !next.pending.isEmpty then
+    next := { next with pending := next.pending.map fun (id, p) => (id, p.openAfterSetup combat) }
   for p in active do
     next ← next.enterPlay env p.playerId
   pure next

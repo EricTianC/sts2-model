@@ -329,7 +329,21 @@ private def testTyrannyAndAll304Powers : Bool :=
     powerEntries.length == 281 &&
     Sts2Model.Catalog.allPowers.all fun e =>
       (lookupPowerBehavior e.id).isSome || (lookupTemporaryPower e.id).isSome
-  okTyranny && all303
+  -- With one drawn card the unrefreshed hand would auto-exhaust it. Furnace
+  -- adds a second option before the native chooser actually opens.
+  let forged := Id.run do
+    let hero := { ally with powers := ally.powers ++ [mkPow 11 "FURNACE_POWER" 101 7] }
+    let state := mkState [mkPlayer 1 101 "REGENT" 3 (draw := [c1])] [hero] [mkEnemy 200]
+    let .ok waiting := setupPlayerTurnResumable vanillaEffectEnv state 1 0 (finishOpeningLifecycle := true)
+      | return false
+    let some p := waiting.pending | return false
+    let [_, blade] := (pilesOf waiting.combat 1).hand | return false
+    let .ok done := resumeCardPlay vanillaEffectEnv waiting.combat p 0 [(1, p.choiceId, .cards [blade.instanceId])] waiting.sync
+      | return false
+    let piles := pilesOf done.combat 1
+    return blade.modelId == ModelId.mkCard "SOVEREIGN_BLADE" && p.candidates == [20, blade.instanceId] &&
+      piles.hand.map (·.instanceId) == [20] && piles.exhaust.map (·.instanceId) == [blade.instanceId]
+  okTyranny && all303 && forged
 
 private def stratagem := mkPow 10 "STRATAGEM_POWER" 101 1
 private def hellraiser := mkPow 11 "HELLRAISER_POWER" 101 1 .buff .single

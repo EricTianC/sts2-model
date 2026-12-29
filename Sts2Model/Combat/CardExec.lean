@@ -205,6 +205,14 @@ instance : Repr PendingCardChoice where
   reprPrec p _ :=
     s!"PendingCardChoice(owner={p.actionOwner}, chooser={p.chooser}, choiceId={p.choiceId}, min={p.minimum}, max={p.maximum})"
 
+/-- FromHand builds its filtered list only after SignalPlayerChoiceBegun
+    returns (CardSelectCmd.cs:666–681). The first hook awaits assignment
+    across side-start hooks and orbs (HookPlayerChoiceContext.cs:198–214,
+    CombatManager.cs:799–845). Thereafter the displayed list is frozen. -/
+def PendingCardChoice.openAfterSetup (p : PendingCardChoice) (cs : CombatState) : PendingCardChoice :=
+  if !p.action.cancelsOtherPlays then p else
+  { p with candidates := p.action.candidates (p.behaviorReg cs) p.upgradeSpec cs p.chooser }
+
 def PendingCardChoice.automatic (p : PendingCardChoice) : Bool :=
   match p.action with
   | .choosePower .. | .chooseOfferedCard .. => false
@@ -606,7 +614,7 @@ private def selectTurnGrid (env : EffectEnv) (r : HeadlessCardResult) (fuel : Na
     (offered.map (·.instanceId)) (if canSkip then 0 else 1) 1 { tail := rest }
 
 private def runTurnChoice (env : EffectEnv) (r : HeadlessCardResult) (fuel : Nat)
-    (request : TurnStartChoiceEffect) (rest : List CardTask) :
+    (deferAutomatic : Bool) (request : TurnStartChoiceEffect) (rest : List CardTask) :
     Except String (List CardTask × HeadlessCardResult) := do
   let cs := r.combat
   let reg := env.behaviorReg cs
@@ -615,11 +623,13 @@ private def runTurnChoice (env : EffectEnv) (r : HeadlessCardResult) (fuel : Nat
   | .discardHand pid count =>
       let ids := CardChoiceAction.candidates reg env.upgradeSpec .discardHand cs pid
       selectCards env r fuel pid .discardHand ids count count { tail := rest }
+        (deferAutomatic := deferAutomatic)
   | .discardAndDrawAny pid =>
       return ((← playerEffect env cs pid EffectM.discardChosenHandAndDraw) :: rest, r)
   | .exhaustHandThen pid count effect =>
       let ids := CardChoiceAction.candidates reg env.upgradeSpec .exhaustHand cs pid
       selectCards env r fuel pid .exhaustHand ids count count { tail := .turnStep (.run effect) :: rest }
+        (deferAutomatic := deferAutomatic)
   | .chooseDistinctCharacterCard pid count keyword =>
       let some player := cs.findPlayer pid | throw "missing turn choice player"
       let entries := env.combatCardPool .character player (cs.players.length > 1) .all
@@ -627,6 +637,7 @@ private def runTurnChoice (env : EffectEnv) (r : HeadlessCardResult) (fuel : Nat
   | .transformHandRandom pid count =>
       let ids := CardChoiceAction.candidates reg env.upgradeSpec .transformHandRandom cs pid
       selectCards env r fuel pid .transformHandRandom ids count count { tail := rest }
+        (deferAutomatic := deferAutomatic)
 
 private def cardWorkLimit : Nat := 2048
 
@@ -907,7 +918,7 @@ private def runCardTasksCore (env : EffectEnv) (actionOwner : PlayerId) (stepIdx
       let combat := executeCardPileHookSteps r.combat (env.behaviorReg r.combat) [step]
       runCardTasksCore env actionOwner stepIdx deferAutomatic vakuuAutoSelect n rest { r with combat }
   | n + 1, .turnChoice request :: rest, r =>
-      match runTurnChoice env r n request rest with
+      match runTurnChoice env r n deferAutomatic request rest with
       | .error msg => { r with error := some msg }
       | .ok (work, next) => runCardTasksCore env actionOwner stepIdx deferAutomatic vakuuAutoSelect n work next
   | n + 1, .finishHandDraw pid baseDraw :: rest, r =>
@@ -1194,7 +1205,7 @@ private def setupTurns (env : EffectEnv) (cs : CombatState) (players : List Play
     let (checked, outcome) := checkWinCondition (checkAllPlayersDead cs) (env.behaviorReg cs)
     return { combat := checked, accepted := true, stream := choiceStream, sync, outcome }
   let tasks := players.map fun p => CardTask.startTurn p baseDraw
-  let res := runCardTasks env pid stepIdx deferAutomatic cardWorkLimit tasks
+  let res := runCardTasks env pid stepIdx (deferAutomatic || finishLifecycle) cardWorkLimit tasks
     { combat := cs, accepted := true, stream := choiceStream, sync }
   if let some err := res.error then throw err
   if !finishLifecycle then return res
@@ -1203,10 +1214,17 @@ private def setupTurns (env : EffectEnv) (cs : CombatState) (players : List Play
   if let some msg := combat.deathEffectError then throw msg
   if outcome != .ongoing || !combat.isInProgress then return { res with combat, outcome, pending := none }
   let after := players.map fun player => CardTask.phase (.enter player false)
-  if let some pause := res.pending then
-    let pending := { pause with continuation.tail := pause.continuation.tail ++ after }
-    return { res with combat, pending := some pending }
-  let ready := runCardTasks env pid stepIdx deferAutomatic cardWorkLimit after { res with combat }
+  let ready ← if let some pause := res.pending then do
+      let pending := { (pause.openAfterSetup combat) with continuation.tail := pause.continuation.tail ++ after }
+      if deferAutomatic || (!pending.automatic && !res.stream.any (fun (who, id, _) =>
+          who == pending.chooser && id == pending.choiceId)) then
+        pure { res with combat, pending := some pending }
+      else
+        let (ids, stream, sync) ← pending.selection combat res.stream res.sync
+        let (work, next) := applyChoiceTask env pending.actionOwner pending.chooser pending.action ids
+          (pending.continuation.resume ids) { res with combat, stream, sync, pending := none }
+        pure (runCardTasks env pending.actionOwner stepIdx deferAutomatic pending.fuel work next)
+    else pure (runCardTasks env pid stepIdx deferAutomatic cardWorkLimit after { res with combat })
   if let some err := ready.error then throw err
   return ready
 
