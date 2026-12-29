@@ -157,7 +157,7 @@ def _launch(row: dict, config: dict) -> None:
 
 def _site(run: dict) -> tuple:
     # WinRun kills the player after OnEnded. Compare location, not pre/post HP.
-    return run['current_act_index'], run['total_floor'], run['current_map_coord'], run['room_stack'][0]['model_id']
+    return run['current_act_index'], run['total_floor'], run['current_map_coord'], run['room_stack'][-1]['model_id']
 
 
 def _terminal(obs: dict, snap: dict, won: bool, action: dict, legal: dict) -> None:
@@ -399,10 +399,10 @@ class _Trace:
                 _require(self.pending is not None, 'answer without a pending choice')
                 _equal(payload['choice_id'], action['choice_id'], 'choice reply')
                 evidence = event['audit']
-                if self.pending['source'] == 'CardReward':
+                if self.pending['source'] in ('CardReward', 'FromChooseABundleScreen'):
                     _equal([evidence[k] for k in ('source', 'min', 'max', 'options')],
-                           ['CardReward', self.pending['min_select'], self.pending['max_select'],
-                            len(self.pending['options'])], 'reward offer bounds')
+                           [self.pending['source'], self.pending['min_select'], self.pending['max_select'],
+                            len(self.pending['options'])], 'offer bounds')
                 _equal(evidence['selected'], action['option_indices'], 'choice selection')
         self.inputs.clear()
 
@@ -436,13 +436,17 @@ class _Trace:
             if pending['source'] == 'CardReward':
                 _require({'id': 'DRAFT'} in self.modifiers and not pending['cancelable']
                          and pending['min_select'] == pending['max_select'] == 1, 'missing mandatory draft pick')
+            if pending['source'] == 'FromChooseABundleScreen':
+                _require(pending['cancelable'] is False and pending['min_select'] == pending['max_select'] == 1,
+                         'missing mandatory bundle pick')
         _require(oracle_audit._nat(audit['reward_depth']) and oracle_audit._nat(audit['pending_operations'])
                  and (audit['reward_depth'] > 0) == (obs['reward_set_id'] is not None)
                  and type(audit['rewards_complete']) is bool and isinstance(obs['rewards'], list),
                  'invalid reward or pending operation counters')
         if not audit['reward_depth']:
             _require(audit['rewards_complete'] and not obs['rewards']
-                     and (pending is not None or not audit['pending_operations']), 'unresolved native operation')
+                     and (pending is not None or obs.get('crystal_sphere') is not None or not audit['pending_operations']),
+                     'unresolved native operation')
         choices = snap['synchronizer_ids']['choice_ids']
         if choices or self.audit.reserved:
             _equal(choices, [len(self.audit.reserved)], 'choice cursor')
@@ -457,13 +461,13 @@ class _Trace:
                               ('game_mode', run['game_mode']), ('ascension', run['ascension_level']),
                               ('hp', player['current_hp']), ('reloads', self.reloads)):
             _equal(progress[key], expected, 'run progress ' + key)
-        if 'seed' in progress or self.modifiers or self.config.get('is_custom'):
-            for key, expected in (('seed', self.seed), ('character', self.character),
-                                  ('is_custom', self.config.get('is_custom', False)),
-                                  ('modifiers', self.modifiers), ('daily_date', self.config.get('daily_date'))):
-                _equal(progress[key], expected, 'run setup ' + key)
+        for key, expected in (('seed', self.seed), ('character', self.character),
+                              ('is_custom', self.config.get('is_custom', False)),
+                              ('modifiers', self.modifiers), ('daily_date', self.config.get('daily_date'))):
+            _equal(progress[key], expected, 'run setup ' + key)
         _equal(run['current_act_index'], self.act, 'current act')
-        room = run['room_stack'][0]
+        # RunState.CurrentRoom is _currentRooms.LastOrDefault (RunState.cs:178).
+        room = run['room_stack'][-1]
         _equal([room['room_class'], room['room_type']], [obs['room_type'], obs['room_kind']], 'current room')
         model = room['model_id']
         _equal(progress['room_id'], model.split('.', 1)[1] if model else None, 'room model')

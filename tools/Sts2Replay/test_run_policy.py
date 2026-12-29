@@ -64,6 +64,29 @@ class RunPolicyTest(unittest.TestCase):
     def decide(self, actions, obs=None, policy="survival", **kwargs):
         return choose(policy, obs or {}, actions, rng=self.rng, **kwargs)
 
+    def test_divination_uses_public_fog_and_does_not_loop_on_tool_toggles(self):
+        board = {"width": 5, "height": 4, "remaining": 2, "cleared": [[0, 0], [1, 1]], "tool": "big",
+                 "items": [{"kind": "curse", "revealed": False, "x": 3, "y": 2}]}
+        obs = {"crystal_sphere": board}
+        center = {"kind": "sphere_click", "x": 3, "y": 2}
+        edge = dict(center, x=0, y=3)
+        big = {"kind": "sphere_tool", "tool": "big"}
+        actions = [edge, center, big, dict(big, tool="small")]
+        self.assertNotIn("items", visible(obs)["crystal_sphere"])
+        self.assertEqual(self.decide(actions, obs), center)
+        board["items"][0].update(x=0, y=3)
+        self.assertEqual(self.decide(actions, obs), center)
+        self.assertEqual(self.decide(actions, obs, "adversarial"), edge)
+        board["tool"] = "small"
+        self.assertEqual(self.decide(actions, obs), big)
+
+    def test_bundle_uses_value_of_whole_pack_and_one_position(self):
+        obs = {"pending_choice": {"source": "FromChooseABundleScreen"}}
+        action = dict(kind="answer_choice", choice_id=11, min_select=1, max_select=1,
+                      options=[{"bundle": [{"entry": "ZAP"}, {"entry": "STRIKE_DEFECT"}]},
+                               {"bundle": [{"entry": "ZAP"}, {"entry": "GLACIER"}]}])
+        self.assertEqual(self.decide([action], obs), dict(kind="answer_choice", choice_id=11, option_indices=[1]))
+
     def test_script_fails_closed_even_with_a_single_target(self):
         for spec in (None, {"kind": "play_card"}, dict(self.attack, target_id=True), dict(self.attack, slot=0),
                      dict(self.attack, combat_card_index=9), dict(self.attack, target_id=2)):

@@ -22,6 +22,8 @@ def _phase(observation: dict, actions: list[dict]) -> str:
         return "choice"
     if observation["reward_set_id"] is not None:
         return "rewards"
+    if observation.get("crystal_sphere") is not None:
+        return "sphere"
     kinds = {action["kind"] for action in actions}
     if "advance_act" in kinds:
         return "next_act"
@@ -66,6 +68,8 @@ def observed(observation: dict, legal_actions: dict) -> dict:
                            "ascension_level": run["ascension_level"]}
         return result
     result["state"] = run_projection.observed(observation, "option")
+    if phase == "sphere":
+        result["crystal_sphere"] = observation["crystal_sphere"]
     if phase in ("event", "ancient"):
         result["event"] = observation["event_id"]
         if phase == "ancient":

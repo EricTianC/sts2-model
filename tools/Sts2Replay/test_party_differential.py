@@ -6,6 +6,16 @@ from . import party_differential as party
 
 
 class PartyProtocolTests(unittest.TestCase):
+    def test_wax_and_returned_cards_keep_their_kind_until_claimed(self):
+        offer = dict(kind="RelicReward", entry="POTION_BELT", pending=True)
+        with self.assertRaises(party.Untrusted):
+            party._reward(offer)
+        self.assertEqual(party._reward(dict(offer, is_wax=True)), {"wax_relic": "POTION_BELT"})
+        self.assertEqual(party._reward(dict(offer, is_wax=False)), {"relic": "POTION_BELT"})
+        self.assertIsNone(party._reward(dict(offer, pending=False)))
+        returned = dict(kind="SpecialCardReward", pending=True, entry="ZAP", upgrade_level=1)
+        self.assertEqual(party._reward(returned), {"special_card": ["ZAP", 1]})
+
     def test_simultaneous_choice_zero_is_scoped_to_the_owner(self):
         def choice(seat, cards):
             options = [{"entry": "STRIKE_IRONCLAD", "upgrade_level": 0, "option_index": i,

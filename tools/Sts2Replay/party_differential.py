@@ -115,9 +115,14 @@ def _reward(r: dict) -> dict | None:
         return {"cards": _cards(r["cards"], "index")}
     if kind == "GoldReward":
         return {"gold": r["amount"]}
-    items = {"RelicReward": "relic", "PotionReward": "potion", "WaxRelicReward": "wax_relic"}
-    if kind in items:
-        return {items[kind]: r["entry"]}
+    if kind == "PotionReward":
+        return {"potion": r["entry"]}
+    if kind == "RelicReward":
+        if type(r.get("is_wax")) is not bool:
+            raise Untrusted("missing or invalid reward relic wax flag")
+        return {"wax_relic" if r["is_wax"] else "relic": r["entry"]}
+    if kind == "SpecialCardReward":
+        return {"special_card": [r["entry"], _nat(r["upgrade_level"], "upgrade level")]}
     if kind == "CardRemovalReward":
         return {"remove": True}
     raise ValueError(f"unsupported native reward: {kind}")

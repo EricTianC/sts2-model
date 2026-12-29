@@ -2,11 +2,32 @@
 
 import unittest
 
-from . import run_decisions, run_script
+from . import run_decisions, run_projection, run_script
 from .test_run_replay import decisions
 
 
 class DecisionTests(unittest.TestCase):
+    def test_neow_bundle_preserves_duplicate_cards_and_position(self):
+        card = dict(entry="ANGER", upgrade_level=0)
+        prompt = dict(source="FromChooseABundleScreen", choice_id=3, min_select=1, max_select=1,
+                      options=[dict(option_index=0, bundle=[card, card]),
+                               dict(option_index=1, bundle=[dict(card, upgrade_level=1), card])])
+        offers = run_decisions.native_domains([dict(kind="answer_choice", choice=prompt)])
+        self.assertEqual(offers[0]["options"][1], {"bundle": [dict(entry="ANGER", upgrade=1),
+                                                             dict(entry="ANGER", upgrade=0)]})
+        for invalid in ([], [0, 1], [2]):
+            with self.assertRaises(ValueError):
+                run_decisions.resolve(offers, dict(kind="answer_choice", choice_id=3, option_indices=invalid))
+
+    def test_live_wax_identity_and_removal_are_not_plain_relics(self):
+        row = dict(successfully_selected=False, reward_type="Relic", kind="RelicReward", relic_id="RELIC.POTION_BELT")
+        with self.assertRaises(ValueError):
+            run_projection._reward(row)
+        self.assertEqual(run_projection._reward(dict(row, is_wax=True)), {"wax_relic": "POTION_BELT"})
+        self.assertEqual(run_projection._reward(dict(row, is_wax=False)), {"relic": "POTION_BELT"})
+        self.assertEqual(run_projection._reward(dict(successfully_selected=False, reward_type="RemoveCard")),
+                         {"remove": True})
+
     def test_target_identity_and_stale_play(self):
         raw = {"kind": "play_card", "hand_index": 0, "combat_card_index": 11,
                "entry": "BASH", "valid_targets": [3, 1]}

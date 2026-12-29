@@ -57,6 +57,7 @@ def _events() -> list[dict]:
     audit = dict(version=2, mode='natural_run', health=battle[-1]['oracle_audit']['health'], healthy=True,
                  reward_depth=0, rewards_complete=True, pending_choice_id=None, pending_operations=0)
     progress = dict(game_mode='Standard', ascension=0, act=0, act_id='OVERGROWTH', floor=1, act_floor=1,
+                    seed='AUDIT', character='IRONCLAD', is_custom=False, modifiers=[], daily_date=None,
                     current=coord, dominion=None, hp=player['current_hp'], reloads=0, room_id='NEOW',
                     has_run_ended=False, is_game_over=False, terminal=None, proof=None, is_victory_room=False,
                     has_run_save=True, can_reload_room=True)
@@ -117,6 +118,21 @@ class RunEvidenceTests(unittest.TestCase):
     def repack(self):
         self.write_trace()
         self.report['trace_sha256'] = campaign_store.digest(self.path)
+
+    def test_missing_setup_is_not_a_trusted_standard_run(self):
+        del self.rows[-1]['payload']['observation']['run_progress']['seed']
+        self.repack()
+        self.check('seed')
+
+    def test_event_subroom_uses_top_of_native_room_stack(self):
+        snap = self.rows[-1]['state_snapshot']['run_state']
+        parent = dict(room_class='EventRoom', room_type='Event', model_id='EVENT.DENSE_VEGETATION')
+        snap['room_stack'].insert(0, parent)
+        self.repack()
+        self.check()
+        snap['room_stack'].reverse()
+        self.repack()
+        self.check('room model')
 
     def test_diagnostic_cannot_hide_a_missing_room_snapshot(self):
         row = self.rows[6]

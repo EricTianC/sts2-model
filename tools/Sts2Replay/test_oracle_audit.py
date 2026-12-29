@@ -225,6 +225,18 @@ class OracleAuditTests(unittest.TestCase):
             self.assertEqual(_audit(rows)["trusted"], selected == [2], selected)
         reply["oracle_audit"]["max"] = 2
         self.assertEqual(_audit(rows)["oracle"], "INVALID")
+
+    def test_scroll_boxes_syncs_the_selected_bundle_not_the_first_card(self):
+        rows = _trace()
+        reply = rows[2]
+        reply["oracle_audit"] = dict(source="FromChooseABundleScreen", min=1, max=1, options=2, selected=[1])
+        reply["payload"]["indexes"] = [1]
+        self.assertTrue(_audit(rows)["trusted"])
+        for selected, synced in (([1], [0]), ([], [-1]), ([2], [2]), ([0, 1], [0, 1])):
+            reply["oracle_audit"]["selected"] = selected
+            reply["payload"]["indexes"] = synced
+            self.assertEqual(_audit(rows)["oracle"], "INVALID")
+
     def test_terminal_counters_and_patch_integrity_override_claimed_health(self):
         for field in ("game_errors_logged", "unobserved_task_exceptions", "network_attempts",
                       "off_thread_continuations", "deferred_calls_dropped"):

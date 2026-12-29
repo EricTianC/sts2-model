@@ -58,6 +58,7 @@ _FIELDS = {
     "choose_event_option": ("index",), "select_map_node": ("col", "row", "point_type"),
     "play_card": ("hand_index", "combat_card_index", "entry"), "use_potion": ("slot", "entry"),
     "discard_potion": ("slot", "entry"), "end_turn": (), "undo_end_turn": (),
+    "sphere_click": ("x", "y"), "sphere_tool": ("tool",),
     "claim_reward": ("reward_index",), "proceed_rewards": (), "buy": ("entry_id", "entry", "cost"),
     "rest": ("option",), "open_chest": (), "take_treasure": ("index",), "leave_room": (),
     "advance_act": (), "confirm_victory": (),
@@ -69,8 +70,14 @@ def _choice(choice: Record) -> Record:
     for index, c in enumerate(choice["options"]):
         if _nat(c["option_index"], "option_index") != index:
             raise ValueError("noncontiguous native options")
-        options.append({"entry": c["entry"], "upgrade": c["upgrade_level"],
-                        "deck_index": c["deck_index"], "combat_card_index": c["combat_card_index"]})
+        if choice.get("source") == "FromChooseABundleScreen":
+            if not c["bundle"]:
+                raise ValueError("empty bundle")
+            options.append({"bundle": [{"entry": card["entry"], "upgrade": _nat(card["upgrade_level"], "upgrade level")}
+                                       for card in c["bundle"]]})
+        else:
+            options.append({"entry": c["entry"], "upgrade": c["upgrade_level"],
+                            "deck_index": c["deck_index"], "combat_card_index": c["combat_card_index"]})
     minimum = _nat(choice["min_select"], "min_select")
     maximum = _nat(choice["max_select"], "max_select")
     if minimum > min(len(options), maximum):

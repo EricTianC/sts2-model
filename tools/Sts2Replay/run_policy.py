@@ -86,6 +86,10 @@ def visible(observation: dict) -> dict:
                        for p in player.get("potion_slots", []) if p.get("has_potion")]
     view["belt_full"] = "potion_slots" in player and len(view["potions"]) == len(player["potion_slots"])
     view["choice"] = _fields(observation.get("pending_choice") or {}, "source")
+    if (sphere := observation.get("crystal_sphere")) is not None:
+        # The audit sees all item positions; the player sees only cleared cells.
+        view["crystal_sphere"] = dict(_fields(sphere, "width", "height", "remaining", "tool"),
+                                      cleared=[tuple(c) for c in sphere["cleared"]])
     view["event_options"] = [_fields(o, "index", "is_proceed", "entry", "text_key", "relic_id")
                              for o in observation.get("event_options") or []]
     if not view.get("in_combat", bool(combat)):
@@ -171,6 +175,10 @@ def _choose_cards(action: dict, view: dict, coverage: dict, adversarial: bool) -
     options = action["options"]
     if adversarial:
         return _answer(action, list(range(len(options) - 1, len(options) - high - 1, -1)))
+    if options and "bundle" in options[0]:
+        def weight(i: int) -> int:
+            return sum(_card_weight(coverage, c) for c in options[i]["bundle"])
+        return _answer(action, [max(range(len(options)), key=weight)])
     source = view["choice"].get("source")
     deck = any(o.get("deck_index") is not None for o in options)
     remove = deck and source in ("FromDeckGeneric", "FromDeckForTransformation")
@@ -317,6 +325,10 @@ def _deck_choice(action: dict, view: dict, deck: _Deck) -> dict:
     low, high = _bounds(action)
     options = action["options"]
     source = view["choice"].get("source")
+    if options and "bundle" in options[0]:
+        def score(i: int) -> int:
+            return sum(deck.value(c) for c in options[i]["bundle"])
+        return _answer(action, [max(range(len(options)), key=score)])
     if any(o.get("deck_index") is not None for o in options):
         remove = source in ("FromDeckGeneric", "FromDeckForTransformation")
         key = deck.remove if remove else deck.upgrade
@@ -603,7 +615,26 @@ def _room_rank(a: dict, view: dict, coverage: dict, adversarial: bool, low_hp: b
     raise PolicyError(f"unsupported action: {kind}")
 
 
+def _divine(actions: list[dict], board: dict, adversarial: bool) -> dict:
+    clicks = [a for a in actions if a["kind"] == "sphere_click"]
+    if not clicks:
+        raise PolicyError("no hidden divination center")
+    if board["tool"] == "small" and not adversarial:
+        return next(a for a in actions if a["kind"] == "sphere_tool" and a["tool"] == "big")
+    cleared = set(board["cleared"])
+    width, height = board["width"], board["height"]
+
+    def area(action: dict) -> int:
+        x, y = action["x"], action["y"]
+        return sum((i, j) not in cleared for i in range(max(0, x - 1), min(width, x + 2))
+                   for j in range(max(0, y - 1), min(height, y + 2)))
+
+    return (min if adversarial else max)(clicks, key=area)
+
+
 def _ranked(actions: list[dict], view: dict, coverage: dict, adversarial: bool, survival: bool) -> dict:
+    if "crystal_sphere" in view:
+        return _divine(actions, view["crystal_sphere"], adversarial)
     deck = None
     if survival and "deck" in view:
         hurt = 10 * view.get("current_hp", 1) <= 7 * view.get("max_hp", 1)

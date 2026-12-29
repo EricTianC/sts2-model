@@ -48,7 +48,14 @@ def _reward(reward: dict) -> dict:
     if kind == "Potion":
         return {"potion": protocol.entry(reward["potion_id"], "POTION")}
     if kind == "Relic":
-        return {"relic": protocol.entry(reward["relic_id"], "RELIC")}
+        wax = reward.get("is_wax")
+        # Only live menus can contain Toy Box's open offer. Earlier recorder
+        # combat rows carry no kind and predate IsWax extraction.
+        if ("kind" in reward or "is_wax" in reward) and type(wax) is not bool:
+            raise ValueError("missing or invalid reward relic wax flag")
+        return {"wax_relic" if wax else "relic": protocol.entry(reward["relic_id"], "RELIC")}
+    if kind == "RemoveCard":
+        return {"remove": True}
     if kind == "SpecialCard":
         return {"special_card": _card(reward["card"])}
     if kind == "Card":

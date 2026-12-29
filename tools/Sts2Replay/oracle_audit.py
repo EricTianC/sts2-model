@@ -95,6 +95,11 @@ def _selection(payload: dict, evidence: dict) -> int:
             expected = selected or [-1]
             if evidence["max"] != 1:
                 raise ValueError("choice screen bounds")
+        elif source == "FromChooseABundleScreen":
+            # ScrollBoxes.cs calls FromChooseABundleScreen with canSkip=false.
+            if evidence["min"] != 1 or evidence["max"] != 1 or len(selected) != 1:
+                raise ValueError("mandatory bundle selection")
+            expected = selected
         elif source == "CardReward" or source in _GRID_SOURCES:
             # Draft.OfferRewards sets CanSkip=false; CardReward defaults to true.
             if source == "CardReward" and (evidence["min"] not in (0, 1) or evidence["max"] != 1):
