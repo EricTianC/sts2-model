@@ -131,7 +131,9 @@ private def ancientVisit (run : PartyRun) (seq : Nat) (a : Ancient) : Playback P
 private def play (request : Request) (fight : PartyBattle → List Json → Playback Driver) : Playback Unit := do
   unless request.schema == "sts2.run-input.v2" && !request.rooms.isEmpty do throw "invalid run request"
   let cfg ← checked (RunConfig.parse request.gameMode request.ascension)
-  let start ← checked (prepareRecordedRun request.seed request.character request.epochs request.seen request.runs cfg)
+  let account : RunAccount := { unlocks := {
+    revealedEpochs := request.epochs, seenEncounters := request.seen, numberOfRuns := request.runs } }
+  let start ← checked (prepareRunRequest (.seeded request.seed cfg [request.character]) account)
   let initial ← checked start.begin
   let mut run ← ancientVisit initial request.startSeq request.ancient
   for room in request.rooms do

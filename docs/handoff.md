@@ -14,7 +14,7 @@
 
 ## 从现有见证定位第一处差异
 
-- **开局或路线不同**：看 [SeededRun](../Sts2Model/Content/Encounters/SeededRun.lean)。`prepareSeededRun` 假设全解锁、全发现，抽好房间后尚未入幕；地图预览不消费房间。`begin` 才进入首幕。已有地图的 `toExpedition` 只接标准单人，不能据此验证恐惧领域。实录走 `prepareRecordedRun`，先核对账号输入，不用全解锁替换缺失证据。
+- **开局或路线不同**：看 [SeededRun](../Sts2Model/Content/Encounters/SeededRun.lean)。`prepareSeededRun` 假设全解锁、全发现，抽好房间后尚未入幕；地图预览不消费房间。`begin` 才进入首幕。已有地图的 `toExpedition` 只接标准单人，不能据此验证恐惧领域。实录和实时对照都用 `prepareRunRequest` 并显式传入 `RunAccount`；缺少探索证据时不得改用全解锁。
 - **选项、价格或同步编号不同**：从 [DecisionPoint](../Sts2Model/Run/Decision.lean) 查同一席位当时的合法动作，再对照[房间决策](../Sts2Tests/RoomDecisionTests.lean)和[战斗决策](../Sts2Tests/CombatDecisionTests.lean)。例如[双人恐惧见证](../Sts2Tests/DecisionTests.lean)用 `05MF1ERX5VEU`、`SILENT FOOL`，席位 0 在 Neow 取 `PRECISE_SCISSORS`：等待期间牌组不变，队友不能代答，正确应答只提交一次。角色和开局构造见 [RunFixture](../Sts2Tests/Fixtures/RunFixture.lean)。
 - **战后账目或进度不同**：分别比较 `PartyRun` 的共享世界、`RunSession` 的同步器、`PartySeat` 的个人进度。沿[结算见证](../Sts2Tests/PartySettlementTests.lean)和[提交约束](../Sts2Proofs/PartySettlement.lean)查写入点；不要在 `RunReplay` 补金币、生命、选牌编号或满栏奖励。分段执行与连续执行的关系见[决策证明](../Sts2Proofs/Decision.lean)。
 

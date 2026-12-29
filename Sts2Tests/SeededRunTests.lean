@@ -82,11 +82,15 @@ private def neow : Except String Bool := do
   return offers.map (·.entry) == ["LAVA_ROCK", "PHIAL_HOLSTER", "NEOWS_BONES"] && v.currentHp == 77 &&
     v.nav.runState.rngSet == r.rngSet && rewards.counter == 0 && rewards.state.s0 == 13294626903010998300
 
+private def progress (epochs seen : List String) (runs : Nat) : RunAccount :=
+  { unlocks := { revealedEpochs := epochs, seenEncounters := seen, numberOfRuns := runs } }
+
 -- Partial progression: no alternate act, one boss already seen, independent
 -- shared / class gates. The same unlocks must survive the transition to Neow.
 private def recordedProgress : Except String Bool := do
   let epochs := ["NEOW_EPOCH", "IRONCLAD2_EPOCH", "IRONCLAD3_EPOCH", "POTION1_EPOCH", "EVENT3_EPOCH"]
-  let r ← prepareRecordedRun "TEST" "IRONCLAD" epochs ["VANTOM_BOSS"] 1 (.standard 0)
+  let r ← prepareRunRequest (.seeded "TEST" (.standard 0) ["IRONCLAD"])
+    (progress epochs ["VANTOM_BOSS"] 1)
   let [seat] := r.party | return false
   let s ← (← r.begin).atSeat 0
   let .ancient (.choosing "NEOW" _ _ _) := s.phase | return false
@@ -101,8 +105,9 @@ private def recordedProgress : Except String Bool := do
     seat.player.playerId == 1 && seat.player.creatureId == 0 && !allCharacterPoolsUnlocked seat.player &&
     cards.contains "MOLTEN_FIST" && !cards.contains "BLOOD_WALL" &&
     potions.contains "BEETLE_JUICE" && !potions.contains "BLOOD_POTION" &&
-    !(prepareRecordedRun "TEST" "SILENT" epochs [] 1 (.standard 0)).isOk &&
-    !(prepareRecordedRun "TEST" "IRONCLAD" ("UNDERDOCKS_EPOCH" :: epochs) [] 1 (.standard 0)).isOk
+    !(prepareRunRequest (.seeded "TEST" (.standard 0) ["SILENT"]) (progress epochs [] 1)).isOk &&
+    !(prepareRunRequest (.seeded "TEST" (.standard 0) ["IRONCLAD"])
+      (progress ("UNDERDOCKS_EPOCH" :: epochs) [] 1)).isOk
 
 private def lateEpochs :=
   ["UNDERDOCKS_EPOCH", "NEOW_EPOCH", "OROBAS_EPOCH", "DARV_EPOCH",
@@ -117,7 +122,8 @@ private def seenBosses :=
 -- Standard A10 Silent, run_20261229_031017. Only the relevant account gates
 -- and discovery history are inputs; the choices remove deck indices 4 and 9.
 private def recordedA10 : Except String Bool := do
-  let r ← prepareRecordedRun "QJU5D2Y0S3ZD" "SILENT" lateEpochs seenBosses 91 (.standard 10)
+  let r ← prepareRunRequest (.seeded "QJU5D2Y0S3ZD" (.standard 10) ["SILENT"])
+    (progress lateEpochs seenBosses 91)
   let party ← r.begin
   let before ← party.atSeat 0
   let .ancient (.choosing "NEOW" offers _ _) := before.phase | return false
@@ -143,7 +149,7 @@ private def recordedA5 : Except String Bool := do
      ("UDAY7FP3EKAR", "SILENT", 93, 114, 56, ["THE_KIN_BOSS", "KAISER_CRAB_BOSS", "AEONGLASS_BOSS"],
         ["FISHING_ROD", "STONE_HUMIDIFIER", "NEOWS_BONES"])]
   cases.allM fun (seed, hero, runs, draws, hp, bosses, relics) => do
-    let r ← prepareRecordedRun seed hero a5Epochs seenBosses runs (.standard 5)
+    let r ← prepareRunRequest (.seeded seed (.standard 5) [hero]) (progress a5Epochs seenBosses runs)
     let s ← (← r.begin).atSeat 0
     let .ancient (.choosing "NEOW" offers _ _) := s.phase | return false
     let [p] := s.nav.runState.players | return false
@@ -156,7 +162,8 @@ private def recordedA5 : Except String Bool := do
 -- overrides the Standard draw but never the Dread draw, even with the same account.
 private def modeDiscovery : Except String Bool := do
   let seen := seenBosses.erase "WATERFALL_GIANT_BOSS"
-  let start := prepareRecordedRun "MJHXZR7MVPYZ" "DEFECT" ("DREAD_EPOCH" :: a5Epochs) seen 92
+  let account := progress ("DREAD_EPOCH" :: a5Epochs) seen 92
+  let start := fun cfg => prepareRunRequest (.seeded "MJHXZR7MVPYZ" cfg ["DEFECT"]) account
   let standard ← start (.standard 10)
   let dread ← start ⟨.dread,10⟩
   return standard.first.rooms.boss == some "WATERFALL_GIANT_BOSS" &&
@@ -311,7 +318,7 @@ private def profileBoundary : Except String Bool := do
     !(team.toExpedition {}).isOk && !(dread.toExpedition {}).isOk && !(blitz.toExpedition {}).isOk &&
     [RunConfig.standard 11, ⟨.dread,9⟩, ⟨.blitz,6⟩, ⟨.daily,0⟩].all fun cfg =>
       !(prepareSeededRun "TEST" cfg ["IRONCLAD"]).isOk &&
-      !(prepareRecordedRun "TEST" "IRONCLAD" ["NEOW_EPOCH"] [] 1 cfg).isOk
+      !(prepareRunRequest (.seeded "TEST" cfg ["IRONCLAD"]) (progress ["NEOW_EPOCH"] [] 1)).isOk
 
 private def invalidParty : Bool :=
   [RunConfig.standard 0, .standard 10, ⟨.dread,10⟩].all fun profile =>

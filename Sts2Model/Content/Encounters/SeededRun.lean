@@ -229,12 +229,6 @@ def prepareSeededRun (seed : String) (profile : RunConfig) (characters : List St
     (firstCreature : CreatureId := 101) : Except String SeededRun :=
   prepareRunRequest (.seeded (canonicalSeed seed) profile characters) none firstCreature
 
-/-- Original recordings expose SerializableUnlockState but not the account's
-    discovered-act list. Require an encounter witness when ambiguous. -/
-def prepareRecordedRun (seed character : String) (epochs seen : List String) (runs : Nat)
-    (profile : RunConfig) : Except String SeededRun :=
-  prepareRunRequest (.seeded seed profile [character])
-    (some { unlocks := { revealedEpochs := epochs, seenEncounters := seen, numberOfRuns := runs } })
 
 private def SeededRun.initialState (run : SeededRun) (index : Nat) : Except String RunState := do
   let first :: _ := run.party | throw "missing starting player"
