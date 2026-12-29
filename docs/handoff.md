@@ -24,4 +24,4 @@
 
 **进度或模式不同**：先查 `prepareRunRequest`，再看 [RunModeTests](../Sts2Tests/RunModeTests.lean)、[教学奖励](../Sts2Model/Content/Encounters/Tutorial.lean)与[闪击商店](../Sts2Model/Run/Expedition/BlitzMerchant.lean)。解锁 Underdocks 不代表到访过；缺少到访记录且无法由遭遇证明时必须补录 `discovered_acts`，不能猜。每日局比较服务器日期、人数与两端独立抽到的配置。自订局先核对修饰符的实际顺序及角色参数。
 
-仍需区分三类证据：闪击、恐惧和不同账号的本地原生轨迹；真实 UI 对同一输入的录制；真实联机的时序与断线恢复。前者不能替代后两者。优先补齐缺失分支和第一处分歧，不重复抄录持续变化的测试总数。
+同一份大厅输入可用[多人驱动](../tools/Sts2Replay/README.md)运行。先查各席位原生校验和，再查第一个分歧动作。若仅终局格挡不同，区分战胜清场和战败回调。无头单机、本地多进程、真实 UI 和公网联机的证据不能相互替代。优先补齐缺失分支和第一处分歧，不重复抄录持续变化的测试总数。

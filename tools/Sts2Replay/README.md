@@ -99,7 +99,8 @@ play --id dread --seed DLL15QA22R --character SILENT --game-mode Dread
 play --id blitz --seed ABC122 --game-mode Blitz --ascension 5
 play --id custom --seed ABC122 --modifier DRAFT --modifier CHARACTER_CARDS:FOOL
 play --id daily --daily-date 2026-01-02
-play --id checked --seed ABC122 --policy search --max-nodes 1000 --max-depth 80
+play --id standard-win --seed KA2HZ6TMHNGT --character DEFECT --ascension 0 \
+  --policy search --policy-seed 3714684086004835426 --max-nodes 4800 --max-depth 160
 play --id same-input --replay "$D/normal.json"
 play --id double-boss --replay contrib/examples/DoubleBossA10.json
 ```
@@ -130,9 +131,17 @@ uv run python -m tools.Sts2Replay.run_campaign recheck --dir "$D/archive" --id r
 uv run python -m tools.Sts2Replay.party_differential --seed PARTY13 \
   --characters IRONCLAD SILENT DEFECT --ascension 0 --policy attack \
   --out "$D/party.json" --trace "$D/party.ndjson"
+uv run python -m tools.Sts2Replay.party_differential --seed PARTY13 \
+  --characters IRONCLAD SILENT --game-mode Blitz --ascension 5 --out "$D/blitz-party.json"
+uv run python -m tools.Sts2Replay.party_differential --daily-date 2024-02-29 \
+  --player-count 3 --out "$D/daily-party.json"
+uv run python -m tools.Sts2Replay.party_differential --seed PARTY13 \
+  --characters IRONCLAD SILENT --modifier SEALED_DECK --out "$D/sealed-party.json"
 ```
 
-`--characters` 按座位给出 2–4 个角色。`--script` 允许显式重放带座位的行动，`--policy pass` 用于观察无人出牌的交接。每名玩家有自己的命令、投票和选择编号，整队共享地图、敌方回合、战利品和同步流。该入口运行同进程多席原生会话，不将模拟席位称为多个联网客户端的录制。
+`--characters` 按座位给出 2–4 个角色。`--script` 允许显式重放带座位的行动，`--policy pass` 用于观察无人出牌的交接。每名玩家有自己的命令、投票和选择编号，整队共享地图、敌方回合、战利品和同步流。每日只给服务器日期和人数；不要再传种子或角色。自订、闪击与恐惧沿用单人建局规则。输出文件必须是新路径。
+
+原生主机为每个客席启动独立进程，通过本地测试传输层转交序列化数据包。对拍检查各端校验和、同步状态与 Lean 投影。它能暴露结算和跨席乱序问题，但不能替代真实网络的断线、延迟和 UI 录制。
 
 一席倒下不代表整队败北。伤害结算时先停用该席资源，若该席正在结算卡牌或药水，移动牌堆要等最外层效果返回。其他席位可继续操作，复活后再恢复监听。
 

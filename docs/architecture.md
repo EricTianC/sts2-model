@@ -92,7 +92,7 @@ flowchart TD
    - 选牌暂停点统一为 `awaitChoice`，纯数据 `ChoiceMeta` 与运行态续体分层，`seek` / `forkTimeline` 通过重演保持严格确定性与关键帧等价。
    - 普通命令、基础命令和续体共用 [CardPile.lean](../Sts2Model/Command/CardPile.lean) 的 `addToCombatPile`：牌堆和持有者箭槽一起更新。命令负责选择目的堆与位置、移除来源，并在入堆后通知监听者；批量入堆仅用于中途无回调的情形。
    - 首次入堆通过 `enterCombatPile` 记录战斗共享的登记顺序。内部实例号可被能力、球或未选中的候选牌消耗，不等于网络卡牌编号。出牌、选牌和牌堆投影共用同一映射，移堆和复洗不重复登记。
-   - `stableShuffleCards` 用 [NativeSort](../Sts2Model/Core/NativeSort.lean) 复现 .NET `List.Sort` 的同键次序，再按原版消耗一次父流。局外随机升级和战斗复洗共享此入口。
+   - `stableShuffleCards` 用 [NativeSort](../Sts2Model/Core/NativeSort.lean) 复现 .NET `List.Sort` 的同键次序，再按原版消耗一次父流。局外随机升级和战斗复洗共享此入口。 同名、同升级的 `GUILTY` 仍可能有不同的剩余战斗数，重放要保留 `CombatsSeen`，不能按实例编号打破平局。
    - [CreatureCmd.lean](../Sts2Model/Command/CreatureCmd.lean) 的 `resolveConfirmedDeath` 统一处理伤害、直接处决、次要敌人和宠物死亡。`enemies` 是仍在场的实体，不是死亡记录；可复活者和正在结算自身动作的死者仍可能在场。同步攻击和怪物行动共享 `actingCreatures`，最外层退出时复查离场条件。
 
 3. **五合一 `CardDef` 与 718 全量造牌**（[Sts2Model/Content/Types.lean](../Sts2Model/Content/Types.lean)、[Sts2Model/Content/Cards/](../Sts2Model/Content/Cards/Verify.lean)）
@@ -113,9 +113,9 @@ flowchart TD
    - `Timeline` 用 `execEnemyTurnResumable` 执行整回合；`Driver` 分席执行到首次暂停或完成。自动出牌和普通出牌共用 `CardTask`；选择后延续原批次和监听者快照，不重放抽牌或样本选择，已结束的战斗保留当次胜负。
    - 敌方行动中的受击抽牌也可暂停。保留当前伤害批次、未完成的攻击和原敌方名单的尾部；最后一个动作完成前不进入玩家回合。
    - [Combat.Driver](../Sts2Model/Combat/Driver.lean) 持有战斗、队列、选择游标和挂起动作。单人、队伍和录像共享玩家输入、恢复与换边决策。回放只负责网络身份映射、输入解码和检查点投影；局外驱动在最后一名玩家就绪后继续到下一回合或终局。
-   - 选牌按选择者预留同步编号，空候选和强制全选也占号；私有选择器不占号。自动阶段的队列恢复不提交玩家答案。开场自动结束仍先发布玩家回合开始，再汇合后置任务与换边。
+   - 选牌按选择者预留同步编号，空候选和强制全选也占号；私有选择器不占号。自动阶段的队列恢复不提交玩家答案。开场自动结束仍先发布玩家回合开始，再汇合后置任务与换边。 伤害监听触发的抽牌也逐张通知能力。例如中毒触发百年积木时，混乱在回合清牌前消耗费用随机流。
    - 玩家回合结束分两段：`execPlayerTurnEndPhaseOne` 执行自动出牌、手牌结算和 `BeforeFlush`，`execAfterPlayerTurnPhaseOne` 从该状态继续弃牌、换边及下一回合。整回合执行与录像的 `advance_turn` 共用两段，不重复调用钩子。致命一击后仍在战斗中的 `AfterCardPlayed` 可消耗生成流并记入历史；禁止新牌入堆不等于取消抽样。
-   - 死亡命令完成免死和清理后发布待败，阶段检查再消费胜负。末击后的选样照常推进，实际自动出牌由命令拒绝。额外回合以 `extraTurnPlayers` 指定席位，不能从回合计数反推。
+   - 死亡先检查免死。一席倒下立即退出回合；其卡牌或药水仍在结算时，牌堆清理延至最外层效果返回。全队待败由阶段检查消费。末击后的选样照常推进，实际自动出牌由命令拒绝。额外回合以 `extraTurnPlayers` 指定席位，不能从回合计数反推。
    - `AfterSideTurnEnd` 产生的玩家待败不在弃牌阶段消费。普通换边先执行敌方回合开始的格挡清理，再检查终局，败北时不执行敌方招式。阶段一手牌结算造成的败北则不换边。
    - 玩家侧开场先处理 `BeforeSideTurnStart`（含非玩家首轮 Plating），再公布敌人意图。确定性分支同样依赖当时的战场；除显式改招外，执行已公布的招式。敌方阻塞选择随 `advance_turn` 输入，与下一玩家回合的可暂停选择共用各玩家的选择编号。
    - 选招和行动看在场名单，不按 HP、能否命中或是否阻止胜利筛选。行动按敌方快照顺序，轮到时重查在场及本轮召唤标志。`MonsterStateMachine.needsIntent` 区分同轮补全和正常换轮：后者允许已行动的怪物从可转出的强制状态继续选招。幻象复活和眩晕是临时招式，共用行动清理和后继选招。
@@ -152,3 +152,5 @@ flowchart TD
 `PartyBattle.settle` 先提交共享战斗流、队列号与选择同步器，再逐席复用 `Expedition` 胜利钩子和掉落逻辑。个人赔率、库存和奖励互不覆盖，跨席位传递实例游标与共享袋。`PartyTreasure` 在开箱和分配之间保留一份共享展示，所有席位提交后才分配。最后一个首领以地图坐标而不是房间类型识别。`Sts2Sim.PartyReplay` 只解析选择，不能注入敌人、物品、地图或战果。
 
 单人保留原有战斗初始化。多人逐席执行至暂停或完成，再分派一次全队回合钩子。各席位独立保留选牌续体。恢复动作使用新的全局动作号，选择号由各玩家独立预留。最后一位存活玩家准备完毕且无待选项时，执行敌方回合。`Sts2Proofs/PartyCombat.lean` 证明格挡和能力的缩放边界、等待条件及恢复动作编号的单调性。
+
+[多人入口](../tools/Sts2Replay/party_differential.py)把同一份大厅输入分别交给 [Lean 会话](../Sts2Sim/PartySession.lean)和[原生主机](../tools/Sts2HeadlessOracle/HeadlessSession.Party.cs)。每日双方按日期和人数各自生成阵容。每个原生客席单独启动，使用[本地传输](../tools/Sts2HeadlessOracle/HeadlessSession.PartyTransport.cs)转发游戏数据包；每步检查席位、同步号与校验和。投票时，个人选牌与其他玩家的地图选择互不覆盖；闪击商店还要核对剩余次数与诅咒。
