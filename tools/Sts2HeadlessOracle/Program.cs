@@ -93,6 +93,7 @@ internal static class Program
             Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
         };
         using var session = new HeadlessSession();
+        if (session.RunPartyPeer(protocolOut)) return 0;
 
         string? line;
         while ((line = Console.In.ReadLine()) != null)
@@ -108,14 +109,21 @@ internal static class Program
                 string cmd = req["cmd"]?.GetValue<string>()
                     ?? throw new ArgumentException("Request missing 'cmd'.");
 
+                if (session.HasParty && cmd is "reset" or "step" or "observe" or "legal_actions" or "export_trace" or "invoke_probe")
+                    throw new InvalidOperationException("Use party_step, party_observe or party_reset in a party worker.");
                 switch (cmd)
                 {
                     case "describe_capabilities":
-                        response = new JsonObject
-                        {
-                            ["ok"] = true,
-                            ["capabilities"] = HeadlessSession.DescribeCapabilities()
-                        };
+                        var capabilities = HeadlessSession.DescribeCapabilities();
+                        capabilities["multiplayer_supported"] = true;
+                        foreach (string command in new[] { "party_reset", "party_step", "party_observe" })
+                            capabilities["commands"]!.AsArray().Add(command);
+                        response = new JsonObject { ["ok"] = true, ["capabilities"] = capabilities };
+                        break;
+                    case "party_reset":
+                    case "party_step":
+                    case "party_observe":
+                        response = session.PartyCommand(cmd, req);
                         break;
                     case "reset":
                         response = session.Reset(req);
