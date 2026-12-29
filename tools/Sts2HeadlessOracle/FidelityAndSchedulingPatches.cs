@@ -19,6 +19,7 @@ using MegaCrit.Sts2.Core.Models.Events;
 using MegaCrit.Sts2.Core.Models.Monsters;
 using MegaCrit.Sts2.Core.Models.Powers;
 using MegaCrit.Sts2.Core.Models.Relics;
+using MegaCrit.Sts2.Core.Nodes;
 using MegaCrit.Sts2.Core.Nodes.Vfx;
 using MegaCrit.Sts2.Core.Platform.Null;
 using MegaCrit.Sts2.Core.Rooms;
@@ -171,6 +172,19 @@ internal static class FidelityAndSchedulingPatches
                 PatchCategory.Plumbing,
                 "Omit only local scene presentation (portrait, sound and rumble); keep the complete event callback.");
         }
+
+        // NGame.cs:1305–1308 is only screen trauma. Keep all gameplay before
+        // and after each call, including Nab's curse and Combine's removal.
+        foreach (var (type, method) in new[]
+        {
+            (typeof(PunchOff), "Nab"),
+            (typeof(Amalgamator), "CombineStrikes"),
+            (typeof(Amalgamator), "CombineDefends"),
+        })
+            PatchLedger.Transpiler($"event-shake-{type.Name}-{method}",
+                AccessTools.AsyncMoveNext(AccessTools.DeclaredMethod(type, method)),
+                PatchLedger.M(typeof(FidelityAndSchedulingPatches), nameof(RemoveScreenShake)),
+                PatchCategory.Plumbing, "Discard scene-only NGame.ScreenShakeTrauma calls.");
 
         PatchLedger.Transpiler("jungle-maze-debug-audio",
             AccessTools.AsyncMoveNext(AccessTools.DeclaredMethod(typeof(JungleMazeAdventure), "SafetyInNumbers")),
@@ -400,6 +414,31 @@ internal static class FidelityAndSchedulingPatches
             PatchLedger.M(typeof(FidelityAndSchedulingPatches), nameof(HasEventScene)), calls, "event-scene");
 
     public static bool HasEventScene(Player? _) => false;
+
+    // PunchOff.cs:109, Amalgamator.cs:46,49,60,63. Pop the strength and
+    // receiver in place of the callvirt (the headless NGame.Instance is null).
+    public static IEnumerable<CodeInstruction> RemoveScreenShake(IEnumerable<CodeInstruction> instructions,
+        MethodBase __originalMethod)
+    {
+        var shake = AccessTools.DeclaredMethod(typeof(NGame), nameof(NGame.ScreenShakeTrauma));
+        int count = 0;
+        foreach (var instruction in instructions)
+        {
+            if (!instruction.Calls(shake))
+            {
+                yield return instruction;
+                continue;
+            }
+            count++;
+            instruction.opcode = OpCodes.Pop;
+            instruction.operand = null;
+            yield return instruction;
+            yield return new CodeInstruction(OpCodes.Pop);
+        }
+        int expected = __originalMethod.DeclaringType!.DeclaringType == typeof(PunchOff) ? 1 : 2;
+        if (count != expected)
+            throw new InvalidOperationException($"{__originalMethod}: expected {expected} shake calls, found {count}.");
+    }
     // JungleMazeAdventure.cs:94 calls a scene singleton without a null check.
     // Do not skip the option, intercept GainGold or catch its exceptions.
     public static IEnumerable<CodeInstruction> RemoveOneShotAudio(IEnumerable<CodeInstruction> instructions)
