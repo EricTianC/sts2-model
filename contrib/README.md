@@ -1,8 +1,9 @@
-# Lean 下游示例
+# 下游示例
 
-从 [Mod 指南](../docs/modder_guide.md) 的三条命令开始。两个文件独立运行，不属于默认 Lake 构建或 `lake test`；主库不导入 `contrib/`。
+两个 Lean 示例可按 [Mod 指南](../docs/modder_guide.md)独立运行。原版对照另需本机游戏程序集。`contrib/` 不参与默认构建，核心库也不导入这里的内容。
 
 - [ModTemplates.lean](examples/ModTemplates.lean)：给原版环境加能力、遗物和双资源攻击牌，检查支付、升级、拒绝与注册顺序。包含局部定理和可执行场景。
 - [ReplayAnalyzerExample.lean](examples/ReplayAnalyzerExample.lean)：估算易伤提前的收益，分叉重放，再按深度搜索出牌顺序。输出来自合成战斗，不是原版录制。
+- [DoubleBossA10.json](examples/DoubleBossA10.json)：故障机器人，自订 A10，种子 `CLAW0025`。文件只含开局配置和 640 个玩家命令。按[连续决策差分](../tools/Sts2Replay/README.md#连续决策差分)的 `double-boss` 示例，从头核对全部三幕、连续两位终幕首领和最终确认。它不是带预置胜负的快照，也不计入标准难度的随机抽样。
 
 按种子提交动作见[队伍重放](../docs/modder_guide.md#队伍重放)；处理录制文件、做差分或查看时间线见 [Sts2Replay](../tools/Sts2Replay/README.md)。

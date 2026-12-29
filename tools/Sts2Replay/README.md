@@ -40,7 +40,9 @@ uv run python tools/Sts2Replay/differential.py <file> --combat 1 --witness --out
 uv run python tools/Sts2Replay/differential.py case.json --verify-witness
 ```
 
-Worker 协议为 `sts2.replay-input.v4`。步骤使用独立的 `stepId` 与可选 `checkpointSeq`，支持多人交互、Dread 局、已建模附魔/费用修饰、纯局外遗物、暂停与逆序恢复、`GenericHookGameAction` 选牌；缺少必要字段、未知模式、未建模的每日修饰符或未知内容会显式报错或标记 `unsupported`。 单战与单步输入的 `gameMode` 取 `Standard`、`Dread`、`Blitz`、`Daily`，与 `ascensionLevel` 一同校验。
+`--witness` 对照不可更改的录制检查点，只缩短模型输入。它不证明原版也执行了删减后的路线。整局反例用[双端缩减](#连续决策差分)，单战提取不再删除已通过双端复验的命令。
+
+Worker 协议为 `sts2.replay-input.v4`。步骤使用独立的 `stepId` 与可选 `checkpointSeq`，支持多人交互、Dread 局、已建模附魔/费用修饰、纯局外遗物、暂停与逆序恢复、`GenericHookGameAction` 选牌；缺少必要字段、未知模式、未建模的每日修饰符或未知内容会显式报错或标记 `unsupported`。单战与单步输入的 `gameMode` 取 `Standard`、`Dread`、`Blitz`、`Daily`，与 `ascensionLevel` 一同校验。
 
 从队列执行的出牌会再次判定是否可打。若原版取消，保留 `cancelled_play` 检查点；模拟器不接收取消结果。触发动画期间，先验证 HUD 显示阈值与 Normal 状态，再按实录私有计数对照逻辑余数和待触发状态，避免用一秒的动画持续时间推断出牌数量。
 
@@ -99,6 +101,7 @@ play --id custom --seed ABC122 --modifier DRAFT --modifier CHARACTER_CARDS:FOOL
 play --id daily --daily-date 2026-01-02
 play --id checked --seed ABC122 --policy search --max-nodes 1000 --max-depth 80
 play --id same-input --replay "$D/normal.json"
+play --id double-boss --replay contrib/examples/DoubleBossA10.json
 ```
 
 - 标准局 A0–A10，恐惧固定 A10，闪击 A0–A5。`--custom` 是独立开关，不是第四种可选难度；重复 `--modifier` 会自动打开它。自订开局先按原版菜单排序并检查互斥组。每日挑战只给服务器日期，角色、进阶、修饰符和种子由两端各自计算，不能另传种子或角色。
@@ -106,6 +109,7 @@ play --id same-input --replay "$D/normal.json"
 - `--recording FILE [--resume FILE]` 把 UI 实录翻译成玩家命令，在全新的无头宿主和 Lean 工作进程中同步执行。只要离线检查点，改用[单人连续回放](#单人连续回放)。`--replay REPORT` 只复用建局输入和命令，不信任原报告的结论。
 - 自动策略有 `survival`、`random_legal`、`coverage_guided`、`adversarial`、`search`。`--policy-seed` 与游戏种子独立；`--limit` 限制整局命令数。搜索在单人战斗入口读取模型状态，用原始动作重放至战斗胜利才执行该方案。局外和未求解战斗改用生存策略，报告单列每场搜索的预算、结果和检查器凭据。
 - 每一步比较可操作集合、房间状态、牌与实例、资源、进度和随机流。挂起的交易先比较预留编号与可选项，完成后再比结算结果。看 `first_divergence`、对应 `frames[step]` 和 `audit.issues`；前缀一致不算整局成功。状态与覆盖口径见[证据分级](../../docs/verification_roadmap.md)。
+- 选择套包时 `option_indices` 指整个包，不是包内牌的位置。水晶球分 `sphere_tool` 与 `sphere_click` 两种动作，点过的中心不能再点。差分会核对隐藏物件，但自动策略只看格子、工具和次数，不读物件位置。
 
 ### 连续采集和晋升
 
@@ -129,6 +133,8 @@ uv run python -m tools.Sts2Replay.party_differential --seed PARTY13 \
 ```
 
 `--characters` 按座位给出 2–4 个角色。`--script` 允许显式重放带座位的行动，`--policy pass` 用于观察无人出牌的交接。每名玩家有自己的命令、投票和选择编号，整队共享地图、敌方回合、战利品和同步流。该入口运行同进程多席原生会话，不将模拟席位称为多个联网客户端的录制。
+
+一席倒下不代表整队败北。伤害结算时先停用该席资源，若该席正在结算卡牌或药水，移动牌堆要等最外层效果返回。其他席位可继续操作，复活后再恢复监听。
 
 ## 单步差分
 
