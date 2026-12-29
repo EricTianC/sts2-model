@@ -202,7 +202,7 @@ private def usage : String :=
     , "  --seeded-map <seed> <act 1–3> [options] <character>... [--path col,row ...]"
     , "  --seeded-replay <seed> [options] <actions-file|-> <character>...  (one action per line)"
     , "  Seeded options: [--ascension N|--a10] [--dread|--blitz]"
-    , "    Standard: 0–10 (default 0); Dread: 10 only; Blitz: 0–5, --seeded-start only"
+    , "    Standard: 0–10 (default 0); Dread: 10 only; Blitz: 0–5"
     , "  --worker  (JSON-lines replay worker on stdin/stdout)"
     , "  --export-sample-trace <out.json>"
     , "  --inspect <trace.json> [--verify] [--seek N] [--viewer P] [--approximate]"

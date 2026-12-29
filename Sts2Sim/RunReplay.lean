@@ -102,8 +102,7 @@ private def visit (run : PartyRun) (room : Room) : Playback PartyRun := do
     throw s!"seq {room.seq}: unexpected combat actions"
   let mut run := run
   match run.nav.runState.currentRoom with
-  | .event => observe run room.seq .event
-  | .shop => pure () -- Observed on arrival, before AfterRoomEntered.
+  | .event | .shop => pure () -- BeginEvent and inventory creation precede the remaining entry hooks.
   | .restSite => observe run room.seq .rest
   | .treasure =>
     run ← checked (run.openTreasure vanillaEffectEnv)
@@ -139,7 +138,10 @@ private def play (request : Request) (fight : PartyBattle → List Json → Play
     let vote := run.resolveMapVote vanillaEffectEnv.runRelic [⟨room.col, room.row⟩]
     let (coord, saved) ← checked (vote.mapError fun e => s!"seq {room.seq}: {e}")
     let arrival ← checked ((arriveParty saved coord).mapError fun e => s!"seq {room.seq}: {e}")
-    if let .merchant stocked .. := arrival then observe stocked room.seq .shop
+    match arrival with
+    | .merchant stocked .. => observe stocked room.seq .shop
+    | .ready entered =>
+      if room.ancient.isNone && entered.nav.runState.currentRoom == .event then observe entered room.seq .event
     run ← checked ((arrival.finish vanillaEffectEnv).mapError fun e => s!"seq {room.seq}: {e}")
     if let some a := room.ancient then
       run ← ancientVisit run room.seq a

@@ -39,7 +39,7 @@ private def deckOffer (s : Expedition) (id : Nat) (sel : RoomSelection) : Except
   let deck := (← s.singlePlayer).deck
   let cards ← if sel.isGrid then do
       let cs ← match s.phase with
-        | .relicCardGrid cs .. | .eventCardGrid cs .. => pure cs
+        | .ancient (.grid _ cs ..) | .relicCardGrid cs .. | .eventCardGrid cs .. => pure cs
         | _ => throw "missing generated grid"
       pure (cs.map fun c => optionCard c none none)
     else sel.candidates.mapM fun cid => do
@@ -55,7 +55,7 @@ private def target : Option CreatureId → Fields
   | some id => [("target_id", toJson id)]
   | none => []
 
-private def battleOffers (fight : CombatSession) (q : CombatDecision) : Except String (List Offer) := do
+def battleOffers (fight : CombatSession) (q : CombatDecision) : Except String (List Offer) := do
   let some p := fight.combat.findPlayer q.player | throw "unknown combat player"
   let some pcs := p.combatState | throw "missing player combat state"
   let net := fight.cardIndex (indexCards fight.combat.enteredCardIds)
@@ -106,6 +106,8 @@ private def roomPayload (s : Expedition) (a : RoomAction) : Except String (Optio
     if opt == "THROW_FOUL_POTION" then return some (action "throw_foul_potion")
     let some id := (opt.drop 4).toString.toNat? | throw s!"unknown merchant command: {opt}"
     return some (action "buy" (← fakeQuote vars id))
+  | .grant _ => return some (action "choose_event_option" [("index", toJson 0)])
+  | .buyBlitz i kind => return some (action "buy" (quoteFields i kind.name 0))
   | .ancient i _ | .event i .. => return some (action "choose_event_option" [("index", toJson i)])
   | .eventExit .. | .leaveRoom => return some (action "leave_room")
   | .buy i item price => return some (action "buy" (quoteFields i (item.elim "CARD_REMOVAL" (·.entry)) price))

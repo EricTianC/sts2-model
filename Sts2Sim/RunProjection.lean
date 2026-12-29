@@ -20,6 +20,13 @@ def pointType : MapPointType → String
   | .unknown => "Unknown"
   | .unassigned => "Unassigned"
 
+def graph (m : ActMap) :=
+  let before := fun (a b : MapCoord) => a.row < b.row || (a.row == b.row && a.col ≤ b.col)
+  let points := m.points.mergeSort fun a b => before a.coord b.coord
+  toJson (points.map fun p => Json.mkObj [("col", toJson p.coord.col), ("row", toJson p.coord.row),
+    ("point_type", toJson (pointType p.pointType)),
+    ("children", toJson ((p.children.mergeSort before).map coord))])
+
 private def rng (r : Rng) : Json :=
   let w := encodeRng r
   Json.mkObj [("counter", toJson w.counter), ("s0", toJson w.s0), ("s1", toJson w.s1),
@@ -76,6 +83,7 @@ def offerView (offer : ExpeditionOffer) : Json :=
   | .relic id => Json.mkObj [("relic", toJson id.entry)]
   | .waxRelic id => Json.mkObj [("wax_relic", toJson id.entry)]
   | .cardRemoval => Json.mkObj [("remove", toJson true)]
+  | .cards [c] true true => Json.mkObj [("special_card", card c.modelId c.upgradeLevel c.enchantment)]
   | .cards xs .. => Json.mkObj [("cards", cards xs)]
   | .rolledCards xs =>
     let options := xs.map fun c => card c.modelId (if c.upgraded then 1 else 0) none

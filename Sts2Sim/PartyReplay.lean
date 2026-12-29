@@ -65,6 +65,7 @@ private def combatInput (pid : PlayerId) (xs : List String) : Except String Expe
 
 private def personal (xs : List String) : Except String ExpeditionAction := do
   match xs with
+  | ["grant"] => return .chooseGrant
   | "ancient" :: i :: ids => return .chooseAncientRelic (← nat i) (← selection ids)
   | "event" :: i :: ids => return .chooseEventOption (← nat i) (← selection ids)
   | ["pick","-"] => return .chooseRelicCard none
@@ -133,6 +134,12 @@ private def Session.step (s : Session) (xs : List String) : Except String Sessio
     if r.allAt .finalEvent then return .room (← r.confirmVictory env)
     return .room (← advanceParty r)
   | .room r, [slot,"mend",target] => return .room (← r.mend env (← nat slot) (← nat target))
+  | .room r, slot :: "buy-blitz" :: id :: ids =>
+    let i ← nat slot
+    let index ← nat id
+    let (some (_, e, _)) := (← Expedition.blitzChoices env (← r.atSeat i)).find? (·.1 == index)
+      | throw "unavailable Blitz merchant service"
+    return .room (← r.choose env i (.buyBlitz index e.kind (← selection ids)))
   | .room r, slot :: action => return .room (← r.choose env (← nat slot) (← personal action))
   | _, [] => throw "empty action"
 
@@ -158,12 +165,15 @@ private def reward (r : ExpeditionReward) : Json :=
 private def phase (s : Expedition) : Except String Json := do
   match s.phase with
   | .ancient (.choosing id xs _ _) => return Json.mkObj [("ancient",toJson id),("offers",toJson (xs.map (·.entry)))]
+  | .ancient (.grants ((key,_) :: _)) => return Json.mkObj [("grant",toJson key)]
+  | .ancient (.grants []) => throw "missing starting grant"
   | .event (.active ..) =>
     let view ← s.eventPage env
     return Json.mkObj [("event",toJson view.id),("shared",toJson view.spec.isShared),("page",toJson view.page),
       ("options",toJson (view.options.map fun x => if x.isLocked then none else some x.optionId))]
   | .relicCardChoice cards _ _ => return Json.mkObj [("pick",toJson (cards.map card))]
   | .relicBundleChoice xs _ => return Json.mkObj [("bundles",toJson (xs.map (·.map card)))]
+  | .ancient (.grid _ xs ..)
   | .relicCardGrid xs _ | .eventCardGrid xs .. => return Json.mkObj [("grid",toJson (xs.map card))]
   | .map => return toJson "map"
   | .room => return toJson "room"
@@ -183,6 +193,11 @@ private def phase (s : Expedition) : Except String Json := do
   | .terminal .abandoned => return toJson "abandoned"
 
 private def shop (s : Expedition) (p : Player) : Json := Id.run do
+  if let some blitz := s.blitzShop then
+    let slots := blitz.entries.mapIdx fun i (e : BlitzMerchantEntry) => Json.mkObj [
+      ("id", toJson i), ("entry", toJson e.kind.name), ("available", toJson (e.status == .available)),
+      ("cursed", toJson e.kind.isCursed), ("model", toJson (e.modelId.map (·.entry))), ("amount", toJson e.amount)]
+    return Json.mkObj [("choices_remaining", toJson blitz.choicesRemaining), ("slots", toJson slots)]
   let some stock := s.merchantStock | return .null
   let some items := stock.native | return .null
   let price := effectiveMerchantPrice env.runRelic p

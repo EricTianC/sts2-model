@@ -1,4 +1,4 @@
-import Sts2Sim.DecisionWire
+import Sts2Sim.RunSearch
 
 /-! A solo session keeps one pure world, the current finite menu, and the
     last room-entry save. Neither steps nor resumes accept an external state. -/
@@ -14,23 +14,70 @@ structure Session where
   saved : Option (PartyRun × MapCoord)
   options : List Offer
 
+private def fieldsOnly (j : Json) (allowed : List String) : Except String Unit := do
+  for (key, _) in ← j.getObj? do
+    unless allowed.contains key do throw s!"unexpected field: {key}"
+
+private def entries (j : Json) (key tag : String) : Except String (List String) := do
+  let values : List String ← field j key
+  values.mapM fun mid => do
+    unless mid.startsWith tag do throw s!"invalid {key}: {mid}"
+    pure (mid.drop tag.length).toString
+
+private def account (j : Json) : Except String RunAccount := do
+  fieldsOnly j ["number_of_runs", "unlocked_epochs", "encounters_seen", "discovered_acts", "wongo_points"]
+  let runs : Nat ← field j "number_of_runs"
+  let epochs : List String ← field j "unlocked_epochs"
+  let seen ← entries j "encounters_seen" "ENCOUNTER."
+  let discovered ← if (j.getObjVal? "discovered_acts").isOk then
+      some <$> entries j "discovered_acts" "ACT."
+    else pure none
+  let points : Nat ← field j "wongo_points"
+  if runs == 0 && discovered.isNone then throw "missing act discoveries for new account"
+  unless epochs.eraseDups.length == epochs.length && seen.eraseDups.length == seen.length &&
+      discovered.all (fun acts => acts.eraseDups.length == acts.length) do throw "duplicate progress ID"
+  if runs == 0 && (!epochs.isEmpty || !seen.isEmpty || discovered.any (!·.isEmpty) || points > 0) then
+    throw "new account already has progress"
+  return { unlocks := { revealedEpochs := epochs, seenEncounters := seen, numberOfRuns := runs }
+           discoveredActs := discovered, wongoPoints := points }
+
+private def modifier (j : Json) : Except String ModifierSelection := do
+  fieldsOnly j ["id", "character"]
+  let id := ModelId.mkModifier (← field j "id")
+  if (j.getObjVal? "character").isOk then
+    return ⟨id, some (ModelId.mkCharacter (← field j "character"))⟩
+  return ⟨id, none⟩
+
 private def config (j : Json) : Except String PartyRun := do
-  let seed : String ← field j "seed"
-  let character : String ← field j "character"
-  let cfg ← RunConfig.parse (← field j "game_mode") (← field j "ascension")
-  let start ← match j.getObjVal? "ui_unlock_state" with
-    | .error _ => prepareSeededRun seed cfg [character] 0
-    | .ok profile => do
-      let seen : List String ← field profile "encounters_seen"
-      let ids ← seen.mapM fun mid => do
-        unless mid.startsWith "ENCOUNTER." do throw s!"invalid encounter: {mid}"
-        pure (mid.drop 10).toString
-      prepareRecordedRun seed character (← field profile "unlocked_epochs") ids (← field profile "number_of_runs") cfg
-  start.begin
+  fieldsOnly j ["game_mode", "seed", "character", "ascension", "daily_date", "ui_unlock_state", "modifiers", "is_custom"]
+  let profile ← match j.getObjVal? "ui_unlock_state" with
+    | .error _ => pure none
+    | .ok input => some <$> account input
+  let mode : String ← field j "game_mode"
+  let request ← if mode == "Daily" then do
+      if ["seed", "character", "ascension", "is_custom", "modifiers"].any (fun key => (j.getObjVal? key).isOk) then
+        throw "Daily derives its lobby from the date"
+      let date : String ← field j "daily_date"
+      let [y, m, d] := date.splitOn "-" | throw "expected YYYY-MM-DD"
+      let some day := DailyDate.ofSeed? s!"{d}_{m}_{y}" | throw "invalid daily date"
+      unless y.length == 4 && m.length == 2 && d.length == 2 do throw "invalid date length"
+      pure (RunRequest.daily day)
+    else do
+      if (j.getObjVal? "daily_date").isOk then throw "date outside Daily"
+      let cfg ← RunConfig.parse mode (← field j "ascension")
+      let custom : Bool ← if (j.getObjVal? "is_custom").isOk then field j "is_custom" else pure false
+      let xs : List Json ← if (j.getObjVal? "modifiers").isOk then do
+          unless custom do throw "modifiers require custom mode"
+          field j "modifiers"
+        else pure []
+      let mods ← if custom then some <$> xs.mapM modifier else pure none
+      pure (.seeded (← field j "seed") cfg [← field j "character"] mods)
+  (← prepareRunRequest request profile).begin
 
 private def phase (s : Expedition) : Except String String := do
   match s.phase with
   | .map => return "map"
+  | .ancient (.grants _) => return "event"
   | .ancient _ => return "ancient"
   | .event (.active "FAKE_MERCHANT" ..) => return "shop"
   | .event _ => return "event"
@@ -48,13 +95,27 @@ private def phase (s : Expedition) : Except String String := do
   | .relicCardChoice .. | .relicBundleChoice .. => return "choice"
   | _ => throw s!"unsupported room boundary: {repr s.phase}"
 
-private def stock (s : Expedition) : Except String Json := do
+def stock (s : Expedition) : Except String Json := do
   let mut entries := #[]
   if let .event (.active "FAKE_MERCHANT" _ _ vars) := s.phase then
     for i in [:6] do
       let some (.bool stocked) := vars.get? s!"stocked{i}" | throw "missing fake merchant stock flag"
       if stocked then
         entries := entries.push (Json.mkObj (← fakeQuote vars i))
+    return .arr entries
+  if let some shop := s.blitzShop then
+    for (item, i) in shop.entries.zipIdx do
+      if item.status == .available then
+        let fields := quoteFields i item.kind.name 0 ++ [("is_cursed", toJson item.kind.isCursed)]
+        let bonus : Fields ← match item.kind with
+          | .cardEnchant => do
+            let some id := item.modelId | throw "missing enchantment"
+            pure [("enchantment", toJson id.entry), ("amount", toJson item.amount)]
+          | .prismaticCardReward => do
+            let some id := item.modelId | throw "missing prismatic character"
+            pure [("character", toJson id.entry)]
+          | _ => pure []
+        entries := entries.push (Json.mkObj (fields ++ bonus))
     return .arr entries
   let some inventory := s.merchantStock.bind (·.native) | throw "missing merchant stock"
   let price := effectiveMerchantPrice vanillaEffectEnv.runRelic (← s.singlePlayer)
@@ -78,9 +139,14 @@ private def details (r : PartyRun) (s : Expedition) (name : String) : Except Str
     let .ancient (.choosing id relics ..) := s.phase | throw "no active ancient"
     return [("event", toJson id), ("offers", toJson (relics.map (·.entry)))]
   | "event" =>
+    if let .ancient (.grants ((key, _) :: _)) := s.phase then
+      return [("event", toJson neowAncient.id), ("grant", toJson key)]
     let .event (.active id ..) := s.phase | throw "no active event"
     return [("event", toJson id)]
-  | "shop" => return [("stock", ← stock s)]
+  | "shop" =>
+    let remaining := s.blitzShop.toList.map fun shop => ("choices_remaining", toJson shop.choicesRemaining)
+    return ("stock", ← stock s) :: remaining
+  | "map" | "rest" => return [("map", RunProjection.graph r.nav.actMap)]
   | "treasure" =>
     let ids := if s.openedTreasureChest then r.treasureRelics.map (·.entry) else []
     return [("treasure", toJson ids)]
@@ -121,10 +187,16 @@ private def observe (point : DecisionPoint) (fight : Option CombatSession) (inde
         pure (Json.mkObj [("seed_u64", toJson (Sts2Model.Replay.uInt64ToStr rs.runSeed)),
           ("ascension_level", toJson rs.ascensionLevel), ("game_mode", toJson rs.gameMode.name)])
       else RunProjection.project r (if outcome.isSome then .cleanup else if r.nav.visited.isEmpty then .advance else .afterChoice)
+  let mut identity := []
+  if s.nav.rules.custom || rs.gameMode == .daily then
+    let mods := s.nav.rules.selections.map fun m => Json.mkObj (("id", toJson m.id.entry) ::
+      m.character.toList.map fun id => ("character", toJson id.entry))
+    identity := [("setup", Json.mkObj [("character", toJson (← s.singlePlayer).characterId.entry),
+      ("ascension", toJson rs.ascensionLevel), ("is_custom", toJson s.nav.rules.custom), ("modifiers", toJson mods)])]
   let view := Json.mkObj ([("phase", toJson name), ("act", toJson rs.currentActIndex),
     ("floor", toJson rs.totalFloors), ("coord", location), ("combat_index", toJson index),
     ("terminal", toJson outcome), ("dominion", toJson (rs.dominion.map (·.entry))),
-    ("next_choice", toJson next), ("state", state), ("legal", toJson (options.map (·.json)))] ++ (← details r s name))
+    ("next_choice", toJson next), ("state", state), ("legal", toJson (options.map (·.json)))] ++ identity ++ (← details r s name))
   return (⟨point, fight, index, saved, options⟩, view)
 
 /-- Only actions with no player input are advanced here. A combat reward
@@ -145,7 +217,7 @@ private def settle (t : Transition) (prior : Option CombatSession) (index : Nat)
       if s.rewards.any (·.status == .pending) ||
           (s.suspendedRewards.isEmpty && !s.resumeAncient && s.resumeEvent.isNone && !s.resumeParent) then break
       point := .room (← r.choose rules.env 0 .leaveRewards)
-    | .relicCardGrid .. | .eventCardGrid .. | .merchantRelicSelection _ | .merchantRemoval =>
+    | .ancient (.grid ..) | .relicCardGrid .. | .eventCardGrid .. | .merchantRelicSelection _ | .merchantRemoval =>
       let [command] ← r.roomDecisions rules.env 0 | throw "ambiguous automatic selector"
       point := (← point.submit rules 0 (.room command.action)).point
     | _ => break
@@ -180,11 +252,29 @@ private def submit (session : Session) (input : Json) : Except String (Session �
   let a ← decode session.options input
   let saved := match a with | .room (.map c) => some (point.run, c) | _ => session.saved
   let t ← point.submit rules 0 a
+  -- RunManager.cs:1543–1608. Proceed is itself a vote on a Blitz map.
+  -- Only a terminal reward set can travel; an event may resume instead.
+  if let .room r := t.point then
+    if r.nav.runState.isBlitz then
+      let skipChest := a == .room (.treasure none)
+      let next ← if skipChest then r.choose rules.env 0 .leaveRoom else pure r
+      if next.allAt .map && (skipChest || a == .room .leaveRoom || a == .room .proceedRewards) then
+        let [coord] ← next.nav.travelable rules.env.runRelic | throw "expected one Blitz destination"
+        let move ← (DecisionPoint.room next).submit rules 0 (.room (.map coord))
+        return ← settle move none session.combatIndex (some (next, coord))
   settle t session.fight session.combatIndex saved
 
 /-- Reset failures invalidate the old session. A rejected step never commits. -/
 def handle (prior : Option Session) (j : Json) : Option Session × Json := Id.run do
   let op := j.getObjValAs? String "op"
+  if let .ok cmd := op then
+    if cmd == "solve" || cmd == "check" then
+      let query : Except String Json := do
+        let some fight := prior.bind (·.fight) | throw "no active solo combat"
+        if cmd == "solve" then solveFight fight j else checkFight fight j
+      return (prior, match query with
+        | .ok result => result
+        | .error e => Json.mkObj [("error", toJson e)])
   let result : Except String (Session × Json) := do
     match ← op with
     | "reset" => settle { point := .room (← config (← j.getObjVal? "config")) } none 0 none
