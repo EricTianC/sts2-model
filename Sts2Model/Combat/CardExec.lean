@@ -597,15 +597,17 @@ private def runTurnChoice (env : EffectEnv) (r : HeadlessCardResult) (fuel : Nat
 
 private def cardWorkLimit : Nat := 2048
 
-private def lowestCostCards (hand : List CardInstance) : List CardInstance :=
-  let playable := hand.filter fun c => !c.hasKeyword .unplayable
-  let cost (c : CardInstance) : Int :=
-    if c.energyCost.costsX then 999999999 else c.energyCost.getResolved c.isCanonical
-  match playable with
-  | [] => []
-  | c :: cs =>
-    let best := cs.foldl (fun k x => min k (cost x)) (cost c)
-    playable.filter fun x => cost x == best
+/-- SimpletonPower.cs:26–33. Resolve each cost once per pick; ties retain hand order. -/
+private def lowestCostCards (cs : CombatState) (reg : BehaviorRegistry)
+    (hand : List CardInstance) : List CardInstance :=
+  let collect := fun (card : CardInstance) (acc : Nat × List CardInstance) =>
+    if cardHasKeywordInCombat cs reg card .unplayable then acc
+    else
+      let cost := if card.energyCost.costsX then 999999999 else (effectiveEnergyCost cs reg card).toNat
+      if acc.2.isEmpty || cost < acc.1 then (cost, [card])
+      else if cost == acc.1 then (cost, card :: acc.2)
+      else acc
+  (hand.foldr collect (0, [])).2
 
 /-- Schedule a single batch. Repeated hand selectors must read the *next*
     hand and RNG only after this batch (including any answer) has finished. -/
@@ -635,7 +637,7 @@ private def scheduleAuto (env : EffectEnv) (r : HeadlessCardResult) (act : AutoP
       repeatHand pid count (·.filter fun c => c.cardType == .attack && !c.hasKeyword .unplayable)
         (.autoPlayRandomHandAttack pid)
   | .autoPlayLowestCostHand pid count =>
-      repeatHand pid count lowestCostCards (.autoPlayLowestCostHand pid)
+      repeatHand pid count (lowestCostCards cs reg) (.autoPlayLowestCostHand pid)
   | .autoPlayLastTurnAttackDupe pid =>
       let some player := cs.findPlayer pid | return (rest, r)
       let some pcs := player.combatState | return (rest, r)

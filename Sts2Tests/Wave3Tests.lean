@@ -314,6 +314,28 @@ private def checkRegentAndFoolPowers : Bool :=
     missRemoves
   monoOk && vfOk && ennOk && mfOk && showOffOk
 
+private def simpletonSelection : Bool := Id.run do
+  let strike := mkCard! "STRIKE_DEFECT" 1 10
+  let defend := mkCard! "DEFEND_DEFECT" 1 11
+  let form := mkCard! "DEMON_FORM" 1 12
+  let hand := [mkCard! "WHIRLWIND" 1 13, strike, mkCard! "WOUND" 1 14, defend, form]
+  let base := mkState [mkPlayer 1 101 6 0 hand]
+    [mkAlly 101 1 70 0 [mkPow 1 101 "SIMPLETON_POWER" 1]] [mkEnemy 200 80]
+  let some rng := base.combatCardSelectionRng | return false
+  let picked := fun (cs : CombatState) (expected : CardInstance) => Id.run do
+    let .ok (after, _, _, _, _) := execEnemyTurnHeadless vanillaEffectEnv cs | return false
+    let plays := after.history.toList.filterMap fun
+      | .cardPlayStarted _ play _ => some play.cardId
+      | _ => none
+    return plays == [expected.instanceId] && after.combatCardSelectionRng == some (rng.nextInt 1).2
+  let tangled := mkPow 2 101 "TANGLED_POWER" 1 .debuff
+  let raised := (applyPower base (vanillaBehaviorRegistry base) tangled 101 Dec.one (some 200)).1
+  let curious := mkPow 2 101 "CURIOUS_POWER" 3
+  let reduced := (applyPower base (vanillaBehaviorRegistry base) curious 101 (Dec.ofNat 3) (some 101)).1
+  -- Without modifiers the two basics tie. Tangled raises Strike to 2; Curious makes Demon Form free.
+  return picked base (if (rng.nextInt 2).1 == 0 then strike else defend) &&
+    picked raised defend && picked reduced form
+
 private def checkAutoPhasesAndMultiplayer : Bool :=
   -- 1. BOMBARDMENT (Early) vs MAYHEM_POWER (AutoPrePlay): Bombardment fires before Mayhem
   let bom := mkCard! "BOMBARDMENT" 1 10
@@ -354,7 +376,7 @@ private def checkAutoPhasesAndMultiplayer : Bool :=
   let autoPowOk :=
     match execEnemyTurnHeadless vanillaEffectEnv csStam, execEnemyTurnHeadless vanillaEffectEnv csSimp with
     | .ok (s1, _, _, _, _), .ok (s2, _, _, _, _) =>
-        (findCreature s1 200).currentHp == 77 && (findCreature s2 200).currentHp == 77
+        (findCreature s1 200).currentHp == 77 && (findCreature s2 200).currentHp == 77 && simpletonSelection
     | _, _ => false
   -- 3. ONE_FOR_ALL+: applies to both living players (not Osty); boosts 0-spent/0-energyValue attacks, not 1-spent
   let ofa := mkCard! "ONE_FOR_ALL" 1 10 true -- 4

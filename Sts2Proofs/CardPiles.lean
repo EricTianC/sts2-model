@@ -467,6 +467,27 @@ theorem freeCardCleanup_preserves_older_star_costs (card : CardInstance) :
     card.setToFreeThisTurn.afterCardPlayedCleanup.temporaryStarCosts = card.afterCardPlayedCleanup.temporaryStarCosts :=
   ⟨rfl, rfl⟩
 
+/-- The non-X ranking key agrees with GetResolved, including the final clamp
+    when a negative base cost bypasses the modifier pipeline. -/
+theorem effectiveEnergyCost_toNat_eq_resolved (cs : CombatState) (reg : BehaviorRegistry)
+    (card : CardInstance) (nonX : card.energyCost.costsX = false) :
+    (effectiveEnergyCost cs reg card).toNat = card.energyCost.getResolved card.isCanonical
+      (fun n => (modifyEnergyCostInCombat cs reg card (Dec.ofInt n)).truncate) := by
+  unfold effectiveEnergyCost CardEnergyCost.getResolved
+  rw [ite_eq_right (by simp [nonX])]
+  omega
+
+/-- If the combat hook leaves the post-local amount unchanged, selection
+    preserves the original local ranking even with temporary modifiers. -/
+theorem effectiveEnergyCost_preserves_local_rank (cs : CombatState) (reg : BehaviorRegistry)
+    (card : CardInstance) (nonX : card.energyCost.costsX = false)
+    (unchanged : let n := card.energyCost.localModifiers.foldl (fun cost m => m.modify cost) card.energyCost.baseCost
+                 (modifyEnergyCostInCombat cs reg card (Dec.ofInt n)).truncate = n) :
+    (effectiveEnergyCost cs reg card).toNat = card.energyCost.getResolved card.isCanonical := by
+  rw [effectiveEnergyCost_toNat_eq_resolved cs reg card nonX]
+  dsimp only at unchanged
+  simp [CardEnergyCost.getResolved, CardEnergyCost.getWithModifiers, CostModifiers.all, unchanged]
+
 /-- If `canPlay` succeeds, `checkResourcesFor` guarantees `energy` and `stars` never underflow.
     Ref: `CardModel.CanPlay` & `CardModel.SpendResources`. -/
 theorem canPlay_implies_sufficient_resources (cs : CombatState) (reg : BehaviorRegistry)
