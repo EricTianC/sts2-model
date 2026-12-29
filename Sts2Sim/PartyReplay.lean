@@ -158,11 +158,10 @@ private def reward (r : ExpeditionReward) : Json :=
 private def phase (s : Expedition) : Except String Json := do
   match s.phase with
   | .ancient (.choosing id xs _ _) => return Json.mkObj [("ancient",toJson id),("offers",toJson (xs.map (·.entry)))]
-  | .event (.active id page _ vars) =>
-    let some spec := env.eventSpec id | throw s!"unknown event {id}"
-    let opts := spec.options page s.eventContext s.currentHp s.maxHp vars
-    return Json.mkObj [("event",toJson id),("shared",toJson spec.isShared),("page",toJson page),
-      ("options",toJson (opts.map fun x => if x.isLocked then none else some x.optionId))]
+  | .event (.active ..) =>
+    let view ← s.eventPage env
+    return Json.mkObj [("event",toJson view.id),("shared",toJson view.spec.isShared),("page",toJson view.page),
+      ("options",toJson (view.options.map fun x => if x.isLocked then none else some x.optionId))]
   | .relicCardChoice cards _ _ => return Json.mkObj [("pick",toJson (cards.map card))]
   | .relicBundleChoice xs _ => return Json.mkObj [("bundles",toJson (xs.map (·.map card)))]
   | .relicCardGrid xs _ | .eventCardGrid xs .. => return Json.mkObj [("grid",toJson (xs.map card))]

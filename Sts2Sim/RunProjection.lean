@@ -1,9 +1,10 @@
-import Sts2Model
-import Sts2Sim.RoomActions
+import Std.Data.HashMap.Basic
+import Sts2Model.Content.Encounters.PartyCombat
+import Sts2Model.Replay.TraceCodec.Encode
 
 namespace Sts2Sim.RunProjection
 
-open Lean Sts2Model.Core Sts2Model.Model Sts2Model.Run Sts2Model.Replay
+open Lean Sts2Model.Core Sts2Model.Model Sts2Model.Run Sts2Model.Replay Sts2Model.Content
 
 private def coord (c : MapCoord) : Json :=
   Json.mkObj [("col", toJson c.col), ("row", toJson c.row)]
@@ -55,8 +56,8 @@ private def relic (r : RelicInstance) : Json :=
   Json.mkObj [("entry", toJson w.modelEntry), ("counter", toJson count), ("is_used_up", toJson w.isUsedUp),
     ("is_melted", toJson w.isMelted), ("is_wax", toJson w.isWax)]
 
-private def player (p : Player) (seat : PartySeat) (streams : PlayerRunRngs) : Except String Json := do
-  return Json.mkObj [("character", toJson p.characterId.entry), ("hp", toJson seat.progress.currentHp),
+private def player (p : Player) (seat : PartySeat) (streams : PlayerRunRngs) (hp : Nat) : Except String Json := do
+  return Json.mkObj [("character", toJson p.characterId.entry), ("hp", toJson hp),
     ("max_hp", toJson seat.progress.maxHp), ("gold", toJson p.gold), ("deck", cards p.deck),
     ("relics", toJson (p.relics.map relic)), ("potions", toJson (p.potions.map (·.map (·.modelId.entry)))),
     ("rarity_bits", toJson seat.rarityOdds.currentValue.toBits.toNat),
@@ -83,47 +84,92 @@ private def reward (r : ExpeditionReward) : Except String Json := do
     return Json.mkObj [("cards", toJson options)]
   | _ => throw "unsupported combat reward"
 
-/-- Room cursors advance after entering the room, not at combat setup. -/
-def project (run : PartyRun) (kind : String) : Except String Json := do
+private def shop (stock : RolledMerchantStock) (p : Player) (removal : Nat) : Except String Json := do
+  let quote := fun (id : Nat) (entry : Option String) (base : Nat) => Json.mkObj
+    [("id", toJson id), ("entry", toJson entry), ("cost", toJson (effectiveMerchantPrice vanillaEffectEnv.runRelic p base))]
+  let mut entries := #[]
+  for item in stock.cards do
+    let some c := item | throw "unstocked card on merchant entry"
+    entries := entries.push (quote entries.size (some c.candidate.modelId.entry) c.price)
+  for group in [stock.relics, stock.potions] do
+    for item in group do
+      let some q := item | throw "unstocked item on merchant entry"
+      entries := entries.push (quote entries.size (some q.modelId.entry) q.price)
+  return .arr (entries.push (quote entries.size none removal))
+
+/-- Checkpoints name observable moments, never actions to replay. The load
+    coordinate is saved before room creation, and travel samples combat RNGs
+    after the shuffle but before the opening hooks. -/
+inductive Checkpoint where
+  | start | event | shop | rest | treasure | afterChoice
+  | load (destination : MapCoord)
+  | travel (streams : RunRngSet)
+  | advance | final | ended | cleanup | rewards
+  | claim (reward : Nat)
+
+private def location (run : PartyRun) (checkpoint : Checkpoint) : Except String (List (String × Json)) := do
+  let nav := run.nav
+  let (here, visited) := match checkpoint with
+    | .load dest => (dest, nav.visited ++ [dest])
+    | _ => (nav.currentCoord, nav.visited)
+  let some point := nav.actMap.getPoint here | throw "current point missing from act map"
+  let unloaded := match checkpoint with | .advance | .load _ => true | _ => false
+  let final := run.allAt .finalEvent || run.allAt (.terminal .victory)
+  let floor := if unloaded then 0 else here.row + (if final then 2 else 1)
+  let pos := match checkpoint with | .advance => Json.null | _ => coord here
+  return [("act", toJson run.actId), ("act_index", toJson nav.runState.currentActIndex),
+    ("floor", toJson nav.runState.totalFloors), ("act_floor", toJson floor), ("coord", pos),
+    ("point_type", if unloaded then Json.null else toJson (pointType point.pointType)),
+    ("visited", toJson (visited.map coord))]
+
+def project (run : PartyRun) (checkpoint : Checkpoint) : Except String Json := do
   let nav := run.nav
   let rs := nav.runState
-  let some point := nav.actMap.getPoint nav.currentCoord | throw "current point missing from act map"
-  let unloaded := kind == "advance" || kind == "load"
-  let final := run.allAt .finalEvent || run.allAt (.terminal .victory)
-  let floor := if unloaded then 0 else nav.currentCoord.row + (if final then 2 else 1)
-  let location := [("act", toJson run.actId), ("act_index", toJson rs.currentActIndex),
-    ("floor", toJson rs.totalFloors), ("act_floor", toJson floor),
-    ("coord", if kind == "advance" then Json.null else coord nav.currentCoord),
-    ("point_type", if unloaded then Json.null else toJson (pointType point.pointType)),
-    ("visited", toJson (nav.visited.map coord))]
   let [p] := rs.players | throw "run projection requires one player"
   let [seat] := run.seats | throw "run projection requires one seat"
-  let fields := ("player", ← player p seat (nav.rngsFor p.playerId)) :: ("rng", runRng rs.rngSet) ::
+  -- RunManager.WinRun reports victory, then kills the presentation actors.
+  let hp := match checkpoint with
+    | .cleanup => if run.allAt (.terminal .victory) then 0 else seat.progress.currentHp
+    | _ => seat.progress.currentHp
+  let streams := match checkpoint with | .travel rngs => rngs | _ => rs.rngSet
+  let fields := ("player", ← player p seat (nav.rngsFor p.playerId) hp) :: ("rng", runRng streams) ::
     ("seed_u64", toJson (uInt64ToStr rs.runSeed)) :: ("ascension_level", toJson rs.ascensionLevel) ::
-    ("game_mode", toJson rs.gameMode.name) :: location
-  if kind == "travel" then
+    ("game_mode", toJson rs.gameMode.name) :: (← location run checkpoint)
+  -- RunManager.cs:1327–1334 marks the room visited after event_began/combat_setup.
+  let fields := match checkpoint with
+    | .start | .event | .travel _ => fields
+    | _ =>
+      let rooms := run.rooms
+      let cursors := Json.mkObj [("events", toJson rooms.eventsVisited), ("normal", toJson rooms.normalEncountersVisited),
+        ("elite", toJson rooms.eliteEncountersVisited), ("boss", toJson rooms.bossEncountersVisited)]
+      ("room_cursors", cursors) :: fields
+  match checkpoint with
+  | .travel _ =>
     let some encounter := run.encounter | throw "travel did not select an encounter"
     return Json.mkObj (("encounter", toJson encounter) :: fields)
-  if kind == "start" then
+  | .start =>
     let .ancient (.choosing id offers ..) := seat.progress.phase | throw "expected ancient offers"
     let some personal := seat.progress.personalRelicBag | throw "missing personal relic bag"
     return Json.mkObj (("ancient", toJson id) :: ("offers", toJson (offers.map (·.entry))) ::
       ("shared_relic_grab_bag", bag nav.grabBag) :: ("relic_grab_bag", bag personal) :: fields)
-  -- RunManager.cs:1327–1334 marks the room visited after event_began/combat_setup.
-  if kind == "event" then
-    return Json.mkObj ((← RoomActions.project run kind) :: fields)
-  let rooms := run.rooms
-  let cursors := Json.mkObj [("events", toJson rooms.eventsVisited), ("normal", toJson rooms.normalEncountersVisited),
-    ("elite", toJson rooms.eliteEncountersVisited), ("boss", toJson rooms.bossEncountersVisited)]
-  let fields := ("room_cursors", cursors) :: fields
-  match kind with
-  | "final" => return Json.mkObj (("event", toJson "THE_ARCHITECT") :: fields)
-  | "ended" => return Json.mkObj (("victory", toJson (run.allAt (.terminal .victory))) :: fields)
-  | "advance" | "load" => return Json.mkObj fields
-  | "rewards" => return Json.mkObj (("rewards", toJson (← seat.progress.rewards.mapM reward)) :: fields)
-  | "shop" | "treasure" => return Json.mkObj ((← RoomActions.project run kind) :: fields)
-  | "ancient" | "claim" | "cleanup" | "rest" | "option" | "buy" | "take" => return Json.mkObj fields
-  | _ => throw s!"unknown run checkpoint: {kind}"
+  | .event =>
+    let .event (.active id ..) := seat.progress.phase | throw "no active event"
+    return Json.mkObj (("event", toJson id) :: fields)
+  | .treasure =>
+    unless rs.currentRoom == .treasure && seat.progress.openedTreasureChest do throw "expected opened treasure"
+    return Json.mkObj (("treasure", toJson (run.treasureRelics.map (·.entry))) :: fields)
+  | .shop =>
+    let some stock := seat.progress.merchantStock.bind (·.native) | throw "missing native merchant stock"
+    let price := merchantRemovalPrice rs.config seat.progress.shopRemovals
+    return Json.mkObj (("stock", ← shop stock p price) :: fields)
+  | .final => return Json.mkObj (("event", toJson "THE_ARCHITECT") :: fields)
+  | .ended => return Json.mkObj (("victory", toJson (run.allAt (.terminal .victory))) :: fields)
+  | .rewards => return Json.mkObj (("rewards", toJson (← seat.progress.rewards.mapM reward)) :: fields)
+  | .claim i =>
+    let some r := seat.progress.rewards[i]? | throw "resolved reward missing"
+    let taken := match r.status with | .claimed .. => true | .pending | .skipped => false
+    return Json.mkObj (("success", toJson taken) :: fields)
+  | .advance | .load _ | .cleanup | .rest | .afterChoice => return Json.mkObj fields
 
 /-- CombatRoom.cs:225–228. Compare the shuffled clones before turn-start
     effects. Resolve DeckVersion by deck position, never by matching names. -/
@@ -131,11 +177,15 @@ def setup (b : PartyBattle) : Except String Json := do
   let [p] := b.combat.players | throw "expected solo battle"
   let some pcs := p.combatState | throw "missing combat state"
   let rngs ← Expedition.combatRngs b.run.nav.runState.rngSet b.combat
-  let room ← project { b.run with nav.runState.rngSet := rngs } "travel"
-  let draw ← pcs.piles.draw.zipIdx.mapM fun (c, i) => do
-    let some index := p.deck.findIdx? (fun d => c.deckVersionId == some d.instanceId)
-      | throw "missing initial deck version"
-    pure (Json.arr #[toJson i, toJson index, card c.modelId c.upgradeLevel c.enchantment])
+  let room ← project b.run (.travel rngs)
+  let deckSize := p.deck.length
+  let mut positions : Std.HashMap CardInstanceId Nat := .emptyWithCapacity deckSize
+  for d in p.deck, i in [:deckSize] do
+    positions := positions.insertIfNew d.instanceId i
+  let mut draw := #[]
+  for c in pcs.piles.draw do
+    let some index := c.deckVersionId.bind (fun id => positions[id]?) | throw "missing initial deck version"
+    draw := draw.push (Json.arr #[toJson draw.size, toJson index, card c.modelId c.upgradeLevel c.enchantment])
   let enemies := b.combat.enemies.map fun c =>
     Json.arr #[toJson c.id, toJson c.modelId.entry, toJson c.currentHp, toJson c.maxHp]
   let room := room.setObjVal! "next_choice" (toJson (b.sync.getChoiceId p.playerId))
