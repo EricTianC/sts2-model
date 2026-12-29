@@ -243,6 +243,21 @@ class BatchOracleAndOmpShardsTests(unittest.TestCase):
         self.assertTrue(ok, errors)
         self.assertEqual(normalized["sea_glass_character"], "REGENT")
 
+    def test_pickup_constraints_preserve_low_hp_and_potion_targets(self) -> None:
+        specs = batch_oracle.generate_fuzz_specs(
+            self.catalog, natural_ratio=0, count=256, fuzz_seed=42,
+            coverage_report={"uncovered": {"relics_present": ["SOZU", "FRAGRANT_MUSHROOM"]}},
+        )
+        sozu = [s for s in specs if "SOZU" in s.get("relics", [])]
+        self.assertTrue(sozu)
+        for spec in sozu:
+            self.assertNotIn("potions", spec)
+            self.assertTrue(set(spec["prefer_entries"]).isdisjoint(self.catalog["potions"]))
+        self.assertTrue(any(s.get("potions") for s in specs))
+        mushroom_hp = [s["hp"] for s in specs if "hp" in s and "FRAGRANT_MUSHROOM" in s.get("relics", [])]
+        self.assertEqual(min(mushroom_hp), 16)
+        self.assertTrue(any(s.get("hp") == 12 for s in specs))
+
     def test_structured_fuzzer_determinism_and_validity(self) -> None:
         s1 = batch_oracle.generate_fuzz_specs(self.catalog, count=18, fuzz_seed=42)
         s2 = batch_oracle.generate_fuzz_specs(self.catalog, count=18, fuzz_seed=42)

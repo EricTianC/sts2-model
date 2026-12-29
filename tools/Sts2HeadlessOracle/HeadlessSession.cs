@@ -962,7 +962,16 @@ internal sealed class HeadlessSession : IDisposable
                     glass.CharacterId = ResolveCharacter(offer).Id;
                     construction["sea_glass_character"] = glass.CharacterId.Entry;
                 }
+                else if (mutable is MegaCrit.Sts2.Core.Models.Relics.DustyTome tome)
+                {
+                    // Darv.GenerateInitialOptions prepares the offer before pickup.
+                    tome.SetupForPlayer(player);
+                    if (tome.AncientCard == null)
+                        throw new ArgumentException("DUSTY_TOME requires an eligible ancient card.");
+                }
                 RelicModel obtained = await RelicCmd.Obtain(mutable, player);
+                if (player.Creature.IsDead)
+                    throw new ArgumentException($"Player died obtaining {relicEntry} before combat.");
                 obtainedRelics.Add(obtained.Id.Entry);
             }
         }

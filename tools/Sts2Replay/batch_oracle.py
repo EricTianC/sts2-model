@@ -1885,8 +1885,11 @@ def generate_fuzz_specs(
                 potion_cursor += 1
             else:
                 p_id = rng.choice(all_potions)
-            potions.append(p_id)
-            prefer_entries.insert(0, p_id)
+            # Sozu blocks procurement after pickup. Consume the candidate as usual
+            # so this constraint does not shift later seeded scenarios.
+            if "SOZU" not in relics:
+                potions.append(p_id)
+                prefer_entries.insert(0, p_id)
 
         if priority_encounters and rng.random() < 0.7:
             enc_id = priority_encounters[enc_cursor % len(priority_encounters)]
@@ -1922,7 +1925,9 @@ def generate_fuzz_specs(
             spec["potions"] = potions
         if rng.random() < 0.2:
             spec["max_hp"] = 80
-            spec["hp"] = rng.choice([12, 25, 80])
+            # FragrantMushroom.AfterObtained deals 15 HP before combat.
+            low_hp = 16 if "FRAGRANT_MUSHROOM" in relics else 12
+            spec["hp"] = rng.choice([low_hp, 25, 80])
         specs.append(spec)
 
     return specs

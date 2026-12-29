@@ -456,6 +456,26 @@ def _sea_glass_smoke(client: HeadlessOracleClient, seed: str, path: Path, indexe
         "recorded_events": obs["recorded_events"], "trace_path": str(path)}, differential.analyze(path, 1))
 
 
+def _ancient_pickup_smoke(client: HeadlessOracleClient, seed: str, path: Path) -> Record:
+    req = dict(encounter="SHRINKER_BEETLE_WEAK", deck=["STRIKE_SILENT"] * 5,
+               relics=["FRAGRANT_MUSHROOM", "DUSTY_TOME", "SOZU"])
+    try:
+        client.reset(mode="constructed_combat", character="SILENT", seed=seed, hp=15, **req)
+    except HeadlessOracleError as exc:
+        if "died obtaining FRAGRANT_MUSHROOM" not in str(exc):
+            raise
+    else:
+        raise HeadlessOracleError("lethal pickup allowed combat entry")
+    run = run_first_combat(client, character="SILENT", seed=seed, mode="constructed_combat",
+                           extra_reset={**req, "hp": 16}, trace_path=path)
+    player = recording.combat_setup_snapshot(path, 1)["run_state"]["players"][0]
+    deck = player["master_deck"]
+    if (player["current_hp"] != 1 or [c["entry"] for c in deck] != req["deck"] + ["WRAITH_FORM"]
+            or not deck[-1]["is_upgraded"] or sum(c["is_upgraded"] for c in deck[:-1]) != 2):
+        raise HeadlessOracleError("unexpected HP or upgraded deck after FRAGRANT_MUSHROOM and DUSTY_TOME")
+    return _summarize_diff_case("constructed:ANCIENT_PICKUP", run, differential.analyze(path, 1))
+
+
 def run_diff_smoke(
     *,
     seed: str = "PHASEB_DIFF_001",
@@ -505,6 +525,7 @@ def run_diff_smoke(
         for indices in ([0, 1], []):
             path = work_dir / f"constructed_sea_glass_{len(indices)}_{seed}.sts2rec"
             cases.append(_sea_glass_smoke(client, seed, path, indices))
+        cases.append(_ancient_pickup_smoke(client, seed, work_dir / f"constructed_ancient_pickup_{seed}.sts2rec"))
 
     status_counts: dict[str, int] = {}
     for c in cases:
