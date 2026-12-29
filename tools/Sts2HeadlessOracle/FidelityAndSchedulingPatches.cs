@@ -6,6 +6,8 @@ using HarmonyLib;
 using MegaCrit.Sts2.Core.Audio.Debug;
 using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Commands;
+using MegaCrit.Sts2.Core.Context;
+using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Entities.Actions;
 using MegaCrit.Sts2.Core.Entities.Creatures;
 using MegaCrit.Sts2.Core.Entities.Merchant;
@@ -148,6 +150,25 @@ internal static class FidelityAndSchedulingPatches
                 PatchLedger.M(typeof(FidelityAndSchedulingPatches), nameof(CompletedTaskPrefix)),
                 PatchCategory.Plumbing,
                 $"{t.Name}.BeforeDeath dereferences null NAudioManager.Instance headlessly (audio/animation only).");
+        }
+
+        // Scene-only LocalContext gates: no changes to local identity in the
+        // selection stack, model commands, reward generation or RNG.
+        foreach (var (type, method, async) in new[]
+        {
+            (typeof(WaterfallOfObviousSecrets), "EnterWaterfall", false),
+            (typeof(Trial), "Accept", false),
+            (typeof(Trial), "AddVfxAnchoredToPortrait", false),
+            (typeof(DenseVegetation), "Rest", true),
+        })
+        {
+            MethodInfo target = AccessTools.DeclaredMethod(type, method);
+            PatchLedger.Transpiler($"event-scene-{type.Name}-{method}",
+                async ? AccessTools.AsyncMoveNext(target) : target,
+                PatchLedger.M(typeof(FidelityAndSchedulingPatches), method == "Accept"
+                    ? nameof(TrialPortraitTranspiler) : nameof(EventSceneTranspiler)),
+                PatchCategory.Plumbing,
+                "Omit only local scene presentation (portrait, sound and rumble); keep the complete event callback.");
         }
 
         PatchLedger.Transpiler("jungle-maze-debug-audio",
@@ -365,6 +386,19 @@ internal static class FidelityAndSchedulingPatches
     public static Exception? SwallowNullReference(Exception? __exception) =>
         __exception is NullReferenceException ? null : __exception;
 
+    // WaterfallOfObviousSecrets.cs:50, DenseVegetation.cs:91 and Trial.cs:136.
+    public static IEnumerable<CodeInstruction> EventSceneTranspiler(IEnumerable<CodeInstruction> instructions) =>
+        WithoutScene(instructions, 1);
+
+    // Trial.cs:66,106 removes the previous portrait and assigns the next one.
+    public static IEnumerable<CodeInstruction> TrialPortraitTranspiler(IEnumerable<CodeInstruction> instructions) =>
+        WithoutScene(instructions, 2);
+
+    private static IEnumerable<CodeInstruction> WithoutScene(IEnumerable<CodeInstruction> instructions, int calls) =>
+        ReplaceCalls(instructions, AccessTools.Method(typeof(LocalContext), nameof(LocalContext.IsMe), [typeof(Player)]),
+            PatchLedger.M(typeof(FidelityAndSchedulingPatches), nameof(HasEventScene)), calls, "event-scene");
+
+    public static bool HasEventScene(Player? _) => false;
     // JungleMazeAdventure.cs:94 calls a scene singleton without a null check.
     // Do not skip the option, intercept GainGold or catch its exceptions.
     public static IEnumerable<CodeInstruction> RemoveOneShotAudio(IEnumerable<CodeInstruction> instructions)
