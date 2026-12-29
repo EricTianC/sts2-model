@@ -1904,12 +1904,17 @@ internal sealed partial class HeadlessSession : IDisposable
         _audit?.Dispose();
         _audit = null;
         _pendingDrawOrder = null;
-        ResetRunRewards();
+        // CombatManager.cs:545–557,1250–1277. Rejecting the selector while
+        // the turn loop is live is a stuck-combat error, not a cancellation.
+        // RunManager must drop that turn before we release its pending input.
+        bool liveCombat = CombatManager.Instance.IsInProgress;
+        if (!liveCombat) ResetRunRewards();
         ResetRunRooms();
         ResetRunTravel();
         _continuous = false;
         INetGameService? netSvc = RunManager.Instance.NetService;
         RunManager.Instance.CleanUp(graceful: false);
+        if (liveCombat) ResetRunRewards();
         if (netSvc != null)
             NetLoadingHandle.Release(netSvc);
         HeadlessBootstrap.SyncCtx.Pump();
