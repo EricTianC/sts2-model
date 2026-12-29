@@ -29,6 +29,9 @@ structure PotionProgram where
   usage           : PotionUsage := .combatOnly
   powerFromTarget : Bool := false
   isOpaque        : Bool := false
+  /-- The resolved-room API only admits potion programs validated for persistent
+      pickup. A native party instead checks its live, executable inventory. -/
+  verifiedResolvedPickup : Bool := false
 
 /-- Executable monster move paired with its RNG requirements. -/
 structure MonsterMove where
