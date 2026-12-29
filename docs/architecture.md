@@ -15,9 +15,9 @@
 | Lake 目标 | 类型 | 职责与依赖边界 |
 |---|---|---|
 | `Sts2Model` | `lean_lib` | 核心规则引擎 + 局外状态机 + 原版静态/行为内容库（零 `Sts2Proofs` / `Sts2Tests` / `Sts2Sim` / `contrib/` 导入） |
-| `Sts2Proofs` | `lean_lib` | 10 个独立形式化证明模块（单向依赖 `Sts2Model`，不参与运行时体积） |
-| `Sts2Tests` / `sts2test` | `lean_lib` / `testDriver` | `lake test` 一键执行 893 项 Lean 单元/见证测试 + 881 条活跃语料（`Sts2Tests/Data/*.tsv` 另保留 2,205 条 `Legacy v0.113.1` 向量供 `--legacy` 诊断） |
-| `Sts2Sim` / `sts2sim` | `lean_lib` / `lean_exe` | 极简 CLI：卡牌程序覆盖审计、样例 Trace 导出与 `--inspect --verify`、只读原生 `.run`/`.save` 审计 |
+| `Sts2Proofs` | `lean_lib` | 12 个独立形式化证明模块（单向依赖 `Sts2Model`，不参与运行时体积） |
+| `Sts2Tests` / `sts2test` | `lean_lib` / `testDriver` | `lake test` 一键执行 901 项 Lean 单元/见证测试 + 881 条活跃语料（`Sts2Tests/Data/*.tsv` 另保留 2,205 条 `Legacy v0.113.1` 向量供 `--legacy` 诊断） |
+| `Sts2Sim` / `sts2sim` | `lean_lib` / `lean_exe` | 种子开局、选路和队伍动作 CLI；常驻 `--worker` 处理战斗、单步与整局回放；Trace 导出/校验、卡牌与原生 `.run`/`.save` 审计 |
 
 严格无环依赖顺序如下：
 
@@ -31,11 +31,11 @@ flowchart TD
     Multiplayer["Multiplayer (ActionQueueSet · PlayerChoiceSynchronizer)"]
     Combat["Combat (EffectM · CardExec · GameAction · MonsterAI · TurnLoop)"]
     Replay["Replay (Timeline · TraceCodec/{Wire,Encode,Decode,Verify})"]
-    Run["Run (Map · Odds · Rewards · Merchant · Acquisition · Rooms · CrystalSphere · Expedition)"]
+    Run["Run (地图与房间 · Acquisition · Expedition · Party · PartyCombat · PartyTreasure)"]
     Content["Content (Cards/* · Powers/* · Relics/* · Potions/* · Monsters/* · Characters/* · Events/* · Encounters/* · CombatPools · Registry)"]
-    Proofs["Sts2Proofs (10 个独立证明模块)"]
-    Tests["Sts2Tests (893 单元/见证 + 881 活跃语料 / 2,205 Legacy)"]
-    CLI["Sts2Sim (sts2sim 极简 CLI)"]
+    Proofs["Sts2Proofs (12 个独立证明模块)"]
+    Tests["Sts2Tests (901 单元/见证 + 881 活跃语料 / 2,205 Legacy)"]
+    CLI["Sts2Sim (sts2sim 种子 CLI 与回放 Worker)"]
 
     Core --> Model --> Hook --> Command --> Mechanics --> Combat
     Command --> Multiplayer --> Combat
@@ -55,10 +55,24 @@ flowchart TD
 
 关键隔离红线：
 - **Engine 与 Content 彻底分离**：`Core`、`Model`、`Hook`、`Command`、`Mechanics`、`Multiplayer`、`Combat`、`Replay`、`Run` 一律不得 `import Sts2Model.Content.*`；新增或修改单张卡/遗物/能力/角色仅重编 `Content/` 对应小文件与 `Registry.lean`。
-- **`Run` 与具体角色/幕解耦**：`Sts2Model/Run/` 仅含 7 个通用模块（[Map.lean](../Sts2Model/Run/Map.lean)、[Odds.lean](../Sts2Model/Run/Odds.lean)、[Rewards.lean](../Sts2Model/Run/Rewards.lean)、[Merchant.lean](../Sts2Model/Run/Merchant.lean)、[Acquisition.lean](../Sts2Model/Run/Acquisition.lean)、[Rooms.lean](../Sts2Model/Run/Rooms.lean) 含 `GrabBag` / `ActRosterSpec` / `ActRoomSet` / `generateActRooms` / `prepareSpawnEntries`、[Expedition.lean](../Sts2Model/Run/Expedition.lean)），不含猎手、Overgrowth、Pael 或 Nonupeipe 等特定内容。
+- **`Run` 与具体角色/幕解耦**：地图、赔率与房间队列决定可达位置和候选；获取、房间与队伍模块执行动作。具体角色池、遭遇与事件效果参数由 [Content](../Sts2Model/Content) 提供。`Replay` 不导入 `Run`，实录协议和跨域投影属于 `Sts2Sim`。
 - **`Replay` 与 `Run` 解耦**：`Sts2Model/Replay/` 不依赖 `Sts2Model/Run/`。
 
 ---
+
+### 对局执行边界
+
+按表中顺序定位问题。上游的状态若已不一致，先查它的写入点，不在下游改投影来消除差异。
+
+| 顺序 / 风险 | 规则所有者与检查点 | 验证约束 |
+|---|---|---|
+| 1 · 高：持久状态 | [Acquisition](../Sts2Model/Run/Acquisition) 的 Lifecycle 管存续状态，Navigation 管路线，Cards 与 DeckEffects 管永久牌身份、筛选和批量效果；[获取入口](../Sts2Model/Run/Acquisition.lean) 处理遗物与连锁结算。 | 先分清永久牌、战斗副本和网络编号。重复牌按实例区分；不要按模型名回写。 |
+| 2 · 高：战斗交接 | [Driver](../Sts2Model/Combat/Driver.lean) 管动作、选择与回合屏障；单人和队伍都经 [combatRngs](../Sts2Model/Run/Expedition/Battle.lean) 提交目标及八条命名流。 | 缺流即报错。上游、未知房间和宝箱流不随战斗写回。见 `party_combat_streams`。 |
+| 3 · 高：合法选择 | [Expedition.step](../Sts2Model/Run/Expedition.lean) 按阶段派发。State 描述候选与进度，Navigation、Battle、Rewards、Claims、Pickups、Merchant、RestSite、Events、EventEffects 执行相应变迁。[Party.Choices](../Sts2Model/Run/Party/Choices.lean) 处理有序票、货架编号和奖励网格。 | 取消、未取得、已结清和非法输入不同。核对 [决策用例](../Sts2Tests/RunDecisionTests.lean) 与 [结算定理](../Sts2Proofs/PartySettlement.lean)。 |
+| 4 · 高：观察时机 | [PartyRun.arrive](../Sts2Model/Run/Party.lean) 产生可直接继续的房间或已生成的货架；完成 `Arrival.finish` 才执行商店进房钩子与自动购买。 | [RunProjection](../Sts2Sim/RunProjection.lean) 只读投票、商店、奖励、重载、清理等时点，不用快照修正世界。 |
+| 5 · 中：协议与性能 | [ReplayWorker](../Sts2Sim/ReplayWorker.lean) 只管请求路由与传输；[子模块](../Sts2Sim/ReplayWorker) 分管 Session、Snapshot、Intents、Execution、Projection。 | 永久身份索引只在对应战斗中复用，临时牌随当前状态投影。Python 侧按行读取，不反复扫描已检查的响应前缀。 |
+
+[RunReplay](../Sts2Sim/RunReplay.lean) 从真实录制还原动作顺序，[PartyReplay](../Sts2Sim/PartyReplay.lean) 接受文本动作。二者调用模型，不在适配器解释遗物、事件 ID 或药水是否可拿。只有独立战斗回放从战斗快照恢复；整局回放从种子推演，存档仅作比较。
 
 ## 2. 四大核心抽象设计
 
@@ -84,7 +98,7 @@ flowchart TD
 4. **`HashMap` O(1) `Registry` 与字符/遭遇模板**（[Sts2Model/Content/Registry.lean](../Sts2Model/Content/Registry.lean)、[Sts2Model/Content/Characters/SharedPools.lean](../Sts2Model/Content/Characters/SharedPools.lean)）
    - `vanillaBehaviorRegistry` 与 `vanillaEffectEnv` 通过编译期证明 `Nodup`、运行期 `Std.HashMap` 实现 O(1) 查表。
    - 池外遗物的领取与初始计数器在 `eventAncientRunEntries`，战斗逻辑见 [EventAncient.lean](../Sts2Model/Content/Relics/EventAncient.lean) 与共享钩子。`eventAncientPickups_modeled` 核证每件至少有领取、永久牌入堆、营火、奖励、胜利或战斗效果。跨战斗的剩余次数存于持有者的遗物实例；Velvet Choker 只查询本回合已开始的出牌历史。
-   - [Acquisition](../Sts2Model/Run/Acquisition.lean) 的 `selectDeckInstances` 校验永久牌实例，`stableUpgradeTargets` 只排序候选牌，不重排牌组。`Expedition` 在胜利后、奖励生成前应用 `upgradeDeckOnVictory`，再回写玩家的 `NonCombatGeneration`。局外拾取伤害通过非战斗状态调用 `damageSingleTarget`，保留遗物减伤与药水防死。
+   - [Cards](../Sts2Model/Run/Acquisition/Cards.lean) 的 `selectDeckInstances` 校验永久牌实例，[DeckEffects](../Sts2Model/Run/Acquisition/DeckEffects.lean) 的 `stableUpgradeTargets` 只排序候选牌，不重排牌组。`Expedition` 在胜利后、奖励生成前应用 `upgradeDeckOnVictory`，再回写玩家的 `NonCombatGeneration`。局外拾取伤害通过非战斗状态调用 `damageSingleTarget`，保留遗物减伤与药水防死。
    - 固定赠牌、镜像、商店和战后选牌共享 `DeckAcquisition`：从移除前的牌组确定永久 ID 下界，逐张执行入堆前修正和入堆后监听。监听产生的副本先完成自身结算再返回外层；副本禁止再次复制，其余监听读取最新计数器。
    - `RunRewardSpec` 按声明顺序消耗 `Rewards`，生成后再按原版显示顺序排列。战斗和营火的遭遇牌会读写稀有度偏移，其他来源用基础概率。直接赠药走 `NonCombatGeneration`；批量取样在本批内排除已抽 ID，逐瓶补满则每次重用完整池。
    - [第三幕怪物](../Sts2Model/Content/Monsters/Act3.lean) 区分死亡替换与原位复活：Axebot 重新分配实例和生命值，Test Subject 则保留实例、打断原意图并在敌方行动时复活。`allGloryMonsters_modeled` 以统一目录核对第三幕名单，跨幕构装体不重复注册。
@@ -121,11 +135,11 @@ flowchart TD
 
 ### Wave 9B 种子地图
 
-`Content/Encounters/SeededRun.lean` 的 `SeededRun.generateMap` 从已抽取的三幕中选择一幕。`StandardMaps` 绑定幕参数，`Run/MapGeneration` 消耗幕局部流并构建原始图，`Run/MapFinalization` 分配点型、剪枝修复并完成布局。`Run/Acquisition` 依序应用地图钩子，提供 `RunNavigationState.travelable` 与 `previewStep`。预览只更新路线和必要的飞行次数，原始开局快照可供其他幕独立使用。
+`Content/Encounters/SeededRun.lean` 的 `SeededRun.generateMap` 从已抽取的三幕中选择一幕。`StandardMaps` 绑定幕参数，`Run/MapGeneration` 消耗幕局部流并构建原始图，`Run/MapFinalization` 分配点型、剪枝修复并完成布局。`Run/Acquisition/Navigation` 依序应用地图钩子，提供 `RunNavigationState.travelable` 与 `previewStep`。预览只更新路线和必要的飞行次数，原始开局快照可供其他幕独立使用。
 
 ### Wave 9C 队伍房间
 
-`Run/Party.lean` 的 `PartyRun` 持有共享导航、当前幕队列、待进入的幕、投票流与实例编号。`PartySeat` 持有个人赔率和 `ExpeditionProgress`。队伍按原始席位调用已有的个人房间效果，写回时校验归属。事件按是否共享决定随机种子偏移和投票方式。
+[PartyRun](../Sts2Model/Run/Party/State.lean) 持有共享导航、当前幕及后续幕队列、永久实例编号。`PartySeat` 只保存个人赔率与 `ExpeditionProgress`。`atSeat` 生成当前玩家的视图，`updateSeat` 检查槽位和玩家身份后提交，不能把其他人的牌组和金币写回去。`RunSession` 单独持有投票流、动作、钩子和选择编号。`newSession` 从原种子重建这一部分，而非重置世界。
 
 ### Wave 9C 队伍战斗
 

@@ -13,7 +13,7 @@
 
 Wave 9（9A–9C-3）及 `v0.115.0` 核心规则迁移（`718/718` 卡牌、`303/303` 能力、`316/316` 遗物、`874/874` 单元/见证、`881/881` 活跃语料全绿）已完成。当前按 [verification_roadmap.md](./verification_roadmap.md) 推进 **Phases A–F**：
 
-当前单元/见证共 893 项，含跨角色死亡保留、压制解除、盗牌奖励、快照恢复、锻剑后的动态格挡、空手补牌续体与 A0/A5/A10 实录开局进度；上面的 874 项是迁移时的基线。
+当前 `lake test` 运行 901 项单元/见证与 881 条活跃语料。进房和奖励边界见 [RunDecisionTests](../Sts2Tests/RunDecisionTests.lean)，共享开局见 [RunFixture](../Sts2Tests/Fixtures/RunFixture.lean)，状态提交约束见 [PartySettlement](../Sts2Proofs/PartySettlement.lean)。上面的 874 项是迁移时的基线。
 追查死亡触发的费用差异时，检查原目标和转移目标的回执顺序，以及玩家监听何时停用。费用已经降到零时仍须比较每张牌的临时修正列表。
 - **单人连续差分**：[回放命令](../tools/Sts2Replay/README.md#单人连续回放)。`MJHXZR7MVPYZ`（故障机器人 A5）覆盖首幕首领败北、嵌套奖励与取消出牌。`UDAY7FP3EKAR`（静默猎手 A5）用新开局和一次续录覆盖读档重打、两次换幕、建筑师及胜利清场。检查点按实录顺序对照，不从存档回填。
 - **Phase A（已收敛）**：`lake test` 区分活跃语料（`InternalContract` 196 + `QUEUE_SET` 60 + 原生 `v0.115.0` `MicroProbe` 核证语料 `micro_v01150.tsv` 625）与只读 `Legacy v0.113.1`（2,205 条，经 `lake exe sts2test --legacy` 独立诊断，不篡改旧 TSV）。
@@ -23,6 +23,7 @@ Wave 9（9A–9C-3）及 `v0.115.0` 核心规则迁移（`718/718` 卡牌、`303
 - **复洗差分定位**：同名牌看起来相同也要对照 `combat_card_index`。原版 `StableShuffle` 不保证同键实例的相对顺序，特别要保留复洗前三张牌的原序。
 - **生成牌差分定位**：检查首次入堆顺序和选牌使用的网络编号。旧录像的单步输入缺少游标时，用完整开场重放；不要把无法独立预测的造牌单步算作通过。
 - **战斗与采集**：回合差异先排查 `Combat.Driver`，勿在 ReplayWorker 复刻规则。用 `campaign audit --dir <档案>` 只读补审旧批次；缺原生凭据的样本只能辅助诊断，需原请求重录后再派 Lean 修复。
+- **整局差分**：先定位最早不一致的检查点，分清 `PartyRun` 的世界、`RunSession` 的同步器和 `PartySeat` 的个人进度。按[执行边界](architecture.md#对局执行边界)查上游。`RunReplay` 不负责修正金币、HP、选择编号或满栏奖励。
 
 ---
 
@@ -107,7 +108,7 @@ Wave 9（9A–9C-3）及 `v0.115.0` 核心规则迁移（`718/718` 卡牌、`303
   - **Wave 6B**：补齐 [Powers/Wave6Combat.lean](../Sts2Model/Content/Powers/Wave6Combat.lean) 23 项战斗反应、多人承伤/协作与战后奖励能力（含 `ROYALTIES` / `FORBIDDEN_GRIMOIRE` 接入 `Expedition` 战后领取，[14 项回归](../Sts2Tests/PowerWave6BTests.lean)，累计 `267 / 304`）。
   - **Wave 6C**：补齐 [Powers/Wave6CardFlow.lean](../Sts2Model/Content/Powers/Wave6CardFlow.lean) 24 项牌流、改费与抽牌触发能力并移除 `TANGLED_POWER` 旧守卫（[14 项回归](../Sts2Tests/PowerWave6CTests.lean)，累计 `291 / 304`）。
   - **Wave 6D**：补齐 [Powers/Wave6Pools.lean](../Sts2Model/Content/Powers/Wave6Pools.lean) 最后 13 项池生成、变形与交互选牌能力并移除 `SOULBOUND_POWER` 旧守卫（[13 项回归](../Sts2Tests/PowerWave6DTests.lean)）。[Content/Registry.lean](../Sts2Model/Content/Registry.lean) 以无闭包纯字符串 ID 列表 + 结构递归 O(N log N) 归并排序在纯内核中证明 `powerEntries_length`（`282`）、`allCatalogPowers_perm`、`powerEntries_nodup` 与 `allCatalogPowers_modeled`（**`304 / 304` = 100%**，`282` 项 `powerEntries` + `22` 项 [Temporary.lean](../Sts2Model/Content/Powers/Temporary.lean)，零 `native_decide`）。
-- **遗物（Relics）**：战斗遗物钩子放在 `Content/Relics/{Opening,Combat,CardFlow}.lean` 与 `Content/Registry.lean` `poolRelicEntries`（`relicEntries_nodup` 已使用 `nodup_of_sortStr`）；局外遗物策略统一注册在 [Content/Relics/Run.lean](../Sts2Model/Content/Relics/Run.lean) 并经由 [Hook/RunBehavior.lean](../Sts2Model/Hook/RunBehavior.lean) 与 [Run/Acquisition.lean](../Sts2Model/Run/Acquisition.lean) / [Run/Rooms.lean](../Sts2Model/Run/Rooms.lean) 通用派发。全 6 名角色 48 个职业遗物、6 个初始遗物及 **118 个共享遗物池已 100% 完备**（均经纯内核定理核证），后续仅余事件/古神池外专属遗物。
+- **遗物（Relics）**：战斗遗物钩子放在 `Content/Relics/{Opening,Combat,CardFlow}.lean` 与 `Content/Registry.lean` `poolRelicEntries`（`relicEntries_nodup` 已使用 `nodup_of_sortStr`）；局外遗物策略统一注册在 [Content/Relics/Run.lean](../Sts2Model/Content/Relics/Run.lean) 并经由 [Hook/RunBehavior.lean](../Sts2Model/Hook/RunBehavior.lean) 与 [Run/Acquisition](../Sts2Model/Run/Acquisition) 与[拾取结算](../Sts2Model/Run/Acquisition.lean) / [Run/Rooms.lean](../Sts2Model/Run/Rooms.lean) 通用派发。全 6 名角色 48 个职业遗物、6 个初始遗物及 **118 个共享遗物池已 100% 完备**（均经纯内核定理核证），后续仅余事件/古神池外专属遗物。
   - **已知有意守卫**：[Run/Expedition.lean](../Sts2Model/Run/Expedition.lean) 对尚未建模的 `SOZU` 药水禁令保留显式拒收守卫，并在 [OvergrowthFixture.lean](../Sts2Tests/Fixtures/OvergrowthFixture.lean) 有回归断言；`BELT_BUCKLE` 已在 Wave 1B 完整建模并移除旧守卫。
 
 ### Track C — 更多古神与事件（全 6 名角色局外模板已 6/6 完成 100%）

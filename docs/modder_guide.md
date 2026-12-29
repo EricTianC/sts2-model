@@ -23,12 +23,12 @@ sts2_ideal/
 │   ├── Multiplayer/  # 多玩家并发 ActionQueueSet 与 PlayerChoiceSynchronizer
 │   ├── Combat/       # EffectM 续体单子、CardExec、GameAction 队列、MonsterAI 状态机、TurnLoop
 │   ├── Replay/       # Timeline（seek / forkTimeline / switchViewer / 64 位 FNV-1a）、TraceCodec/
-│   ├── Run/          # 7 个通用局外引擎模块：Map、Odds、Rewards、Merchant、Acquisition、Rooms、Expedition
-│   ├── Catalog/      # 静态目录 Relics (316) / Powers (304) / TemporaryPowers (22) 与 Verify.lean
+│   ├── Run/          # 地图/房间/赔率、Acquisition/ 永久资产、Expedition/ 个人动作、Party/ 对局与队伍
+│   ├── Catalog/      # 静态目录 Relics (316) / Powers (303) / TemporaryPowers (22) 与 Verify.lean
 │   └── Content/      # Cards/ (717 CardDef)、Powers/、Relics/、Potions/、Monsters/、Characters/、Encounters/、Registry
-├── Sts2Proofs/       # 10 个独立形式化证明模块（全项目零 sorry / zero axiom / zero native_decide）
-├── Sts2Tests/        # `lake test`：893 项单元/见证 + 881 条活跃语料，另有 2,205 条只读历史向量
-├── Sts2Sim/          # 极简可执行 CLI (`lake exe sts2sim`)
+├── Sts2Proofs/       # 12 个独立形式化证明模块（全项目零 sorry / zero axiom / zero native_decide）
+├── Sts2Tests/        # `lake test`：901 项单元/见证 + 881 条活跃语料，另有 2,205 条只读历史向量
+├── Sts2Sim/          # 种子 CLI 与回放 Worker (`lake exe sts2sim`)
 ├── scripts/          # `decompile_reference.py` 与原生存档只读审计测试 (`test_*_audit.py`)
 ├── tools/            # `Sts2VersionAudit/` (Roslyn 版本行为索引/diff) 与 `Sts2StateRecorderMod/`
 ├── contrib/          # 归档外围工具与 Mod 示例 (`contrib/examples/ModTemplates.lean` 等，不参与默认核心构建)
@@ -441,6 +441,10 @@ v1 牌张快照用可选的 `canonicalCost`、`energyCostModifiers`（应用顺�
 ### 从开局进入房间
 
 用 `SeededRun.begin` 进入 Neow，读取每个 `PartySeat.progress.phase` 中的待选项。用 `PartyRun.choose` 提交个人动作。所有玩家返回地图后，把按席位排列的坐标列表传给 `travelParty`。共享事件使用 `PartyRun.sharedEvent`，每个元素包含该玩家的选项票及其个人选牌结果。
+
+需要按原生 ID 提交时，使用 [PartyRun.buy 与 selectReward](../Sts2Model/Run/Party/Choices.lean)。卡牌奖励传 `some (选择编号, 格子下标)`，末张牌之后的第一格为跳过；金币、药水和遗物传 `none`。不要按已售格子重新编号。交互式领取药水可能成功处理动作而没有入栏：满栏时可丢弃后再选；禁止入栏时奖励已结清。只接受真正入栏的调用者使用 `.claimPotion`。
+
+若要记录货架生成时点，先调用 `resolveMapVote` 和 `arriveParty`，在 `.merchant` 上读取库存，再对返回值调用一次 `finish`。不需要中间观测时直接用 `travelParty`。重进房间从投票后的世界调用 `newSession` 再 `arriveParty`，不重投，不用战斗快照重置永久牌组。
 
 ### 操作队伍战斗
 

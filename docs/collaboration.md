@@ -30,7 +30,7 @@
 | **9B-1 开局** ← [9A](https://github.com/EricTianC/sts2-model/pull/33) | `Content/Encounters/SeededRun.lean`、角色开局袋、开局 CLI | `RunManager.cs:576–595,808–831`、`AscensionManager.cs:57–92`：有序席位、共享袋一次、个人袋逐人、槽位 RNG、药槽与初始诅咒、多人房间数、仅末幕不同双首领。交付生成房间后、进入首幕前的状态。 |
 | **9B-2 原始地图** ← 9A，可与 9B-1 并行 | `Run/Map.lean`、通用地图生成模块、`Sts2Proofs/MapTopology.lean` | `StandardActMap.cs:91–105,115–239`：以 `act_{幕序号}_map`（起始为 1）独立抽样，先消耗幕点型配额所需随机数，再生路径；核对起终点、分叉、交叉约束、多人长度和第二首领边。中间图不冒充最终地图。 |
 | **9B-3 定型与修图** ← 9B-2 | 地图生成模块、幕点型配额数据 | `StandardActMap.cs:105–112,252–495`、`MapPathPruning.cs`、`MapPostProcessing.cs`：按原序分配点型、剪枝修复、居中、拉开与拉直；按四个幕池比对最终坐标、类型、边和 RNG。 |
-| **9B-4 导航** ← 9B-1、9B-3 | `Content/Encounters/SeededRun.lean`、`Run/Acquisition.lean`、地图 CLI | `RunManager.cs:864–901`：接入原版地图钩子，列举合法下一步、拒绝非法边；进图不重抽房间或遗物袋。验证两种首幕、跨幕索引与末幕双首领可达。 |
+| **9B-4 导航** ← 9B-1、9B-3 | `Content/Encounters/SeededRun.lean`、`Run/Acquisition/Navigation.lean`、地图 CLI | `RunManager.cs:864–901`：接入原版地图钩子，列举合法下一步、拒绝非法边；进图不重抽房间或遗物袋。验证两种首幕、跨幕索引与末幕双首领可达。 |
 | **9C-1 入幕与进房** ← 9B-4 | `Run/Expedition.lean`、`Mechanics/Dread.lean`、`Content/Encounters/Ancients.lean` | 对照 `DreadRunModel.cs:17–81`、`RunManager.cs` 与古神源码，接通领域选择/移除、跨幕加咒、古神、未知点和事件；按玩家记录选项、房间游标与随机流。 |
 | **9C-2 队伍战斗** ← 9C-1 | `Combat/`、`Multiplayer/` 与遭遇接入处 | `MultiplayerScalingModel.cs`、`ActionQueueSet.cs`、`PlayerChoiceSynchronizer.cs`：核对人数缩放、行动顺序、选牌等待/恢复、目标与倒地；单人不走多人替身。 |
 | **9C-3 结算与终局** ← 9C-2 | `Run/Expedition.lean`、`Run/Rewards.lean`、`Run/Merchant.lean` 与 CLI | 逐人结算战斗奖励、共享资源、商店与休息，衔接下一幕和连续双首领；四组均以固定种子和显式选择重放至胜/败，比较账目、队伍状态和最终 RNG。 |
@@ -111,7 +111,7 @@
   - 列表长度、无重复（`Nodup`）、良构性（`wellFormed`）、“全部某幕遭遇怪物均已建模”等纯静态事实，一律在对应 `Verify.lean` / 模块末尾用纯内核 `theorem ... := by decide` 证明（零 `native_decide`），**不要再为此编写运行时单元测试**。
 - **禁止重复测试引擎基线**：
   - 基础伤害管线、护甲吸收、`Unblockable`、`Artifact`、费用早返回、`SplitMix64`/`Xoshiro256**`、`UnsafeShuffle` 排列保持等核心不变量，已由 [Sts2Tests/Data/](../Sts2Tests/Data/core.tsv) 的 881 条活跃语料与 `Sts2Proofs/` 全覆盖。新内容 PR **严禁**再写测试去复测核心伤防/费用基础设施，只测本次新增内容特有的状态转移、触发时机、RNG 推进与关键失败分支。
-  - 当前 893 项单元/见证中，死亡清理、免死前奖励和战后领取分别覆盖不同阶段；新增内容请在实际改变结果的阶段断言。
+  - 当前 901 项单元/见证中，死亡清理、免死前奖励和战后领取分别覆盖不同阶段；新增内容请在实际改变结果的阶段断言。
 - **黄金语料只读**：`Sts2Tests/Data/*.tsv` 一律只读不改。若现有回归失败，必须对照 `reference/sts2/` 修复真实语义偏差。
 
 ### 3.2 形式化证明预算（Proof Budget）
