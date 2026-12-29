@@ -1,8 +1,6 @@
 """Solo Standard A0, v0.115.0 UI recording HG165GWXRH4F. No game files required."""
 
-import unittest
-
-from . import differential
+from .replay_fixtures import WorkerTestCase
 
 
 def decisions():
@@ -40,10 +38,9 @@ def decisions():
                                   {"seq": 376, "reward": 2, "choice": 2, "index": 3}]}]}
 
 
-class ContinuousReplayTest(unittest.TestCase):
+class ContinuousReplayTest(WorkerTestCase):
     def test_reward_carries_into_next_shuffle_and_skip_does_not_add_a_card(self):
-        with differential._driver() as run:
-            result = run(decisions())
+        result = self.call_worker(decisions())
         self.assertIsNone(result.get("error"))
         states = {frame["seq"]: frame["state"] for frame in result["frames"]}
         self.assertEqual(states[172]["draw"][4][:2], [4, 9])
@@ -62,8 +59,7 @@ class ContinuousReplayTest(unittest.TestCase):
             dict(step, stepId=i) for i, step in enumerate(room["steps"][:3], 13)]}
         room["claims"][1]["choice"] = 0
         second["claims"][2]["choice"] = 1
-        with differential._driver() as run:
-            result = run(request)
+        result = self.call_worker(request)
         self.assertIsNone(result.get("error"))
         states = {f["seq"]: f["state"] for f in result["frames"]}
         self.assertEqual(states[12]["next_choice"], 1)
@@ -77,15 +73,13 @@ class ContinuousReplayTest(unittest.TestCase):
         request = decisions()
         room = request["rooms"][0]
         room["restart"] = {"seq": 12, "loadSeq": 22, "steps": room["steps"]}
-        with differential._driver() as run:
-            result = run(request)
+        result = self.call_worker(request)
         self.assertIn("cannot restart a completed battle", result["error"])
 
     def test_changing_the_first_pick_invalidates_the_second_combat_play(self):
         request = decisions()
         request["rooms"][0]["claims"][1]["index"] = 0
-        with differential._driver() as run:
-            result = run(request)
+        result = self.call_worker(request)
         self.assertIn("expected SHRUG_IT_OFF, found IRON_WAVE", result["error"])
         self.assertEqual(result["frames"][-1]["seq"], 183)
         self.assertEqual(result["frames"][-1]["state"]["players"]["1"]["master_deck"][-1]["entry"], "IRON_WAVE")

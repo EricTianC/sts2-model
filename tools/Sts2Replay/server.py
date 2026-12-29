@@ -14,11 +14,12 @@ from pathlib import Path
 from typing import Any
 
 if __package__:
-    from . import differential, display, recording
+    from . import differential, display, recording, replay_worker
 else:
     import differential
     import display
     import recording
+    import replay_worker
 
 VIEWER_DIR = Path(__file__).resolve().parent
 ROOT_DIR = VIEWER_DIR.parents[1]
@@ -56,7 +57,7 @@ class WorkerClient:
             for attempt in range(2):
                 try:
                     if self._run is None:
-                        self._ctx = differential._driver()
+                        self._ctx = replay_worker.driver()
                         self._run = self._ctx.__enter__()
                     return fn(self._run)
                 except (RuntimeError, BrokenPipeError, OSError):
@@ -210,13 +211,13 @@ class ViewerState:
         path = self.find_recording_path(file_id)
         if path is None:
             raise FileNotFoundError(file_id)
-        return self.workers.call(lambda run: differential._analyze(path, combat_index, run)[0])
+        return self.workers.call(lambda run: differential.analyze_with_worker(path, combat_index, run)[0])
 
     def witness(self, file_id: str, combat_index: int) -> dict[str, Any]:
         path = self.find_recording_path(file_id)
         if path is None:
             raise FileNotFoundError(file_id)
-        return self.workers.call(lambda run: differential._witness(path, combat_index, run))
+        return self.workers.call(lambda run: differential.witness_with_worker(path, combat_index, run))
 
 
 def create_handler(state: ViewerState):

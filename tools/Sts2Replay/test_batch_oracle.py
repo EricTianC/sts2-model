@@ -8,7 +8,18 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from tools.Sts2Replay import batch_oracle, omp_shards, recording
+from tools.Sts2Replay import (
+    batch_coverage,
+    batch_oracle,
+    differential,
+    headless,
+    omp_shards,
+    recording,
+    scenario_execution,
+    scenario_fuzz,
+    replay_worker,
+    scenario_spec,
+)
 
 
 def _reply(*actions: dict, active: bool = True, choice: dict | None = None) -> dict:
@@ -25,7 +36,7 @@ def _reply(*actions: dict, active: bool = True, choice: dict | None = None) -> d
 class BatchOracleAndOmpShardsTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
-        cls.catalog = batch_oracle.load_catalog()
+        cls.catalog = scenario_spec.load_catalog()
 
     def test_catalog_counts(self) -> None:
         self.assertEqual(len(self.catalog["cards"]), 718)
@@ -37,7 +48,7 @@ class BatchOracleAndOmpShardsTests(unittest.TestCase):
 
     def test_validate_scenario_spec_valid_and_invalid(self) -> None:
         valid = {
-            "schema": batch_oracle.SPEC_SCHEMA,
+            "schema": scenario_spec.SPEC_SCHEMA,
             "id": "silent_survivor_01",
             "mode": "constructed_combat",
             "character": "SILENT",
@@ -60,13 +71,13 @@ class BatchOracleAndOmpShardsTests(unittest.TestCase):
                 {"kind": "answer_choice", "option_indices": [0]},
             ],
         }
-        ok, errs, norm = batch_oracle.validate_scenario_spec(valid, self.catalog)
+        ok, errs, norm = scenario_spec.validate_scenario_spec(valid, self.catalog)
         self.assertTrue(ok, errs)
         self.assertIsNotNone(norm)
         assert norm is not None
         self.assertEqual(norm["deck"][2], {"entry": "STRIKE_SILENT", "upgraded": False})
         for invalid in (-1, True, 3):
-            ok, errors, _ = batch_oracle.validate_scenario_spec(
+            ok, errors, _ = scenario_spec.validate_scenario_spec(
                 {**valid, "max_steps": 2, "explore_steps": invalid}, self.catalog,
             )
             self.assertFalse(ok)
@@ -74,7 +85,7 @@ class BatchOracleAndOmpShardsTests(unittest.TestCase):
 
         # Unknown card + draw_order exceeding deck + hp > max_hp
         bad = {
-            "schema": batch_oracle.SPEC_SCHEMA,
+            "schema": scenario_spec.SPEC_SCHEMA,
             "id": "bad_01",
             "mode": "constructed_combat",
             "character": "SILENT",
@@ -90,7 +101,7 @@ class BatchOracleAndOmpShardsTests(unittest.TestCase):
             "relics": ["NOT_A_RELIC"],
             "potions": ["NOT_A_POTION"],
         }
-        ok2, errs2, norm2 = batch_oracle.validate_scenario_spec(bad, self.catalog)
+        ok2, errs2, norm2 = scenario_spec.validate_scenario_spec(bad, self.catalog)
         self.assertFalse(ok2)
         self.assertIsNone(norm2)
         joined = "\n".join(errs2)
@@ -161,18 +172,18 @@ class BatchOracleAndOmpShardsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             trace = Path(tmp) / "prefix.full.ndjson"
             spec = self._write_prefix_trace(trace)
-            empty = batch_oracle._empty_coverage()
+            empty = batch_coverage.empty_coverage()
 
             # First compared frame diverges => verified prefix clips to zero; reached keeps through it.
             report = {"frames": [{"seq": 2, "differences": [{"path": "creatures.1.hp"}]}]}
-            layers = batch_oracle.trace_coverage_layers(trace, report, spec=spec)
+            layers = batch_coverage.trace_coverage_layers(trace, report, spec=spec)
             self.assertEqual(set(layers), {"coverage", "reached_coverage", "verified_coverage"})
             self.assertEqual(layers["verified_coverage"], empty)
             self.assertEqual(layers["reached_coverage"]["cards_played_base"], ["BASH"])
             self.assertEqual(layers["coverage"]["cards_played_base"], ["BASH", "STRIKE_SILENT", "SURVIVOR"])
 
             # No compared frames => both prefix tiers are empty while Oracle coverage stays full.
-            layers = batch_oracle.trace_coverage_layers(trace, {"frames": []}, spec=spec)
+            layers = batch_coverage.trace_coverage_layers(trace, {"frames": []}, spec=spec)
             self.assertEqual(layers["reached_coverage"], empty)
             self.assertEqual(layers["verified_coverage"], empty)
             self.assertEqual(layers["coverage"]["encounters_seen"], ["SHRINKER_BEETLE_WEAK"])
@@ -189,7 +200,7 @@ class BatchOracleAndOmpShardsTests(unittest.TestCase):
                     {"seq": 4, "differences": []},
                 ]
             }
-            layers = batch_oracle.trace_coverage_layers(trace, report, spec=spec)
+            layers = batch_coverage.trace_coverage_layers(trace, report, spec=spec)
             verified = layers["verified_coverage"]
             reached = layers["reached_coverage"]
             oracle = layers["coverage"]
@@ -209,13 +220,13 @@ class BatchOracleAndOmpShardsTests(unittest.TestCase):
                 "frames": [{"seq": seq, "differences": []} for seq in range(1, 5)],
                 "status": "match",
             }
-            layers = batch_oracle.trace_coverage_layers(trace, report, spec=spec)
+            layers = batch_coverage.trace_coverage_layers(trace, report, spec=spec)
             self.assertEqual(layers["reached_coverage"], layers["coverage"])
             self.assertEqual(layers["verified_coverage"], layers["coverage"])
             self.assertEqual(layers["verified_coverage"]["cards_played_base"], ["BASH", "STRIKE_SILENT", "SURVIVOR"])
 
     def test_mad_science_generation_and_distinct_draw_requests(self):
-        specs = batch_oracle.generate_fuzz_specs(
+        specs = scenario_fuzz.generate_fuzz_specs(
             self.catalog, count=9, natural_ratio=0, fuzz_seed=11,
             coverage_report={"uncovered": {"cards_played_base": ["MAD_SCIENCE"]}},
         )
@@ -225,26 +236,26 @@ class BatchOracleAndOmpShardsTests(unittest.TestCase):
         a = {"entry": "MAD_SCIENCE", "tinker_time_rider": "CURIOUS"}
         b = {**a, "tinker_time_rider": "SAPPING"}
         spec = {**specs[0], "deck": [a, b], "draw_order": [b, a]}
-        ok, errors, norm = batch_oracle.validate_scenario_spec(spec, self.catalog)
+        ok, errors, norm = scenario_spec.validate_scenario_spec(spec, self.catalog)
         self.assertTrue(ok, errors)
         self.assertEqual(norm["draw_order"], [b, a])
         for patch in ({"draw_order": [a, a]}, {"draw_order": ["MAD_SCIENCE"]},
                       {"deck": ["MAD_SCIENCE"]}, {"deck": [{**a, "tinker_time_rider": "NONE"}]},
                       {"deck": [{**a, "entry": "BASH"}]}):
-            ok, errors, _ = batch_oracle.validate_scenario_spec({**spec, "draw_order": [], **patch}, self.catalog)
+            ok, errors, _ = scenario_spec.validate_scenario_spec({**spec, "draw_order": [], **patch}, self.catalog)
             self.assertFalse(ok, (patch, errors))
 
     def test_sea_glass_requires_an_explicit_orobas_offer(self):
-        spec = dict(schema=batch_oracle.SPEC_SCHEMA, id="sea", character="SILENT", seed="SEA",
+        spec = dict(schema=scenario_spec.SPEC_SCHEMA, id="sea", character="SILENT", seed="SEA",
                     mode="constructed_combat", encounter="SHRINKER_BEETLE_WEAK", relics=["SEA_GLASS"])
-        self.assertFalse(batch_oracle.validate_scenario_spec(spec, self.catalog)[0])
+        self.assertFalse(scenario_spec.validate_scenario_spec(spec, self.catalog)[0])
         spec["sea_glass_character"] = "regent"
-        ok, errors, normalized = batch_oracle.validate_scenario_spec(spec, self.catalog)
+        ok, errors, normalized = scenario_spec.validate_scenario_spec(spec, self.catalog)
         self.assertTrue(ok, errors)
         self.assertEqual(normalized["sea_glass_character"], "REGENT")
 
     def test_pickup_constraints_preserve_low_hp_and_potion_targets(self) -> None:
-        specs = batch_oracle.generate_fuzz_specs(
+        specs = scenario_fuzz.generate_fuzz_specs(
             self.catalog, natural_ratio=0, count=256, fuzz_seed=42,
             coverage_report={"uncovered": {"relics_present": ["SOZU", "FRAGRANT_MUSHROOM"]}},
         )
@@ -260,7 +271,7 @@ class BatchOracleAndOmpShardsTests(unittest.TestCase):
 
     def test_shears_and_mushroom_pickup_damage_stacks_in_either_order(self) -> None:
         shears, mushroom = "PRECARIOUS_SHEARS", "FRAGRANT_MUSHROOM"
-        specs = batch_oracle.generate_fuzz_specs(
+        specs = scenario_fuzz.generate_fuzz_specs(
             self.catalog, natural_ratio=0, count=512, fuzz_seed=42,
             coverage_report={"uncovered": {"relics_present": [shears, mushroom]}},
         )
@@ -269,30 +280,30 @@ class BatchOracleAndOmpShardsTests(unittest.TestCase):
                 rolls = [s["hp"] for s in specs if s.get("relics") == relics and "hp" in s]
                 self.assertEqual(min(rolls), floor)
         manual = {**next(s for s in specs if s.get("relics") == [shears]), "hp": 16, "max_hp": 80}
-        ok, errors, normalized = batch_oracle.validate_scenario_spec(manual, self.catalog)
+        ok, errors, normalized = scenario_spec.validate_scenario_spec(manual, self.catalog)
         self.assertTrue(ok, errors)
         self.assertEqual(normalized["hp"], 16)
 
     def test_structured_fuzzer_determinism_and_validity(self) -> None:
-        s1 = batch_oracle.generate_fuzz_specs(self.catalog, count=18, fuzz_seed=42)
-        s2 = batch_oracle.generate_fuzz_specs(self.catalog, count=18, fuzz_seed=42)
+        s1 = scenario_fuzz.generate_fuzz_specs(self.catalog, count=18, fuzz_seed=42)
+        s2 = scenario_fuzz.generate_fuzz_specs(self.catalog, count=18, fuzz_seed=42)
         self.assertEqual(s1, s2)
         self.assertEqual(len(s1), 18)
         chars = {s["character"] for s in s1}
-        self.assertEqual(chars, set(batch_oracle.ALL_CHARACTERS))
+        self.assertEqual(chars, set(headless.ALL_CHARACTERS))
         for spec in s1:
-            ok, errs, _ = batch_oracle.validate_scenario_spec(spec, self.catalog)
+            ok, errs, _ = scenario_spec.validate_scenario_spec(spec, self.catalog)
             self.assertTrue(ok, f"{spec['id']}: {errs}")
             self.assertLess(spec["explore_steps"], spec["max_steps"])
 
     def test_fuzzer_balances_each_mode_across_characters(self) -> None:
-        chars = batch_oracle.ALL_CHARACTERS
-        acts = batch_oracle.VALID_ACT1
-        policies = batch_oracle.BUILTIN_POLICIES
+        chars = headless.ALL_CHARACTERS
+        acts = scenario_spec.VALID_ACT1
+        policies = scenario_spec.BUILTIN_POLICIES
         # Split partway through a character lap, with one extra visit in each mode.
         natural = len(chars) * len(acts) * len(policies) + 1
         count = natural + len(chars) * len(policies) + 1
-        specs = batch_oracle.generate_fuzz_specs(self.catalog, count=count, natural_ratio=natural / count)
+        specs = scenario_fuzz.generate_fuzz_specs(self.catalog, count=count, natural_ratio=natural / count)
         runs = [s for s in specs if s["mode"] == "natural_run"]
         fights = [s for s in specs if s["mode"] == "constructed_combat"]
         self.assertEqual((len(runs), len(fights)), (natural, count - natural))
@@ -314,7 +325,7 @@ class BatchOracleAndOmpShardsTests(unittest.TestCase):
         relics = self.catalog["relics"]
         pickups = {rid for rid, relic in relics.items()
                    if any(ov["name"] == "AfterObtained" for ov in relic["overrides"])}
-        specs = batch_oracle.generate_fuzz_specs(
+        specs = scenario_fuzz.generate_fuzz_specs(
             self.catalog, natural_ratio=0, count=2 * len(relics), fuzz_seed=42,
             coverage_report={"uncovered": {"cards_played_base": list(limits), "relics_present": list(relics)}},
         )
@@ -336,10 +347,10 @@ class BatchOracleAndOmpShardsTests(unittest.TestCase):
         # An explicit request is still binding, even for a pickup scenario.
         pickup = next(s for s in specs if pickups.intersection(s.get("relics", [])))
         order = pickup["deck"][:1]
-        ok, errors, normalized = batch_oracle.validate_scenario_spec({**pickup, "draw_order": order}, self.catalog)
+        ok, errors, normalized = scenario_spec.validate_scenario_spec({**pickup, "draw_order": order}, self.catalog)
         self.assertTrue(ok, errors)
         self.assertEqual(normalized["draw_order"], order)
-        ok, errors, _ = batch_oracle.validate_scenario_spec(
+        ok, errors, _ = scenario_spec.validate_scenario_spec(
             {**pickup, "draw_order": pickup["deck"] + order}, self.catalog,
         )
         self.assertFalse(ok)
@@ -361,7 +372,7 @@ class BatchOracleAndOmpShardsTests(unittest.TestCase):
             "strict_script": True, "action_script": [{"kind": "answer_choice", "option_indices": [1]}],
             "max_steps": 2, "explore_steps": 0,
         }
-        info = batch_oracle.execute_scenario(client, spec, Path("setup.sts2rec"), scenario_timeout_sec=None)
+        info = scenario_execution.execute_scenario(client, spec, Path("setup.sts2rec"), scenario_timeout_sec=None)
         self.assertEqual(client.step.call_args_list, [
             *([mock.call("answer_choice", option_indices=[0], timeout_sec=None)] * 9),
             mock.call("answer_choice", skip=True, timeout_sec=None),
@@ -371,15 +382,15 @@ class BatchOracleAndOmpShardsTests(unittest.TestCase):
         self.assertEqual((info["nav_steps"], info["script_matched"], info["finish_steps"]), (10, 1, 1))
         self.assertTrue(info["combat_finished"])
         client.reset.return_value = _reply({"kind": "end_turn", "turn_number": 1})
-        with self.assertRaisesRegex(batch_oracle.headless.HeadlessOracleError, "strict action_script"):
-            batch_oracle.execute_scenario(client, spec, Path("illegal.sts2rec"))
+        with self.assertRaisesRegex(headless.HeadlessOracleError, "strict action_script"):
+            scenario_execution.execute_scenario(client, spec, Path("illegal.sts2rec"))
 
     def test_plugin_handoff_handles_choice_focus_and_free_card_loop(self) -> None:
         spec = {
             "id": "plugin", "mode": "constructed_combat", "character": "SILENT", "seed": "P",
             "policy": {"mode": "plugin", "plugin": "pilot"}, "max_steps": 10,
         }
-        ok, errors, normalized = batch_oracle.validate_scenario_spec(spec, self.catalog)
+        ok, errors, normalized = scenario_spec.validate_scenario_spec(spec, self.catalog)
         self.assertTrue(ok, errors)
         assert normalized is not None
         play = {"kind": "play_card", "entry": "STRIKE_SILENT", "combat_card_index": 4, "valid_targets": [2, 3]}
@@ -397,7 +408,7 @@ class BatchOracleAndOmpShardsTests(unittest.TestCase):
         client.step.side_effect = [turn] * 4 + [pick] + [turn] * 4 + [_reply(active=False)]
         client.export_trace.return_value = {"event_count": 12}
         pilot = mock.Mock(return_value={"kind": "play_card", "combat_card_index": 1})
-        info = batch_oracle.execute_scenario(
+        info = scenario_execution.execute_scenario(
             client, normalized, Path("pilot.sts2rec"), scenario_timeout_sec=None, plugin_cache={"pilot": pilot},
         )
         self.assertEqual(pilot.call_count, 5)
@@ -415,7 +426,7 @@ class BatchOracleAndOmpShardsTests(unittest.TestCase):
                                (pick, mock.call("answer_choice", combat_card_indices=[9], timeout_sec=None))]:
             client.step.reset_mock()
             client.step.side_effect = [response, _reply(active=False)]
-            result = batch_oracle.execute_scenario(
+            result = scenario_execution.execute_scenario(
                 client, {**normalized, "max_steps": 2, "explore_steps": 1}, Path("pilot.sts2rec"),
                 scenario_timeout_sec=None, plugin_cache={"pilot": pilot},
             )
@@ -430,9 +441,9 @@ class BatchOracleAndOmpShardsTests(unittest.TestCase):
         client.reset.return_value = client.step.return_value = turn
         spec = {"id": "deadline", "mode": "natural_run", "character": "IRONCLAD", "seed": "T",
                 "explore_steps": 1, "max_steps": 3}
-        with mock.patch.object(batch_oracle.time, "monotonic", side_effect=[0, 0, 0.5, 0.875, 1.0]):
-            with self.assertRaises(batch_oracle.headless.HeadlessOracleTimeoutError):
-                batch_oracle.execute_scenario(client, spec, Path("timeout.sts2rec"), scenario_timeout_sec=1)
+        with mock.patch.object(scenario_execution.time, "monotonic", side_effect=[0, 0, 0.5, 0.875, 1.0]):
+            with self.assertRaises(headless.HeadlessOracleTimeoutError):
+                scenario_execution.execute_scenario(client, spec, Path("timeout.sts2rec"), scenario_timeout_sec=1)
         self.assertEqual(client.step.call_args_list, [
             mock.call("end_turn", timeout_sec=0.5), mock.call("end_turn", timeout_sec=0.125),
         ])
@@ -460,10 +471,10 @@ class BatchOracleAndOmpShardsTests(unittest.TestCase):
 
         with (
             tempfile.TemporaryDirectory() as tmp,
-            mock.patch.object(batch_oracle.headless, "HeadlessOracleClient") as oracle,
-            mock.patch.object(batch_oracle.differential, "_driver"),
-            mock.patch.object(batch_oracle.differential, "verifier_identity", return_value={}),
-            mock.patch.object(batch_oracle.differential, "_analyze") as analyze,
+            mock.patch.object(headless, "HeadlessOracleClient") as oracle,
+            mock.patch.object(replay_worker, "driver"),
+            mock.patch.object(differential, "verifier_identity", return_value={}),
+            mock.patch.object(differential, "analyze_with_worker") as analyze,
         ):
             client = oracle.return_value
             client.describe_capabilities.return_value = {}
@@ -501,7 +512,7 @@ class BatchOracleAndOmpShardsTests(unittest.TestCase):
             llm_out.mkdir()
             valid_line = json.dumps(
                 {
-                    "schema": batch_oracle.SPEC_SCHEMA,
+                    "schema": scenario_spec.SPEC_SCHEMA,
                     "id": "ds_test_01",
                     "mode": "constructed_combat",
                     "character": "IRONCLAD",
@@ -514,7 +525,7 @@ class BatchOracleAndOmpShardsTests(unittest.TestCase):
             )
             bad_line = json.dumps(
                 {
-                    "schema": batch_oracle.SPEC_SCHEMA,
+                    "schema": scenario_spec.SPEC_SCHEMA,
                     "id": "ds_bad_02",
                     "mode": "constructed_combat",
                     "character": "IRONCLAD",

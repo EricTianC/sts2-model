@@ -10,10 +10,11 @@ from pathlib import Path
 from typing import Any
 
 if __package__:
-    from . import batch_oracle
+    from . import batch_evidence
 else:
-    import batch_oracle
+    import batch_evidence
 
+ROOT = Path(__file__).resolve().parents[2]
 Record = dict[str, Any]
 FAILURES = ("DIVERGED", "UNSUPPORTED", "LEAN_TIMEOUT")
 MODEL_LAYERS = ("content", "shared_rule", "lifecycle", "structural_gap")
@@ -50,7 +51,7 @@ def _source(location: str, *, native: bool = False, check_line: bool = False) ->
     if not match or ".." in Path(match[1]).parts:
         raise ValueError(f"Invalid source location: {location}")
     if check_line:
-        path = batch_oracle.ROOT / match[1]
+        path = ROOT / match[1]
         if path.resolve() != path or not path.is_file():
             raise ValueError(f"Missing source: {location}")
         with path.open("rb") as stream:
@@ -96,7 +97,7 @@ def diagnosis(root: Path, rec: Record, *, check_lines: bool = False) -> Record:
         module = data["new_module"]
         if data["layer"] != "structural_gap" or not re.fullmatch(r"Sts2Model/(?:\w+/)*\w+\.lean", module):
             raise ValueError("New modules require a structural plan and an explicit Lean path")
-        if check_lines and (batch_oracle.ROOT / module).exists():
+        if check_lines and (ROOT / module).exists():
             raise ValueError(f"Already exists; cite an existing change site: {module}")
     return data
 
@@ -135,7 +136,7 @@ def sample(row: Record, path: str | None) -> Record:
 
 
 def has_evidence(root: Path, case: Record) -> bool:
-    if not batch_oracle.trusted(case) or not case.get("trace_path") or not case.get("trace_sha256"):
+    if not batch_evidence.trusted(case) or not case.get("trace_path") or not case.get("trace_sha256"):
         return False
     with (root / case["trace_path"]).open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest() == case["trace_sha256"]
@@ -170,7 +171,7 @@ def samples(root: Path, meta: Record, sigs: dict[str, Record]) -> dict[str, list
             if len(rows) < entry["traces_kept"]:
                 raise ValueError(f"Missing retained traces in legacy round {entry['round_label']}")
         for case in rows:
-            eligible = "evidence_counts" not in entry or batch_oracle.trusted(case)
+            eligible = "evidence_counts" not in entry or batch_evidence.trusted(case)
             key = case["signature"] if eligible and case["status"] in FAILURES else ""
             groups.setdefault(key, []).append(case)
     for rec in sigs.values():
@@ -215,7 +216,7 @@ def make_task(root: Path, sigs: dict[str, Record], groups: dict[str, list[Record
     for name in files:
         if name != "Sts2Model.lean" and not re.fullmatch(r"(?:Sts2Model|Sts2Proofs|Sts2Tests)/(?:\w+/)*\w+\.lean", name):
             raise ValueError(f"Not an explicit Lean source file: {name}")
-        path = batch_oracle.ROOT / name
+        path = ROOT / name
         if path.resolve() != path or name.startswith("Sts2Tests/Data/"):
             raise ValueError(f"Disallowed repair path: {name}")
     selected = sorted(set(selected))

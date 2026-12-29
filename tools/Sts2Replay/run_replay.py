@@ -5,8 +5,9 @@ from decimal import Decimal
 from pathlib import Path
 
 if __package__:
-    from . import protocol, recording, run_projection
+    from . import combat_steps, protocol, recording, run_projection
 else:
+    import combat_steps
     import protocol
     import recording
     import run_projection
@@ -228,7 +229,7 @@ def _ancient(begin, take, observe):
     return ancient, vote
 
 
-def prepare(path: Path, combat_steps, resume: Path | None = None) -> tuple[dict, dict]:
+def prepare(path: Path, resume: Path | None = None) -> tuple[dict, dict]:
     events = _events(path)
     checkpoints = {}
     offset = 0
@@ -275,7 +276,7 @@ def prepare(path: Path, combat_steps, resume: Path | None = None) -> tuple[dict,
             room["seq"] = observe(setup, "travel")
             end = take("combat_ended", "run_cleanup")
             interrupted = end["event_kind"] == "run_cleanup"
-            steps, combat = combat_steps(path, number, interrupted=interrupted)
+            steps, combat = combat_steps.for_run(path, number, interrupted=interrupted)
             if not combat or min(combat) <= setup["seq"] or (not interrupted and max(combat) != end["seq"]):
                 raise ValueError(f"combat {number}: incorrect checkpoint boundaries")
             if offset:

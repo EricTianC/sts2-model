@@ -7,7 +7,7 @@ else:
 
 
 def _rng(streams: dict) -> dict:
-    return {name: protocol._rng_state(state, name) for name, state in streams.items()}
+    return {name: protocol.rng_state(state, name) for name, state in streams.items()}
 
 
 def _card(card: dict) -> dict:
@@ -15,12 +15,12 @@ def _card(card: dict) -> dict:
     if enchant is not None:
         name = protocol.entry(enchant["id"], "ENCHANTMENT")
         enchant = [name, enchant["amount"], enchant["status"] == "Disabled",
-                   protocol._momentum_damage(enchant) if name == "MOMENTUM" else None]
+                   protocol.momentum_damage(enchant) if name == "MOMENTUM" else None]
     return {"entry": card["entry"], "upgrade": card["current_upgrade_level"], "enchantment": enchant}
 
 
 def _relic(relic: dict, run: dict) -> dict:
-    return {"entry": relic["entry"], "counter": protocol._relic_counter(relic, relic["display_amount"], run),
+    return {"entry": relic["entry"], "counter": protocol.relic_counter(relic, relic["display_amount"], run),
             "is_used_up": relic["is_used_up"], "is_melted": relic["is_melted"], "is_wax": relic["is_wax"]}
 
 
