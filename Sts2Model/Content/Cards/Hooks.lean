@@ -127,6 +127,12 @@ def pinpointBehavior : HookBehavior :=
           else []
       | _ => [] }
 
+/-- `Clash.cs:20`: CanPlay checks the entire current hand, even for Vakuu's selection. -/
+private def clashBehavior : HookBehavior :=
+  { cardIsPlayable := fun cs card =>
+      ((cs.findPlayer card.ownerId).bind (·.combatState)).any fun pcs =>
+        pcs.piles.hand.all (·.cardType == .attack) }
+
 def grandFinaleBehavior : HookBehavior :=
   { cardIsPlayable := fun cs card =>
       ((cs.findPlayer card.ownerId).bind (·.combatState)).any (·.piles.draw.isEmpty) }
@@ -410,6 +416,7 @@ def cardHookEntries : List (String × (CombatState → HookBehavior)) :=
   , ("RIGHT_HAND_HAND", fun _ => rightHandHandBehavior)
   , ("KINGLY_KICK", fun _ => kinglyKickBehavior)
   , ("PINPOINT", fun _ => pinpointBehavior)
+  , ("CLASH", fun _ => clashBehavior)
   , ("GRAND_FINALE", fun _ => grandFinaleBehavior)
   , ("WAH_HAMMER", fun _ => wahHammerBehavior)
   , ("KINGLY_PUNCH", fun _ => kinglyPunchBehavior)

@@ -57,9 +57,11 @@ def necrobinderCardsChunk0 : List CardDef := [
   , rarity := .uncommon
   , targetType := .allEnemies
   , tags := [.ostyAttack]
+  -- Thrash.cs:66–75 reads fixed OstyDamage even without a living Osty.
+  , baseDamage := Dec.ofInt 9
   , baseBlock := Dec.ofInt 9
   , gainsBlock := true
-  , upgradeOps := some [.block (Dec.ofInt 3)]
+  , upgradeOps := some [.damage (Dec.ofInt 3), .block (Dec.ofInt 3)]
   , onPlay := some (effSpec fun up =>
       do
         let n := Dec.ofNat (if up then 12 else 9)
@@ -379,6 +381,8 @@ def necrobinderCardsChunk1 : List CardDef := [
   , rarity := .uncommon
   , targetType := .anyEnemy
   , tags := [.ostyAttack]
+  , baseDamage := Dec.ofInt 3
+  , upgradeOps := some [.damage (Dec.ofInt 3)]
   , onPlay := some (histSpec (fun cs pid => (findOsty cs pid).any Creature.isAlive) fun up =>
       do
         if ← EffectM.attackFromOsty .chosenTarget (Dec.ofNat (if up then 6 else 3)) then
@@ -395,6 +399,8 @@ def necrobinderCardsChunk1 : List CardDef := [
   , rarity := .common
   , targetType := .anyEnemy
   , tags := [.ostyAttack]
+  , baseDamage := Dec.ofInt 12
+  , upgradeOps := some [.damage (Dec.ofInt 4)]
   , onPlay := some (ostyAttackFixedSpec .chosenTarget 12 16)
   , hooks := some (fun _ => flattenBehavior) },
   { id := "FORBIDDEN_GRIMOIRE"
@@ -486,6 +492,8 @@ def necrobinderCardsChunk1 : List CardDef := [
   , rarity := .uncommon
   , targetType := .allEnemies
   , tags := [.ostyAttack]
+  , baseDamage := Dec.ofInt 11
+  , upgradeOps := some [.damage (Dec.ofInt 2)]
   , onPlay := some (effSpec fun up =>
       do
         let dmg := if up then 13 else 11
@@ -637,6 +645,8 @@ def necrobinderCardsChunk2 : List CardDef := [
   , rarity := .common
   , targetType := .anyEnemy
   , tags := [.ostyAttack]
+  , baseDamage := Dec.ofInt 6
+  , upgradeOps := some [.damage (Dec.ofInt 3)]
   , onPlay := some (ostyAttackFixedSpec .chosenTarget 6 9) },
   { id := "PROTECTOR"
   , className := "Protector"
@@ -698,6 +708,8 @@ def necrobinderCardsChunk2 : List CardDef := [
   , rarity := .uncommon
   , targetType := .anyEnemy
   , tags := [.ostyAttack]
+  , baseDamage := Dec.ofInt 7
+  , upgradeOps := some [.damage (Dec.ofInt 2)]
   , onPlay := some (histSpec (fun cs pid => (findOsty cs pid).any Creature.isAlive) fun up =>
       do
         let hits := (← EffectM.getHistoryCount .ostyAttacksThisTurn) + 1
@@ -752,6 +764,8 @@ def necrobinderCardsChunk2 : List CardDef := [
   , rarity := .uncommon
   , targetType := .anyEnemy
   , tags := [.ostyAttack]
+  , baseDamage := Dec.ofInt 4
+  , upgradeOps := some [.damage (Dec.ofInt 2)]
   , onPlay := some (ostyAttackFixedSpec .chosenTarget 4 6)
   , hooks := some (fun _ => rightHandHandBehavior) },
   { id := "SACRIFICE"
@@ -850,6 +864,8 @@ def necrobinderCardsChunk2 : List CardDef := [
   , rarity := .uncommon
   , targetType := .anyEnemy
   , tags := [.ostyAttack]
+  , baseDamage := Dec.ofInt 5
+  , upgradeOps := some [.damage (Dec.ofInt 1)]
   , onPlay := some (effSpec fun up =>
       let power : PowerInstance := { instanceId := 0, modelId := sicEmPowerModelId, ownerId := 0, powerType := .debuff, instanceType := .instancedPerApplier }
       do
@@ -874,6 +890,8 @@ def necrobinderCardsChunk3 : List CardDef := [
   , rarity := .common
   , targetType := .anyEnemy
   , tags := [.ostyAttack]
+  , baseDamage := Dec.ofInt 7
+  , upgradeOps := some [.damage (Dec.ofInt 3)]
   , onPlay := some (effSpec fun up =>
       do
         let _ ← EffectM.attackFromOsty .chosenTarget (Dec.ofNat (if up then 10 else 7))

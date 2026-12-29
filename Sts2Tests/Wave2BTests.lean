@@ -303,6 +303,13 @@ private def checkChoiceTransformExhaustWave2B : Bool :=
   let thOk := rTh1.accepted && (findCreature rTh1.combat 200).currentHp == 66 && -- 80 - (4+3)*2 = 66
     (playerPiles rTh1.combat).exhaust.any (·.instanceId == 20) &&
     thrashDisc.baseDamage == Dec.ofInt 13 -- 4 + (6 + 3) = 13
+  -- An Osty attack contributes its upgraded damage even when the player has no Osty.
+  let ostyHand := [mkCard! "THRASH" 1 10 true, mkCard! "RIGHT_HAND_HAND" 1 20 true]
+  let rOsty := execPlayCardHeadless vanillaEffectEnv
+    (mkState [mkPlayer 1 101 2 0 0 ostyHand] [mkAlly] [mkEnemy]) 1 10 (some 200)
+  let ostyOk := rOsty.accepted && (findCreature rOsty.combat 200).currentHp == 68 &&
+    (playerPiles rOsty.combat).exhaust.any (·.instanceId == 20) &&
+    (playerPiles rOsty.combat).discard.any (fun c => c.instanceId == 10 && c.baseDamage == Dec.ofInt 12)
   -- 7. DEPRECATED_CARD: draws 1 and removes deckVersionId from player's permanent deck
   let depDeck := mkCard! "DEPRECATED_CARD" 1 99
   let depCombat := { mkCard! "DEPRECATED_CARD" 1 10 with deckVersionId := some 99 }
@@ -312,7 +319,7 @@ private def checkChoiceTransformExhaustWave2B : Bool :=
   let depOk := rDep.accepted &&
     (playerPiles rDep.combat).hand.any (·.instanceId == 20) &&
     (rDep.combat.findPlayer 1).any (·.deck.isEmpty)
-  ssOk && kcOk && decOk && mbOk && drumOk && thOk && depOk
+  ssOk && kcOk && decOk && mbOk && drumOk && thOk && ostyOk && depOk
 
 private def checkSpecialCursesWave2B : Bool :=
   -- 1. DEBT: loses min 10 gold at turn end in hand
@@ -354,10 +361,19 @@ private def checkSpecialCursesWave2B : Bool :=
         (findCreature csAfter 101).currentHp == 66 -- 70 - 4 (bypasses 10 block)
   debtOk && enthOk && normOk && regOk
 
+private def checkClashHandRestriction : Bool :=
+  let hand := [mkCard! "CLASH" 1 10 true, mkCard! "STRIKE_REGENT" 1 11, mkCard! "DEFEND_REGENT" 1 12]
+  let cs := mkState [mkPlayer 1 101 1 0 0 hand] [mkAlly] [mkEnemy]
+  let blocked := execPlayCardHeadless vanillaEffectEnv cs 1 10 (some 200)
+  let defend := execPlayCardHeadless vanillaEffectEnv cs 1 12 none
+  let clash := execPlayCardHeadless vanillaEffectEnv defend.combat 1 10 (some 200)
+  !blocked.accepted && defend.accepted && clash.accepted && (findCreature clash.combat 200).currentHp == 62
+
 def allWave2BTests : List (String × Bool) :=
   [ ("wave2b_strict_coverage_673", checkStrictCoverage673)
   , ("wave2b_rng_selection_and_orbs_10_cards", checkRngSelectionAndOrbsWave2B)
   , ("wave2b_choice_transform_exhaust_7_cards", checkChoiceTransformExhaustWave2B)
-  , ("wave2b_special_curses_4_cards", checkSpecialCursesWave2B) ]
+  , ("wave2b_special_curses_4_cards", checkSpecialCursesWave2B)
+  , ("clash_requires_attack_only_hand", checkClashHandRestriction) ]
 
 end Sts2Tests.Wave2BTests
