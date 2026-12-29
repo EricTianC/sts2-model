@@ -398,7 +398,11 @@ def validateCombatDeckVersions (players : List Player) : Except String Unit := d
           if c.enchantment.any (·.modelId == goopy) && !original.enchantment.any (·.modelId == goopy) then
             throw invalid
 
-def decodeCombatSnapshot (w : WireCombatSnapshot) (fallbackAsc : Nat := 0) : Except String CombatState := do
+def decodeCombatSnapshot (w : WireCombatSnapshot) (runConfig : Option RunConfig := none) :
+    Except String CombatState := do
+  let fallback := runConfig.getD (.standard 0)
+  let cfg ← RunConfig.parse (w.gameMode.getD fallback.mode.name) (w.ascensionLevel.getD fallback.ascension)
+  if runConfig.any (· != cfg) then throw "combat and run configurations disagree"
   let sd ← decodeCombatSide w.currentSide
   if w.historyStartsAtCombatStart && (w.roundNumber != 1 || sd != .player) then
     throw "combat history baseline is not at the start of combat"
@@ -495,8 +499,8 @@ def decodeCombatSnapshot (w : WireCombatSnapshot) (fallbackAsc : Nat := 0) : Exc
       , nextInstanceId := w.nextInstanceId
       , enteredCardIds := w.enteredCardIds
       , nextCreatureId := w.nextCreatureId
-      , ascensionLevel := w.ascensionLevel.getD fallbackAsc
-      , isDread := w.isDread
+      , gameMode := cfg.mode
+      , ascensionLevel := cfg.ascension
       , historyComplete := w.historyStartsAtCombatStart
       , historyLoadedDuringTurns := if w.historyStartsAtCombatStart then [] else
           pl.filterMap (fun p => p.combatState.map fun pcs => (p.playerId, pcs.turnNumber))
@@ -511,7 +515,7 @@ def decodeCombatSnapshot (w : WireCombatSnapshot) (fallbackAsc : Nat := 0) : Exc
       , allies := al
       , enemies := en
       , encounterSlots := w.encounterSlots
-      , returnedGold := w.returnedGold, isBlitz := w.isBlitz
+      , returnedGold := w.returnedGold
       , returnedCards
       , escapedCreatures := escaped.map fun c => { c with isHittableFlag := false }
       , deathSnapshots
@@ -520,9 +524,11 @@ def decodeCombatSnapshot (w : WireCombatSnapshot) (fallbackAsc : Nat := 0) : Exc
 def decodeRunSnapshot (w : WireRunSnapshot) : Except String RunState := do
   let rs ← parseUInt64Str w.runSeed
   let rm ← decodeRoomType w.currentRoom
+  let cfg ← RunConfig.parse w.gameMode w.ascensionLevel
   .ok { runSeed := rs
       , currentActIndex := w.currentActIndex
-      , ascensionLevel := w.ascensionLevel
+      , gameMode := cfg.mode
+      , ascensionLevel := cfg.ascension
       , gold := w.gold
       , totalFloors := w.totalFloors
       , currentRoom := rm
@@ -532,7 +538,7 @@ def decodeTimelineState (w : WireInitialState) : Except String TimelineState := 
   let rs ← decodeRunSnapshot w.run
   let cmb ← match w.combat with
     | none => .ok none
-    | some wc => (decodeCombatSnapshot wc rs.ascensionLevel).map some
+    | some wc => (decodeCombatSnapshot wc (some rs.config)).map some
   let baseQs := ActionQueueSet.init w.playerIds w.nextActionId w.nextHookId
   let qs0 := if w.isInCombat then baseQs.combatStarted else baseQs
   let qs := { qs0 with canceledCount := w.canceledCount }

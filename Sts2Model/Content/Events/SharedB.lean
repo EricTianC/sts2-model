@@ -82,7 +82,7 @@ def fakeMerchantEvent : EventSpec :=
                     [ { optionId := "THROW_FOUL_POTION"
                       , effects := [.discardPotionAt pSlot]
                       , enterCombat := some fun postRs =>
-                          let hp := if postRs.ascensionLevel ≥ 8 then 175 else 165
+                          let hp := if postRs.config.has .toughEnemies then 175 else 165
                           { encounterId := ModelId.mkEncounter "FAKE_MERCHANT_EVENT_ENCOUNTER"
                           , members := [{ entry := "FAKE_MERCHANT_MONSTER", minHp := hp, maxHp := hp }]
                           , slots := vanillaEncounterSlots "FAKE_MERCHANT_EVENT_ENCOUNTER"

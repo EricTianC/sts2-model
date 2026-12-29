@@ -261,7 +261,7 @@ private def testMembershipCard : Bool :=
               let cardPrice := effectiveMerchantPrice vanillaRunRelicRegistry p0 cardQ.price
               let potPrice := effectiveMerchantPrice vanillaRunRelicRegistry p0 potQ.price
               let relPrice := effectiveMerchantPrice vanillaRunRelicRegistry p0 relQ.price
-              let remPrice := effectiveMerchantPrice vanillaRunRelicRegistry p0 (merchantRemovalPrice 0 0)
+              let remPrice := effectiveMerchantPrice vanillaRunRelicRegistry p0 (merchantRemovalPrice (.standard 0) 0)
               let boughtOk := match stocked.step vanillaEffectEnv (.buyMerchantCard 0) >>=
                   fun s1 => s1.step vanillaEffectEnv (.buyMerchantPotion 0) >>=
                   fun s2 => s2.step vanillaEffectEnv (.buyMerchantRelic 0) >>=

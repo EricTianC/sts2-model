@@ -132,34 +132,34 @@ theorem rollDistinctPotions_nodup {pool result : List RewardPotionCandidate}
 
 /-- At Weary Traveler a reset visit leaves exactly one fifth of max HP missing,
     rounded up, independently of the incoming HP. -/
-theorem ancient_reset_missing_hp (spec : AncientSpec) (asc hp cap : Nat)
-    (reset : spec.resetHpBeforeHeal = true) (weary : 2 ≤ asc) :
-    cap - spec.entryHp asc hp cap = (cap + 4) / 5 := by
-  simp [AncientSpec.entryHp, reset, ancientEntryHp, Nat.not_lt.mpr weary]
+theorem ancient_reset_missing_hp (spec : AncientSpec) (cfg : RunConfig) (hp cap : Nat)
+    (reset : spec.resetHpBeforeHeal = true) (weary : cfg.has .wearyTraveler = true) :
+    cap - spec.entryHp cfg hp cap = (cap + 4) / 5 := by
+  simp [AncientSpec.entryHp, reset, ancientEntryHp, weary]
   omega
 
 /-- Keeping existing HP cannot make the player worse off than resetting it. -/
-theorem ancient_entry_hp_bounds (spec : AncientSpec) (asc hp cap : Nat) :
-    cap * 4 / 5 ≤ spec.entryHp asc hp cap ∧ spec.entryHp asc hp cap ≤ cap := by
+theorem ancient_entry_hp_bounds (spec : AncientSpec) (cfg : RunConfig) (hp cap : Nat) :
+    cap * 4 / 5 ≤ spec.entryHp cfg hp cap ∧ spec.entryHp cfg hp cap ≤ cap := by
   constructor
   · unfold AncientSpec.entryHp ancientEntryHp
     split <;> omega
   · exact ancientEntryHp_le_maxHp _ _ _
 
-theorem merchantRemovalPrice_step (ascension times : Nat) :
-    merchantRemovalPrice ascension (times + 1) =
-      merchantRemovalPrice ascension times + (if ascension ≥ 6 then 50 else 25) := by
-  by_cases h : ascension ≥ 6 <;> simp [merchantRemovalPrice, h, Nat.mul_add, Nat.add_assoc]
+theorem merchantRemovalPrice_step (cfg : RunConfig) (times : Nat) :
+    merchantRemovalPrice cfg (times + 1) =
+      merchantRemovalPrice cfg times + (if cfg.has .inflation then 50 else 25) := by
+  cases h : cfg.has .inflation <;> simp [merchantRemovalPrice, h, Nat.mul_add, Nat.add_assoc]
 
 theorem removeMerchantCard_used (p : Player) (stock : MerchantStock) (cid : CardInstanceId)
-    (ascension times gold : Nat) (h : stock.removalUsed = true) :
-    removeMerchantCard p stock cid ascension times gold = .error "merchant removal already used" := by
+    (cfg : RunConfig) (times gold : Nat) (h : stock.removalUsed = true) :
+    removeMerchantCard p stock cid cfg times gold = .error "merchant removal already used" := by
   simp [removeMerchantCard, h]
 
 theorem removeMerchantCard_insufficientGold (p : Player) (stock : MerchantStock) (cid : CardInstanceId)
-    (ascension times gold : Nat) (unused : stock.removalUsed = false)
-    (short : gold < merchantRemovalPrice ascension times) :
-    removeMerchantCard p stock cid ascension times gold = .error "insufficient gold for merchant removal" := by
+    (cfg : RunConfig) (times gold : Nat) (unused : stock.removalUsed = false)
+    (short : gold < merchantRemovalPrice cfg times) :
+    removeMerchantCard p stock cid cfg times gold = .error "insufficient gold for merchant removal" := by
   simp [removeMerchantCard, unused, short]
 
 theorem restSiteBaseHeal_le_maxHp (hp maxHp : Nat) : restSiteBaseHeal hp maxHp ≤ maxHp :=
@@ -554,28 +554,22 @@ private theorem applyDoubleBoss_elite_len (spec : ActRosterSpec) (r : ActRoomSet
     (applyDoubleBoss spec r rng).1.eliteEncounters.length = r.eliteEncounters.length := rfl
 
 theorem generateActRooms_lengths (spec : ActRosterSpec) (unlock : ActUnlockContext) (rng : Rng)
-    (isMultiplayer isBlitz isDoubleBoss : Bool)
+    (isMultiplayer isBlitz isDoubleBoss applyDiscovery : Bool)
     (hWeak : spec.weakEncounters ≠ [])
     (hReg : spec.regularEncounters ≠ [])
     (hElite : spec.eliteEncounters ≠ [])
     (hNumWeak : (if isBlitz then 1 else spec.numberOfWeakEncounters) ≤
       spec.baseNumberOfRooms - (if isMultiplayer then 1 else 0)) :
-    (generateActRooms spec unlock rng isMultiplayer isBlitz isDoubleBoss).1.normalEncounters.length =
+    (generateActRooms spec unlock rng isMultiplayer isBlitz isDoubleBoss applyDiscovery).1.normalEncounters.length =
       spec.baseNumberOfRooms - (if isMultiplayer then 1 else 0) ∧
-    (generateActRooms spec unlock rng isMultiplayer isBlitz isDoubleBoss).1.eliteEncounters.length = 15 := by
+    (generateActRooms spec unlock rng isMultiplayer isBlitz isDoubleBoss applyDiscovery).1.eliteEncounters.length = 15 := by
   unfold generateActRooms
-  cases isDoubleBoss with
-  | false =>
-      simp only [Bool.false_eq_true, ↓reduceIte, applyDiscovery_normal_len, applyDiscovery_elite_len,
-        List.length_map, drawEncountersFromPool_length _ hReg, drawEncountersFromPool_length _ hWeak,
-        drawEncountersFromPool_length _ hElite, List.length_nil, Nat.zero_add]
-      exact ⟨by omega, trivial⟩
-  | true =>
-      simp only [↓reduceIte, applyDoubleBoss_normal_len, applyDoubleBoss_elite_len,
-        applyDiscovery_normal_len, applyDiscovery_elite_len, List.length_map,
-        drawEncountersFromPool_length _ hReg, drawEncountersFromPool_length _ hWeak,
-        drawEncountersFromPool_length _ hElite, List.length_nil, Nat.zero_add]
-      exact ⟨by omega, trivial⟩
+  cases applyDiscovery <;> cases isDoubleBoss <;>
+    simp only [Bool.false_eq_true, ↓reduceIte, applyDoubleBoss_normal_len, applyDoubleBoss_elite_len,
+      applyDiscovery_normal_len, applyDiscovery_elite_len, List.length_map,
+      drawEncountersFromPool_length _ hReg, drawEncountersFromPool_length _ hWeak,
+      drawEncountersFromPool_length _ hElite, List.length_nil, Nat.zero_add] <;>
+    exact ⟨by omega, trivial⟩
 
 private theorem applyDoubleBoss_distinct (spec : ActRosterSpec) (r : ActRoomSet) (rng : Rng) (b : String)
     (hBoss : r.boss = some b)
@@ -604,10 +598,10 @@ private theorem applyDoubleBoss_distinct (spec : ActRosterSpec) (r : ActRoomSet)
 
 theorem generateActRooms_doubleBoss_distinct
     (spec : ActRosterSpec) (unlock : ActUnlockContext) (rng : Rng)
-    (isMultiplayer isBlitz : Bool) (b : String)
-    (hBoss : (generateActRooms spec unlock rng isMultiplayer isBlitz true).1.boss = some b)
+    (isMultiplayer isBlitz applyDiscovery : Bool) (b : String)
+    (hBoss : (generateActRooms spec unlock rng isMultiplayer isBlitz true applyDiscovery).1.boss = some b)
     (hCand : spec.bossEncounters.filter (fun e => e.id != b) ≠ []) :
-    ∃ b2, (generateActRooms spec unlock rng isMultiplayer isBlitz true).1.secondBoss = some b2 ∧ b2 ≠ b := by
+    ∃ b2, (generateActRooms spec unlock rng isMultiplayer isBlitz true applyDiscovery).1.secondBoss = some b2 ∧ b2 ≠ b := by
   unfold generateActRooms at hBoss ⊢
   simp only [↓reduceIte] at hBoss ⊢
   exact applyDoubleBoss_distinct spec _ _ b hBoss hCand
@@ -869,8 +863,8 @@ private theorem removal_decreases_deck (cid : CardInstanceId) (xs ys : List Card
 /-- Free removal is still a single use of the service and removes one instance,
     independently of Inflation, discounts and the previous shop count. -/
 theorem freeRemoval_consumes_one (reg : RunRelicRegistry) (p q : Player) (stock sold : MerchantStock)
-    (cid : CardInstanceId) (asc times gold paid : Nat)
-    (ok : removeMerchantCardWithRelics reg p stock cid asc times gold true = .ok (q,sold,paid)) :
+    (cid : CardInstanceId) (cfg : RunConfig) (times gold paid : Nat)
+    (ok : removeMerchantCardWithRelics reg p stock cid cfg times gold true = .ok (q,sold,paid)) :
     q.deck.length + 1 = p.deck.length ∧ sold.removalUsed = true ∧ paid = gold := by
   unfold removeMerchantCardWithRelics at ok
   cases he : editDeckCard cid (fun c => if c.isRemovable then .ok none else .error "card cannot be removed") p.deck with
@@ -1411,5 +1405,18 @@ theorem party_update_other_slot (run next : PartyRun) (i j : Nat) (s : Expeditio
   split at h <;> simp at h
   subst next
   simp [hne]
+
+/-- Lower gold starts four ascensions before reduced rare odds. -/
+theorem standard_poverty_without_scarcity (n : Nat) :
+    ((RunConfig.standard n).has .poverty = true ∧ (RunConfig.standard n).has .scarcity = false) ↔
+      3 ≤ n ∧ n < 7 := by
+  simp [RunConfig.standard, RunConfig.has, RunConfig.meets, AscensionLevel.toNat]
+
+/-- Blitz has its own ordering, not a rescaled Standard ascension. -/
+theorem blitz_enemy_scaling (n : Nat) :
+    let cfg : RunConfig := ⟨.blitz, n⟩
+    (cfg.has .toughEnemies = true ↔ 3 ≤ n) ∧ (cfg.has .deadlyEnemies = true ↔ 4 ≤ n) ∧
+    cfg.has .poverty = false ∧ cfg.has .scarcity = false ∧ cfg.has .doubleBoss = false := by
+  simp [RunConfig.has, RunConfig.meets, AscensionLevel.toNat]
 
 end Sts2Proofs

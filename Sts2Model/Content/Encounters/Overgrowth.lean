@@ -127,103 +127,103 @@ def overgrowthActSpec : ActRosterSpec :=
 def findOvergrowthEncounter (entry : String) : Option EncounterSpec :=
   overgrowthEncounters.find? (·.id == entry)
 
-private def asc8 (asc a b : Nat) : Nat :=
-  if asc ≥ 8 then a else b
+private def asc8 (cfg : RunConfig) (a b : Nat) : Nat :=
+  if cfg.has .toughEnemies then a else b
 
 /-- Exact `(MinInitialHp, MaxInitialHp)` for every Overgrowth encounter monster. -/
-def overgrowthMonsterHpRange (entry : String) (asc : Nat) (isDread : Bool) : Option (Nat × Nat) :=
+def overgrowthMonsterHpRange (entry : String) (cfg : RunConfig) : Option (Nat × Nat) :=
   match entry with
-  | "ASSASSIN_RUBY_RAIDER" => some (asc8 asc 19 18, asc8 asc 24 23)
-  | "AXE_RUBY_RAIDER"      => some (asc8 asc 21 20, asc8 asc 23 22)
-  | "BRUTE_RUBY_RAIDER"    => some (asc8 asc 31 30, asc8 asc 34 33)
-  | "BYGONE_EFFIGY"        => let h := asc8 asc 132 127; some (h, h)
-  | "BYRDONIS"             => some (asc8 asc 90 81, asc8 asc 90 84)
-  | "CEREMONIAL_BEAST"     => let h := asc8 asc 262 252 + (if isDread then 30 else 0); some (h, h)
-  | "CROSSBOW_RUBY_RAIDER" => some (asc8 asc 19 18, asc8 asc 22 21)
-  | "CUBEX_CONSTRUCT"      => let h := asc8 asc 70 65; some (h, h)
+  | "ASSASSIN_RUBY_RAIDER" => some (asc8 cfg 19 18, asc8 cfg 24 23)
+  | "AXE_RUBY_RAIDER"      => some (asc8 cfg 21 20, asc8 cfg 23 22)
+  | "BRUTE_RUBY_RAIDER"    => some (asc8 cfg 31 30, asc8 cfg 34 33)
+  | "BYGONE_EFFIGY"        => let h := asc8 cfg 132 127; some (h, h)
+  | "BYRDONIS"             => some (asc8 cfg 90 81, asc8 cfg 90 84)
+  | "CEREMONIAL_BEAST"     => let h := asc8 cfg 262 252 + (if cfg.mode == .dread then 30 else 0); some (h, h)
+  | "CROSSBOW_RUBY_RAIDER" => some (asc8 cfg 19 18, asc8 cfg 22 21)
+  | "CUBEX_CONSTRUCT"      => let h := asc8 cfg 70 65; some (h, h)
   | "EYE_WITH_TEETH"       => some (6, 6)
-  | "FLYCONID"             => some (asc8 asc 51 47, asc8 asc 53 49)
-  | "FOGMOG"               => let h := asc8 asc 78 74; some (h, h)
-  | "FUZZY_WURM_CRAWLER"   => some (asc8 asc 58 55, asc8 asc 59 57)
-  | "INKLET"               => some (asc8 asc 12 11, asc8 asc 18 17)
-  | "KIN_FOLLOWER"         => some (asc8 asc 62 58, asc8 asc 63 59)
-  | "KIN_PRIEST"           => let h := asc8 asc 199 190; some (h, h)
-  | "LEAF_SLIME_M"         => some (asc8 asc 33 32, asc8 asc 36 35)
-  | "LEAF_SLIME_S"         => some (asc8 asc 12 11, asc8 asc 16 15)
-  | "MAWLER"               => let h := asc8 asc 76 72; some (h, h)
-  | "NIBBIT"               => some (asc8 asc 44 42, asc8 asc 48 46)
-  | "PHROG_PARASITE"       => some (asc8 asc 66 61, asc8 asc 68 64)
-  | "SHRINKER_BEETLE"      => some (asc8 asc 40 38, asc8 asc 42 40)
-  | "SLITHERING_STRANGLER" => some (asc8 asc 54 53, asc8 asc 56 55)
-  | "SNAPPING_JAXFRUIT"    => some (asc8 asc 34 31, asc8 asc 36 33)
-  | "TRACKER_RUBY_RAIDER"  => some (asc8 asc 22 21, asc8 asc 26 25)
-  | "TWIG_SLIME_M"         => some (asc8 asc 27 26, asc8 asc 29 28)
-  | "TWIG_SLIME_S"         => some (asc8 asc 8 7, asc8 asc 12 11)
-  | "VANTOM"               => let h := asc8 asc 183 173; some (h, h)
-  | "VINE_SHAMBLER"        => let h := asc8 asc 64 61; some (h, h)
+  | "FLYCONID"             => some (asc8 cfg 51 47, asc8 cfg 53 49)
+  | "FOGMOG"               => let h := asc8 cfg 78 74; some (h, h)
+  | "FUZZY_WURM_CRAWLER"   => some (asc8 cfg 58 55, asc8 cfg 59 57)
+  | "INKLET"               => some (asc8 cfg 12 11, asc8 cfg 18 17)
+  | "KIN_FOLLOWER"         => some (asc8 cfg 62 58, asc8 cfg 63 59)
+  | "KIN_PRIEST"           => let h := asc8 cfg 199 190; some (h, h)
+  | "LEAF_SLIME_M"         => some (asc8 cfg 33 32, asc8 cfg 36 35)
+  | "LEAF_SLIME_S"         => some (asc8 cfg 12 11, asc8 cfg 16 15)
+  | "MAWLER"               => let h := asc8 cfg 76 72; some (h, h)
+  | "NIBBIT"               => some (asc8 cfg 44 42, asc8 cfg 48 46)
+  | "PHROG_PARASITE"       => some (asc8 cfg 66 61, asc8 cfg 68 64)
+  | "SHRINKER_BEETLE"      => some (asc8 cfg 40 38, asc8 cfg 42 40)
+  | "SLITHERING_STRANGLER" => some (asc8 cfg 54 53, asc8 cfg 56 55)
+  | "SNAPPING_JAXFRUIT"    => some (asc8 cfg 34 31, asc8 cfg 36 33)
+  | "TRACKER_RUBY_RAIDER"  => some (asc8 cfg 22 21, asc8 cfg 26 25)
+  | "TWIG_SLIME_M"         => some (asc8 cfg 27 26, asc8 cfg 29 28)
+  | "TWIG_SLIME_S"         => some (asc8 cfg 8 7, asc8 cfg 12 11)
+  | "VANTOM"               => let h := asc8 cfg 183 173; some (h, h)
+  | "VINE_SHAMBLER"        => let h := asc8 cfg 64 61; some (h, h)
   | _                      => none
 
-private def mkEntry (entry : String) (asc : Nat) (isDread : Bool)
+private def mkEntry (entry : String) (cfg : RunConfig)
     (openingMove : Option String := none) (slotName : String := "") :
     Except String EncounterSpawnEntry := do
-  let some (minHp, maxHp) := overgrowthMonsterHpRange entry asc isDread
+  let some (minHp, maxHp) := overgrowthMonsterHpRange entry cfg
     | throw s!"missing HP range for Overgrowth monster: {entry}"
   pure { entry, minHp, maxHp, openingMove, slotName }
 
-private def singleEntry (entry : String) (rng : Rng) (asc : Nat) (isDread : Bool)
+private def singleEntry (entry : String) (rng : Rng) (cfg : RunConfig)
     (openingMove : Option String := none) (slotName : String := "") :
     Except String (List EncounterSpawnEntry × Rng) := do
-  let e ← mkEntry entry asc isDread openingMove slotName
+  let e ← mkEntry entry cfg openingMove slotName
   pure ([e], rng)
 
 /-- Bit-exact `GenerateMonsters()` implementation for all 22 Overgrowth encounters. -/
 def generateOvergrowthEncounterMembers (encounterEntry : String) (rng : Rng)
-    (asc : Nat := 0) (isDread : Bool := false) :
+    (cfg : RunConfig := .standard 0) :
     Except String (List EncounterSpawnEntry × Rng) := do
   match encounterEntry with
-  | "BYGONE_EFFIGY_ELITE"    => singleEntry "BYGONE_EFFIGY" rng asc isDread
-  | "BYRDONIS_ELITE"         => singleEntry "BYRDONIS" rng asc isDread
-  | "CEREMONIAL_BEAST_BOSS"  => singleEntry "CEREMONIAL_BEAST" rng asc isDread
-  | "CUBEX_CONSTRUCT_NORMAL" => singleEntry "CUBEX_CONSTRUCT" rng asc isDread
-  | "FOGMOG_NORMAL"          => singleEntry "FOGMOG" rng asc isDread none "fogmog"
-  | "FUZZY_WURM_CRAWLER_WEAK" => singleEntry "FUZZY_WURM_CRAWLER" rng asc isDread
-  | "MAWLER_NORMAL"          => singleEntry "MAWLER" rng asc isDread
-  | "PHROG_PARASITE_ELITE"   => singleEntry "PHROG_PARASITE" rng asc isDread none "phrog"
-  | "SHRINKER_BEETLE_WEAK"   => singleEntry "SHRINKER_BEETLE" rng asc isDread
-  | "VANTOM_BOSS"            => singleEntry "VANTOM" rng asc isDread
-  | "VINE_SHAMBLER_NORMAL"   => singleEntry "VINE_SHAMBLER" rng asc isDread
-  | "NIBBITS_WEAK"           => singleEntry "NIBBIT" rng asc isDread (some "INIT_MOVE")
+  | "BYGONE_EFFIGY_ELITE"    => singleEntry "BYGONE_EFFIGY" rng cfg
+  | "BYRDONIS_ELITE"         => singleEntry "BYRDONIS" rng cfg
+  | "CEREMONIAL_BEAST_BOSS"  => singleEntry "CEREMONIAL_BEAST" rng cfg
+  | "CUBEX_CONSTRUCT_NORMAL" => singleEntry "CUBEX_CONSTRUCT" rng cfg
+  | "FOGMOG_NORMAL"          => singleEntry "FOGMOG" rng cfg none "fogmog"
+  | "FUZZY_WURM_CRAWLER_WEAK" => singleEntry "FUZZY_WURM_CRAWLER" rng cfg
+  | "MAWLER_NORMAL"          => singleEntry "MAWLER" rng cfg
+  | "PHROG_PARASITE_ELITE"   => singleEntry "PHROG_PARASITE" rng cfg none "phrog"
+  | "SHRINKER_BEETLE_WEAK"   => singleEntry "SHRINKER_BEETLE" rng cfg
+  | "VANTOM_BOSS"            => singleEntry "VANTOM" rng cfg
+  | "VINE_SHAMBLER_NORMAL"   => singleEntry "VINE_SHAMBLER" rng cfg
+  | "NIBBITS_WEAK"           => singleEntry "NIBBIT" rng cfg (some "INIT_MOVE")
   | "NIBBITS_NORMAL" =>
-      let e1 ← mkEntry "NIBBIT" asc isDread (some "INIT_MOVE") "front"
-      let e2 ← mkEntry "NIBBIT" asc isDread (some "INIT_MOVE") "back"
+      let e1 ← mkEntry "NIBBIT" cfg (some "INIT_MOVE") "front"
+      let e2 ← mkEntry "NIBBIT" cfg (some "INIT_MOVE") "back"
       pure ([e1, e2], rng)
   | "INKLETS_NORMAL" =>
-      let e1 ← mkEntry "INKLET" asc isDread (some "JAB_MOVE")
-      let e2 ← mkEntry "INKLET" asc isDread (some "WHIRLWIND_MOVE")
-      let e3 ← mkEntry "INKLET" asc isDread (some "JAB_MOVE")
+      let e1 ← mkEntry "INKLET" cfg (some "JAB_MOVE")
+      let e2 ← mkEntry "INKLET" cfg (some "WHIRLWIND_MOVE")
+      let e3 ← mkEntry "INKLET" cfg (some "JAB_MOVE")
       pure ([e1, e2, e3], rng)
   | "OVERGROWTH_CRAWLERS" =>
-      let e1 ← mkEntry "SHRINKER_BEETLE" asc isDread
-      let e2 ← mkEntry "FUZZY_WURM_CRAWLER" asc isDread
+      let e1 ← mkEntry "SHRINKER_BEETLE" cfg
+      let e2 ← mkEntry "FUZZY_WURM_CRAWLER" cfg
       pure ([e1, e2], rng)
   | "SNAPPING_JAXFRUIT_NORMAL" =>
-      let e1 ← mkEntry "SNAPPING_JAXFRUIT" asc isDread
-      let e2 ← mkEntry "FLYCONID" asc isDread
+      let e1 ← mkEntry "SNAPPING_JAXFRUIT" cfg
+      let e2 ← mkEntry "FLYCONID" cfg
       pure ([e1, e2], rng)
   | "THE_KIN_BOSS" =>
-      let f1 ← mkEntry "KIN_FOLLOWER" asc isDread none "slot1"
-      let f2 ← mkEntry "KIN_FOLLOWER" asc isDread none "slot2"
-      let p  ← mkEntry "KIN_PRIEST" asc isDread none "leaderSlot"
-      if isDread then
-        let f3 ← mkEntry "KIN_FOLLOWER" asc isDread none "slot3"
+      let f1 ← mkEntry "KIN_FOLLOWER" cfg none "slot1"
+      let f2 ← mkEntry "KIN_FOLLOWER" cfg none "slot2"
+      let p  ← mkEntry "KIN_PRIEST" cfg none "leaderSlot"
+      if cfg.mode == .dread then
+        let f3 ← mkEntry "KIN_FOLLOWER" cfg none "slot3"
         pure ([f1, f2, f3, p], rng)
       else
         pure ([f1, f2, p], rng)
   | "FLYCONID_NORMAL" =>
       let (slime?, r1) := Rng.nextItem ["LEAF_SLIME_M", "TWIG_SLIME_M"] rng
       let some slime := slime? | throw "empty slime pool"
-      let e1 ← mkEntry slime asc isDread
-      let e2 ← mkEntry "FLYCONID" asc isDread
+      let e1 ← mkEntry slime cfg
+      let e2 ← mkEntry "FLYCONID" cfg
       pure ([e1, e2], r1)
   | "RUBY_RAIDERS_NORMAL" =>
       let pool :=
@@ -240,13 +240,13 @@ def generateOvergrowthEncounterMembers (encounterEntry : String) (rng : Rng)
         let some pick := pick? | throw "empty ruby raider pool"
         chosen := chosen ++ [pick]
         stream := next
-      let entries ← chosen.mapM (mkEntry · asc isDread)
+      let entries ← chosen.mapM (mkEntry · cfg)
       pure (entries, stream)
   | "SLIMES_NORMAL" =>
       let (flag, r1) := rng.nextBool
       let s1 := if flag then "LEAF_SLIME_S" else "TWIG_SLIME_S"
       let s2 := if flag then "TWIG_SLIME_S" else "LEAF_SLIME_S"
-      let entries ← ["TWIG_SLIME_M", "LEAF_SLIME_M", s1, s2].mapM (mkEntry · asc isDread)
+      let entries ← ["TWIG_SLIME_M", "LEAF_SLIME_M", s1, s2].mapM (mkEntry · cfg)
       pure (entries, r1)
   | "SLIMES_WEAK" =>
       let smalls := ["LEAF_SLIME_S", "TWIG_SLIME_S"]
@@ -258,19 +258,19 @@ def generateOvergrowthEncounterMembers (encounterEntry : String) (rng : Rng)
       let some s2 := s2? | throw "empty remaining small slime pool"
       let (m?, r3) := Rng.nextItem mediums r2
       let some m := m? | throw "empty medium slime pool"
-      let entries ← [s1, m, s2].mapM (mkEntry · asc isDread)
+      let entries ← [s1, m, s2].mapM (mkEntry · cfg)
       pure (entries, r3)
   | "SLITHERING_STRANGLER_NORMAL" =>
       let (kind?, r1) := Rng.nextItem ([0, 1, 2] : List Nat) rng
       let some kind := kind? | throw "empty strangler encounter option pool"
       match kind with
       | 0 =>
-          let entries ← ["SNAPPING_JAXFRUIT", "SLITHERING_STRANGLER"].mapM (mkEntry · asc isDread)
+          let entries ← ["SNAPPING_JAXFRUIT", "SLITHERING_STRANGLER"].mapM (mkEntry · cfg)
           pure (entries, r1)
       | 1 =>
           let (m?, r2) := Rng.nextItem ["LEAF_SLIME_M", "TWIG_SLIME_M"] r1
           let some m := m? | throw "empty medium slime pool"
-          let entries ← [m, "SLITHERING_STRANGLER"].mapM (mkEntry · asc isDread)
+          let entries ← [m, "SLITHERING_STRANGLER"].mapM (mkEntry · cfg)
           pure (entries, r2)
       | _ =>
           let smalls := ["LEAF_SLIME_S", "TWIG_SLIME_S"]
@@ -278,7 +278,7 @@ def generateOvergrowthEncounterMembers (encounterEntry : String) (rng : Rng)
           let (s2?, r3) := Rng.nextItem smalls r2
           let some s1 := s1? | throw "empty small slime pool"
           let some s2 := s2? | throw "empty small slime pool"
-          let entries ← [s1, s2, "SLITHERING_STRANGLER"].mapM (mkEntry · asc isDread)
+          let entries ← [s1, s2, "SLITHERING_STRANGLER"].mapM (mkEntry · cfg)
           pure (entries, r3)
   | other => throw s!"unknown Overgrowth encounter: {other}"
 
@@ -335,7 +335,7 @@ def Expedition.startOvergrowthEncounter (s : Expedition) (env : EffectEnv)
     throw s!"{encounterEntry} requires matching room type"
   let [p] := rs.players | throw s!"{encounterEntry} requires one player"
   let encRng := Rng.forEncounter rs.rngSet.seed rs.totalFloors encounterEntry
-  let (entries, _) ← generateOvergrowthEncounterMembers encounterEntry encRng rs.ascensionLevel rs.isDread
+  let (entries, _) ← generateOvergrowthEncounterMembers encounterEntry encRng rs.config
   let (enemies, niche) ← prepareSpawnEntries env entries rs.rngSet.niche (p.creatureId + 1)
   let run := { s with nav.runState.rngSet.niche := niche }
   run.step env (.startEncounter

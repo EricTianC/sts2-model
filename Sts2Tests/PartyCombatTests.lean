@@ -7,7 +7,7 @@ open Sts2Model.Hook Sts2Model.Command
 
 private def env := vanillaEffectEnv
 
-private def room (n : Nat) (mode : SeededProfile) : Except String PartyRun := do
+private def room (n : Nat) (mode : RunConfig) : Except String PartyRun := do
   let r ← prepareSeededRun "FJCF0ZF4J1M1" mode (["SILENT","FOOL","IRONCLAD","DEFECT"].take n)
   let mut s ← r.begin
   for i in [:n] do
@@ -16,14 +16,14 @@ private def room (n : Nat) (mode : SeededProfile) : Except String PartyRun := do
   let c :: _ ← s.nav.travelable vanillaRunRelicRegistry | throw "missing fork"
   travelParty s (List.replicate n c)
 
-private def first (n : Nat) (mode : SeededProfile) : Except String PartyBattle := do
+private def first (n : Nat) (mode : RunConfig) : Except String PartyBattle := do
   startPartyCombat (← room n mode)
 
 private def hand (b : PartyBattle) (slot : Nat) : Except String (List CardInstance) := do
   let some pcs := b.combat.players[slot]?.bind (·.combatState) | throw "missing player"
   return pcs.piles.hand
 
-private def scaling (n : Nat) (mode : SeededProfile) (hp : List Nat) (block : Nat) :
+private def scaling (n : Nat) (mode : RunConfig) (hp : List Nat) (block : Nat) :
     Except String Bool := do
   let b ← first n mode
   let cs := b.combat
@@ -41,11 +41,11 @@ private def scaling (n : Nat) (mode : SeededProfile) (hp : List Nat) (block : Na
     (flat.findCreature e.id).any (·.block == e.block + 10) &&
     cs.runModels.contains multiplayerScalingId == decide (n > 1) &&
     cs.dominion == b.run.nav.runState.dominion &&
-    clones.countP (·.modelId.entry == "BECKON") == (if mode == .dreadA10 && n == 1 then 1 else 0) &&
-    (mode != .dreadA10 || n != 2 || cs.enemies.all (fun c => c.getPowerAmount (ModelId.mkPower "EXPLOSIVE_POWER") == 3))
+    clones.countP (·.modelId.entry == "BECKON") == (if mode == ⟨.dread,10⟩ && n == 1 then 1 else 0) &&
+    (mode != ⟨.dread,10⟩ || n != 2 || cs.enemies.all (fun c => c.getPowerAmount (ModelId.mkPower "EXPLOSIVE_POWER") == 3))
 
 private def endOrder : Except String Bool := do
-  let b ← first 2 .standardA10
+  let b ← first 2 (.standard 10)
   let x ← b.act env 1 .endTurn
   let y ← x.act env 1 .undoEndTurn
   let z ← y.act env 0 .endTurn
@@ -63,7 +63,7 @@ private def endOrder : Except String Bool := do
     t.combat.allies.all (fun p => b.combat.allies.any fun a => a.id == p.id && a.currentHp > p.currentHp)
 
 private def withDominion (entry : String) : Except String PartyBattle := do
-  let r ← room 2 .dreadA10
+  let r ← room 2 ⟨.dread,10⟩
   startPartyCombat { r with nav.runState.dominion := some (ModelId.mkDominion entry) }
 
 private def opening : Except String Bool := do
@@ -81,12 +81,12 @@ private def opening : Except String Bool := do
     y.combat.allies.any (fun c => c.playerId == some 2 && c.hasPower (ModelId.mkPower "AMNESIA_POWER"))
 
 private def sharedFight : Except String Bool := do
-  let s ← (← prepareSeededRun "FJCF0ZF4J1M1" .dreadA10 ["SILENT","FOOL"]).begin
+  let s ← (← prepareSeededRun "FJCF0ZF4J1M1" ⟨.dread,10⟩ ["SILENT","FOOL"]).begin
   let mut cur := s
   for i in [:2] do
     cur ← cur.choose env i (.chooseAncientRelic 0)
     cur ← cur.choose env i .leaveRoom
-  let other ← prepareSeededRun "05MF1ERX5VEU" .standardA10 ["SILENT","FOOL"]
+  let other ← prepareSeededRun "05MF1ERX5VEU" (.standard 10) ["SILENT","FOOL"]
   let updated := { cur with
     nav.actMap := linearActMap [.unknown], rooms.events := ["BRAIN_LEECH","DENSE_VEGETATION"]
     nav.runState.rngSet.unknownMap := other.rngSet.unknownMap }
@@ -100,7 +100,7 @@ private def sharedFight : Except String Bool := do
     b.combat.enemies.all (fun e => e.maxHp ≥ 39 && e.maxHp ≤ 48) && b.run.allAt .combat
 
 private def interleaved : Except String Bool := do
-  let b ← first 2 .standardA10
+  let b ← first 2 (.standard 10)
   let some card := (← hand b 0).find? (·.modelId.entry == "SURVIVOR") | throw "missing Survivor"
   let some atk := (← hand b 1).find? (·.modelId.entry == "STRIKE_FOOL") | throw "missing strike"
   let paused ← b.act env 0 (.playCard card.instanceId)
@@ -118,7 +118,7 @@ private def interleaved : Except String Bool := do
     !(← hand next 0).any (·.instanceId == target) && (← hand next 1).length == 4
 
 private def down : Except String Bool := do
-  let mut b ← first 2 .dreadA10
+  let mut b ← first 2 ⟨.dread,10⟩
   for _ in [:5] do
     b ← b.act env 0 .endTurn
     b ← b.act env 1 .endTurn
@@ -132,7 +132,7 @@ private def down : Except String Bool := do
     (lost.act env 1 .endTurn).toOption.isNone
 
 private def revive : Except String Bool := do
-  let b ← first 2 .standardA10
+  let b ← first 2 (.standard 10)
   let some atk := (← hand b 1).find? (·.modelId.entry == "STRIKE_FOOL") | throw "missing strike"
   let injured := b.combat.updateCreature 101 fun c => { c with currentHp := 0 }
   let last := { injured with enemies := injured.enemies.take 1 |>.map fun c => { c with currentHp := 1 } }
@@ -154,7 +154,7 @@ private def powers : Except String Bool := do
       p.getPowerAmount (ModelId.mkPower "WEAK_POWER") == 3)
 
 private def finalBoss : Except String Bool := do
-  let r ← room 3 .standardA10
+  let r ← room 3 (.standard 10)
   let r := { r with
              actId := "GLORY", nav.runState.currentActIndex := 2,
              nav.runState.currentRoom := .boss, encounter := some "QUEEN_BOSS" }
@@ -168,7 +168,7 @@ private def finalBoss : Except String Bool := do
 /-- Simpleton re-reads the hand after Survivor; both hook contexts can be
     waiting at once. Discarding Bulwark vs Wound changes the second play. -/
 private def autoPostReverseFlush : Except String Bool := do
-  let b ← first 2 .standardA10
+  let b ← first 2 (.standard 10)
   let mut cs := b.combat
   for p in b.combat.players do
     let pid := p.playerId
@@ -228,7 +228,7 @@ private def autoPostReverseFlush : Except String Bool := do
 /-- A lethal Mayhem play must not be overwritten by a second victory check.
     A nonlethal choice resumes within the batch rather than starting it over. -/
 private def autoPreBatch : Except String Bool := do
-  let b ← first 1 .standardA10
+  let b ← first 1 (.standard 10)
   let some spray := instantiateCard "DAGGER_SPRAY" 1 1000 | throw "missing Dagger Spray"
   let some survivor := instantiateCard "SURVIVOR" 1 1001 | throw "missing Survivor"
   let some extra := instantiateCard "DEFEND_SILENT" 1 1002 | throw "missing Defend"
@@ -250,12 +250,12 @@ private def autoPreBatch : Except String Bool := do
     (ready.combat.findCreature 101).any (·.block == 13) && ready.sync.getChoiceId 1 == choice.choiceId + 1
 
 def allPartyCombatTests : List (String × Bool) :=
-  [ ("party_standard_solo", scaling 1 .standardA10 [27,28] 10)
-  , ("party_dread_solo_beckon", scaling 1 .dreadA10 [27,28] 10)
-  , ("party_two_enemy_hp_and_block", scaling 2 .standardA10 [50,50] 20)
-  , ("party_explosive_dominion", scaling 2 .dreadA10 [50,50] 20)
-  , ("party_three_enemy_hp_and_block", scaling 3 .standardA10 [75,75] 33)
-  , ("party_four_dread_enemy_hp_and_block", scaling 4 .dreadA10 [118,123] 44)
+  [ ("party_standard_solo", scaling 1 (.standard 10) [27,28] 10)
+  , ("party_dread_solo_beckon", scaling 1 ⟨.dread,10⟩ [27,28] 10)
+  , ("party_two_enemy_hp_and_block", scaling 2 (.standard 10) [50,50] 20)
+  , ("party_explosive_dominion", scaling 2 ⟨.dread,10⟩ [50,50] 20)
+  , ("party_three_enemy_hp_and_block", scaling 3 (.standard 10) [75,75] 33)
+  , ("party_four_dread_enemy_hp_and_block", scaling 4 ⟨.dread,10⟩ [118,123] 44)
   , ("party_end_undo_and_last_ready", endOrder)
   , ("party_dominion_reservations", opening)
   , ("party_postplay_reverse_flush", autoPostReverseFlush)

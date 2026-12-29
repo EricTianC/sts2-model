@@ -117,8 +117,7 @@ structure CombatState where
   /-- CombatManager.PlayersTakingExtraTurn, in seat order. Empty on normal turns. -/
   extraTurnPlayers : List PlayerId := []
   ascensionLevel   : Nat := 0
-  isDread          : Bool := false
-  isBlitz : Bool := false
+  gameMode         : GameMode := .standard
   deathEffectError : Option String := none
   returnedGold : List (PlayerId × Nat) := []
   /-- Original deck instances offered as SpecialCardRewards, not yet claimed. -/
@@ -144,6 +143,10 @@ structure CombatState where
   deriving Repr, DecidableEq, Inhabited
 
 namespace CombatState
+
+def config (cs : CombatState) : RunConfig := ⟨cs.gameMode, cs.ascensionLevel⟩
+def isDread (cs : CombatState) : Bool := cs.gameMode == .dread
+def isBlitz (cs : CombatState) : Bool := cs.gameMode == .blitz
 
 def takesPlayerTurn (cs : CombatState) (pid : PlayerId) : Bool :=
   cs.extraTurnPlayers.isEmpty || cs.extraTurnPlayers.contains pid
@@ -412,7 +415,7 @@ structure RunState where
   runSeed          : UInt64 := 0
   currentActIndex  : Nat := 0
   ascensionLevel   : Nat := 0
-  isDread          : Bool := false
+  gameMode         : GameMode := .standard
   players          : List Player := []
   modifiers        : List ModelId := []
   badges           : List ModelId := []
@@ -429,6 +432,10 @@ structure RunState where
   wongoPoints       : Nat := 0
   earnedWongoPoints : Nat := 0
   deriving Repr, DecidableEq, Inhabited
+
+def RunState.config (rs : RunState) : RunConfig := ⟨rs.gameMode, rs.ascensionLevel⟩
+def RunState.isDread (rs : RunState) : Bool := rs.gameMode == .dread
+def RunState.isBlitz (rs : RunState) : Bool := rs.gameMode == .blitz
 
 def RunState.addVisitedEvent (rs : RunState) (id : ModelId) : RunState :=
   if rs.visitedEventIds.contains id then rs else { rs with visitedEventIds := rs.visitedEventIds ++ [id] }

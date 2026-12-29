@@ -89,7 +89,7 @@ private def blitzAndEscape : Bool := Id.run do
   let some strike := instantiateCard "STRIKE_IRONCLAD" 1 10 | return false
   let low := combat [enemy 200 "GREMLIN_MERC" 5] 0 [strike]
   let rejected := execPlayCardHeadless vanillaEffectEnv { low with nicheRng := none } 1 10 (some 200)
-  let some first := turn { cs with isBlitz := true } | return false
+  let some first := turn { cs with gameMode := .blitz } | return false
   let spawned := hit first 50
   let some wake := turn spawned | return false
   let some flee := turn wake | return false
@@ -116,7 +116,7 @@ private def matriarch : Bool := Id.run do
 
 private def naturalWake : Bool := Id.run do
   let cs := combat [enemy 200 "LAGAVULIN_MATRIARCH" 244]
-  let some awake := turn { cs with isDread := true } >>= turn >>= turn | return false
+  let some awake := turn { cs with gameMode := .dread } >>= turn >>= turn | return false
   let some slash := turn awake | return false
   let some guardMove := turn slash >>= turn | return false
   let some siphon := turn guardMove | return false
@@ -151,7 +151,7 @@ private def shell : Bool := Id.run do
 
 private def fysh : Bool := Id.run do
   let cs := combat [enemy 200 "SOUL_FYSH" 221] 9
-  let some first := turn { cs with isDread := true } | return false
+  let some first := turn { cs with gameMode := .dread } | return false
   let some ordinary := turn cs | return false
   let some gaze := turn ordinary >>= turn | return false
   let some fade := turn gaze | return false
@@ -176,7 +176,7 @@ private def eel : Bool := Id.run do
 
 private def giant : Bool := Id.run do
   let cs := combat [enemy 200 "WATERFALL_GIANT" 250] 9
-  let some pressure := turn { cs with isDread := true } | return false
+  let some pressure := turn { cs with gameMode := .dread } | return false
   let some siphon := turn (hit pressure 50) >>= turn >>= turn | return false
   let some gun := turn siphon | return false
   let some secondGun := turn gun >>= turn >>= turn >>= turn >>= turn | return false

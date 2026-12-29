@@ -1337,16 +1337,8 @@ def setupPlayerTurnResumable (env : EffectEnv) (cs : CombatState) (pid : PlayerI
     first pause in seat order (CombatManager.cs:793–805). -/
 def prepareCombatOpening (env : EffectEnv) (cs : CombatState) (rs : RunState)
     (afterCreatureAdded : CombatState → CombatState) : Except String CombatState := do
-  let roomType :=
-    if rs.currentRoom == .monster || rs.currentRoom == .elite || rs.currentRoom == .boss then rs.currentRoom
-    else cs.roomType
-  let cs := { cs with
-    enemies := CombatState.orderEnemies cs.encounterSlots cs.enemies
-    roomType := roomType
-    isDread := cs.isDread || rs.isDread
-    combatEnergyCostsRng := some (cs.combatEnergyCostsRng.getD rs.rngSet.combatEnergyCosts)
-    combatCardSelectionRng := some (cs.combatCardSelectionRng.getD rs.rngSet.combatCardSelection)
-    combatCardGenerationRng := some (cs.combatCardGenerationRng.getD rs.rngSet.combatCardGeneration) }
+  let cs ← prepareCombatRoom cs rs
+  let cs := { cs with enemies := CombatState.orderEnemies cs.encounterSlots cs.enemies }
   -- DelicateFrond.cs:12–23 runs inside the ordinary listener snapshot, after
   -- creature setup. Each procurement can change subsequent listeners' state.
   let onStart := fun (s : CombatState) (ctx : ListenerCtx) => Id.run do

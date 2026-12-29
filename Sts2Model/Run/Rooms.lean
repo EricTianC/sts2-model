@@ -28,8 +28,8 @@ structure MerchantStock where
   deriving Repr, DecidableEq, Inhabited
 
 /-- Standard-mode Inflation is ascension 6; `times` counts previous removals across shops. -/
-def merchantRemovalPrice (ascension times : Nat) : Nat :=
-  if ascension ≥ 6 then 100 + 50 * times else 75 + 25 * times
+def merchantRemovalPrice (cfg : RunConfig) (times : Nat) : Nat :=
+  if cfg.has .inflation then 100 + 50 * times else 75 + 25 * times
 
 /-- `Hook.ModifyMerchantPrice` folded across active non-melted relics in exact decimal arithmetic,
     then truncated via `(int)num` (`MerchantEntry.Cost`). -/
@@ -78,8 +78,8 @@ def editDeckCard (cid : CardInstanceId)
 
 /-- Use this shop's removal service. The caller increments the run's removal count on success. -/
 def removeMerchantCard (p : Player) (stock : MerchantStock) (cid : CardInstanceId)
-    (ascension times gold : Nat) : Except String (Player × MerchantStock × Nat) :=
-  let price := merchantRemovalPrice ascension times
+    (cfg : RunConfig) (times gold : Nat) : Except String (Player × MerchantStock × Nat) :=
+  let price := merchantRemovalPrice cfg times
   if stock.removalUsed then .error "merchant removal already used"
   else if gold < price then .error "insufficient gold for merchant removal"
   else do
@@ -89,8 +89,8 @@ def removeMerchantCard (p : Player) (stock : MerchantStock) (cid : CardInstanceI
 
 /-- Shop removal service with `Hook.ModifyMerchantPrice` discounts (`MembershipCard`, `TheCourier`). -/
 def removeMerchantCardWithRelics (runRelics : RunRelicRegistry) (p : Player) (stock : MerchantStock)
-    (cid : CardInstanceId) (ascension times gold : Nat) (free := false) : Except String (Player × MerchantStock × Nat) :=
-  let price := if free then 0 else effectiveMerchantPrice runRelics p (merchantRemovalPrice ascension times)
+    (cid : CardInstanceId) (cfg : RunConfig) (times gold : Nat) (free := false) : Except String (Player × MerchantStock × Nat) :=
+  let price := if free then 0 else effectiveMerchantPrice runRelics p (merchantRemovalPrice cfg times)
   if stock.removalUsed then .error "merchant removal already used"
   else if gold < price then .error "insufficient gold for merchant removal"
   else do
@@ -251,11 +251,11 @@ def prepareEncounterEnemies (env : EffectEnv) (members : List EncounterMember) (
 
 /-- Weary Traveler heals 80% of missing HP;
     `HealInternal` caps and truncates the resulting decimal HP. -/
-def ancientEntryHp (ascension hp maxHp : Nat) : Nat :=
-  if ascension < 2 then maxHp else min maxHp (hp + (maxHp - hp) * 4 / 5)
+def ancientEntryHp (cfg : RunConfig) (hp maxHp : Nat) : Nat :=
+  if !cfg.has .wearyTraveler then maxHp else min maxHp (hp + (maxHp - hp) * 4 / 5)
 
-theorem ancientEntryHp_le_maxHp (ascension hp maxHp : Nat) :
-    ancientEntryHp ascension hp maxHp ≤ maxHp := by
+theorem ancientEntryHp_le_maxHp (cfg : RunConfig) (hp maxHp : Nat) :
+    ancientEntryHp cfg hp maxHp ≤ maxHp := by
   unfold ancientEntryHp
   split
   · exact Nat.le_refl _
@@ -271,8 +271,8 @@ structure AncientSpec where
   resetHpBeforeHeal : Bool := false
 
 /-- `AncientEventModel.BeforeEventStarted`: apply any HP reset before computing missing HP. -/
-def AncientSpec.entryHp (spec : AncientSpec) (ascension hp maxHp : Nat) : Nat :=
-  ancientEntryHp ascension (if spec.resetHpBeforeHeal then 0 else hp) maxHp
+def AncientSpec.entryHp (spec : AncientSpec) (cfg : RunConfig) (hp maxHp : Nat) : Nat :=
+  ancientEntryHp cfg (if spec.resetHpBeforeHeal then 0 else hp) maxHp
 
 -- ============================================================================
 -- Encounter Spawning & Generic Act Room Drawing (`GrabBag`, `RoomSet`, `ActModel`)
@@ -604,10 +604,11 @@ def applyDoubleBoss (spec : ActRosterSpec) (rooms : ActRoomSet) (rng : Rng) :
   let (secondBossSpec?, rng') := Rng.nextItem candidates rng
   ({ rooms with secondBoss := secondBossSpec?.map (·.id) }, rng')
 
-/-- Generate an act's `ActRoomSet` deterministically from `UpFront` RNG, following
-    `ActModel.GenerateRooms`, `ApplyDiscoveryOrderModifications`, and `RunManager.SecondBoss`. -/
+/-- `ActModel.GenerateRooms`, followed by `RunManager.GenerateRooms`'s optional
+    discovery overrides (ordinary Standard games only), then the second boss draw. -/
 def generateActRooms (spec : ActRosterSpec) (unlock : ActUnlockContext) (rng : Rng)
-    (isMultiplayer : Bool := false) (isBlitz : Bool := false) (isDoubleBoss : Bool := false) :
+    (isMultiplayer : Bool := false) (isBlitz : Bool := false) (isDoubleBoss : Bool := false)
+    (applyDiscovery : Bool := true) :
     ActRoomSet × Rng :=
   let (events, rng1) := Rng.unstableShuffle (spec.unlockedEvents unlock) rng
   let numWeak := if isBlitz then 1 else spec.numberOfWeakEncounters
@@ -624,7 +625,7 @@ def generateActRooms (spec : ActRosterSpec) (unlock : ActUnlockContext) (rng : R
     , eliteEncounters := allElites.map (·.id)
     , boss := bossSpec?.map (·.id)
     , ancient := ancient? }
-  let roomsAfterDiscovery := applyDiscoveryOrderModifications spec unlock baseRooms
+  let roomsAfterDiscovery := if applyDiscovery then applyDiscoveryOrderModifications spec unlock baseRooms else baseRooms
   if isDoubleBoss then applyDoubleBoss spec roomsAfterDiscovery rng6 else (roomsAfterDiscovery, rng6)
 
 end Sts2Model.Run

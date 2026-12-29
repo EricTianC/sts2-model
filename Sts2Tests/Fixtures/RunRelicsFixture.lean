@@ -81,7 +81,7 @@ private def ancient : String := Id.run do
   let offers := [diadem, ModelId.mkRelic "BEAUTIFUL_BRACELET", antler]
   let nonuBits := bits [validNonupeipeOffers { p with deck := p.deck.take 4 } offers,
     validNonupeipeOffers { p with deck := p.deck.take 3 } offers, validNonupeipeOffers p [diadem, diadem, antler]]
-  return s!"{ancientEntryHp 1 31 70},{ancientEntryHp 2 31 70},{ancientEntryHp 2 70 70}|{paelBits}|{nonuBits}"
+  return s!"{ancientEntryHp (.standard 1) 31 70},{ancientEntryHp (.standard 2) 31 70},{ancientEntryHp (.standard 2) 70 70}|{paelBits}|{nonuBits}"
 
 private def encounter (mode : String) : Except String String := do
   let env : Sts2Model.Combat.EffectEnv := {

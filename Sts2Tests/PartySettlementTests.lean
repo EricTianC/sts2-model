@@ -8,7 +8,7 @@ private def env := vanillaEffectEnv
 private def seed := "FJCF0ZF4J1M1"
 private def team := ["SILENT", "FOOL", "IRONCLAD", "DEFECT"]
 
-private def begin (n : Nat) (profile : SeededProfile) : Except String PartyRun := do
+private def begin (n : Nat) (profile : RunConfig) : Except String PartyRun := do
   let mut run ← (← prepareSeededRun seed profile (team.take n)).begin
   for slot in [:n] do
     run ← run.choose env slot (.chooseAncientRelic (if n == 1 then 1 else 0))
@@ -17,13 +17,13 @@ private def begin (n : Nat) (profile : SeededProfile) : Except String PartyRun :
 
 private def vote (r : PartyRun) (c : MapCoord) := travelParty r (List.replicate r.seats.length c)
 
-private def first (n : Nat) (profile : SeededProfile) : Except String PartyBattle := do
+private def first (n : Nat) (profile : RunConfig) : Except String PartyBattle := do
   let r ← begin n profile
   let c :: _ ← r.nav.travelable env.runRelic | throw "missing first room"
   startPartyCombat (← vote r c)
 
 -- Actual starter decks, encounters and combat actions from the seed. No state edits.
-private def loss (n : Nat) (profile : SeededProfile) : Except String Bool := do
+private def loss (n : Nat) (profile : RunConfig) : Except String Bool := do
   let mut b ← first n profile
   let before := b.run
   if (b.settle env).isOk then return false
@@ -73,7 +73,7 @@ private def settleOffers (run : PartyRun) (slot : Nat) : Except String PartyRun 
     cur ← cur.choose env slot action
   cur.choose env slot .leaveRewards
 
-private def rewardFlow (profile : SeededProfile) : Except String Bool := do
+private def rewardFlow (profile : RunConfig) : Except String Bool := do
   let b ← first 2 profile
   let won ← lethal b
   let r ← won.settle env
@@ -100,7 +100,7 @@ private def rewardFlow (profile : SeededProfile) : Except String Bool := do
 
 -- Two owners lose the same model. Only one takes it back, with its original identity and hooks.
 private def swipeRewards : Except String Bool := do
-  let start ← begin 2 .standardA10
+  let start ← begin 2 (.standard 10)
   let c :: _ ← start.nav.travelable env.runRelic | throw "missing first room"
   let room ← vote start c
   let [p,q] := room.nav.runState.players | throw "missing party"
@@ -144,7 +144,7 @@ private def swipeRewards : Except String Bool := do
     !(taken.choose env 0 (.chooseCard i 0)).isOk && !(taken.choose env 1 (.chooseCard j 0)).isOk
 
 private def shopRest : Except String Bool := do
-  let start ← begin 2 .dreadA10
+  let start ← begin 2 ⟨.dread,10⟩
   let r ← vote { start with nav.actMap := linearActMap [.shop,.restSite] } ⟨3,1⟩
   let a ← r.atSeat 0
   let b ← r.atSeat 1
@@ -170,7 +170,7 @@ private def shopRest : Except String Bool := do
       owner.deck.any fun c => c.instanceId == card.instanceId && c.upgradeLevel == card.upgradeLevel + 1)
 
 private def chest (n : Nat) : Except String Bool := do
-  let start ← begin n .standardA10
+  let start ← begin n (.standard 10)
   let r ← vote { start with nav.actMap := linearActMap [.treasure] } ⟨3,1⟩
   let opened ← r.openTreasure env
   let done ← opened.resolveTreasure env (List.replicate n (none,none))
@@ -184,7 +184,7 @@ private def chest (n : Nat) : Except String Bool := do
     (done.choose env 0 .leaveRoom).isOk && !(done.openTreasure env).isOk
 
 private def contest : Except String Bool := do
-  let start ← begin 2 .dreadA10
+  let start ← begin 2 ⟨.dread,10⟩
   let r ← vote { start with nav.actMap := linearActMap [.treasure] } ⟨3,1⟩
   let opened ← r.openTreasure env
   let done ← opened.resolveTreasure env [(some 0,none),(some 0,none)]
@@ -193,7 +193,7 @@ private def contest : Except String Bool := do
     opened.treasureRelics.all (fun id => winners.count id == 1) &&
     !(opened.resolveTreasure env [(some 2,none),(none,none)]).isOk && done.treasureRelics.isEmpty
 
-private def bosses (n : Nat) (profile : SeededProfile) : Except String Bool := do
+private def bosses (n : Nat) (profile : RunConfig) : Except String Bool := do
   let mut r ← begin n profile
   for k in [:3] do
     let map := r.nav.actMap
@@ -207,28 +207,30 @@ private def bosses (n : Nat) (profile : SeededProfile) : Except String Bool := d
     r := rewards
     for i in [:n] do r ← settleOffers r i
     if k < 2 then
-      if !r.allAt .nextAct || (r.finishAct env).isOk then return false
+      if !r.allAt .nextAct || (r.finishAct env enterArchitectEncounter).isOk then return false
       r ← advancePartyAct r
       let ancient ← vote r r.nav.actMap.startPoint
       -- Resume the controlled boss approach after the native ancient entry heal.
       r := { ancient with seats := ancient.seats.map fun seat => { seat with progress.phase := .map } }
     else
       let some second := map.secondBossPoint | throw "missing second boss"
-      if !r.allAt .map || (r.finishAct env).isOk then return false
+      if !r.allAt .map || (r.finishAct env enterArchitectEncounter).isOk then return false
       let endRoom ← vote r second
       if endRoom.encounter != r.rooms.secondBoss || endRoom.encounter == room.encounter then return false
       r ← (← lethal (← startPartyCombat endRoom)).settle env
       if r.nav.playerRngs != endRoom.nav.playerRngs then return false
       for i in [:n] do r ← r.choose env i .leaveRewards
-  let architect ← r.finishAct env
-  let win ← architect.finishAct env
+  let architect ← r.finishAct env enterArchitectEncounter
+  let win ← architect.finishAct env enterArchitectEncounter
+  let rng := r.nav.runState.rngSet
   return r.allAt .nextAct && r.rooms.bossEncountersVisited == 2 && architect.allAt .finalEvent &&
-    win.allAt (.terminal .victory) && win.nav.runState.rngSet == r.nav.runState.rngSet &&
+    win.allAt (.terminal .victory) && win.rooms == r.rooms.markVisited .event &&
+    win.nav.runState.rngSet == { rng with niche := rng.niche.nextULong.2 } &&
     win.nav.runState.players.all (fun p => p.deck.countP (·.modelId.entry == "ASCENDERS_BANE") ==
-      (if profile == .dreadA10 then 3 else 1)) && !(win.finishAct env).isOk
+      (if profile.mode == .dread then 3 else 1)) && !(win.finishAct env enterArchitectEncounter).isOk
 
 private def economy : Except String Bool := do
-  let r ← begin 2 .standardA10
+  let r ← begin 2 (.standard 10)
   let some spec := (← r.atSeat 0).nativeCharacterPools | throw "missing pools"
   let some row := spec.sharedRelics.find? (·.lateBanned) | throw "missing late ban"
   let id := ModelId.mkRelic row.id
@@ -240,14 +242,14 @@ private def economy : Except String Bool := do
     solo.pruneRelicBag 40 bag == bag && (solo.pruneRelicBag 41 bag).totalCount == 0
 
 def allPartySettlementTests : List (String × Bool) :=
-  let modes := [("standard",SeededProfile.standardA10),("dread",.dreadA10)]
+  let modes := [("standard",RunConfig.standard 10),("dread",⟨.dread,10⟩)]
   let losses := modes.flatMap fun (name,mode) => [1,2,3,4].map fun n =>
     (s!"settlement_{name}_{n}_defeat", loss n mode)
   let wins := modes.flatMap fun (name,mode) => [1,2].map fun n =>
     (s!"settlement_{name}_{n}_double_boss", bosses n mode)
-  (losses ++ wins ++ [("settlement_personal_rewards",rewardFlow .standardA10),
+  (losses ++ wins ++ [("settlement_personal_rewards",rewardFlow (.standard 10)),
     ("settlement_swipe_owner_claim_and_skip",swipeRewards),
-    ("settlement_dread_rewards",rewardFlow .dreadA10),("settlement_shop_and_mend",shopRest),
+    ("settlement_dread_rewards",rewardFlow ⟨.dread,10⟩),("settlement_shop_and_mend",shopRest),
     ("settlement_chest_skip",do return (← chest 1) && (← chest 3)),
     ("settlement_contested_chest",contest),("settlement_scarcity_cutoffs",economy)])
     |>.map fun (name,result) => (name,result.toOption == some true)

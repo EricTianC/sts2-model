@@ -2251,17 +2251,20 @@ theorem burst_series_pays_once_and_completes_twice :
     completed = [(0, 2, 1), (1, 2, 1)] := by
   decide
 
-/-- When Ascension value ≥ Base value, `AscensionVal.eval` is monotone in Ascension level. -/
-theorem ascensionVal_eval_monotone_when_asc_ge_base (v : AscensionVal) (a b : Nat)
+/-- For each mode, increasing its level preserves every active monster threshold. -/
+theorem ascensionVal_eval_monotone_when_asc_ge_base (v : AscensionVal) (mode : GameMode) (a b : Nat)
     (hle : a ≤ b) (hAscGe : v.baseVal ≤ v.ascVal) :
-    v.eval a ≤ v.eval b := by
+    v.eval ⟨mode, a⟩ ≤ v.eval ⟨mode, b⟩ := by
+  have active : (RunConfig.mk mode a).meets v.threshold → (RunConfig.mk mode b).meets v.threshold := by
+    simp only [RunConfig.meets]
+    split
+    · simp_all <;> omega
+    · split <;> simp_all <;> omega
   unfold AscensionVal.eval
-  by_cases ha : a ≥ v.threshold
-  · have hb : b ≥ v.threshold := by omega
-    simp [ha, hb]
-  · by_cases hb : b ≥ v.threshold
-    · simp [ha, hb, hAscGe]
-    · simp [ha, hb]
+  split
+  · rename_i ha
+    simp [active ha]
+  · split <;> omega
 
 theorem openingEnemyDebuffRelic_skips_later_turn (ctx : ListenerCtx) (cs : CombatState)
     (side : CombatSide) (participants : List CreatureId) (power : ModelId) (amount : Int)

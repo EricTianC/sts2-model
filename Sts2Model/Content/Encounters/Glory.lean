@@ -50,9 +50,9 @@ def findGloryEncounter (entry : String) : Option EncounterSpec :=
 
 /-- Native initial HP before Stock replacements or Test Subject's later forms.
     Tough Enemies changes HP at A8. Dread affects actions, not these ranges. -/
-def gloryMonsterHpRange (entry : String) (asc : Nat) : Option (Nat × Nat) :=
+def gloryMonsterHpRange (entry : String) (cfg : RunConfig) : Option (Nat × Nat) :=
   let fixed := fun (base tough : Nat) =>
-    let hp := if asc ≥ 8 then tough else base
+    let hp := if cfg.has .toughEnemies then tough else base
     some (hp, hp)
   match entry with
   | "AEONGLASS" => fixed 512 535
@@ -63,15 +63,15 @@ def gloryMonsterHpRange (entry : String) (asc : Nat) : Option (Nat × Nat) :=
   | "FLAIL_KNIGHT" => fixed 101 108
   | "FROG_KNIGHT" => fixed 191 199
   | "GLOBE_HEAD" => fixed 148 158
-  | "GUARDBOT" => some (if asc ≥ 8 then (17, 21) else (16, 20))
+  | "GUARDBOT" => some (if cfg.has .toughEnemies then (17, 21) else (16, 20))
   | "LIVING_SHIELD" => fixed 55 65
   | "MAGI_KNIGHT" => fixed 82 89
   | "MECHA_KNIGHT" => fixed 300 320
-  | "NOISEBOT" | "STABBOT" | "ZAPBOT" => some (if asc ≥ 8 then (19, 24) else (18, 23))
+  | "NOISEBOT" | "STABBOT" | "ZAPBOT" => some (if cfg.has .toughEnemies then (19, 24) else (18, 23))
   | "OWL_MAGISTRATE" => fixed 231 247
   | "PUNCH_CONSTRUCT" => fixed 55 60
   | "QUEEN" => fixed 400 419
-  | "SCROLL_OF_BITING" => some (if asc ≥ 8 then (33, 39) else (30, 37))
+  | "SCROLL_OF_BITING" => some (if cfg.has .toughEnemies then (33, 39) else (30, 37))
   | "SLIMED_BERSERKER" => fixed 261 281
   | "SOUL_NEXUS" => fixed 234 254
   | "SPECTRAL_KNIGHT" => fixed 93 97
@@ -82,10 +82,10 @@ def gloryMonsterHpRange (entry : String) (asc : Nat) : Option (Nat × Nat) :=
   | "TURRET_OPERATOR" => fixed 41 51
   | _ => none
 
-private def generateMembers (spec : EncounterSpec) (rng : Rng) (asc : Nat) :
+private def generateMembers (spec : EncounterSpec) (rng : Rng) (cfg : RunConfig) :
     Except String (List EncounterSpawnEntry × Rng) := do
   let member := fun (entry slotName : String) => do
-    let some (minHp, maxHp) := gloryMonsterHpRange entry asc | throw s!"missing Glory HP range: {entry}"
+    let some (minHp, maxHp) := gloryMonsterHpRange entry cfg | throw s!"missing Glory HP range: {entry}"
     pure ({ entry, minHp, maxHp, slotName } : EncounterSpawnEntry)
   match spec.id with
   | "AXEBOTS_NORMAL" => return ([← member "AXEBOT" "front"], rng)
@@ -111,10 +111,10 @@ private def generateMembers (spec : EncounterSpec) (rng : Rng) (asc : Nat) :
       return (atIndex start :: atIndex (start + 1) :: atIndex (start + 2) :: tail, next)
   | _ => return (← spec.possibleMonsters.mapM (member · ""), rng)
 
-def generateGloryEncounterMembers (entry : String) (rng : Rng) (asc : Nat := 0) :
+def generateGloryEncounterMembers (entry : String) (rng : Rng) (cfg : RunConfig := .standard 0) :
     Except String (List EncounterSpawnEntry × Rng) := do
   let some spec := findGloryEncounter entry | throw s!"unknown Glory encounter: {entry}"
-  generateMembers spec rng asc
+  generateMembers spec rng cfg
 
 theorem gloryEncounters_nodup : (gloryEncounters.map (·.id)).Nodup :=
   nodup_of_sortStr _ (by decide)
@@ -133,8 +133,8 @@ theorem gloryEncounterRoster_exact :
     ids.all gloryRosterIds.contains = true ∧ gloryRosterIds.all ids.contains = true := by decide
 
 theorem gloryEncounterHp_complete :
-    gloryRosterIds.all (fun id => (gloryMonsterHpRange id 0).isSome &&
-      (gloryMonsterHpRange id 8).isSome) = true := by decide
+    gloryRosterIds.all (fun id => (gloryMonsterHpRange id (.standard 0)).isSome &&
+      (gloryMonsterHpRange id (.standard 8)).isSome) = true := by decide
 
 /-- All 9 Act 3 Glory act events (`Glory.AllEvents`) are modeled in `gloryEventEntries`. -/
 theorem allGloryEvents_modeled :
@@ -159,7 +159,7 @@ def Expedition.startGloryEncounter (s : Expedition) (env : EffectEnv)
   unless rs.currentRoom == spec.roomType do throw s!"{entry} requires matching room type"
   let [p] := rs.players | throw s!"{entry} requires one player"
   let rng := Rng.forEncounter rs.rngSet.seed rs.totalFloors entry
-  let (members, _) ← generateMembers spec rng rs.ascensionLevel
+  let (members, _) ← generateMembers spec rng rs.config
   let (enemies, niche) ← prepareSpawnEntries env members rs.rngSet.niche (p.creatureId + 1)
   let run := { s with nav.runState.rngSet.niche := niche }
   run.step env (.startEncounter

@@ -16,7 +16,7 @@ def openTreasure (run : PartyRun) (env : EffectEnv) : Except String PartyRun := 
   let mut relics := []
   for (p, slot) in rs.players.zipIdx do
     let some seat := run.seats[slot]? | throw "missing treasure seat"
-    if seat.progress.isBlitz then throw "unsupported Blitz treasure room"
+    if run.nav.runState.isBlitz then throw "unsupported Blitz treasure room"
     unless seat.progress.personalRelicBag.isSome do throw "missing personal relic bag"
     if shouldGenerateTreasure env.runRelic p then
       let some spec := seat.progress.nativeCharacterPools | throw "missing native treasure pool"

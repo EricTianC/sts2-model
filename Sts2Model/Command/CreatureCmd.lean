@@ -536,7 +536,7 @@ def setMonsterMoveImmediate (cs : CombatState) (oid : CreatureId) (moveId : Stri
     A singleton pool still consumes a Niche draw. -/
 def rollSpawnHp (cs : CombatState) (spec : SpawnMonsterSpec) (r : Rng) :
     Except String (Nat × Rng) := do
-  let (lo, hi) := if cs.ascensionLevel ≥ 8 then (spec.minHpAsc, spec.maxHpAsc)
+  let (lo, hi) := if cs.config.has .toughEnemies then (spec.minHpAsc, spec.maxHpAsc)
     else (spec.minHpBase, spec.maxHpBase)
   let pool := List.range' lo (hi + 1 - lo)
   let unused := pool.filter fun hp => !cs.enemies.any (·.maxHp == hp)

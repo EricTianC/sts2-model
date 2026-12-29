@@ -1309,15 +1309,13 @@ class ReplayTest(unittest.TestCase):
             self.assertIn("answer", [s["kind"] for s in hook_request["steps"]])
             self.assertTrue(any(s.get("observe") for s in hook_request["steps"]))
 
-    def test_arrow_v01150_blitz_and_affliction_rejected(self):
+    def test_arrow_v01150_and_affliction_rejected(self):
         arrow_snapshot = make_snapshot(players=[{
             "pid": 1, "character": "FOOL", "draw": ["STRIKE_SILENT"],
             "arrows": [{"index": 0, "instance_id": 1, "status": "Retrieved", "is_available": True}],
         }])
         arrow_initial = protocol.initial(arrow_snapshot, {"is_weak": False})
         self.assertEqual(arrow_initial["players"][0]["arrows"], [{"status": "retrieved"}])
-        with self.assertRaisesRegex(ValueError, "unsupported game_mode=Blitz"):
-            protocol.initial(make_snapshot(game_mode="Blitz"), {"is_weak": False})
         afflict_snapshot = make_snapshot(players=[{
             "pid": 1, "character": "SILENT", "draw": ["STRIKE_SILENT"],
             "card_over": {"STRIKE_SILENT": {"affliction": {"id": "AFFLICTION.BOUND", "amount": 1}}},
@@ -1325,12 +1323,42 @@ class ReplayTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unsupported initial affliction"):
             protocol.initial(afflict_snapshot, {"is_weak": False})
 
+    def test_combat_mode_controls_spawn_and_attack_thresholds(self):
+        steps = [{"stepId": 1, "kind": "begin"}, {"stepId": 2, "kind": "end_turn", "player": 1},
+                 {"stepId": 3, "kind": "advance_turn"}]
+        for mode, level, hp, damage in (("Standard", 3, 7, 5), ("Blitz", 3, 8, 5),
+                                        ("Blitz", 4, 8, 6), ("Daily", 4, 7, 5), ("Dread", 10, 8, 6)):
+            with self.subTest(mode=mode, level=level):
+                snap = make_snapshot(game_mode=mode)
+                snap["run_state"]["ascension_level"] = level
+                combat = snap["combat_state"]
+                combat["encounter_id"] = "ENCOUNTER.LIVING_FOG_NORMAL"
+                fog = combat["creatures"][1]
+                fog.update(model_id="MONSTER.LIVING_FOG", slot_name="livingFog")
+                fog["monster"]["move_state_machine"]["current_state_id"] = "BLOAT_MOVE"
+                request = request_from_snapshot(snap, steps)
+                self.assertEqual(request["initial"]["gameMode"], mode)
+                creatures = differential._states(self.call_worker(request))[3]["creatures"]
+                self.assertEqual((creatures["2"]["max_hp"], creatures["0"]["current_hp"]), (hp, 60 - damage))
+        with self.assertRaisesRegex(ValueError, "inconsistent Standard run model"):
+            protocol.initial(make_snapshot(run_models=["RUN.DREAD_RUN_MODEL"]))
+        with self.assertRaisesRegex(ValueError, "dominion requires Dread"):
+            protocol.initial(make_snapshot(game_mode="Blitz", dominion_id="DOMINION.KIN_DOMINION"))
+        with self.assertRaisesRegex(ValueError, "unsupported Daily modifiers"):
+            snap = make_snapshot(game_mode="Daily")
+            snap["run_state"]["modifiers"] = ["MODIFIER.BIG_GAME_HUNTER"]
+            protocol.initial(snap)
+        request = request_from_snapshot(make_snapshot(game_mode="Blitz"), steps)
+        request["initial"]["ascensionLevel"] = 6
+        self.assertIn("invalid Blitz ascension", self.call_worker(request)["error"])
+
     def test_dread_and_orb_capacity_pass_through(self):
-        snapshot = make_snapshot(run_models=["RUN.DREAD_RUN_MODEL"],
+        snapshot = make_snapshot(game_mode="Dread", run_models=["RUN.DREAD_RUN_MODEL"],
                                  dominion_id="DOMINION.KIN_DOMINION")
+        snapshot["run_state"]["ascension_level"] = 10
         snapshot["combat_state"]["players"][0]["orb_queue"]["capacity"] = 4
         initial = protocol.initial(snapshot, {"is_weak": True})
-        self.assertTrue(initial["isDread"])
+        self.assertEqual(initial["gameMode"], "Dread")
         self.assertEqual(initial["dominionEntry"], "KIN_DOMINION")
         self.assertEqual(initial["players"][0]["orbCapacity"], 4)
         self.assertTrue(initial["encounterIsWeak"])

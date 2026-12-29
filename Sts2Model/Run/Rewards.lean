@@ -328,10 +328,10 @@ def rollMonsterGold (share : MonsterGoldShare) (rng : Rng) (poverty : Bool := fa
   | .full, false => let (n, r) := rng.nextInt 11; (some (10 + n), r)
 
 /-- `RewardsSet.WithRewardsFromRoom` rolls the drop first; population then happens in
-    gold, potion, card order on the same player Rewards stream. A10 includes Poverty
-    and Scarcity; both final-act bosses skip defaults. Elite relics follow card hooks. -/
+    gold, potion, card order on the same player Rewards stream. Poverty applies
+    from A3, independently of Scarcity (A7); both final bosses skip defaults. -/
 def rollStandardCombatRewards (upgradeSpec : CardUpgradeLookup)
-    (pool : StandardCombatRewardPools) (actIndex : Nat)
+    (pool : StandardCombatRewardPools) (config : RunConfig) (actIndex : Nat)
     (room : RoomType) (potionOdds : PotionRewardOdds) (rarityOdds : CardRarityOddsF32) (rng : Rng)
     (forcePotion : Bool := false) (share : MonsterGoldShare := .full) : Except String RolledCombatRewards := do
   unless actIndex < 3 &&
@@ -341,7 +341,7 @@ def rollStandardCombatRewards (upgradeSpec : CardUpgradeLookup)
     return { potionOdds, rarityOdds, rewardsRng := rng }
   unless validOrderedPotionPool pool.potions do throw "invalid ordered potion reward pool"
   let (drops, potionOdds, afterDrop) := potionOdds.roll room rng forcePotion
-  let poverty := rarityOdds.isScarcity
+  let poverty := config.has .poverty
   let (gold, afterGold, kind) : Option Nat × Rng × CardRarityOddsType :=
     if room == .monster then
       let (gold, next) := rollMonsterGold share afterDrop poverty
@@ -360,8 +360,8 @@ def rollStandardCombatRewards (upgradeSpec : CardUpgradeLookup)
 
 theorem lastBoss_doesNotRollDefaults (upgradeSpec : CardUpgradeLookup)
     (pool : StandardCombatRewardPools) (odds : PotionRewardOdds)
-    (rarity : CardRarityOddsF32) (rng : Rng) (forced : Bool) :
-    rollStandardCombatRewards upgradeSpec pool 2 .boss odds rarity rng forced =
+    (rarity : CardRarityOddsF32) (rng : Rng) (forced : Bool) (cfg : RunConfig) :
+    rollStandardCombatRewards upgradeSpec pool cfg 2 .boss odds rarity rng forced =
       .ok { potionOdds := odds, rarityOdds := rarity, rewardsRng := rng } := by
   simp [rollStandardCombatRewards] <;> rfl
 

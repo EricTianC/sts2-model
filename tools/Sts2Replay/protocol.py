@@ -620,20 +620,41 @@ def _wire_relic(r: Record, run: Record, card_ids: dict[int, int], owner: int) ->
         out["wuppyMaxHp"] = ints["MaxHp"]
     return out
 
+
+def run_config(run: Record) -> tuple[str, int]:
+    # RunState.CreateShared creates the run models from the mode, not vice versa.
+    mode = run["game_mode"]
+    custom = run["is_custom_game"]
+    if mode not in ("Standard", "Dread", "Blitz", "Daily") or custom is not False:
+        raise ValueError(f"unsupported game_mode={mode}, custom={custom}")
+    if run.get("modifiers"):
+        raise ValueError(f"unsupported {mode} modifiers: {run['modifiers']}")
+    level = run["ascension_level"]
+    if type(level) is not int or not 0 <= level <= (5 if mode == "Blitz" else 10) or (mode == "Dread" and level != 10):
+        raise ValueError(f"invalid {mode} ascension: {level}")
+    for model in run.get("run_models") or []:
+        if model != "RUN.MULTIPLAYER_SCALING_MODEL" and not (
+                mode in ("Dread", "Blitz") and model == f"RUN.{mode.upper()}_RUN_MODEL"):
+            raise ValueError(f"inconsistent {mode} run model: {model}")
+    return mode, level
+
+
+def _combat_context(run: Record, combat: Record) -> Record:
+    mode, level = run_config(run)
+    dominion = combat.get("dominion_id")
+    if dominion is not None and mode != "Dread":
+        raise ValueError("dominion requires Dread mode")
+    return {"gameMode": mode, "ascensionLevel": level, "actIndex": run["current_act_index"],
+            "dominionEntry": entry(dominion, "DOMINION") if dominion is not None else None}
+
+
 def initial(snapshot: Record, setup_payload: Record | None = None,
             base_run_state: Record | None = None) -> Record:
     snapshot = normalize_snapshot(snapshot, base_run_state)
     run, combat = snapshot["run_state"], snapshot["combat_state"]
-    game_mode = run.get("game_mode")
-    is_custom = run.get("is_custom_game")
-    if game_mode != "Standard" or is_custom is True:
-        raise ValueError(f"unsupported game_mode={game_mode}, custom={is_custom}")
+    context = _combat_context(run, combat)
     if combat["current_side"] != "Player" or combat["round_number"] != 1:
         raise ValueError("need a fresh combat_setup")
-    run_models = [str(m).removeprefix("RUN.") for m in (run.get("run_models") or [])]
-    is_dread = ("DREAD_RUN_MODEL" in run_models) or (combat.get("dominion_id") is not None)
-    raw_dominion = combat.get("dominion_id")
-    dominion_entry = raw_dominion.removeprefix("DOMINION.") if isinstance(raw_dominion, str) and raw_dominion else None
     encounter_is_weak = bool((setup_payload or {}).get("is_weak"))
     creatures = [_creature(c) for c in combat["creatures"]]
     if len({c["id"] for c in creatures}) != len(creatures):
@@ -641,16 +662,15 @@ def initial(snapshot: Record, setup_payload: Record | None = None,
     rng = streams(snapshot)
     wire = {field: rng[name] for name, field in STREAMS.items()}
     point = run.get("current_map_point_type")
-    wire.update(combatId=int(combat["combat_id"]), historyStartsAtCombatStart=True,
+    wire.update(context, combatId=int(combat["combat_id"]), historyStartsAtCombatStart=True,
                 encounterEntry=entry(combat["encounter_id"], "ENCOUNTER"),
-                roomType=run["room_stack"][-1]["room_type"].lower(), ascensionLevel=run["ascension_level"],
+                roomType=run["room_stack"][-1]["room_type"].lower(),
                 isSubroom=len(run["room_stack"]) > 1,
                 mapPointType=point[:1].lower() + point[1:] if point else "unassigned",
-                seed=run["run_rng_set"]["seed_u64"], actIndex=run["current_act_index"], totalFloors=run["total_floor"],
+                seed=run["run_rng_set"]["seed_u64"], totalFloors=run["total_floor"],
                 allies=[c for c in creatures if c["side"] == "player"],
                 enemies=[c for c in creatures if c["side"] == "enemy"], players=[], gold=[],
-                isDread=is_dread, dominionEntry=dominion_entry, encounterIsWeak=encounter_is_weak,
-                runModels=run_models)
+                encounterIsWeak=encounter_is_weak)
     coord = run.get("current_map_coord")
     wire["monsterSeedOffset"] = 0 if coord is None else coord["col"] + coord["row"]
     wire["monsterStreams"] = [[c["combat_id"], c["monster"]["rng"]] for c in combat["creatures"]
@@ -880,8 +900,7 @@ def step_request(before: Record, base_run_state: Record | None = None) -> Record
     combat, run = snapshot["combat_state"], snapshot["run_state"]
     if len(combat["players"]) != 1 or len(run["players"]) != 1:
         raise ValueError("requires solo combat")
-    if run["game_mode"] != "Standard" or run["is_custom_game"] or combat["dominion_id"] is not None:
-        raise ValueError("requires standard run")
+    context = _combat_context(run, combat)
     p, owner = combat["players"][0], run["players"][0]
     if not (p["player_net_id"] == owner["net_id"] == action["owner_id"] and
             p["character_id"] == owner["character_id"]):
@@ -938,10 +957,9 @@ def step_request(before: Record, base_run_state: Record | None = None) -> Record
     target = action["target_id"]
     if target is not None and not any(c["id"] == target for c in creatures):
         raise ValueError("unknown target")
-    state = dict(combatId=int(combat["combat_id"]), roundNumber=combat["round_number"],
+    state = dict(context, combatId=int(combat["combat_id"]), roundNumber=combat["round_number"],
                  encounterEntry=entry(combat["encounter_id"], "ENCOUNTER"),
-                 ascensionLevel=run["ascension_level"], nextInstanceId=next(ids),
-                 isDread=bool(combat.get("dominion_id") is not None), players=[player],
+                 nextInstanceId=next(ids), players=[player],
                  allies=allies, enemies=enemies, **wire_streams(snapshot))
     cursor = combat.get("next_combat_card_index")
     if cursor is not None:

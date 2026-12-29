@@ -171,7 +171,7 @@ def punchOffEvent : EventSpec :=
       | "I_CAN_TAKE_THEM" =>
           [ { optionId := "FIGHT"
             , enterCombat := some fun rs =>
-                let hp := if rs.ascensionLevel ≥ 8 then 60 else 55
+                let hp := if rs.config.has .toughEnemies then 60 else 55
                 let encRng := Rng.forEncounter rs.rngSet.seed rs.totalFloors "PUNCH_OFF_EVENT_ENCOUNTER"
                 let (red1, r1) := encRng.nextIntRange 2 10
                 let (red2, _) := r1.nextIntRange 2 10

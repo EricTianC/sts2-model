@@ -306,7 +306,7 @@ def underdocksMonsterDefs : List MonsterDef :=
          { moveId := "TERROR_MOVE", effect := applyToPlayers (mkVulnerablePower 99) 99 }]
     , afterAddedToRoom := do
         let cs ← EffectM.getCombat
-        let base := Dec.ofNat (if cs.ascensionLevel ≥ 8 then 75 else 70)
+        let base := Dec.ofNat (if cs.config.has .toughEnemies then 75 else 70)
         EffectM.applyPower .self (mkGenPower "SHRIEK_POWER" .debuff .counter .none true) base }
   , { id := "TOADPOLE"
     , initialStateId := "INIT_MOVE"
@@ -366,7 +366,7 @@ def underdocksMonsterDefs : List MonsterDef :=
          attackMove "RAM_MOVE" 10 11 (afterAttack := boostSteam),
          { moveId := "SIPHON_MOVE", effect := do
              let cs ← EffectM.getCombat
-             EffectM.heal .self (Dec.ofNat ((if cs.ascensionLevel ≥ 8 then 15 else 10) * cs.players.length))
+             EffectM.heal .self (Dec.ofNat ((if cs.config.has .toughEnemies then 15 else 10) * cs.players.length))
              boostSteam },
          { moveId := "PRESSURE_GUN_MOVE", isAttackIntent := true, effect := do
              let bonus := Int.ofNat (5 * (← EffectM.getActorEscalation))

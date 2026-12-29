@@ -12,7 +12,7 @@ structure PartyBattle extends Driver where
 namespace PartyBattle
 
 /-- Setup and shuffle each deck once. The first enemy's ID follows all player creatures. -/
-def beginBattle (run : PartyRun) (env : EffectEnv) (enemies : List Creature) (slots : List String) (weak : Bool)
+def setupBattle (run : PartyRun) (env : EffectEnv) (enemies : List Creature) (slots : List String) (weak : Bool)
     (escape : Option EscapeGoldRule) (scalingModel : ModelId) : Except String PartyBattle := do
   let rs := run.nav.runState
   let rs := if rs.players.length > 1 then { rs with runModels := scalingModel :: rs.runModels } else rs
@@ -43,11 +43,12 @@ def beginBattle (run : PartyRun) (env : EffectEnv) (enemies : List Creature) (sl
     cur ← cur.updateSeat slot { s with
       nextInstanceId := next, nav.markedCombatHistory := history,
       encounter := some (ModelId.mkEncounter id), phase := .combat, escapeGoldRule := escape }
-  let base := Expedition.combatStateFor rs allies enemies players cur.nextInstanceId shuffle false
+  let base := Expedition.combatStateFor rs allies enemies players cur.nextInstanceId shuffle
   let cs := { base with actIndex := act, encounterSlots := slots, encounterSize := enemies.length, encounterIsWeak := weak }
   let sync := if run.choiceSync.nextChoiceIds.isEmpty then PlayerChoiceSynchronizer.init ids else run.choiceSync
-  let opened ← (Driver.init cs sync run.nextActionId run.nextHookId).opening env rs
-  return { toDriver := ← opened.runToInput env, run := cur }
+  -- Player.cs:817–825 / NetCombatCardDb.cs:33–47: the shuffled piles are
+  -- registered before opening effects can move, create or remove any card.
+  return { toDriver := Driver.init cs sync run.nextActionId run.nextHookId, run := cur }
 
 /-- Only the final ready action advances the enemy side. -/
 def act (b : PartyBattle) (env : EffectEnv) (slot : Nat) (input : ExpeditionCombatInput)

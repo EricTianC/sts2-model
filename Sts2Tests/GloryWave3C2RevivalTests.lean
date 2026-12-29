@@ -70,7 +70,7 @@ private def subjectForms : Bool := Id.run do
     (checkWinCondition dead (vanillaBehaviorRegistry dead)).2 == .victory
 
 private def subjectReplay : Bool := Id.run do
-  let cs := combat [enemy 200 "TEST_SUBJECT" 111] 9 (multiplayer := true) (dread := true)
+  let cs := combat [enemy 200 "TEST_SUBJECT" 111] 10 (multiplayer := true) (dread := true)
   let some revived := turn (hit cs 111) | return false
   let some first := turn revived | return false
   let .ok wire := Lean.fromJson? (Lean.toJson (encodeCombatSnapshot first)) | return false

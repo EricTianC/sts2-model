@@ -61,7 +61,7 @@ private def room (kind : RoomType) (asc : Nat := 0) (dread : Bool := false) : Ex
          , nav := { actMap := {}, currentCoord := ⟨3, 2⟩
                   , runState := { runSeed := 4242, rngSet := RunRngSet.fromNativeSeed 4242
                                 , currentActIndex := 2, totalFloors := 39, currentRoom := kind
-                                , ascensionLevel := asc, isDread := dread, players := [p] } } }
+                                , ascensionLevel := asc, gameMode := if dread then .dread else .standard, players := [p] } } }
 
 private def start (s : Expedition) (id : String) : Except String Expedition :=
   s.startGloryEncounter vanillaEffectEnv id

@@ -692,19 +692,26 @@ def rippleBasinTurnNeedsHistory (cs : CombatState) : Bool :=
       p.relics.any (fun r => !r.isMelted && r.modelId == ModelId.mkRelic "RIPPLE_BASIN") &&
       !cs.finishedCardTypeThisTurn p.playerId .attack
 
+/-- Fresh combats take the mode and level together from the run. A populated
+    combat cannot be opened against a different run configuration. -/
+def prepareCombatRoom (cs : CombatState) (rs : RunState) : Except String CombatState := do
+  unless cs.config == rs.config || cs.config == .standard 0 do
+    throw "combat and run configurations disagree"
+  let roomType :=
+    if rs.currentRoom == .monster || rs.currentRoom == .elite || rs.currentRoom == .boss then rs.currentRoom
+    else cs.roomType
+  return { cs with
+    gameMode := rs.gameMode, ascensionLevel := rs.ascensionLevel, roomType
+    combatEnergyCostsRng := some (cs.combatEnergyCostsRng.getD rs.rngSet.combatEnergyCosts)
+    combatCardSelectionRng := some (cs.combatCardSelectionRng.getD rs.rngSet.combatCardSelection)
+    combatCardGenerationRng := some (cs.combatCardGenerationRng.getD rs.rngSet.combatCardGeneration) }
+
 /-- Start a fresh combat from populated decks, creatures and items. A replay snapshot
     already in the play phase must not rerun these opening callbacks. -/
 def beginCombat (cs : CombatState) (rs : RunState)
     (registry : CombatState → BehaviorRegistry) (afterCreatureAdded : CombatState → CombatState := id) :
     Except String (CombatState × CombatOutcome) := do
-  let roomType :=
-    if rs.currentRoom == .monster || rs.currentRoom == .elite || rs.currentRoom == .boss then rs.currentRoom
-    else cs.roomType
-  let cs := { cs with
-    roomType := roomType
-    combatEnergyCostsRng := some (cs.combatEnergyCostsRng.getD rs.rngSet.combatEnergyCosts)
-    combatCardSelectionRng := some (cs.combatCardSelectionRng.getD rs.rngSet.combatCardSelection)
-    combatCardGenerationRng := some (cs.combatCardGenerationRng.getD rs.rngSet.combatCardGeneration) }
+  let cs ← prepareCombatRoom cs rs
   let opening := runCombatOpeningHooks cs rs registry afterCreatureAdded
   let start := prepareSideTurn opening (registry opening) .player
   let ready ← start.players.foldlM (fun s p => setupPlayerTurn s (registry s) p.playerId) start

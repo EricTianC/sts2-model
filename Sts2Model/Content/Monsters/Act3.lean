@@ -77,8 +77,8 @@ private def respawnSubject : EffectM Unit := do
   let cs ← EffectM.getCombat
   let phase := (← EffectM.getActorEscalation) + 1
   let hp ← match phase with
-    | 1 => pure (if cs.ascensionLevel ≥ 8 then 212 else 200)
-    | 2 => pure (if cs.ascensionLevel ≥ 8 then 313 else 300)
+    | 1 => pure (if cs.config.has .toughEnemies then 212 else 200)
+    | 2 => pure (if cs.config.has .toughEnemies then 313 else 300)
     | _ => EffectM.fail s!"invalid Test Subject revival {phase}"
   let scaled := if cs.players.length > 1 then
       (Dec.ofNat (hp * cs.players.length)).mul (Dec.ofScaled 13 1) else Dec.ofNat hp

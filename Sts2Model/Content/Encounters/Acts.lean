@@ -24,7 +24,7 @@ def Expedition.startFuzzyWurmCrawlerWeak (s : Expedition) (env : EffectEnv) (rew
   unless rs.currentRoom == .monster && rs.currentActIndex == 0 && rs.dominion.isNone do
     throw "Fuzzy Wurm Crawler Weak requires a standard Overgrowth monster room"
   let [p] := rs.players | throw "Fuzzy Wurm Crawler Weak requires one player"
-  let (lo, hi) := if rs.ascensionLevel >= 8 then (58, 59) else (55, 57)
+  let (lo, hi) := if rs.config.has .toughEnemies then (58, 59) else (55, 57)
   let (enemies, niche) ← prepareEncounterEnemies env [⟨"FUZZY_WURM_CRAWLER", lo, hi⟩]
     rs.rngSet.niche (p.creatureId + 1)
   let run := { s with nav.runState.rngSet.niche := niche }
@@ -44,7 +44,7 @@ def Expedition.startShrinkerBeetleWeak (s : Expedition) (env : EffectEnv) (rewar
   unless rs.currentRoom == .monster && rs.currentActIndex == 0 && rs.dominion.isNone do
     throw "Shrinker Beetle requires a standard Overgrowth monster room"
   let [p] := rs.players | throw "Shrinker Beetle requires one player"
-  let low := if rs.ascensionLevel >= 8 then 40 else 38
+  let low := if rs.config.has .toughEnemies then 40 else 38
   let (enemies, niche) ← prepareEncounterEnemies env [⟨"SHRINKER_BEETLE", low, low + 2⟩]
     rs.rngSet.niche (p.creatureId + 1)
   let run := { s with nav.runState.rngSet.niche := niche }
@@ -79,7 +79,7 @@ def Expedition.startTunnelerWeak (s : Expedition) (env : EffectEnv) (rewards : L
   unless rs.currentRoom == .monster && rs.currentActIndex == 1 && rs.dominion.isNone do
     throw "Tunneler Weak requires a standard second-act monster room"
   let [p] := rs.players | throw "Tunneler Weak requires one player"
-  let hp := if rs.ascensionLevel >= 8 then 92 else 87
+  let hp := if rs.config.has .toughEnemies then 92 else 87
   let (enemies, niche) ← prepareEncounterEnemies env [⟨"TUNNELER", hp, hp⟩] rs.rngSet.niche (p.creatureId + 1)
   let run := { s with nav.runState.rngSet.niche := niche }
   run.step env (.startEncounter { id := ⟨"ENCOUNTER", "TUNNELER_WEAK"⟩, enemies, rewards })
@@ -91,7 +91,7 @@ def Expedition.startInsatiableBoss (s : Expedition) (env : EffectEnv) (rewards :
   unless rs.currentRoom == .boss && rs.currentActIndex == 1 && rs.dominion.isNone do
     throw "The Insatiable requires a standard second-act boss room"
   let [p] := rs.players | throw "The Insatiable requires one player"
-  let hp := if rs.ascensionLevel >= 8 then 341 else 321
+  let hp := if rs.config.has .toughEnemies then 341 else 321
   let (enemies, niche) ← prepareEncounterEnemies env [⟨"THE_INSATIABLE", hp, hp⟩] rs.rngSet.niche (p.creatureId + 1)
   let run := { s with nav.runState.rngSet.niche := niche }
   run.step env (.startEncounter { id := ⟨"ENCOUNTER", "THE_INSATIABLE_BOSS"⟩, enemies, defaultBossRewards := rewards })

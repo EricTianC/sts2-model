@@ -538,9 +538,29 @@ private def recordedSlots (j : Json) (dread : Bool) : Except String (List String
     throw s!"unknown encounter: {entry}"
   return vanillaEncounterSlots entry dread
 
+/-- Both recording boundaries carry live run context. A Dread boss can have
+    no dominion (DreadRunModel.cs:43–74); its mode still affects monster moves. -/
+private def recordedCombat (j : Json) (wire : WireCombatSnapshot) : Except String CombatState := do
+  unless wire.gameMode.isSome && wire.ascensionLevel.isSome do
+    throw "missing combat gameMode or ascensionLevel"
+  let cs ← decodeCombatSnapshot wire
+  let actN : Nat ← getFieldReq j "actIndex"
+  let act : Fin 3 ← if h : actN < 3 then pure ⟨actN, h⟩ else throw "invalid combat act"
+  let dominionEntry : Option String ← getFieldOpt j "dominionEntry"
+  let dominion ← dominionEntry.mapM fun entry => do
+    unless cs.isDread do throw "dominion requires Dread mode"
+    let some _ := dominionBehavior entry | throw s!"unknown dominion: {entry}"
+    return ModelId.mkDominion entry
+  -- RunState.CreateShared (RunState.cs:346–361), including solo runs.
+  let runModels := multiplayerScalingId :: (match cs.gameMode with
+    | .dread => [⟨"RUN", "DREAD_RUN_MODEL"⟩]
+    | .blitz => [⟨"RUN", "BLITZ_RUN_MODEL"⟩]
+    | _ => [])
+  return { cs with actIndex := act, dominion, runModels, encounterSlots := ← recordedSlots j cs.isDread }
+
 private def openSession (initial : Json) : Except String CombatSession := do
   let wire : WireCombatSnapshot ← fromJson? initial
-  let cs0 ← decodeCombatSnapshot wire
+  let cs0 ← recordedCombat initial wire
   unless cs0.enteredCardIds.isEmpty do throw "expected fresh combat card registry"
   let roomStr : String ← getFieldReq initial "roomType"
   let room ← decodeRoomType roomStr
@@ -549,26 +569,10 @@ private def openSession (initial : Json) : Except String CombatSession := do
   let gold : List (Nat × Nat) ← getFieldReq initial "gold"
   let seedText : String ← getFieldReq initial "seed"
   let seed ← parseUInt64Str seedText
-  let actN : Nat ← getFieldReq initial "actIndex"
-  let act : Fin 3 ← if h : actN < 3 then pure ⟨actN, h⟩ else throw "invalid combat act"
-  let isDreadRaw : Bool ← getFieldD initial "isDread" false
-  let isDread := wire.isDread || isDreadRaw
-  let runModelsRaw : List String ← getFieldD initial "runModels" []
-  let runModels := runModelsRaw.map fun e =>
-    if e == "MULTIPLAYER_SCALING_MODEL" then multiplayerScalingId else (⟨"RUN", e⟩ : ModelId)
-  let runModels := if cs0.players.length > 1 && !runModels.contains multiplayerScalingId then
-      multiplayerScalingId :: runModels else runModels
-  let dominionEntry : Option String ← getFieldOpt initial "dominionEntry"
-  let dominion ← match dominionEntry with
-    | none => pure none
-    | some entry => do
-        unless isDread do throw "dominion requires isDread"
-        let some _ := dominionBehavior entry | throw s!"unknown dominion: {entry}"
-        pure (some (ModelId.mkDominion entry))
+  let actN := cs0.actIndex.val
   let encounterIsWeak : Bool ← getFieldD initial "encounterIsWeak" false
   let shuffle : WireRng ← getFieldReq initial "shuffleRng"
   let ai : WireRng ← getFieldReq initial "monsterAiRng"
-  let asc : Nat ← getFieldD initial "ascensionLevel" cs0.ascensionLevel
   let rawPlayerArr ← arrayField initial "players"
   unless rawPlayerArr.length == cs0.players.length do throw "player array length mismatch"
   let mut players : List Player := []
@@ -609,14 +613,12 @@ private def openSession (initial : Json) : Except String CombatSession := do
     players := players
     shuffleRng := some (← decodeRng shuffle)
     monsterAiRng := some (← decodeRng ai)
-    roomType := room, totalFloors := floor, ascensionLevel := asc
-    actIndex := act, encounterSize := cs0.enemies.length, encounterIsWeak := encounterIsWeak
-    encounterSlots := ← recordedSlots initial isDread
-    isDread := isDread, dominion := dominion, runModels := runModels }
+    roomType := room, totalFloors := floor
+    encounterSize := cs0.enemies.length, encounterIsWeak := encounterIsWeak }
   checkNamedCombatRng ready
   let run : RunState :=
-    { runSeed := seed, currentActIndex := actN, ascensionLevel := asc, isDread := isDread
-      players := players, runModels := runModels, dominion := dominion
+    { runSeed := seed, currentActIndex := actN, gameMode := ready.gameMode, ascensionLevel := ready.ascensionLevel
+      players := players, runModels := ready.runModels, dominion := ready.dominion
       currentRoom := room, totalFloors := floor }
   let choiceIds : List (Nat × Nat) ← getFieldReq initial "nextChoiceIds"
   return { toDriver := Driver.init ready { nextChoiceIds := choiceIds }, firstNewCard := cs0.nextInstanceId, run,
@@ -768,7 +770,7 @@ private def runStep (j : Json) : Except String Json := do
   let rawPlayers ← arrayField stateJson "players"
   let [rawPlayer] ← pure rawPlayers | throw "expected one player"
   let empty := { wp with hand := [], draw := [], discard := [], exhaust := [], deck := [] }
-  let cs ← decodeCombatSnapshot { wire with players := [empty] }
+  let cs ← recordedCombat stateJson { wire with players := [empty] }
   let [player] := cs.players | throw "missing player"
   let some pcs := player.combatState | throw "missing player combat state"
   let hand ← materializeCards rawPlayer "hand"
@@ -786,7 +788,6 @@ private def runStep (j : Json) : Except String Json := do
       piles := { hand, draw, discard, exhaust, play := pcs.piles.play }
       phase := .play, orbQueue := { pcs.orbQueue with capacity := orbCapacity } } }
   let before := { cs with
-    encounterSlots := ← recordedSlots stateJson cs.isDread
     players := [player], totalFloors := totalFloors, roomType := ← decodeRoomType room }
   let cardId : Nat ← getFieldReq j "cardId"
   let targetId : Option Nat ← getFieldOpt j "targetId"

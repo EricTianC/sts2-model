@@ -13,7 +13,7 @@ private def walk (nav : RunNavigationState) (steps : List MapCoord) :=
   steps.foldlM (fun n dest => n.previewStep reg dest) nav
 
 private def forkOrder : Except String Bool := do
-  let run ← prepareSeededRun a .standardA10 ["FOOL"]
+  let run ← prepareSeededRun a (.standard 10) ["FOOL"]
   let m ← run.generateMap 0
   let start ← m.nav.previewStep reg ⟨3,0⟩
   let left ← start.previewStep reg ⟨0,1⟩
@@ -22,7 +22,7 @@ private def forkOrder : Except String Bool := do
     left.visited == [⟨3,0⟩,⟨0,1⟩] && left.runState == m.nav.runState
 
 private def rejectSteps : Except String Bool := do
-  let run ← prepareSeededRun b .dreadA10 team
+  let run ← prepareSeededRun b ⟨.dread,10⟩ team
   let m ← run.generateMap 0
   let n ← walk m.nav [⟨3,0⟩,⟨1,1⟩]
   let some other := n.actMap.points.find? fun p =>
@@ -32,7 +32,7 @@ private def rejectSteps : Except String Bool := do
     [other.coord, ⟨1,1⟩, ⟨3,0⟩, ⟨0,3⟩, ⟨7,2⟩].all (fun c => (n.previewStep reg c).toOption.isNone)
 
 private def crossAct : Except String Bool := do
-  let r ← prepareSeededRun b .standardA10 ["REGENT","DEFECT"]
+  let r ← prepareSeededRun b (.standard 10) ["REGENT","DEFECT"]
   let last ← r.generateMap 2
   let first ← r.generateMap 0
   let second ← r.generateMap 1
@@ -45,7 +45,7 @@ private def crossAct : Except String Bool := do
       r.party.all (fun p => (m.nav.rngsFor p.player.playerId).shops == some p.rngs.shops)) &&
     (r.generateMap 3).toOption.isNone && ({r with second := r.first}.generateMap 1).toOption.isNone
 
-private def bosses (profile : SeededProfile) (party : List String) (double : Bool) : Except String Bool := do
+private def bosses (profile : RunConfig) (party : List String) (double : Bool) : Except String Bool := do
   let r ← prepareSeededRun a profile party
   let m ← r.generateMap 2
   let mut n := m.nav
@@ -62,11 +62,11 @@ private def bosses (profile : SeededProfile) (party : List String) (double : Boo
   else
     unless choices.isEmpty && m.act.rooms.secondBoss.isNone do throw "unexpected second boss"
   return (← n.travelable reg).isEmpty && (n.previewStep reg n.actMap.bossPoint).toOption.isNone &&
-    n.visited.length == n.actMap.maxRow + 1 && n.runState.isDread == (profile == .dreadA10) &&
+    n.visited.length == n.actMap.maxRow + 1 && n.runState.config == profile &&
     n.runState.totalFloors == 0 && m.act.rooms.bossEncountersVisited == 0
 
 private def flight : Except String Bool := do
-  let r ← prepareSeededRun a .standardA10 ["FOOL"]
+  let r ← prepareSeededRun a (.standard 10) ["FOOL"]
   let n := (← r.generateMap 0).nav
   let boots := ModelId.mkRelic "WINGED_BOOTS"
   let equipped ← obtainRunRelic reg n 1 boots
@@ -78,7 +78,7 @@ private def flight : Except String Bool := do
     (← exhausted.travelable reg) == [⟨0,5⟩] && (exhausted.previewStep reg ⟨6,5⟩).toOption.isNone
 
 private def withQuest (party : List String) : Except String SeededRun := do
-  let r ← prepareSeededRun a .standardA10 party
+  let r ← prepareSeededRun a (.standard 10) party
   let seat :: rest := r.party | throw "missing owner"
   let some q := instantiateCard "SPOILS_MAP" seat.player.playerId r.nextInstanceId | throw "missing quest"
   let updated := { seat with player.deck := q :: seat.player.deck }
@@ -109,7 +109,7 @@ private def replacePath : Except String Bool := do
     fresh.actMap.questsAt ⟨3,7⟩ == [ModelId.mkCard "SPOILS_MAP"] && rng == m.spoilsRng
 
 private def revalidateMarks : Except String Bool := do
-  let r ← prepareSeededRun b .dreadA10 team
+  let r ← prepareSeededRun b ⟨.dread,10⟩ team
   let m ← r.generateMap 1
   let coat := ModelId.mkRelic "FUR_COAT"
   let equipped ← obtainRunRelic reg m.nav 2 coat
@@ -124,9 +124,9 @@ def allSeededNavigationTests : List (String × Bool) :=
   [ ("navigation_overgrowth_ordered_fork", forkOrder)
   , ("navigation_underdocks_reject_illegal_steps", rejectSteps)
   , ("navigation_act_index_and_isolated_draws", crossAct)
-  , ("navigation_glory_single_boss", bosses .soloA0 ["FOOL"] false)
-  , ("navigation_glory_standard_double_boss", bosses .standardA10 (team ++ ["DEFECT"]) true)
-  , ("navigation_glory_dread_double_boss", bosses .dreadA10 team true)
+  , ("navigation_glory_single_boss", bosses (.standard 0) ["FOOL"] false)
+  , ("navigation_glory_standard_double_boss", bosses (.standard 10) (team ++ ["DEFECT"]) true)
+  , ("navigation_glory_dread_double_boss", bosses ⟨.dread,10⟩ team true)
   , ("navigation_free_travel_charges", flight)
   , ("navigation_spoils_solo", hourglass ["FOOL"] 87 11295308135740443018)
   , ("navigation_spoils_party", hourglass team 78 17987344015048081863)

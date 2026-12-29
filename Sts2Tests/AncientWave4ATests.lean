@@ -187,7 +187,7 @@ private def boundaries : Except String Bool := do
   let v ← base.enterResolvedAncient "TANX" tanx
   let left ← send (← send v (.chooseAncientRelic 0)) .leaveRoom
   return !(base.enterResolvedAncient "UNKNOWN" tanx).isOk && !((← solo 0).enterResolvedAncient "TANX" tanx).isOk &&
-    !(({ base with isBlitz := true } : Expedition).enterResolvedAncient "TANX" tanx).isOk &&
+    !(({ base with nav.runState.gameMode := .blitz } : Expedition).enterResolvedAncient "TANX" tanx).isOk &&
     !(base.enterResolvedAncient "TANX" (tanx.take 2)).isOk && !(left.enterResolvedAncient "TANX" tanx).isOk
 
 def allAncientWave4ATests : List (String × Bool) :=

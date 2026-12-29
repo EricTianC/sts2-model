@@ -130,7 +130,7 @@ private def Session.step (s : Session) (xs : List String) : Except String Sessio
   | .room r, ["open"] => return .room (← r.openTreasure env)
   | .room r, "treasure" :: votes => return .room (← r.resolveTreasure env (← votes.mapM treasureVote))
   | .room r, ["advance"] =>
-    if r.remainingActs.isEmpty then return .room (← r.finishAct env)
+    if r.remainingActs.isEmpty then return .room (← r.finishAct env enterArchitectEncounter)
     return .room (← advancePartyAct r)
   | .room r, [slot,"mend",target] => return .room (← r.mend env (← nat slot) (← nat target))
   | .room r, slot :: action => return .room (← r.choose env (← nat slot) (← personal action))
@@ -188,7 +188,7 @@ private def shop (s : Expedition) (p : Player) : Json := Id.run do
   let some items := stock.native | return .null
   let price := effectiveMerchantPrice env.runRelic p
   let quote := fun (q : MerchantItemQuote) => (q.modelId.entry, price q.price)
-  let removal := merchantRemovalPrice s.nav.runState.ascensionLevel s.shopRemovals
+  let removal := merchantRemovalPrice s.nav.runState.config s.shopRemovals
   return Json.mkObj [("cards",toJson (items.cards.map (·.map fun q => (q.candidate.modelId.entry, price q.price)))),
     ("potions",toJson (items.potions.map (·.map quote))),("relics",toJson (items.relics.map (·.map quote))),
     ("purge",if stock.removalUsed then .null else toJson (price removal))]
@@ -241,9 +241,8 @@ private def snapshot (session : Session) (seed : String) (ledger : Array Json) :
     ("choices",toJson sync.nextChoiceIds),("ledger",toJson ledger),
     ("rng",Json.mkObj (rng.map fun (name,x) => (name,toJson x.counter)))]
 
-private def replay (seed : String) (profile : SeededProfile) (characters : List String) (text : String) : Except String Json := do
-  let start ← prepareSeededRun seed profile characters
-  let mut cur := Session.room (← start.begin)
+private def replay (seed : String) (party : PartyRun) (text : String) : Except String Json := do
+  let mut cur := Session.room party
   let mut ledger := #[]
   for (line,i) in (text.splitOn "\n").zipIdx do
     let raw := line.trimAscii.toString
@@ -254,15 +253,17 @@ private def replay (seed : String) (profile : SeededProfile) (characters : List 
         ledger := ledger.push (Json.mkObj [("line",toJson (i+1)),("slot",toJson slot),("action",toJson raw),
           ("delta",toJson (Int.ofNat after.gold - Int.ofNat before.gold)),("balance",toJson after.gold)])
     cur := next
-  snapshot cur start.stringSeed ledger
+  snapshot cur seed ledger
 
-def run (seed mode path : String) (characters : List String) : IO UInt32 := do
-  let profile ← match mode with
-    | "--a10" => pure SeededProfile.standardA10
-    | "--dread" => pure SeededProfile.dreadA10
-    | _ => IO.eprintln "expected --a10 or --dread"; return 2
+def run (seed : String) (profile : RunConfig) (path : String) (characters : List String) : IO UInt32 := do
+  let start ← match prepareSeededRun seed profile characters with
+    | .ok start => pure start
+    | .error msg => IO.eprintln msg; return 2
+  let party ← match start.begin with
+    | .ok party => pure party
+    | .error msg => IO.eprintln msg; return 2
   let text ← if path == "-" then (← IO.getStdin).readToEnd else IO.FS.readFile path
-  match replay seed profile characters text with
+  match replay start.stringSeed party text with
   | .ok json => IO.println json.pretty; return 0
   | .error msg => IO.eprintln msg; return 2
 

@@ -44,7 +44,7 @@ private def rollVector (pool : StandardCombatRewardPools) (seed : UInt64) (sched
   let mut rounds := []
   for token in schedule.splitOn "," do
     let (act, room, forced) ← context token
-    result ← rollStandardCombatRewards lookupCardUpgrade pool act room result.potionOdds result.rarityOdds result.rewardsRng forced
+    result ← rollStandardCombatRewards lookupCardUpgrade pool (.standard 0) act room result.potionOdds result.rarityOdds result.rewardsRng forced
     rounds := project result :: rounds
   return String.intercalate "|" rounds.reverse
 

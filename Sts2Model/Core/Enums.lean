@@ -397,6 +397,62 @@ def AscensionLevel.toNat : AscensionLevel → Nat
   | .deadlyEnemies  => 9
   | .doubleBoss     => 10
 
+/-- Playable `Runs/GameMode.cs` values. None is not a run. -/
+inductive GameMode where
+  | standard | daily | dread | blitz
+  deriving Repr, DecidableEq, Inhabited
+
+def GameMode.name : GameMode → String
+  | .standard => "Standard"
+  | .daily => "Daily"
+  | .dread => "Dread"
+  | .blitz => "Blitz"
+
+structure RunConfig where
+  mode : GameMode
+  ascension : Nat
+  deriving Repr, DecidableEq, Inhabited
+
+namespace RunConfig
+
+def standard (level : Nat) : RunConfig := ⟨.standard, level⟩
+
+/-- AscensionManager.cs:32–61, NDreadScreen.cs:597, NDailyRunScreen.cs:462.
+    Live inputs are not historical saves: don't clamp invalid levels. -/
+def validate (cfg : RunConfig) : Except String Unit := do
+  if cfg.ascension > (if cfg.mode == .blitz then 5 else 10) ||
+      (cfg.mode == .dread && cfg.ascension != 10) then
+    throw s!"invalid {cfg.mode.name} ascension: {cfg.ascension}"
+
+def parse (mode : String) (ascension : Nat) : Except String RunConfig := do
+  let mode ← match mode with
+    | "Standard" => pure GameMode.standard
+    | "Dread" => pure GameMode.dread
+    | "Blitz" => pure GameMode.blitz
+    | "Daily" => pure GameMode.daily
+    | _ => throw s!"unknown game mode: {mode}"
+  let cfg : RunConfig := ⟨mode, ascension⟩
+  cfg.validate
+  return cfg
+
+/-- Inverse of AscensionHelper.GetLevelForBlitz (lines 68–80).
+    Numeric monster scaling uses threshold zero for a constant. -/
+def meets (cfg : RunConfig) (threshold : Nat) : Bool :=
+  if cfg.mode != .blitz then cfg.ascension ≥ threshold
+  else match threshold with
+    | 0 => true
+    | 2 => cfg.ascension ≥ 1
+    | 4 => cfg.ascension ≥ 2
+    | 8 => cfg.ascension ≥ 3
+    | 9 => cfg.ascension ≥ 4
+    | 5 => cfg.ascension ≥ 5
+    | _ => false
+
+def has (cfg : RunConfig) (level : AscensionLevel) : Bool :=
+  level != .none && cfg.meets level.toNat
+
+end RunConfig
+
 /-- Ascension-scaled integer value (`AscensionHelper.GetValueIfAscension`). -/
 structure AscensionVal where
   threshold : Nat := 0
@@ -409,8 +465,8 @@ namespace AscensionVal
 def const (x : Int) : AscensionVal :=
   ⟨0, x, x⟩
 
-def eval (v : AscensionVal) (asc : Nat) : Int :=
-  if asc ≥ v.threshold then v.ascVal else v.baseVal
+def eval (v : AscensionVal) (cfg : RunConfig) : Int :=
+  if cfg.meets v.threshold then v.ascVal else v.baseVal
 
 end AscensionVal
 

@@ -11,15 +11,6 @@ namespace Sts2Model.Content
 
 open Sts2Model.Core Sts2Model.Model Sts2Model.Run
 
-/-- Dread is a separate mode with mandatory ascension 10 (NDreadScreen.cs:584,632). -/
-inductive SeededProfile where
-  | soloA0 | standardA10 | dreadA10
-  deriving Repr, DecidableEq
-
-def SeededProfile.ascension : SeededProfile → Nat
-  | .soloA0 => 0
-  | .standardA10 | .dreadA10 => 10
-
 structure SeededAct where
   id : String
   rooms : ActRoomSet
@@ -30,13 +21,14 @@ structure SeededPlayer where
   startingHp : Nat
   rngs : PlayerRngSet
   personalBag : RelicGrabBag
+  unlocks : CharacterNativeUnlocks
   deriving Repr, DecidableEq
 
 /-- After RunManager.GenerateRooms, before AfterActEntered or map generation.
-    Party order is the native RNG slot order. All epochs, acts and bosses are discovered. -/
+    Party order is the native RNG slot order. -/
 structure SeededRun where
   stringSeed : String
-  profile : SeededProfile
+  profile : RunConfig
   rngSet : RunRngSet
   party : List SeededPlayer
   nextInstanceId : CardInstanceId
@@ -51,9 +43,21 @@ private def fullUnlocks : CharacterNativeUnlocks :=
     colorless := ⟨true, true, true, true, true⟩
     relics := ⟨true, true, true, true, true, true, true⟩ }
 
-private def actUnlocks : ActUnlockContext :=
-  { revealedEpochs := ["UNDERDOCKS_EPOCH", "NEOW_EPOCH", "OROBAS_EPOCH", "EVENT1_EPOCH",
-                       "EVENT2_EPOCH", "EVENT3_EPOCH"] }
+private def fullActUnlocks : ActUnlockContext :=
+  { revealedEpochs := ["UNDERDOCKS_EPOCH", "NEOW_EPOCH", "OROBAS_EPOCH", "DARV_EPOCH",
+                       "EVENT1_EPOCH", "EVENT2_EPOCH", "EVENT3_EPOCH"]
+    seenEncounters := [overgrowthActSpec, underdocksActSpec, hiveActSpec, gloryActSpec].flatMap (·.bossDiscoveryOrder) }
+
+/-- Character card epochs are 2/5/7, potions 4, and relics 3/6. Shared pools
+    have their own independent gates (Models.{Card,Potion,Relic}Pools). -/
+private def recordedUnlocks (character : String) (epochs : List String) : CharacterNativeUnlocks :=
+  let has := fun (group : String) (n : Nat) => epochs.contains s!"{group}{n}_EPOCH"
+  let hero := has character
+  let colorless := has "COLORLESS"
+  let relic := has "RELIC"
+  { rewards := ⟨hero 2, hero 4, hero 5, hero 7, has "POTION" 1, has "POTION" 2⟩
+    colorless := ⟨colorless 1, colorless 2, colorless 3, colorless 4, colorless 5⟩
+    relics := ⟨relic 1, relic 2, relic 3, relic 4, relic 5, hero 3, hero 6⟩ }
 
 /-- RunManager.cs:808–817. Both subset sizes are drawn before generating any rooms.
     The second draw still consumes NextInt(1) when the first took the whole pool. -/
@@ -64,102 +68,146 @@ def allocateSharedAncients (shared : List String) (rng : Rng) : List String × L
   let (m, rng) := rng.nextInt (remaining.length + 1)
   (shuffled.take n, remaining.take m, rng)
 
-private def drawAct (multiplayer : Bool) (act : ActRosterSpec) (shared : List String) (rng : Rng)
-    (doubleBoss : Bool) : SeededAct × Rng :=
-  let unlock := { actUnlocks with seenEncounters := act.bossDiscoveryOrder, sharedAncientSubset := shared }
-  let (rooms, rng) := generateActRooms act unlock rng multiplayer (isDoubleBoss := doubleBoss)
+private def drawAct (profile : RunConfig) (multiplayer : Bool) (unlock : ActUnlockContext)
+    (act : ActRosterSpec) (shared : List String) (rng : Rng) : SeededAct × Rng :=
+  let (rooms, rng) := generateActRooms act { unlock with sharedAncientSubset := shared } rng multiplayer
+    (isBlitz := profile.mode == .blitz) (isDoubleBoss := act.actIndex == 2 && profile.has .doubleBoss)
+    (applyDiscovery := profile.mode == .standard)
   (⟨act.actId, rooms⟩, rng)
 
 /-- StartRunLobby.cs:544–548,877 and SeedHelper.cs:36–43. The lobby's act_selection
     stream is independent of UpFront. The two later acts have no alternatives. -/
-def prepareSeededRun (seed : String) (profile : SeededProfile) (characters : List String) :
-    Except String SeededRun := do
+private def prepareRun (seed : String) (profile : RunConfig) (characters : List String)
+    (acts : ActUnlockContext) (unlocks : CharacterNativeUnlocks) (recorded : Bool) : Except String SeededRun := do
+  profile.validate
+  -- NDailyRunScreen.cs:462–476 always selects two positive and one negative modifier.
+  if profile.mode == .daily then throw "Daily startup requires daily modifiers"
   let count := characters.length
   unless 1 ≤ count && count ≤ 4 do throw "expected 1–4 characters in slot order"
   let multiplayer : Bool := count > 1
-  if multiplayer && profile == .soloA0 then throw "A0 startup supports one player only"
   let text := seed.trimAscii.toString
   if text.isEmpty || !text.toList.all (·.toNat < 128) then throw "expected a nonempty ASCII seed"
   let stringSeed := text.toUpper.replace "O" "0" |>.replace "I" "1"
   let seed64 := xxh64String stringSeed
   let selection := Rng.ofSeed (seed64 + xxh64String "act_selection")
-  let (firstSpec, _) := selectFirstAct actUnlocks [overgrowthActSpec.actId, underdocksActSpec.actId]
+  let (firstSpec, _) := selectFirstAct acts [overgrowthActSpec.actId, underdocksActSpec.actId]
     selection multiplayer
   let streams := RunRngSet.fromNativeSeed seed64
-  let (sharedBag, initial) ← initializeSharedRelicBag fullUnlocks.relics streams.upfront
+  let (sharedBag, initial) ← initializeSharedRelicBag unlocks.relics streams.upfront
   let mut upfront := initial
   let mut nextInstanceId := 1
   let mut seats : Array SeededPlayer := #[]
   for character in characters do
     let some data := lookupCharacterPoolData character.toUpper | throw s!"unknown character: {character}"
     let slot := seats.size
-    let some (player, nextId) := data.toTemplate.mkStarterPlayer vanillaEffectEnv (slot + 1) (slot + 101) nextInstanceId
+    let creatureId := if recorded then slot else slot + 101
+    let some (player, nextId) := data.toTemplate.mkStarterPlayer vanillaEffectEnv (slot + 1) creatureId nextInstanceId
       | throw s!"cannot instantiate {data.label} starter deck"
-    let (personalBag, next) ← data.initializePersonalRelicBag fullUnlocks.relics upfront
-    seats := seats.push ({ player, startingHp := data.startingHp, personalBag
+    let player := if recorded then { player with unlockedEpochIds := some acts.revealedEpochs } else player
+    if recorded && !(unlockedClassIds player).contains player.characterId then
+      throw s!"locked character: {character}"
+    let (personalBag, next) ← data.initializePersonalRelicBag unlocks.relics upfront
+    seats := seats.push ({ player, startingHp := data.startingHp, personalBag, unlocks
                            rngs := PlayerRngSet.fromNativeSeed seed64 slot } : SeededPlayer)
     upfront := next
     nextInstanceId := nextId
   -- RunManager.cs:592–595: after creating all starter decks, in player order.
-  if profile.ascension == 10 then
+  let tightBelt := profile.has .tightBelt
+  let bane := profile.has .ascendersBane
+  if tightBelt || bane then
     seats := seats.mapIdx fun i seat =>
       let p := seat.player
-      let curse := Sts2Model.Mechanics.mkAscendersBane (nextInstanceId + i) p.playerId
-      { seat with player := { p with potions := p.potions.drop 1, deck := p.deck ++ [curse] } }
-    nextInstanceId := nextInstanceId + seats.size
-  let (secondShared, thirdShared, rng) := allocateSharedAncients ["DARV"] upfront
-  let draw := drawAct multiplayer
-  let (first, rng) := draw firstSpec [] rng false
-  let (second, rng) := draw hiveActSpec secondShared rng false
-  let (third, rng) := draw gloryActSpec thirdShared rng (profile.ascension == 10)
+      let potions := if tightBelt then p.potions.dropLast else p.potions
+      let deck := if bane then p.deck ++ [Mechanics.mkAscendersBane (nextInstanceId + i) p.playerId] else p.deck
+      { seat with player := { p with potions, deck } }
+    if bane then nextInstanceId := nextInstanceId + seats.size
+  let shared := if acts.revealedEpochs.contains "DARV_EPOCH" then ["DARV"] else []
+  let (secondShared, thirdShared, rng) := allocateSharedAncients shared upfront
+  let draw := drawAct profile multiplayer acts
+  let (first, rng) := draw firstSpec [] rng
+  let (second, rng) := draw hiveActSpec secondShared rng
+  let (third, rng) := draw gloryActSpec thirdShared rng
   return { stringSeed, profile, rngSet := { streams with upfront := rng }, party := seats.toList
            nextInstanceId, sharedBag, first, second, third }
+
+/-- Seeded starts assume all unlocks and discoveries. -/
+def prepareSeededRun (seed : String) (profile : RunConfig) (characters : List String) :
+    Except String SeededRun :=
+  prepareRun seed profile characters fullActUnlocks fullUnlocks false
+
+/-- Solo run with the account inputs in SerializableUnlockState. Unlike
+    encounter history, Progress.DiscoveredActs isn't serialized there. An act-specific
+    encounter witnesses an earlier visit (ProgressSaveManager.cs:220–232); absence
+    cannot distinguish a forced first Underdocks from normal act selection. -/
+def prepareRecordedRun (seed character : String) (epochs seen : List String) (runs : Nat)
+    (profile : RunConfig) : Except String SeededRun := do
+  if runs == 0 then throw "first-run tutorial odds and rewards are unsupported"
+  unless epochs.contains "NEOW_EPOCH" do throw "recorded startup requires Neow"
+  let acts : ActUnlockContext := { revealedEpochs := epochs, seenEncounters := seen, numberOfRuns := runs }
+  if isUnderdocksUnlocked acts && !underdocksActSpec.encounters.any (fun e => seen.contains e.id) then
+    throw "Underdocks unlocked but act discovery is unknown"
+  let id := character.toUpper
+  prepareRun seed profile [id] acts (recordedUnlocks id epochs) true
 
 private def navigationRngs (seeded : PlayerRngSet) : PlayerRunRngs :=
   { rewards := some seeded.rewards, shops := some seeded.shops, transformations := some seeded.transformations
     nonCombatGeneration := some seeded.nonCombatGeneration }
 
-/-- The existing expedition driver handles solo A0 only. Never drop additional seats
-    or silently run a high-ascension profile with its solo A0 reward rules. -/
-def SeededRun.toExpedition (run : SeededRun) (map : ActMap) : Except String Expedition := do
-  unless run.profile == .soloA0 do throw "expedition requires standard solo A0"
-  let [seat] := run.party | throw "expedition requires a single player"
-  let p := seat.player
-  let some data := lookupCharacterPoolData p.characterId.entry | throw s!"unknown character: {p.characterId.entry}"
-  let pools ← data.poolSpec fullUnlocks
-  let state : RunState :=
-    { runSeed := run.rngSet.seed, rngSet := run.rngSet, players := [p], gold := p.gold }
-  return { nav := { runState := state, actMap := map, currentCoord := map.startPoint, grabBag := run.sharedBag
-                    playerRngs := [(p.playerId, navigationRngs seat.rngs)] }
-           currentHp := seat.startingHp, maxHp := seat.startingHp, actCount := 3, nextInstanceId := run.nextInstanceId
-           nativeCharacterPools := some pools, standardRewardPools := some pools.combatRewardPools
-           personalRelicBag := some seat.personalBag }
+private def SeededRun.initialState (run : SeededRun) (index : Nat) : Except String RunState := do
+  let first :: _ := run.party | throw "missing starting player"
+  return { runSeed := run.rngSet.seed, rngSet := run.rngSet, players := run.party.map (·.player)
+           currentActIndex := index, gameMode := run.profile.mode, ascensionLevel := run.profile.ascension
+           gold := first.player.gold }
 
-/-- A map preview from the immutable post-draw snapshot. The act index selects
-    a queue, without entering that act or consuming any rooms. -/
+private def SeededRun.initialNavigation (run : SeededRun) (state : RunState) (map : ActMap) : RunNavigationState :=
+  { runState := state, actMap := map, currentCoord := map.startPoint, grabBag := run.sharedBag
+    rarityOdds.isScarcity := run.profile.has .scarcity
+    playerRngs := run.party.map fun seat => (seat.player.playerId, navigationRngs seat.rngs) }
+
+private def SeededPlayer.progress (seat : SeededPlayer) (multiplayer : Bool) : Except String ExpeditionProgress := do
+  let id := seat.player.characterId.entry
+  let some data := lookupCharacterPoolData id | throw s!"unknown character: {id}"
+  let pools ← data.partyPoolSpec seat.unlocks multiplayer
+  return { currentHp := seat.startingHp, maxHp := seat.startingHp, personalRelicBag := some seat.personalBag
+           nativeCharacterPools := some pools, standardRewardPools := some pools.combatRewardPools }
+
+/-- Resolved solo map. Dread requires `begin` to attach the act's dominion. -/
+def SeededRun.toExpedition (run : SeededRun) (map : ActMap) : Except String Expedition := do
+  run.profile.validate
+  unless run.profile.mode == .standard do throw "resolved expedition requires Standard mode"
+  let [seat] := run.party | throw "expedition requires a single player"
+  let state ← run.initialState 0
+  return { toExpeditionProgress := ← seat.progress false, nav := run.initialNavigation state map
+           actCount := 3, nextInstanceId := run.nextInstanceId }
+
+/-- Generated map and independent RNGs after applying the run's map hooks. -/
 structure SeededMap where
   act : SeededAct
   nav : RunNavigationState
   mapRng : Rng
   spoilsRng : Option Rng
 
-def SeededRun.generateMap (run : SeededRun) (index : Nat) : Except String SeededMap := do
-  let some act := [run.first, run.second, run.third][index]? | throw "map act index must be 0, 1 or 2"
+/-- Preview and live act changes use the same quotas, per-act stream and hook order.
+    BlitzActMap is not a StandardActMap (RunManager.cs:883–893). -/
+private def generateActMap (state : RunState) (act : SeededAct) (navigation : ActMap → RunNavigationState) :
+    Except String SeededMap := do
+  state.config.validate
+  unless state.gameMode == .standard || state.isDread do throw s!"unsupported {state.gameMode.name} map"
+  let index := state.currentActIndex
   let spec ← standardMapSpec act.id index
-  let first :: _ := run.party | throw "map requires a party"
-  let moreElites := run.profile.ascension == 10
-  let raw ← StandardMap.generateRaw run.rngSet.seed index spec (run.party.length > 1) moreElites
+  let moreElites := state.config.has .swarmingElites
+  let raw ← StandardMap.generateRaw state.rngSet.seed index spec (state.players.length > 1) moreElites
     act.rooms.secondBoss.isSome
   let (m, mapRng) ← StandardMap.finish raw false
-  let playerRngs := run.party.map fun seat => (seat.player.playerId, navigationRngs seat.rngs)
-  let state : RunState :=
-    { runSeed := run.rngSet.seed, rngSet := run.rngSet, players := run.party.map (·.player),
-      currentActIndex := index, ascensionLevel := run.profile.ascension, isDread := run.profile == .dreadA10,
-      gold := first.player.gold }
-  let nav : RunNavigationState :=
-    { runState := state, actMap := m, currentCoord := m.startPoint, grabBag := run.sharedBag, playerRngs }
+  let nav := navigation m
   let (nav, spoilsRng) ← nav.applyGeneratedMapHooks vanillaRunRelicRegistry spec moreElites
   return { act, nav, mapRng, spoilsRng }
+
+/-- Preview any act from the immutable post-draw snapshot, consuming no rooms. -/
+def SeededRun.generateMap (run : SeededRun) (index : Nat) : Except String SeededMap := do
+  let some act := [run.first, run.second, run.third][index]? | throw "map act index must be 0, 1 or 2"
+  let state ← run.initialState index
+  generateActMap state act (run.initialNavigation state)
 
 /-- EncounterModel.GetDominion overrides. Two of the native encounter IDs
     have a THE_ prefix absent from their associated dominion IDs. -/
@@ -184,54 +232,57 @@ theorem allActBosses_haveDominions :
     [overgrowthActSpec,underdocksActSpec,hiveActSpec,gloryActSpec].all (fun act =>
       act.bossEncounters.all fun e => (bossDominion e.id).toOption.isSome) = true := by decide
 
-private def afterActEntered (run : PartyRun) : Except String PartyRun := do
+/-- DreadRunModel.cs:17–35: the dominion precedes room entry. Only subsequent
+    acts add a curse, via the ordinary permanent deck hooks rather than AddInternal. -/
+private def enterAct (run : PartyRun) : Except String PartyRun := do
   let rs := run.nav.runState
-  if !rs.isDread then return run
-  let some boss := run.rooms.boss | throw "act has no boss"
-  let dominion ← bossDominion (run.rooms.secondBoss.getD boss)
-  let cfg : Mechanics.DreadActConfig :=
-    ⟨rs.currentActIndex, ModelId.mkEncounter boss, run.rooms.secondBoss.map ModelId.mkEncounter, dominion⟩
-  let (state, next) := Mechanics.dreadAfterActEntered rs cfg run.nextInstanceId
-  return { run with nav.runState := state, nextInstanceId := next }
+  let mut cur := run
+  if rs.isDread then
+    let some boss := run.rooms.boss | throw "act has no boss"
+    let dominion ← bossDominion (run.rooms.secondBoss.getD boss)
+    cur := { cur with nav.runState.dominion := some dominion }
+  if rs.currentActIndex == 0 then
+    return ← cur.enter vanillaEffectEnv cur.nav.actMap.startPoint Expedition.enterNativeAncient
+  if rs.isDread then
+    for i in [:run.seats.length] do
+      let s ← cur.atSeat i
+      let [p] := s.nav.runState.players | throw "missing curse recipient"
+      let deck : DeckAcquisition := ⟨p, p.gold, s.currentHp, s.maxHp, cur.nextInstanceId⟩
+      let curse := Mechanics.mkAscendersBane cur.nextInstanceId p.playerId
+      let added ← deck.add vanillaRunRelicRegistry vanillaEffectEnv.upgradeSpec curse
+      cur ← cur.updateSeat i { s with
+        nav.runState.players := [added.owner], nav.runState.gold := added.gold
+        currentHp := added.hp, maxHp := added.maxHp, nextInstanceId := added.nextId }
+  return cur
 
 /-- RunManager.EnterAct enters Neow before AfterActEntered. Later acts open
     on the map and the party must vote to enter the ancient. -/
 def SeededRun.begin (run : SeededRun) : Except String PartyRun := do
   let map ← run.generateMap 0
+  let multiplayer := decide (run.party.length > 1)
   let seats ← run.party.mapM fun seat => do
-    let id := seat.player.characterId.entry
-    let some data := lookupCharacterPoolData id | throw s!"unknown character: {id}"
-    let pools ← data.partyPoolSpec fullUnlocks (run.party.length > 1)
-    let progress : ExpeditionProgress :=
-      { currentHp := seat.startingHp, maxHp := seat.startingHp, personalRelicBag := some seat.personalBag
-        nativeCharacterPools := some pools, standardRewardPools := some pools.combatRewardPools }
-    pure ({ progress, rarityOdds.isScarcity := run.profile.ascension == 10 } : PartySeat)
+    pure ({ progress := ← seat.progress multiplayer, rarityOdds := map.nav.rarityOdds } : PartySeat)
   let stream := fun label => Rng.ofSeed (run.rngSet.seed + xxh64String label)
   let party : PartyRun :=
     { nav := map.nav, seats, rooms := run.first.rooms, actId := run.first.id
       remainingActs := [(run.second.id,run.second.rooms),(run.third.id,run.third.rooms)]
       nextInstanceId := run.nextInstanceId, mapSelection := stream "map_point_selection"
       eventSelection := stream "event_synchronizer" }
-  afterActEntered (← party.enter vanillaEffectEnv map.nav.actMap.startPoint Expedition.enterNativeAncient)
+  enterAct party
 
 /-- Consume the already allocated next act without drawing new room queues or bags. -/
 def advancePartyAct (run : PartyRun) : Except String PartyRun := do
   unless run.allAt .nextAct do throw "party has not finished the current act"
   let (id, rooms) :: rest := run.remainingActs | throw "no further acts"
-  let rs := run.nav.runState
-  let index := rs.currentActIndex + 1
-  let spec ← standardMapSpec id index
-  let elites := rs.ascensionLevel == 10
-  let raw ← StandardMap.generateRaw rs.rngSet.seed index spec (rs.players.length > 1) elites rooms.secondBoss.isSome
-  let (m,_) ← StandardMap.finish raw false
-  let nav := { run.nav with
-    actMap := m, currentCoord := m.startPoint, visited := [], markedCombats := []
-    runState.currentActIndex := index, runState.currentActAncient := none, runState.currentRoom := .map
-    unknownOdds := run.nav.unknownOdds.resetToBase }
-  let (nav,_) ← nav.applyGeneratedMapHooks vanillaRunRelicRegistry spec elites
+  let state := { run.nav.runState with
+    currentActIndex := run.nav.runState.currentActIndex + 1, currentActAncient := none, currentRoom := .map }
+  let map ← generateActMap state ⟨id, rooms⟩ fun m =>
+    { run.nav with runState := state, actMap := m, currentCoord := m.startPoint, visited := []
+                   markedCombats := [], unknownOdds := run.nav.unknownOdds.resetToBase }
   let seats := run.seats.map fun seat => { seat with progress.phase := .map }
-  afterActEntered { run with nav, seats, rooms, actId := id, remainingActs := rest
-                             previousRoom := none, encounter := none }
+  enterAct { run with
+    nav := map.nav, seats, rooms, actId := id, remainingActs := rest
+    previousRoom := none, encounter := none, eventEnemies := none }
 
 def travelParty (run : PartyRun) (votes : List MapCoord) : Except String PartyRun := do
   let (coord, next) ← run.resolveMapVote vanillaRunRelicRegistry votes

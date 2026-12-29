@@ -889,7 +889,7 @@ def getActorEscalation : EffectM Nat := fun ctx st =>
   .done (((st.combat.findCreature ctx.actorCid).bind (·.monster)).elim 0 (·.escalation)) st
 
 def evalAscensionVal (av : AscensionVal) : EffectM Dec := fun _ st =>
-  .done (Dec.ofInt (av.eval st.combat.ascensionLevel)) st
+  .done (Dec.ofInt (av.eval st.combat.config)) st
 
 def isDreadMode : EffectM Bool := fun _ st =>
   .done st.combat.isDread st
@@ -1516,7 +1516,7 @@ def setActorMaxAndCurrentHpRange (minBase maxBase minAsc maxAsc : Nat) (factor :
   let ctx ← getCtx
   let cs ← getCombat
   let some rng := cs.nicheRng | fail "missing Niche stream for HP change"
-  let (lo, hi) := if cs.ascensionLevel ≥ ascThreshold then (minAsc, maxAsc) else (minBase, maxBase)
+  let (lo, hi) := if cs.config.meets ascThreshold then (minAsc, maxAsc) else (minBase, maxBase)
   let (offset, next) := rng.nextInt (hi + 1 - lo)
   let hp := lo + offset
   let amount := if cs.players.length > 1 then (Dec.ofNat (hp * cs.players.length)).mul factor else Dec.ofNat hp
@@ -2238,7 +2238,7 @@ def addGeneratedCardsToPlayers (entry : String)
         if !livingOnly || (state.findCreature c.id).any Creature.isAlive then
           for (pile, pos, amount) in groups do
             if !pile.isCombatPile then continue
-            for _ in [:(amount.eval initial.ascensionLevel).toNat] do
+            for _ in [:(amount.eval initial.config).toNat] do
               let reg := ctx.behaviorReg state
               if !state.isInProgress || state.isEnding || isCombatEnding state reg then break
               let some card := ctx.cardFactory entry pid state.nextInstanceId
@@ -2873,7 +2873,7 @@ def dedupEvenActorMaxHp (minBase maxBase minAsc maxAsc : Nat) (ascThreshold : Na
   let ctx ← getCtx
   let cs ← getCombat
   let some actor := cs.findCreature ctx.actorCid | fail s!"missing actor {ctx.actorCid}"
-  let (rawMin, rawMax) := if cs.ascensionLevel ≥ ascThreshold then (minAsc, maxAsc) else (minBase, maxBase)
+  let (rawMin, rawMax) := if cs.config.meets ascThreshold then (minAsc, maxAsc) else (minBase, maxBase)
   let scaleHp (hp : Nat) : Nat :=
     if cs.players.length ≤ 1 then hp else (hp * cs.players.length * 12) / 10
   let minCap := scaleHp rawMin

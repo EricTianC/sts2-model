@@ -58,8 +58,8 @@ def denseVegetationEvent : EventSpec :=
       | "REST" =>
           [ { optionId := "FIGHT"
             , enterCombat := some fun rs =>
-                let minHp := if rs.ascensionLevel ≥ 8 then 18 else 17
-                let maxHp := if rs.ascensionLevel ≥ 8 then 22 else 21
+                let minHp := if rs.config.has .toughEnemies then 18 else 17
+                let maxHp := if rs.config.has .toughEnemies then 22 else 21
                 { encounterId := ModelId.mkEncounter "DENSE_VEGETATION_EVENT_ENCOUNTER"
                 , members := List.replicate 4 { entry := "WRIGGLER", minHp, maxHp }
                 , slots := vanillaEncounterSlots "DENSE_VEGETATION_EVENT_ENCOUNTER"

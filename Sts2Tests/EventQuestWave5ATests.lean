@@ -304,7 +304,7 @@ private def spoilsMapEdgeCasesTest : Except String Bool := do
   let openedA3 ← step atChestA3 .openTreasureChest
   let gainedA3 := openedA3.nav.runState.gold - atChestA3.nav.runState.gold
   -- Blitz mode: 0 gold, 0 RNG, SpoilsMap untouched
-  let blitzChest := { atChestA3 with isBlitz := true }
+  let blitzChest := { atChestA3 with nav.runState.gameMode := .blitz }
   let openedBlitz ← step blitzChest .openTreasureChest
   -- Silver Crucible suppression on 1st treasure visit
   let sCruc ← startBase 0 (["SPOILS_MAP"] ++ List.replicate 4 "STRIKE_SILENT") ["SILVER_CRUCIBLE"]

@@ -54,8 +54,8 @@ def findHiveEncounter (entry : String) : Option EncounterSpec :=
   hiveEncounters.find? (·.id == entry)
 
 /-- Initial HP before AfterAddedToRoom, including The Insatiable's Dread bonus. -/
-def hiveMonsterHpRange (entry : String) (asc : Nat) (isDread : Bool) : Option (Nat × Nat) :=
-  let range := fun (lo hi toughLo toughHi : Nat) => some (if asc ≥ 8 then (toughLo, toughHi) else (lo, hi))
+def hiveMonsterHpRange (entry : String) (cfg : RunConfig) : Option (Nat × Nat) :=
+  let range := fun (lo hi toughLo toughHi : Nat) => some (if cfg.has .toughEnemies then (toughLo, toughHi) else (lo, hi))
   let fixed := fun (base tough : Nat) => range base base tough tough
   match entry with
   | "BOWLBUG_EGG" => range 21 22 23 24
@@ -78,7 +78,7 @@ def hiveMonsterHpRange (entry : String) (asc : Nat) (isDread : Bool) : Option (N
   | "SLUMBERING_BEETLE" => fixed 86 89
   | "SPINY_TOAD" => range 116 119 121 124
   | "THE_INSATIABLE" =>
-      let bonus := if isDread then 20 else 0
+      let bonus := if cfg.mode == .dread then 20 else 0
       fixed (321 + bonus) (341 + bonus)
   | "THE_OBSCURA" => fixed 123 129
   | "THIEVING_HOPPER" => fixed 79 84
@@ -86,10 +86,10 @@ def hiveMonsterHpRange (entry : String) (asc : Nat) (isDread : Bool) : Option (N
   | "TUNNELER" => fixed 87 92
   | _ => none
 
-private def generateMembers (spec : EncounterSpec) (rng : Rng) (asc : Nat) (isDread : Bool) :
+private def generateMembers (spec : EncounterSpec) (rng : Rng) (cfg : RunConfig) :
     Except String (List EncounterSpawnEntry × Rng) := do
   let member := fun (entry slotName : String) (openingMove : Option String) => do
-    let some (minHp, maxHp) := hiveMonsterHpRange entry asc isDread
+    let some (minHp, maxHp) := hiveMonsterHpRange entry cfg
       | throw s!"missing Hive HP range: {entry}"
     pure ({ entry, minHp, maxHp, openingMove, slotName } : EncounterSpawnEntry)
   match spec.id with
@@ -128,9 +128,9 @@ private def generateMembers (spec : EncounterSpec) (rng : Rng) (asc : Nat) (isDr
       return ([← member entry "" none], rng)
 
 def generateHiveEncounterMembers (entry : String) (rng : Rng)
-    (asc : Nat := 0) (isDread : Bool := false) : Except String (List EncounterSpawnEntry × Rng) := do
+    (cfg : RunConfig := .standard 0) : Except String (List EncounterSpawnEntry × Rng) := do
   let some spec := findHiveEncounter entry | throw s!"unknown Hive encounter: {entry}"
-  generateMembers spec rng asc isDread
+  generateMembers spec rng cfg
 
 /-- Hive.cs lists Kaiser Crab before Infested Prisms. Sort only in the proof. -/
 theorem hiveEncounters_nodup : (hiveEncounters.map (·.id)).Nodup :=
@@ -172,7 +172,7 @@ def Expedition.startHiveEncounter (s : Expedition) (env : EffectEnv)
   unless rs.currentRoom == spec.roomType do throw s!"{entry} requires matching room type"
   let [p] := rs.players | throw s!"{entry} requires one player"
   let rng := Rng.forEncounter rs.rngSet.seed rs.totalFloors entry
-  let (members, _) ← generateMembers spec rng rs.ascensionLevel rs.isDread
+  let (members, _) ← generateMembers spec rng rs.config
   let (enemies, niche) ← prepareSpawnEntries env members rs.rngSet.niche (p.creatureId + 1)
   let run := { s with nav.runState.rngSet.niche := niche }
   run.step env (.startEncounter

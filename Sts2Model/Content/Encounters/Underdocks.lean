@@ -64,8 +64,8 @@ def findUnderdocksEncounter (entry : String) : Option EncounterSpec :=
   underdocksEncounters.find? (·.id == entry)
 
 /-- MonsterModel.MinInitialHp and MaxInitialHp, including summoned creatures. -/
-def underdocksMonsterHpRange (entry : String) (asc : Nat) (isDread : Bool) : Option (Nat × Nat) :=
-  let range := fun (lo hi toughLo toughHi : Nat) => some (if asc ≥ 8 then (toughLo, toughHi) else (lo, hi))
+def underdocksMonsterHpRange (entry : String) (cfg : RunConfig) : Option (Nat × Nat) :=
+  let range := fun (lo hi toughLo toughHi : Nat) => some (if cfg.has .toughEnemies then (toughLo, toughHi) else (lo, hi))
   let fixed := fun (base tough : Nat) => range base base tough tough
   match entry with
   | "CALCIFIED_CULTIST" => range 38 41 39 42
@@ -77,7 +77,7 @@ def underdocksMonsterHpRange (entry : String) (asc : Nat) (isDread : Bool) : Opt
   | "GREMLIN_MERC" => range 47 49 51 53
   | "HAUNTED_SHIP" => fixed 63 67
   | "LAGAVULIN_MATRIARCH" =>
-      let bonus := if isDread then 22 else 0
+      let bonus := if cfg.mode == .dread then 22 else 0
       fixed (222 + bonus) (233 + bonus)
   | "LIVING_FOG" => fixed 80 82
   | "PHANTASMAL_GARDENER" => range 26 31 27 32
@@ -95,10 +95,10 @@ def underdocksMonsterHpRange (entry : String) (asc : Nat) (isDread : Bool) : Opt
   | _ => none
 
 /-- Each group rolls its starting offset once. HP draws use Niche later. -/
-private def generateMembers (spec : EncounterSpec) (rng : Rng) (asc : Nat) (isDread : Bool) :
+private def generateMembers (spec : EncounterSpec) (rng : Rng) (cfg : RunConfig) :
     Except String (List EncounterSpawnEntry × Rng) := do
   let member := fun (entry slotName : String) (openingMove : Option String) => do
-    let some (minHp, maxHp) := underdocksMonsterHpRange entry asc isDread
+    let some (minHp, maxHp) := underdocksMonsterHpRange entry cfg
       | throw s!"missing Underdocks HP range: {entry}"
     pure ({ entry, minHp, maxHp, openingMove, slotName } : EncounterSpawnEntry)
   match spec.id with
@@ -134,9 +134,9 @@ private def generateMembers (spec : EncounterSpec) (rng : Rng) (asc : Nat) (isDr
       return ([← member entry "" none], rng)
 
 def generateUnderdocksEncounterMembers (entry : String) (rng : Rng)
-    (asc : Nat := 0) (isDread : Bool := false) : Except String (List EncounterSpawnEntry × Rng) := do
+    (cfg : RunConfig := .standard 0) : Except String (List EncounterSpawnEntry × Rng) := do
   let some spec := findUnderdocksEncounter entry | throw s!"unknown Underdocks encounter: {entry}"
-  generateMembers spec rng asc isDread
+  generateMembers spec rng cfg
 
 theorem underdocksEncounters_sorted :
     isStrictlySorted (underdocksEncounters.map (·.id)) = true := by decide
@@ -178,7 +178,7 @@ def Expedition.startUnderdocksEncounter (s : Expedition) (env : EffectEnv)
   unless rs.currentRoom == spec.roomType do throw s!"{entry} requires matching room type"
   let [p] := rs.players | throw s!"{entry} requires one player"
   let rng := Rng.forEncounter rs.rngSet.seed rs.totalFloors entry
-  let (members, _) ← generateMembers spec rng rs.ascensionLevel rs.isDread
+  let (members, _) ← generateMembers spec rng rs.config
   let (enemies, niche) ← prepareSpawnEntries env members rs.rngSet.niche (p.creatureId + 1)
   let escapeGoldRule := if entry == "GREMLIN_MERC_NORMAL" then
       some ({ carrier := ModelId.mkMonster "FAT_GREMLIN", transferPower := ModelId.mkPower "HEIST_POWER" } : EscapeGoldRule)

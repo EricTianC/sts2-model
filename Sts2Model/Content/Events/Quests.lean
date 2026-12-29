@@ -47,7 +47,7 @@ def theLanternKeyEvent : EventSpec :=
       | "KEEP_THE_KEY" =>
           [ { optionId := "FIGHT"
             , enterCombat := some fun rs =>
-                let hp := if rs.ascensionLevel ≥ 8 then 108 else 101
+                let hp := if rs.config.has .toughEnemies then 108 else 101
                 { encounterId := ModelId.mkEncounter "MYSTERIOUS_KNIGHT_EVENT_ENCOUNTER"
                 , members := [{ entry := "MYSTERIOUS_KNIGHT", minHp := hp, maxHp := hp }]
                 , extraSpecialCards := ["LANTERN_KEY"]

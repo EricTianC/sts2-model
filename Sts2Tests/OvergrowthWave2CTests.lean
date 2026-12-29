@@ -160,7 +160,7 @@ private def all22EncountersGenerateAndPrepareTest : Bool :=
     [0, 8].all fun asc =>
       [1, 17, 99].all fun seed =>
         let encRng := Rng.forEncounter (UInt64.ofNat seed) 2 spec.id
-        match generateOvergrowthEncounterMembers spec.id encRng asc false with
+        match generateOvergrowthEncounterMembers spec.id encRng (.standard asc) with
         | .error _ => false
         | .ok (entries, _) =>
             match prepareSpawnEntries vanillaEffectEnv entries (Rng.ofSeed (UInt64.ofNat seed)) 200 with
@@ -175,7 +175,7 @@ private def all22EncountersGenerateAndPrepareTest : Bool :=
 
 private def inkletsMiddleWhirlwindAndNibbitsSlotsTest : Bool :=
   let inkOk :=
-    match generateOvergrowthEncounterMembers "INKLETS_NORMAL" (Rng.ofSeed 1) 0 false with
+    match generateOvergrowthEncounterMembers "INKLETS_NORMAL" (Rng.ofSeed 1) (.standard 0) with
     | .ok (entries, _) =>
         match prepareSpawnEntries vanillaEffectEnv entries (Rng.ofSeed 1) 200 with
         | .ok (cs, _) =>
@@ -185,7 +185,7 @@ private def inkletsMiddleWhirlwindAndNibbitsSlotsTest : Bool :=
         | .error _ => false
     | .error _ => false
   let nibOk :=
-    match generateOvergrowthEncounterMembers "NIBBITS_NORMAL" (Rng.ofSeed 1) 0 false with
+    match generateOvergrowthEncounterMembers "NIBBITS_NORMAL" (Rng.ofSeed 1) (.standard 0) with
     | .ok (entries, _) =>
         match prepareSpawnEntries vanillaEffectEnv entries (Rng.ofSeed 1) 200 with
         | .ok (cs, _) =>
@@ -200,11 +200,11 @@ private def inkletsMiddleWhirlwindAndNibbitsSlotsTest : Bool :=
         | .error _ => false
     | .error _ => false
   let fogOk :=
-    match generateOvergrowthEncounterMembers "FOGMOG_NORMAL" (Rng.ofSeed 1) 0 false with
+    match generateOvergrowthEncounterMembers "FOGMOG_NORMAL" (Rng.ofSeed 1) (.standard 0) with
     | .ok ([e], _) => e.slotName == "fogmog"
     | _ => false
   let phrogOk :=
-    match generateOvergrowthEncounterMembers "PHROG_PARASITE_ELITE" (Rng.ofSeed 1) 0 false with
+    match generateOvergrowthEncounterMembers "PHROG_PARASITE_ELITE" (Rng.ofSeed 1) (.standard 0) with
     | .ok ([e], _) => e.slotName == "phrog"
     | _ => false
   inkOk && nibOk && fogOk && phrogOk
@@ -213,7 +213,7 @@ private def rubyRaidersDistinctThreeTest : Bool :=
   let valid := ["AXE_RUBY_RAIDER", "ASSASSIN_RUBY_RAIDER", "BRUTE_RUBY_RAIDER",
                 "CROSSBOW_RUBY_RAIDER", "TRACKER_RUBY_RAIDER"]
   let results := (List.range 25).map fun s =>
-    match generateOvergrowthEncounterMembers "RUBY_RAIDERS_NORMAL" (Rng.ofSeed (UInt64.ofNat (10 + s))) 0 false with
+    match generateOvergrowthEncounterMembers "RUBY_RAIDERS_NORMAL" (Rng.ofSeed (UInt64.ofNat (10 + s))) (.standard 0) with
     | .ok (es, r') => (es.map EncounterSpawnEntry.entry, r'.counter == 3)
     | .error _ => ([], false)
   let allValid := results.all fun (ids, cntOk) =>
@@ -223,7 +223,7 @@ private def rubyRaidersDistinctThreeTest : Bool :=
 
 private def slimesWeakAndNormalVariantsTest : Bool :=
   let weakOk := (List.range 15).all fun s =>
-    match generateOvergrowthEncounterMembers "SLIMES_WEAK" (Rng.ofSeed (UInt64.ofNat (50 + s))) 0 false with
+    match generateOvergrowthEncounterMembers "SLIMES_WEAK" (Rng.ofSeed (UInt64.ofNat (50 + s))) (.standard 0) with
     | .ok ([e1, e2, e3], r') =>
         r'.counter == 3 &&
         (e1.entry == "LEAF_SLIME_S" || e1.entry == "TWIG_SLIME_S") &&
@@ -232,7 +232,7 @@ private def slimesWeakAndNormalVariantsTest : Bool :=
         (e2.entry == "LEAF_SLIME_M" || e2.entry == "TWIG_SLIME_M")
     | _ => false
   let normRes := (List.range 20).map fun s =>
-    match generateOvergrowthEncounterMembers "SLIMES_NORMAL" (Rng.ofSeed (UInt64.ofNat (70 + s))) 0 false with
+    match generateOvergrowthEncounterMembers "SLIMES_NORMAL" (Rng.ofSeed (UInt64.ofNat (70 + s))) (.standard 0) with
     | .ok (es, r') => (es.map EncounterSpawnEntry.entry, r'.counter == 1)
     | .error _ => ([], false)
   let normShape := normRes.all fun (ids, cntOk) =>
@@ -246,7 +246,7 @@ private def slimesWeakAndNormalVariantsTest : Bool :=
 
 private def slitheringStranglerAndFlyconidVariantsTest : Bool :=
   let stranglerRuns := (List.range 30).map fun s =>
-    match generateOvergrowthEncounterMembers "SLITHERING_STRANGLER_NORMAL" (Rng.ofSeed (UInt64.ofNat (300 + s))) 0 false with
+    match generateOvergrowthEncounterMembers "SLITHERING_STRANGLER_NORMAL" (Rng.ofSeed (UInt64.ofNat (300 + s))) (.standard 0) with
     | .ok (es, _) => es.map EncounterSpawnEntry.entry
     | .error _ => []
   let hitJax := stranglerRuns.any (· == ["SNAPPING_JAXFRUIT", "SLITHERING_STRANGLER"])
@@ -259,7 +259,7 @@ private def slitheringStranglerAndFlyconidVariantsTest : Bool :=
     (ids[1]? == some "LEAF_SLIME_S" || ids[1]? == some "TWIG_SLIME_S") &&
     ids[2]? == some "SLITHERING_STRANGLER"
   let flyRuns := (List.range 20).map fun s =>
-    match generateOvergrowthEncounterMembers "FLYCONID_NORMAL" (Rng.ofSeed (UInt64.ofNat (400 + s))) 0 false with
+    match generateOvergrowthEncounterMembers "FLYCONID_NORMAL" (Rng.ofSeed (UInt64.ofNat (400 + s))) (.standard 0) with
     | .ok (es, _) => es.map EncounterSpawnEntry.entry
     | .error _ => []
   let flyBoth :=
@@ -269,22 +269,22 @@ private def slitheringStranglerAndFlyconidVariantsTest : Bool :=
 
 private def dreadScalingKinAndCeremonialBeastTest : Bool :=
   let kinNormalOk :=
-    match generateOvergrowthEncounterMembers "THE_KIN_BOSS" (Rng.ofSeed 1) 0 false with
+    match generateOvergrowthEncounterMembers "THE_KIN_BOSS" (Rng.ofSeed 1) (.standard 0) with
     | .ok (es, _) =>
         es.map EncounterSpawnEntry.entry == ["KIN_FOLLOWER", "KIN_FOLLOWER", "KIN_PRIEST"] &&
         es.map EncounterSpawnEntry.slotName == ["slot1", "slot2", "leaderSlot"]
     | _ => false
   let kinDreadOk :=
-    match generateOvergrowthEncounterMembers "THE_KIN_BOSS" (Rng.ofSeed 1) 0 true with
+    match generateOvergrowthEncounterMembers "THE_KIN_BOSS" (Rng.ofSeed 1) ⟨.dread, 0⟩ with
     | .ok (es, _) =>
         es.map EncounterSpawnEntry.entry == ["KIN_FOLLOWER", "KIN_FOLLOWER", "KIN_FOLLOWER", "KIN_PRIEST"] &&
         es.map EncounterSpawnEntry.slotName == ["slot1", "slot2", "slot3", "leaderSlot"]
     | _ => false
   let beastOk :=
-    overgrowthMonsterHpRange "CEREMONIAL_BEAST" 0 false == some (252, 252) &&
-    overgrowthMonsterHpRange "CEREMONIAL_BEAST" 8 false == some (262, 262) &&
-    overgrowthMonsterHpRange "CEREMONIAL_BEAST" 0 true == some (282, 282) &&
-    overgrowthMonsterHpRange "CEREMONIAL_BEAST" 8 true == some (292, 292)
+    overgrowthMonsterHpRange "CEREMONIAL_BEAST" (.standard 0) == some (252, 252) &&
+    overgrowthMonsterHpRange "CEREMONIAL_BEAST" (.standard 8) == some (262, 262) &&
+    overgrowthMonsterHpRange "CEREMONIAL_BEAST" ⟨.dread, 0⟩ == some (282, 282) &&
+    overgrowthMonsterHpRange "CEREMONIAL_BEAST" ⟨.dread, 8⟩ == some (292, 292)
   kinNormalOk && kinDreadOk && beastOk
 
 private def expeditionStartOvergrowthEncounterEndToEndTest : Bool :=
@@ -301,7 +301,7 @@ private def expeditionStartOvergrowthEncounterEndToEndTest : Bool :=
         { actMap, currentCoord := if room == .boss then bRoom else mRoom
         , runState :=
             { runSeed := 4242, rngSet := RunRngSet.fromNativeSeed 4242
-            , currentActIndex := actIdx, totalFloors := 2, currentRoom := room, isDread := dread
+            , currentActIndex := actIdx, totalFloors := 2, currentRoom := room, gameMode := if dread then .dread else .standard
             , players :=
                 [{ playerId := 1, creatureId := 101, characterId := ModelId.mkCharacter "IRONCLAD"
                  , deck := [strike] }] } } }

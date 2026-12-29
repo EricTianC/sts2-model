@@ -238,7 +238,7 @@ def offered (s : Episode) : List OfferedAction := Id.run do
         let gold := run.nav.runState.gold
         let purchases := stock.cards.zipIdx.map fun (o, i) =>
           option (.buy i) (o.any (·.price ≤ gold)) "out of stock or insufficient gold"
-        let fee := merchantRemovalPrice run.nav.runState.ascensionLevel run.shopRemovals
+        let fee := merchantRemovalPrice run.nav.runState.config run.shopRemovals
         let removals := p.deck.map fun c => option (.remove c.instanceId)
           (!stock.removalUsed && fee ≤ gold && c.isRemovable) "card or merchant service unavailable"
         return purchases ++ removals ++ [⟨.proceed, none⟩]
@@ -336,14 +336,14 @@ def roomRuleVector : Except String String := do
   let prices := String.intercalate "," (stock.cards.map (·.elim "-" (toString ∘ MerchantCardOffer.price)))
   let buy := s!"buy={gold}:{ids bought}:{prices}"
   let rebuy := rejected (buyMerchantCard lookupCardUpgrade bought stock 1 gold 1001)
-  let eternalRejected := rejected (removeMerchantCard bought stock 13 5 0 gold)
-  let (removed, used, gold) ← removeMerchantCard bought stock 12 5 0 gold
-  let repeatRemoval := rejected (removeMerchantCard removed used 11 5 1 200)
-  let nextRemoval := rejected (removeMerchantCard removed {} 11 5 1 gold)
+  let eternalRejected := rejected (removeMerchantCard bought stock 13 (.standard 5) 0 gold)
+  let (removed, used, gold) ← removeMerchantCard bought stock 12 (.standard 5) 0 gold
+  let repeatRemoval := rejected (removeMerchantCard removed used 11 (.standard 5) 1 200)
+  let nextRemoval := rejected (removeMerchantCard removed {} 11 (.standard 5) 1 gold)
   let smithed ← smithRestSiteCard lookupCardUpgrade removed first.instanceId
   let some after := smithed.deck.head? | throw "smith lost the deck"
   let nav ← obtainRunRelic vanillaRunRelicRegistry { runState := { players := [p] }, actMap := {}, currentCoord := ⟨0, 0⟩ }
     1 (ModelId.mkRelic "GOLDEN_PEARL")
-  return s!"{buy}|rebuy={rebuy}|remove={merchantRemovalPrice 5 0}:{gold}:{ids removed}|repeatRemove={repeatRemoval}|nextRemove={merchantRemovalPrice 5 1}:{gold}:{nextRemoval}|eternal={eternalRejected}|inflation={merchantRemovalPrice 6 0},{merchantRemovalPrice 6 1}|heal={restSiteBaseHeal 37 71},{restSiteBaseHeal 70 71}|smith={after.instanceId}:{first.baseDamage.truncate}>{after.baseDamage.truncate}:{ids smithed}|pearl={nav.runState.gold}"
+  return s!"{buy}|rebuy={rebuy}|remove={merchantRemovalPrice (.standard 5) 0}:{gold}:{ids removed}|repeatRemove={repeatRemoval}|nextRemove={merchantRemovalPrice (.standard 5) 1}:{gold}:{nextRemoval}|eternal={eternalRejected}|inflation={merchantRemovalPrice (.standard 6) 0},{merchantRemovalPrice (.standard 6) 1}|heal={restSiteBaseHeal 37 71},{restSiteBaseHeal 70 71}|smith={after.instanceId}:{first.baseDamage.truncate}>{after.baseDamage.truncate}:{ids smithed}|pearl={nav.runState.gold}"
 
 end Sts2Tests.SilentHarness

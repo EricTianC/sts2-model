@@ -789,6 +789,7 @@ structure WireCombatSnapshot where
   nextInstanceId : Nat := 1000
   enteredCardIds : Array Nat := #[]
   nextCreatureId : Option Nat := none
+  gameMode       : Option String := none
   ascensionLevel : Option Nat := none
   rng            : WireRng := {}
   monsterAiRng : Option WireRng := none
@@ -804,8 +805,6 @@ structure WireCombatSnapshot where
   encounterSlots : List String := []
   returnedGold : List (Nat × Nat) := []
   returnedCards : List WireCard := []
-  isBlitz : Bool := false
-  isDread : Bool := false
   escapedCreatures : List WireCreature := []
   deathSnapshots : List WireCreature := []
   players        : List WirePlayer := []
@@ -821,6 +820,7 @@ instance : ToJson WireCombatSnapshot where
     , ("isInProgress", toJson c.isInProgress)
     , ("isEnding", toJson c.isEnding)
     , ("nextInstanceId", toJson c.nextInstanceId)
+    , ("gameMode", toJson c.gameMode)
     , ("ascensionLevel", toJson c.ascensionLevel)
     , ("rng", toJson c.rng)
     , ("allies", toJson c.allies)
@@ -840,8 +840,6 @@ instance : ToJson WireCombatSnapshot where
     (c.nicheRng.elim [] fun rng => [("nicheRng", toJson rng)]) ++
     (if c.returnedGold.isEmpty then [] else [("returnedGold", toJson c.returnedGold)]) ++
     (if c.returnedCards.isEmpty then [] else [("returnedCards", toJson c.returnedCards)]) ++
-    (if c.isBlitz then [("isBlitz", toJson true)] else []) ++
-    (if c.isDread then [("isDread", toJson true)] else []) ++
     (if c.escapedCreatures.isEmpty then [] else [("escapedCreatures", toJson c.escapedCreatures)]) ++
     (if c.deathSnapshots.isEmpty then [] else [("deathSnapshots", toJson c.deathSnapshots)]) ++
     (if c.historyStartsAtCombatStart then [("historyStartsAtCombatStart", toJson true)] else []))
@@ -857,6 +855,9 @@ instance : FromJson WireCombatSnapshot where
     let extraTurnPlayers ← getFieldD j "extraTurnPlayers" []
     let enteredCardIds ← getFieldD j "enteredCardIds" #[]
     let ncid ← getFieldOpt j "nextCreatureId"
+    let gameMode ← getFieldOpt j "gameMode"
+    if (← getFieldD j "isBlitz" false) || (← getFieldD j "isDread" false) then
+      throw "combat mode must be specified by gameMode"
     let asc ← getFieldOpt j "ascensionLevel"
     let rng ← getFieldD j "rng" {}
     let monsterAiRng ← getFieldOpt j "monsterAiRng"
@@ -872,8 +873,6 @@ instance : FromJson WireCombatSnapshot where
     let encounterSlots ← getFieldD j "encounterSlots" []
     let returnedGold ← getFieldD j "returnedGold" []
     let returnedCards ← getFieldD j "returnedCards" []
-    let isBlitz ← getFieldD j "isBlitz" false
-    let isDread ← getFieldD j "isDread" false
     let escaped ← getFieldD j "escapedCreatures" []
     let deathSnapshots ← getFieldD j "deathSnapshots" []
     let pl ← getFieldD j "players" []
@@ -881,13 +880,14 @@ instance : FromJson WireCombatSnapshot where
     .ok { combatId := cid, roundNumber := rn, currentSide := cs, isInProgress := ip
         , isEnding := ie, nextInstanceId := nid, nextCreatureId := ncid, ascensionLevel := asc
         , extraTurnPlayers, enteredCardIds, returnedCards
-        , rng := rng, monsterAiRng, shuffleRng, combatEnergyCostsRng, allies := al, enemies := en, escapedCreatures := escaped, returnedGold, isBlitz, players := pl
+        , rng := rng, monsterAiRng, shuffleRng, combatEnergyCostsRng, allies := al, enemies := en, escapedCreatures := escaped, returnedGold, players := pl
         , combatCardSelectionRng, combatOrbsRng, combatCardGenerationRng, combatPotionGenerationRng, nicheRng
-        , historyStartsAtCombatStart, isDread, deathSnapshots, encounterSlots }
+        , historyStartsAtCombatStart, gameMode, deathSnapshots, encounterSlots }
 
 structure WireRunSnapshot where
   runSeed         : String := "0"
   currentActIndex : Nat := 0
+  gameMode        : String := "Standard"
   ascensionLevel  : Nat := 0
   gold            : Nat := 99
   totalFloors     : Nat := 0
@@ -898,6 +898,7 @@ instance : ToJson WireRunSnapshot where
   toJson r := Json.mkObj
     [ ("runSeed", toJson r.runSeed)
     , ("currentActIndex", toJson r.currentActIndex)
+    , ("gameMode", toJson r.gameMode)
     , ("ascensionLevel", toJson r.ascensionLevel)
     , ("gold", toJson r.gold)
     , ("totalFloors", toJson r.totalFloors)
@@ -907,11 +908,12 @@ instance : FromJson WireRunSnapshot where
   fromJson? j := do
     let rs ← getFieldD j "runSeed" "0"
     let act ← getFieldD j "currentActIndex" 0
+    let gameMode ← getFieldD j "gameMode" "Standard"
     let asc ← getFieldD j "ascensionLevel" 0
     let g ← getFieldD j "gold" 99
     let fl ← getFieldD j "totalFloors" 0
     let rm ← getFieldD j "currentRoom" "unassigned"
-    .ok { runSeed := rs, currentActIndex := act, ascensionLevel := asc
+    .ok { runSeed := rs, currentActIndex := act, gameMode, ascensionLevel := asc
         , gold := g, totalFloors := fl, currentRoom := rm }
 
 structure WireInitialState where

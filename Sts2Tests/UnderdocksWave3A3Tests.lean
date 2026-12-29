@@ -16,7 +16,7 @@ private def room (kind : RoomType) (asc : Nat := 0) (dread : Bool := false) : Ex
          , nav := { actMap := {}, currentCoord := ⟨3, 2⟩
                   , playerRngs := [(1, { rewards := some (Rng.ofSeed 0) })]
                   , runState := { runSeed := 4242, rngSet := RunRngSet.fromNativeSeed 4242
-                                , totalFloors := 2, currentRoom := kind, ascensionLevel := asc, isDread := dread
+                                , totalFloors := 2, currentRoom := kind, ascensionLevel := asc, gameMode := if dread then .dread else .standard
                                 , gold := 99, players := [p] } } }
 
 private def start (s : Expedition) (id : String) : Except String Expedition :=
@@ -39,7 +39,9 @@ private def strike (s : Expedition) (entry : String) : Except String Expedition 
 private def mercVictory (blitz escape : Bool) : Except String Expedition := do
   let base ← room .monster
   let pools ← ironcladPoolData.rewardPools {}
-  let opened ← start { base with isBlitz := blitz, standardRewardPools := some pools } "GREMLIN_MERC_NORMAL"
+  let opened ← start { base with
+    nav.runState.gameMode := if blitz then .blitz else .standard
+    standardRewardPools := some pools } "GREMLIN_MERC_NORMAL"
   let [merc] := (← battle opened).enemies | throw "unexpected starting gremlins"
   unless merc.monster.any (·.slotName == "merc") do throw "missing merc slot"
   let first ← advance (← strike opened "GREMLIN_MERC")

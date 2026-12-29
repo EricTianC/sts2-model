@@ -247,11 +247,13 @@ def mend (run : PartyRun) (env : EffectEnv) (slot target : Nat) : Except String 
     { t with progress.currentHp := healed.currentHp, progress.maxHp := healed.maxHp } }
 
 /-- ActChangeSynchronizer waits for everyone, including at the Architect. -/
-def finishAct (run : PartyRun) (env : EffectEnv) : Except String PartyRun := do
+def finishAct (run : PartyRun) (env : EffectEnv) (finalEncounter : PartyRun → PartyRun) : Except String PartyRun := do
   let action ← if run.allAt .nextAct && run.remainingActs.isEmpty then pure ExpeditionAction.enterFinalEvent
     else if run.allAt .finalEvent then pure .confirmVictory
     else throw "party is not ready for the final event"
-  let mut cur := run
+  -- The shared event's encounter is generated once, after BeginEvent and
+  -- before any player confirms victory (RunManager.cs:1327–1334).
+  let mut cur := if run.allAt .finalEvent then finalEncounter run else run
   for i in [:run.seats.length] do
     cur ← cur.updateSeat i (← (← cur.atSeat i).step env action)
   return cur

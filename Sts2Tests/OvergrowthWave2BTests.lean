@@ -83,7 +83,7 @@ private def mkState (players : List Player) (allies : List Creature) (enemies : 
   , enemies := enemies
   , nextInstanceId := 600
   , ascensionLevel := asc
-  , isDread := isDread
+  , gameMode := if isDread then .dread else .standard
   , rng := Rng.ofSeed seed
   , shuffleRng := some (Rng.ofSeed (seed + 1))
   , monsterAiRng := some (Rng.ofSeed (seed + 2))
