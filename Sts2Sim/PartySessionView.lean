@@ -87,6 +87,7 @@ private def reward (r : ExpeditionReward) : Except String Json := do
   if r.status != .pending then return .null
   let offer ← r.select 0
   match offer with
+  | .cards [c] true true => return Json.mkObj [("special_card", card c.modelId.entry c.upgradeLevel)]
   | .cards xs .. => return Json.mkObj [("cards", toJson (xs.map fun c => card c.modelId.entry c.upgradeLevel))]
   | .rolledCards xs => return Json.mkObj [("cards", toJson (xs.map fun c => card c.modelId.entry (if c.upgraded then 1 else 0)))]
   | _ => return RunProjection.offerView offer

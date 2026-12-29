@@ -92,6 +92,7 @@ private def phase (s : Expedition) : Except String String := do
   | .nextAct => return "next_act"
   | .finalEvent => return "final"
   | .terminal _ => return "terminal"
+  | .crystalSphere .. => return "sphere"
   | .relicCardChoice .. | .relicBundleChoice .. => return "choice"
   | _ => throw s!"unsupported room boundary: {repr s.phase}"
 
@@ -133,8 +134,29 @@ def stock (s : Expedition) : Except String Json := do
     entries := entries.push (quote id "CARD_REMOVAL" (merchantRemovalPrice s.nav.runState.config s.shopRemovals))
   return .arr entries
 
+private def sphereItem (item : CrystalSpherePlacedItem) : Except String Json := do
+  let kind ← match item.kind with
+    | .relic => pure "relic"
+    | .curse => pure "curse"
+    | .gold big => pure (if big then "gold_big" else "gold_small")
+    | .potion .common => pure "potion_common"
+    | .potion .uncommon => pure "potion_uncommon"
+    | .potion .rare => pure "potion_rare"
+    | .cardReward .common => pure "card_common"
+    | .cardReward .uncommon => pure "card_uncommon"
+    | .cardReward .rare => pure "card_rare"
+    | other => throw s!"unexpected sphere item: {repr other}"
+  return Json.mkObj [("kind", toJson kind), ("x", toJson item.posX), ("y", toJson item.posY),
+    ("revealed", toJson item.revealed)]
+
 private def details (r : PartyRun) (s : Expedition) (name : String) : Except String Fields := do
   match name with
+  | "sphere" =>
+    let .crystalSphere g _ := s.phase | throw "missing crystal sphere"
+    let cells := g.cleared.mergeSort fun a b => a.1 < b.1 || (a.1 == b.1 && a.2 ≤ b.2)
+    return [("crystal_sphere", Json.mkObj [("width", toJson g.width), ("height", toJson g.height),
+      ("remaining", toJson g.divinationCount), ("tool", toJson (toolName g.tool)),
+      ("cleared", toJson cells), ("items", toJson (← g.items.mapM sphereItem)), ("placed_all", toJson g.placedAllItems)])]
   | "ancient" =>
     let .ancient (.choosing id relics ..) := s.phase | throw "no active ancient"
     return [("event", toJson id), ("offers", toJson (relics.map (·.entry)))]

@@ -20,6 +20,7 @@ inductive Reply where
   | scalar (a : PlayerAction)
   | deck (id : Nat)
   | offer (id : Nat)
+  | bundle (id : Nat)
   | battle (c : CombatChoiceDomain)
 
 structure Offer where
@@ -93,10 +94,16 @@ def fakeQuote (vars : InternalData) (id : Nat) : Except String Fields := do
   let some cost := vars.getNat? s!"price{id}" | throw "missing event price"
   return quoteFields id entry cost
 
+def toolName : CrystalSphereTool → String
+  | .small => "small"
+  | .big => "big"
+
 private def roomPayload (s : Expedition) (a : RoomAction) : Except String (Option Json) := do
   let claim := fun (i : Nat) (card : Option Nat) => action "claim_reward" (("reward_index", toJson i) ::
     match card with | some k => [("card_index", toJson k)] | none => [])
   match a with
+  | .tool t => return some (action "sphere_tool" [("tool", toJson (toolName t))])
+  | .click x y => return some (action "sphere_click" [("x", toJson x), ("y", toJson y)])
   | .map c =>
     let some pt := s.nav.actMap.getPoint c | throw "missing destination"
     return some (action "select_map_node" [("col", toJson c.col), ("row", toJson c.row),
@@ -141,6 +148,11 @@ def offers (s : Expedition) (fight : Option CombatSession) (ob : Observation) (c
   | .room ds =>
     if let .relicCardChoice cards .. := s.phase then
       return [selector (.offer choice) choice 0 1 true (cards.map fun c => optionCard c none none)]
+    if let .relicBundleChoice bundles _ := s.phase then
+      let encode := fun (c : CardInstance) =>
+        Json.mkObj [("entry", toJson c.modelId.entry), ("upgrade", toJson c.upgradeLevel)]
+      let rows := bundles.map fun pack => Json.mkObj [("bundle", toJson (pack.map encode))]
+      return [selector (.bundle choice) choice 1 1 false rows]
     let mut out := []
     for d in ds do
       let some json ← roomPayload s d.action | continue
@@ -154,6 +166,9 @@ private def answer (reply : Reply) (id : Nat) (indices : List Nat) : Except Stri
   | .offer _ =>
     if indices.length > 1 then throw "expected a single card or skip"
     return .room (.relicCard indices.head?)
+  | .bundle _ =>
+    let [index] := indices | throw "expected exactly one bundle"
+    return .room (.bundle index)
   | .battle c =>
     let result ← if c.indexed then do
         match indices with
@@ -175,7 +190,7 @@ def decode (options : List Offer) (input : Json) : Except String PlayerAction :=
       throw "unexpected choice fields"
     for opt in options do
       match opt.reply with
-      | .deck k | .offer k => if k == id then return ← answer opt.reply id indices
+      | .deck k | .offer k | .bundle k => if k == id then return ← answer opt.reply id indices
       | .battle c => if c.choiceId == id then return ← answer opt.reply id indices
       | .scalar _ => continue
     throw "no such reservation"
