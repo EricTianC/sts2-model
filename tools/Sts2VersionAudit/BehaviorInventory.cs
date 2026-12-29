@@ -38,11 +38,11 @@ internal static class BehaviorInventory
     private readonly record struct Override(string Kind, string Name, int Line);
     private readonly record struct InterfaceMember(string Interface, string Kind, string Name, int Line);
     private sealed record ClassRow(string? Kind, string? Id, string ClassName, string Source, int Line,
-        string? DirectBase, string[] DirectInterfaces, List<Override> Overrides,
+        string BodySha256, string? DirectBase, string[] DirectInterfaces, List<Override> Overrides,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] List<InterfaceMember>? ExplicitInterfaceMembers);
     private sealed record Exclusion(string Kind, string ClassName, string Source, int Line, string Reason);
     private readonly record struct VersionAttribute(string Name, string Value, int Line);
-    private sealed record AssemblyInfo(string Source, VersionAttribute[] Attributes);
+    private sealed record AssemblyInfo(string Source, VersionAttribute[] Attributes, string NonVersionSha256);
     private sealed record Fingerprint(string Algorithm, string Format, int FileCount, string Sha256);
 
     internal static void Write(string path, string referenceRoot, Func<string, string> slugify)
@@ -59,11 +59,12 @@ internal static class BehaviorInventory
             ReadGroup(inputs, group, slugify, definitions, abstractBases, excluded);
         }
         var fingerprint = inputs.GetFingerprint();
+        var files = inputs.AllSources();
 
         // Validate the inventory before opening the output file. Each row is a compact JSON value.
         using var output = File.Create(path);
         using var json = new Utf8JsonWriter(output);
-        output.Write("{\n  \"schemaVersion\": 1,\n  \"assemblyInfo\": "u8);
+        output.Write("{\n  \"schemaVersion\": 2,\n  \"assemblyInfo\": "u8);
         WriteValue(json, assemblyInfo);
         output.Write(",\n  \"sourceFingerprint\": "u8);
         WriteValue(json, fingerprint);
@@ -73,7 +74,17 @@ internal static class BehaviorInventory
         WriteRows(output, json, abstractBases);
         output.Write("  ],\n  \"excluded\": [\n"u8);
         WriteRows(output, json, excluded);
-        output.Write("  ]\n}\n"u8);
+        output.Write("  ],\n  \"sourceFiles\": {\n"u8);
+        int remaining = files.Count;
+        foreach (var (source, sha256) in files)
+        {
+            output.Write("    "u8);
+            WriteValue(json, source);
+            output.Write(": "u8);
+            WriteValue(json, sha256);
+            output.Write(--remaining == 0 ? "\n"u8 : ",\n"u8);
+        }
+        output.Write("  }\n}\n"u8);
     }
 
     private static void ReadGroup(SourceInputs inputs, Group group, Func<string, string> slugify,
@@ -214,8 +225,32 @@ internal static class BehaviorInventory
             if (implementation is not null)
                 (explicitInterfaceMembers ??= []).Add(new(implementation.Name.ToString(), memberKind, name, line));
         }
-        return new(kind, id, cls.Identifier.ValueText, source, LineOf(cls.Identifier), directBase, directInterfaces,
-            overrides, explicitInterfaceMembers);
+        return new(kind, id, cls.Identifier.ValueText, source, LineOf(cls.Identifier),
+            SyntaxDigest(cls), directBase, directInterfaces, overrides, explicitInterfaceMembers);
+    }
+
+    // Include initializers, private helpers and nested types, not just virtual members.
+    // Roslyn token kind and byte length delimit text independently of trivia.
+    private static string SyntaxDigest(SyntaxNode node, HashSet<SyntaxToken>? omit = null)
+    {
+        using var digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        Span<byte> prefix = stackalloc byte[8];
+        byte[] buffer = new byte[256];
+        foreach (var token in node.DescendantTokens())
+        {
+            if (omit?.Contains(token) == true)
+                continue;
+            string text = token.Text;
+            int capacity = Encoding.UTF8.GetMaxByteCount(text.Length);
+            if (buffer.Length < capacity)
+                buffer = new byte[capacity];
+            int length = Encoding.UTF8.GetBytes(text, buffer);
+            System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(prefix, token.RawKind);
+            System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(prefix[4..], length);
+            digest.AppendData(prefix);
+            digest.AppendData(buffer.AsSpan(0, length));
+        }
+        return Convert.ToHexStringLower(digest.GetHashAndReset());
     }
 
     private static void CheckNestedType(TypeDeclarationSyntax nested, string source)
@@ -236,6 +271,7 @@ internal static class BehaviorInventory
         string source = inputs.SourcePath(file);
         var root = inputs.Parse(file, source);
         var attributes = new VersionAttribute[VersionNames.Length];
+        var versions = new HashSet<SyntaxToken>();
         foreach (var list in root.AttributeLists)
         {
             if (list.Target?.Identifier.ValueText != "assembly")
@@ -255,6 +291,7 @@ internal static class BehaviorInventory
                     string.IsNullOrWhiteSpace(literal.Token.ValueText))
                     throw new InvalidDataException($"Expected one literal {attributeName} in {file}");
                 attributes[index] = new(attributeName, literal.Token.ValueText, LineOf(name));
+                versions.Add(literal.Token);
             }
         }
         for (int i = 0; i < VersionNames.Length; i++)
@@ -262,7 +299,7 @@ internal static class BehaviorInventory
             if (attributes[i].Line == 0)
                 throw new InvalidDataException($"Missing {VersionNames[i]} in {file}");
         }
-        return new(source, attributes);
+        return new(source, attributes, SyntaxDigest(root, versions));
     }
 
     private sealed class SourceInputs(string referenceRoot)
@@ -286,6 +323,25 @@ internal static class BehaviorInventory
                 throw new InvalidDataException($"Cannot inventory conditional declarations in {file}");
             checksums.Add(source, text.GetChecksum());
             return root;
+        }
+
+        // Keep the v1 model-input fingerprint stable. Hash every other C# file too:
+        // a patch to e.g. a command or hook cannot be localized to a model.
+        internal SortedDictionary<string, string> AllSources()
+        {
+            var result = new SortedDictionary<string, string>(StringComparer.Ordinal);
+            foreach (string path in Directory.EnumerateFiles(ReferenceRoot, "*.cs", SearchOption.AllDirectories))
+            {
+                string source = SourcePath(path);
+                if (checksums.TryGetValue(source, out var hash))
+                    result.Add(source, Convert.ToHexStringLower(hash.AsSpan()));
+                else
+                {
+                    using var stream = File.OpenRead(path);
+                    result.Add(source, Convert.ToHexStringLower(SHA256.HashData(stream)));
+                }
+            }
+            return result;
         }
 
         internal Fingerprint GetFingerprint()
