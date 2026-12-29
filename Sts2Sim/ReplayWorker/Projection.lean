@@ -56,10 +56,33 @@ private def combatCardState (cs : CombatState) : CardInstance → Json :=
   fun card => cardState (grants.foldl (fun acc grant =>
     (grant card).foldl CardInstance.addKeyword acc) card)
 
-private def powerState (net : CardInstanceId → Except String Nat) (p : PowerInstance) : Except String Json := do
+-- CardModel.cs:2123–2163, Hook.cs:329–344. Each power removes its own
+-- capture in AfterCardPlayed, possibly before a later listener pauses.
+private def playedAmounts (net : CardInstanceId → Except String Nat)
+    (pending : List (Nat × PendingCardChoice)) (p : PowerInstance) : Except String Json := do
+  let mut amounts : List (String × Json) := []
+  for (_, choice) in pending do
+    for task in choice.continuation.tail do
+      let active := match task with
+        | .finishEffect play _ | .finishEnchantment play _ => some play
+        | .afterPlay play _ remaining =>
+          if remaining.contains (.power p.ownerId p.instanceId p.modelId) then some play else none
+        | _ => none
+      let some play := active | continue
+      let some (_, amount) := play.capturedPowerAmounts.find? (·.1 == p.instanceId) | continue
+      let index := toString (← net play.cardId)
+      if amounts.any (·.1 == index) then throw s!"duplicate {p.modelId.entry} capture for card {index}"
+      amounts := (index, toJson amount) :: amounts
+  return Json.mkObj amounts
+
+private def powerState (net : CardInstanceId → Except String Nat)
+    (pending : List (Nat × PendingCardChoice)) (p : PowerInstance) : Except String Json := do
   let d := p.internalData
   let bound := (d.getOptOptNat InternalKey.boundAttackSource).isSome
   let extra : List (String × Json) ← match p.modelId.entry with
+    | "AFTERIMAGE_POWER" | "CALAMITY_POWER" | "GRAVITY_POWER" | "MONOLOGUE_POWER" | "OBLIVION_POWER"
+    | "SERPENT_FORM_POWER" | "STORM_POWER" | "STRANGLE_POWER" | "SUBROUTINE_POWER" => do
+      pure [("amountsForPlayedCards", ← playedAmounts net pending p)]
     | "DAMPEN_POWER" => do
       let levels ← d.entries.filterMapM fun (key, value) => do
         unless key.startsWith InternalKey.dampenLevelPrefix do return none
@@ -181,7 +204,7 @@ private def rngState (r : Rng) : Json :=
   Json.mkObj [("counter", toJson w.counter), ("s0", toJson w.s0), ("s1", toJson w.s1),
               ("s2", toJson w.s2), ("s3", toJson w.s3)]
 
-private def orbState (modify : OrbKind → Dec → Dec) (orb : OrbInstance) : Json :=
+def orbState (modify : OrbKind → Dec → Dec) (orb : OrbInstance) : Json :=
   let passive := if orb.kind == .plasma then orb.basePassive else modify orb.kind orb.basePassive
   let evoke := match orb.kind with
     | .dark | .plasma => orb.baseEvoke
@@ -240,7 +263,7 @@ private def project (env : EffectEnv) (s : CombatSession) : Except String Json :
           ("intends_to_attack", toJson attack), ("intents", toJson intents)])]
       else pure []
     pure (toString c.id, Json.mkObj (monster ++ [("model", toJson c.modelId.entry), ("current_hp", toJson c.currentHp),
-      ("max_hp", toJson c.maxHp), ("block", toJson c.block), ("power_state", toJson (← c.powers.mapM (powerState net))),
+      ("max_hp", toJson c.maxHp), ("block", toJson c.block), ("power_state", toJson (← c.powers.mapM (powerState net s.pending))),
       ("powers", toJson (← c.powers.mapM projectPower))]))
   pure (Json.mkObj [("outcome", toJson outcome), ("round_number", toJson cs.roundNumber),
     ("current_side", toJson (encodeCombatSide cs.currentSide).capitalize), ("rng", Json.mkObj rng),

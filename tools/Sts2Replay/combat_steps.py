@@ -63,6 +63,7 @@ class _Combat:
         self.context = context
         self.steps: list[Record] = []
         self.previous: dict[Any, Any] = {}
+        self.dampened: protocol_projection.DampenCards = {}
         self.opening_emitted = False
         self.opening_victory = protocol.OpeningVictory()
         self.in_flight: dict[int, Record] = {}
@@ -95,7 +96,8 @@ class _Combat:
             self.opening_emitted = True
 
     def mark_observe(self, step: Record, seq: int, snapshot: Record, outcome: str, label: str) -> None:
-        self.context["checkpoints"][seq] = {"label": label, "observed": protocol_projection.observed(snapshot, outcome)}
+        observed = protocol_projection.observed(snapshot, outcome, dampened=self.dampened)
+        self.context["checkpoints"][seq] = {"label": label, "observed": observed}
         if not step["observe"]:
             step["observe"] = True
             step["checkpointSeq"] = seq
@@ -307,6 +309,7 @@ class _Combat:
         if cs:
             self.enemy_turn = cs["current_side"] == "Enemy"
             _audit(snapshot, seq, self.previous, self.context["rng_audit"])
+            protocol_projection.remember_dampened_cards(cs, self.dampened)
         # Older recordings can go straight from the last ready player to
         # the next side/round, without recording the ready action itself.
         if self.awaiting_ready and (kind == "about_to_switch_to_enemy_turn" or

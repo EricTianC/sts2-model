@@ -233,9 +233,8 @@ private def resumeChoice (s : Driver) (env : EffectEnv) (pid : PlayerId)
   let id := action.actionId
   let phase := ((s.combat.findPlayer action.ownerId).bind (·.combatState)).map (·.phase)
   let autoPhase := phase == some .autoPrePlay || phase == some .autoPostPlay
-  let sync := result.elim s.sync (s.sync.recordChoice pid choiceId)
   let stream := result.toList.map (fun answer => (pid, choiceId, answer))
-  let r ← resumeCardPlay (executable env) s.combat choice id stream sync autoPhase
+  let r ← resumeCardPlay (executable env) s.combat choice id stream s.sync autoPhase
   let resumed ← finishAction
     { s with queues := qs.beginExecuting id, pending := s.pending.filter (·.1 != old) } (some id) r
   if s.combat.currentSide == .enemy then
@@ -255,6 +254,15 @@ def answer (s : Driver) (env : EffectEnv) (pid : PlayerId)
 def resumeAutomatic (s : Driver) (env : EffectEnv) (pid : PlayerId) (choiceId : Nat) : Except String Driver :=
   s.resumeChoice env pid choiceId none
 
+/-- CombatManager.cs:1068–1090,1563–1569: after phase one completes, every
+    non-replay peer (including downed and extra-turn spectators) enqueues a
+    ReadyToBeginEnemyTurnAction. At the barrier these non-player actions only
+    join the same signal. Drain the batch without constructing temporary queues. -/
+def enemyReadyQueues (s : Driver) : ActionQueueSet :=
+  if s.awaitingFlush then
+    { s.queues with nextActionId := s.queues.nextActionId + s.combat.players.length }
+  else s.queues
+
 /-- Non-recording hosts drain internal hook resumes and forced turns until the
     next player input. Enemy answers belong to the first flush only. -/
 def runToInput (s : Driver) (env : EffectEnv) (stream : ChoiceStream := []) (fuel : Nat := 2048) :
@@ -264,7 +272,9 @@ def runToInput (s : Driver) (env : EffectEnv) (stream : ChoiceStream := []) (fue
   | n + 1 =>
     if let some (_, p) := s.pending.find? (·.2.automatic) then
       return ← (← s.resumeAutomatic env p.chooser p.choiceId).runToInput env stream n
-    if s.awaitingFlush then return ← (← s.advanceTurn env stream).runToInput env [] n
+    if s.awaitingFlush then
+      let next ← { s with queues := s.enemyReadyQueues }.advanceTurn env stream
+      return ← next.runToInput env [] n
     unless stream.isEmpty do throw "enemy choices before all players ready"
     return s
 

@@ -191,12 +191,29 @@ private def curse : Bool := Id.run do
   let .ok opened := start base "KNOWLEDGE_DEMON_BOSS" | return false
   let .ok rot := choose opened 1 >>= battle | return false
   let .ok damage := choose opened 0 >>= battle | return false
+  let .ok paused := advance opened | return false
+  let some d := paused.battle | return false
+  let decision := CombatDecision.project d vanillaEffectEnv 1
+  let [q] := decision.choices | return false
+  let .ok chosen := answer paused 1 | return false
+  let .ok disintegrated := answer paused 0 | return false
   let extra := opened.step vanillaEffectEnv (.combatInput (.endTurnWithChoices [(1,0,.index 0), (1,1,.index 1)]))
   let missing := opened.step { vanillaEffectEnv with cardFactory := fun _ _ _ => none }
     (.combatInput (.endTurnWithChoices [(1, 0, .index 0)]))
   let .error msg := missing | return false
   return msg == "unknown choice card: DISINTEGRATION" &&
-    !(advance opened).isOk && !(choose opened 2).isOk && !extra.isOk &&
+    d.combat.currentSide == .enemy && d.combat.roundNumber == 1 &&
+    d.combat.enemies.any (fun c => c.monster.any (·.escalation == 0)) &&
+    decision.actions.isEmpty && q.chooser == 1 && q.choiceId == 0 && q.indexed && !q.canSkip &&
+    q.minimum == 1 && q.maximum == 1 && q.cards.map (·.modelId.entry) == ["DISINTEGRATION", "MIND_ROT"] &&
+    d.sync.getChoiceId 1 == 1 && d.sync.recordedChoices.isEmpty &&
+    !(advance paused).isOk && !(answer paused 2).isOk &&
+    !(paused.step vanillaEffectEnv (.combatInput (.answerCardChoice 1 0 .skipped))).isOk &&
+    !(choose opened 2).isOk && !extra.isOk &&
+    chosen.combat == some rot && disintegrated.combat == some damage && chosen.pendingCard.isNone &&
+    chosen.choiceSync.recordedChoices == [(1, 0, .index 1)] && chosen.choiceSync.getChoiceId 1 == 1 &&
+    rot.roundNumber == 2 && rot.currentSide == .player &&
+    rot.enemies.any (fun c => c.monster.any (·.escalation == 1)) &&
     (damage.findCreature 101).any (fun c => c.getPowerAmount (ModelId.mkPower "DISINTEGRATION_POWER") == 8) &&
     (rot.findCreature 101).any (·.hasPower (ModelId.mkPower "MIND_ROT_POWER")) &&
     hand damage == some (3, 5) && hand rot == some (3, 4)

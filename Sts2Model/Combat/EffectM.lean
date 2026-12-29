@@ -993,7 +993,7 @@ def drawFor (pid : PlayerId) (count : Nat) (fromHandDraw : Bool := false) : Effe
   let ctx ← getCtx
   let cs ← getCombat
   let reg := ctx.behaviorReg cs
-  if hasInteractiveDrawOrShuffleHook cs reg then drawForDepth 8 pid count fromHandDraw
+  if hasInteractiveDrawOrShuffleHook cs reg then drawForDepth (PlayerPiles.maxCardsInHand + 1) pid count fromHandDraw
   else
     let (next, drawn) := drawCards cs reg pid count fromHandDraw
     setCombat next
@@ -2845,29 +2845,15 @@ def incrementActorEscalation : EffectM Unit := do
     cs.updateCreature ctx.actorCid fun c =>
       { c with monster := c.monster.map fun m => { m with escalation := m.escalation + 1 } }
 
-def consumeNextPlayerChoiceIndex (pid : PlayerId) (optionCount : Nat) : EffectM Nat :=
-  fun _ st =>
-    let (sync, id) := st.sync.reserveChoiceId pid
-    match PlayerChoiceSynchronizer.consumeFromStream pid id st.stream with
-    | (some (.index idx), rest) =>
-        if idx < optionCount then
-          .done idx { st with stream := rest, sync := sync.recordChoice pid id (.index idx) }
-        else .fail s!"missing or invalid player choice for player {pid}" st
-    | _ => .fail s!"missing or invalid player choice for player {pid}" st
-
-/-- Blocking choice during an enemy move. Uses the same resolution as a pending turn-start offer. -/
+/-- KnowledgeDemon.cs:159–201. Create the offers before the blocking selector;
+    the enemy move continues only after the selected card's OnChosen. -/
 def choosePower (pid : PlayerId) (offers : List (String × PowerInstance × Nat)) : EffectM Unit := do
   let ctx ← getCtx
   let (allocated, cards) ← match preparePowerOffers ctx.cardFactory (← getCombat) pid offers with
     | .error msg => fail msg
     | .ok pair => pure pair
-  let index ← consumeNextPlayerChoiceIndex pid cards.length
-  let some (chosen, _, _) := cards[index]? | fail "invalid power choice"
-  match applyCardChoice allocated ctx.behaviorReg ctx.upgradeSpec pid (.choosePower cards) [chosen.instanceId] with
-  | .error msg => fail msg
-  | .ok (next, history) =>
-      modifyCombat fun _ => next
-      emitHistory history
+  setCombat allocated
+  let _ ← awaitChoice pid (.choosePower cards) 1 1
 
 def dedupEvenActorMaxHp (minBase maxBase minAsc maxAsc : Nat) (ascThreshold : Nat := 8) : EffectM Unit := do
   let ctx ← getCtx

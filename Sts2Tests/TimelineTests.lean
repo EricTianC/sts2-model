@@ -458,6 +458,8 @@ def tl_16_combat_pile_choice_keeps_queued_play : Bool := Id.run do
   let final := replayStep vanillaEffectEnv answered
     { seqIdx := 3, kind := .combat { eventType := .resumeAction, actionId := some action.actionId } }
   return final.cardChoiceError.isNone && final.pendingCards.isEmpty &&
+    answered.choiceSync.recordedChoices == [(1, pending.choiceId, .cards [chosen.instanceId])] &&
+    final.choiceSync == answered.choiceSync && final.choiceStream.isEmpty &&
     (final.combat.bind (·.findCreature 200)).any (·.currentHp == 20) &&
     ((final.combat.bind (·.findPlayer 1)).bind (·.combatState)).any (fun p =>
       p.energy == 2 && p.piles.hand == [chosen] &&

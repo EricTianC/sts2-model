@@ -80,6 +80,35 @@ class DifferentialContractTest(unittest.TestCase):
         case["difference"]["predicted"] = 1
         self.assertFalse(differential.verify_witness(case, run)["reproduced"])
 
+    def test_dampen_keeps_only_witnessed_card_indices_after_transform(self):
+        setup = make_snapshot()
+        before = copy.deepcopy(setup)
+        cs = before["combat_state"]
+        original = cs["players"][0]["piles"]["Draw"][1]
+        key = f"card:{original['instance_id']}"
+        cs["creatures"][0]["powers"] = [{
+            "entry": "DAMPEN_POWER", "id": "POWER.DAMPEN_POWER", "instance_id": 9, "amount": 1,
+            "instance_type": "None", "skip_next_duration_tick": False, "owner_combat_id": 0,
+            "applier_combat_id": 1, "target_combat_id": None,
+            "internal_data": {"casters": [{"combat_id": 1}], "downgradedCardsToOldUpgradeLevels": {key: 1}}}]
+        after = copy.deepcopy(before)
+        replacement = after["combat_state"]["players"][0]["piles"]["Draw"][1]
+        replacement.update(instance_id=2000, combat_card_index=5)
+        with tempfile.TemporaryDirectory() as temp:
+            def project(prior):
+                rows = [event(1, "combat_setup", {"is_weak": False}, setup),
+                        event(2, "combat_history_entry", {}, prior),
+                        event(3, "turn_started", {}, after)]
+                _, context = differential.prepare(write_tmp_recording(Path(temp), rows), 1)
+                return context["checkpoints"][3]["observed"]["creatures"]["0"]["power_state"]
+            self.assertEqual(project(before), [{"skip": False, "casters": [1], "levels": {"1": 1}}])
+            with self.assertRaisesRegex(ValueError, "unresolved DAMPEN_POWER"):
+                project(setup)
+            for iid, index in ((2000, 1), (original["instance_id"], 5)):
+                replacement.update(instance_id=iid, combat_card_index=index)
+                with self.subTest(iid=iid, index=index), self.assertRaisesRegex(ValueError, "ambiguous DAMPEN_POWER"):
+                    project(before)
+
     def test_action_checkpoint_is_not_replaced_by_unobservable_terminal(self):
         with tempfile.TemporaryDirectory() as temp:
             path, fixture = self.checkpoint_recording(Path(temp), already_observed=True)

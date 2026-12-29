@@ -72,6 +72,24 @@ theorem driver_paused_blocks_both (d : Driver) (id : Nat) (choice : PendingCardC
   have ne : d.pending ≠ [] := by intro eq; simp [eq] at h
   simp [Driver.canFlush, Driver.postPlayComplete, ne]
 
+/-- The automatic readiness batch reserves exactly one fresh ID per roster
+    position, independent of who was alive or had a playable turn. -/
+theorem driver_enemy_ready_id_range (d : Driver) (h : d.awaitingFlush = true) (id : Nat) :
+    d.queues.nextActionId ≤ id ∧ id < d.enemyReadyQueues.nextActionId ↔
+      ∃ slot : Fin d.combat.players.length, id = d.queues.nextActionId + slot.val := by
+  simp only [Driver.enemyReadyQueues, h, ↓reduceIte]
+  constructor
+  · intro bounds
+    exact ⟨⟨id - d.queues.nextActionId, by omega⟩, (Nat.add_sub_of_le bounds.1).symm⟩
+  · rintro ⟨slot, rfl⟩
+    omega
+
+/-- Outside the flush barrier no readiness batch can consume an ID, even
+    when everyone has ended their turn but a post-play choice is pending. -/
+theorem driver_before_flush_preserves_queue (d : Driver) (h : d.awaitingFlush = false) :
+    d.enemyReadyQueues = d.queues := by
+  simp [Driver.enemyReadyQueues, h]
+
 /-- An action resumed immediately or buffered for later always gets a new ID. -/
 theorem party_resume_fresh (qs : ActionQueueSet) (old : Nat) (h : old < qs.nextActionId) :
     old < (qs.resumeAction old).2 ∧
@@ -84,10 +102,24 @@ theorem party_resume_fresh (qs : ActionQueueSet) (old : Nat) (h : old < qs.nextA
     any queued answer (including one for another seat or a later reservation). -/
 theorem automatic_resume_preserves_stream (p : PendingCardChoice) (cs : CombatState)
     (stream : ChoiceStream) (ha : p.automatic = true) (ids : List CardInstanceId) (tail : ChoiceStream)
-    (h : p.selection cs stream = .ok (ids, tail)) : ids = p.candidates ∧ tail = stream := by
+    (sync next : PlayerChoiceSynchronizer) (h : p.selection cs stream sync = .ok (ids, tail, next)) :
+    ids = p.candidates ∧ tail = stream ∧ next = sync := by
   unfold PendingCardChoice.selection at h
   simp only [ha, ↓reduceIte] at h
   split at h <;> cases h <;> simp
+
+/-- A replay answer logged on receipt selects the original power offer by index
+    and consumes the input without a second log entry or cursor advance. -/
+theorem replay_power_choice_once (p : PendingCardChoice) (cs : CombatState)
+    (sync : PlayerChoiceSynchronizer) (offers : List (CardInstance × PowerInstance × Nat))
+    (idx : Nat) (offer : CardInstance × PowerInstance × Nat)
+    (ha : p.action = .choosePower offers) (valid : offers[idx]? = some offer)
+    (received : sync.recordedChoices.find? (fun (pid, id, _) => pid == p.chooser && id == p.choiceId) =
+      some (p.chooser, p.choiceId, .index idx)) :
+    p.selection cs [(p.chooser, p.choiceId, .index idx)] sync = .ok ([offer.1.instanceId], [], sync) := by
+  simp [PendingCardChoice.selection, PendingCardChoice.automatic, ha,
+    PlayerChoiceSynchronizer.consumeFromStream, valid, received]
+  rfl
 
 /-- A queued automatic pick excludes both a player answer and either flush path. -/
 theorem automatic_hook_blocks_answer_and_flush (d : Driver) (id : Nat) (p : PendingCardChoice)

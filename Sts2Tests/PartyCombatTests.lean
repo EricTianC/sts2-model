@@ -38,14 +38,16 @@ private def endOrder : Except String Bool := do
   let z ← y.act env 0 .endTurn
   let t ← z.act env 1 .endTurn
   let barrier ← z.toDriver.step env 2 (.endPlayerTurn true)
-  let after ← barrier.advanceTurn env []
+  let after ← { barrier with queues := barrier.enemyReadyQueues }.advanceTurn env []
   return (PartyBattle.act { b with combat.shuffleRng := none } env 0 .endTurn).toOption.isNone &&
     (x.act env 1 .endTurn).toOption.isNone && (y.act env 1 .undoEndTurn).toOption.isNone &&
     barrier.awaitingFlush && !(barrier.step env 2 .undoEndPlayerTurn).isOk &&
     !(z.toDriver.advanceTurn env []).isOk && !(after.advanceTurn env []).isOk &&
     after == t.toDriver &&
     y.combat.allies == b.combat.allies && z.combat.roundNumber == b.combat.roundNumber &&
-    t.combat.roundNumber == b.combat.roundNumber + 1 && t.queues.nextActionId == 4 &&
+    t.combat.roundNumber == b.combat.roundNumber + 1 &&
+    barrier.queues.nextActionId == b.queues.nextActionId + 4 &&
+    t.queues.nextActionId == barrier.queues.nextActionId + b.combat.players.length &&
     t.combat.turnReady.isEmpty && t.queues.queues.all (·.actions.isEmpty) &&
     t.combat.allies.all (fun p => b.combat.allies.any fun a => a.id == p.id && a.currentHp > p.currentHp)
 
@@ -114,6 +116,8 @@ private def down : Except String Bool := do
     b.combat.players.map (·.isActiveForHooks) == [false, true] &&
     b.combat.turnReady.any (fun r => r.playerId == 1 && r.readyToEnd && !r.canBackOut) &&
     (b.act env 0 .undoEndTurn).toOption.isNone && (b.act env 0 .endTurn).toOption.isNone &&
+    -- Only one player presses End, but both peers still join phase two.
+    lost.queues.nextActionId == b.queues.nextActionId + 1 + b.combat.players.length &&
     lost.outcome == .defeat && lost.combat.allies.all Creature.isDead && !lost.queues.isInCombat &&
     lost.combat.players.all (!·.isActiveForHooks) &&
     (lost.act env 1 .endTurn).toOption.isNone

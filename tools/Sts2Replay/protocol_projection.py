@@ -51,7 +51,66 @@ def _card_state(c: Record) -> Record:
             "exhaust_on_next_play": c["exhaust_on_next_play"]}
 
 
-def _power_state(p: Record, arrows: dict[int, int], cards: dict[int, int]) -> Record:
+def _card_indices(cs: Record) -> dict[int, int | None]:
+    cards = {}
+    for player in cs["players"]:
+        for pile in player["piles"].values():
+            for card in pile:
+                iid = card["instance_id"]
+                cards[iid] = card["combat_card_index"] if type(iid) is int and iid not in cards else None
+    return cards
+
+
+def _card_index(cards: dict[int, int | None], iid: int, name: str) -> int:
+    index = cards.get(iid)
+    if type(index) is not int or not 0 <= index < 2**32:
+        raise ValueError(f"unresolved {name} card:{iid}")
+    return index
+
+
+def _card_values(name: str, field: str, data: Record, cards: dict[int, int | None]) -> Record:
+    values = data.pop(field, None)
+    if not isinstance(values, dict):
+        raise ValueError(f"missing or invalid {name}.{field}")
+    result = {}
+    for key, value in values.items():
+        if not key.startswith("card:") or not key[5:].isdecimal():
+            raise ValueError(f"unresolved {name} card {key}")
+        index = str(_card_index(cards, int(key[5:]), name))
+        if index in result or type(value) is not int:
+            raise ValueError(f"invalid {name}.{field} entry for {key}")
+        result[index] = value
+    return result
+
+
+# DampenPower.cs:29–35,58–68 keeps the original CardModel even after a transform.
+# NetCombatCardDb.cs:33–49,102–123 never reassigns its index within the fight.
+DampenCards = dict[tuple[int, int], dict[int, int]]
+
+
+def remember_dampened_cards(cs: Record, history: DampenCards) -> None:
+    for creature in cs["creatures"]:
+        for power in creature["powers"]:
+            if power["entry"] != "DAMPEN_POWER":
+                continue
+            levels = (power.get("internal_data") or {}).get("downgradedCardsToOldUpgradeLevels")
+            if not isinstance(levels, dict) or not levels:
+                continue
+            saved = history.setdefault((creature["combat_id"], power["instance_id"]), {})
+            cards = _card_indices(cs)
+            for iid in cards:
+                if f"card:{iid}" in levels:
+                    index = _card_index(cards, iid, power["entry"])
+                    if saved.setdefault(iid, index) != index:
+                        raise ValueError(f"ambiguous DAMPEN_POWER card:{iid}")
+            by_index = {index: iid for iid, index in saved.items()}
+            if len(by_index) != len(saved) or any(
+                    index in by_index and by_index[index] != iid for iid, index in cards.items()):
+                raise ValueError("ambiguous DAMPEN_POWER combat card index")
+
+
+def _power_state(p: Record, arrows: dict[int, int], cards: dict[int, int | None],
+                 dampened: DampenCards | None) -> Record:
     data = dict(p.get("internal_data") or {})
     data.pop("_type", None)
     state = {"skip": p["skip_next_duration_tick"]}
@@ -77,12 +136,13 @@ def _power_state(p: Record, arrows: dict[int, int], cards: dict[int, int]) -> Re
         state["stolen"] = stolen
     elif name == "DAMPEN_POWER":
         state["casters"] = sorted(c["combat_id"] for c in data.pop("casters"))
-        levels = {}
-        for key, value in data.pop("downgradedCardsToOldUpgradeLevels").items():
-            if not key.startswith("card:") or not key[5:].isdecimal():
-                raise ValueError(f"unresolved Dampen card {key}")
-            levels[str(cards[int(key[5:])])] = value
-        state["levels"] = levels
+        if dampened is not None:
+            cards = dampened.get((p["owner_combat_id"], p["instance_id"]), {})
+        state["levels"] = _card_values(name, "downgradedCardsToOldUpgradeLevels", data, cards)
+    elif name in ("AFTERIMAGE_POWER", "CALAMITY_POWER", "GRAVITY_POWER", "MONOLOGUE_POWER",
+                  "OBLIVION_POWER", "SERPENT_FORM_POWER", "STORM_POWER", "STRANGLE_POWER", "SUBROUTINE_POWER"):
+        # CardModel.cs:2123–2163: choices can pause between capture and AfterCardPlayed.
+        state["amountsForPlayedCards"] = _card_values(name, "amountsForPlayedCards", data, cards)
     elif name == "INTERCEPT_POWER":
         state["coveredCreatures"] = [c["combat_id"] for c in data.pop("coveredCreatures")]
     elif name == "NIGHTMARE_POWER":
@@ -103,9 +163,8 @@ def _power_state(p: Record, arrows: dict[int, int], cards: dict[int, int]) -> Re
     elif name == "JUGGLING_POWER":
         state["cardToClone"] = data.pop("cardToClone") is not None
     elif name == "ENCORE_POWER":
-        state["cardsBeingPlayed"] = [cards[c["instance_id"]] for c in data.pop("cardsBeingPlayed")]
-    # Dictionary claims exist only inside an unfinished card play. Never trust a
-    # checkpoint containing a transient reference we cannot identify independently.
+        state["cardsBeingPlayed"] = [_card_index(cards, c["instance_id"], name) for c in data.pop("cardsBeingPlayed")]
+    # Other transient references still require an independent worker projection.
     for key, value in data.items():
         if key in ("amountsForPlayedCards", "playedCards", "autoPlayingCards", "cardsAndClones"):
             if value not in ([], {}):
@@ -122,7 +181,8 @@ def _monster_state(c: Record) -> Record:
             "intends_to_attack": monster["intends_to_attack"], "intents": [v["intent_type"] for v in move["intents"]]}
 
 
-def observed(snapshot: Record, outcome: str, base_run_state: Record | None = None) -> Record:
+def observed(snapshot: Record, outcome: str, base_run_state: Record | None = None, *,
+             dampened: DampenCards | None = None) -> Record:
     if base_run_state is not None:
         snapshot = protocol.normalize_snapshot(snapshot, base_run_state)
     cs = snapshot["combat_state"]
@@ -132,14 +192,13 @@ def observed(snapshot: Record, outcome: str, base_run_state: Record | None = Non
     result["escaped_creatures"] = [[c["combat_id"], c["model_id"].split(".")[1], c["current_hp"]]
                                    for c in cs["escaped_creatures"]]
     arrows = {a["instance_id"]: i for p in cs["players"] for i, a in enumerate(p["arrows"])}
-    cards = {c["instance_id"]: c["combat_card_index"] for p in cs["players"]
-             for pile in p["piles"].values() for c in pile}
+    cards = _card_indices(cs)
     for c in cs["creatures"]:
         result["creatures"][str(c["combat_id"])] = {
             "model": c["model_id"].split(".")[1], "block": c["block"], "current_hp": c["current_hp"],
             "max_hp": c["max_hp"], "powers": _powers(c)}
         creature = result["creatures"][str(c["combat_id"])]
-        creature["power_state"] = [_power_state(p, arrows, cards) for p in c["powers"]]
+        creature["power_state"] = [_power_state(p, arrows, cards, dampened) for p in c["powers"]]
         if c.get("monster"):
             creature["monster"] = _monster_state(c)
     for p in cs["players"]:

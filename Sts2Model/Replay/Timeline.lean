@@ -451,7 +451,7 @@ def replayStep (env : EffectEnv) (st : TimelineState) (ev : TimelineEvent) : Tim
             | some oldId =>
                 match st.combat, pendingForAction st oldId with
                 | some cs, some pending =>
-                    match pending.selection cs st.choiceStream with
+                    match pending.selection cs st.choiceStream st.choiceSync with
                     | .error e => { st with cardChoiceError := some e }
                     | .ok _ =>
                         let (qs1, _) := st.queueSet.resumeAction oldId

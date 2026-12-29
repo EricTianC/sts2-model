@@ -332,9 +332,22 @@ private def simpletonSelection : Bool := Id.run do
   let raised := (applyPower base (vanillaBehaviorRegistry base) tangled 101 Dec.one (some 200)).1
   let curious := mkPow 2 101 "CURIOUS_POWER" 3
   let reduced := (applyPower base (vanillaBehaviorRegistry base) curious 101 (Dec.ofNat 3) (some 101)).1
+  -- A lethal first pick leaves a singleton for the same listener to sample.
+  -- The ending guard prevents a second play and a second target selection.
+  let lethal := fun entry => Id.run do
+    let cards := [strike, mkCard! "STRIKE_DEFECT" 1 11]
+    let start := mkState [mkPlayer 1 101 0 0 cards]
+      [mkAlly 101 1 70 0 [mkPow 1 101 entry 2]] [mkEnemy 200 6]
+    let .ok result := execPlayerTurnEndPhaseOne vanillaEffectEnv start | return false
+    let played := result.history.filterMap fun
+      | .cardPlayStarted _ _ play => some play.cardId
+      | _ => none
+    return result.outcome == .victory && played == [10 + (rng.nextInt 2).1] &&
+      result.combat.combatCardSelectionRng == some ((rng.nextInt 2).2.nextInt 1).2 &&
+      result.combat.rng == (start.rng.nextInt 1).2
   -- Without modifiers the two basics tie. Tangled raises Strike to 2; Curious makes Demon Form free.
   return picked base (if (rng.nextInt 2).1 == 0 then strike else defend) &&
-    picked raised defend && picked reduced form
+    picked raised defend && picked reduced form && lethal "SIMPLETON_POWER" && lethal "STAMPEDE_POWER"
 
 private def checkAutoPhasesAndMultiplayer : Bool :=
   -- 1. BOMBARDMENT (Early) vs MAYHEM_POWER (AutoPrePlay): Bombardment fires before Mayhem

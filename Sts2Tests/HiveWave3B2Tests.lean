@@ -355,9 +355,9 @@ private def infestedPrismVitalSparkAndTaintedTest : Bool :=
 private def knowledgeDemonChoicesAndCycleTest : Bool :=
   let cs0 := mkState [mkPlayer 1 101 "IRONCLAD" 3 1 [] (mkDrawFiller 20)]
     [mkAlly 101 1 400 400] [mkEnemy 200 "KNOWLEDGE_DEMON" 379 379]
-  let rejects := fun stream =>
+  let rejects := fun stream expected =>
     match execEnemyTurnHeadless vanillaEffectEnv cs0 0 stream with
-    | .error msg => msg == "missing or invalid player choice for player 1"
+    | .error msg => msg == expected
     | .ok _ => false
   let reserved := execEnemyTurnResumable vanillaEffectEnv cs0 0 [(1, 7, .index 0)] { nextChoiceIds := [(1, 7)] }
   let synced := match reserved with
@@ -388,8 +388,10 @@ private def knowledgeDemonChoicesAndCycleTest : Bool :=
   let td9 := enemyTurn! (stepTurns 3 td5) [(1, 0, .index 0)]
   let dreadDisint := [td1, td5, td9].map fun s =>
     ((s.findCreature 101).getD default).getPowerAmount (ModelId.mkPower "DISINTEGRATION_POWER")
-  rejects [] && rejects [(1, 0, .index 2)] && rejects [(1, 0, .skipped)] &&
-    rejects [(1, 1, .index 0)] && synced &&
+  rejects [] "missing card choice for player 1, choice 0" &&
+    rejects [(1, 0, .index 2)] "invalid power choice index" &&
+    rejects [(1, 0, .skipped)] "expected power choice index" &&
+    rejects [(1, 1, .index 0)] "missing card choice for player 1, choice 0" && synced &&
     d1 == 6 && d2 == 13 && demonAfterPonder.currentHp == 330 &&
     demonAfterPonder.getPowerAmount (ModelId.mkPower "STRENGTH_POWER") == 2 &&
     sloth2 == 3 && d3 == 14 && waste == 1 && creatureMove t13 200 == "SLAP_MOVE" &&
