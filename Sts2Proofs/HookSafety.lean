@@ -79,6 +79,32 @@ theorem snapshot_cons_skips_dead (r : ListenerRef) (rest : List ListenerRef) (cs
     runSnapshotHooks (r :: rest) cs step = runSnapshotHooks rest cs step := by
   simp [runSnapshotHooks, hDead]
 
+/-- A live global grant enables the observer even when the card lacks the local keyword. -/
+theorem before_play_global_keyword (cs : CombatState) (reg : BehaviorRegistry) (hook : HookBehavior)
+    (ctx : ListenerCtx) (card : CardInstance) (play : CardPlay) (subs : List (ModId × ModelId))
+    (kw : CardKeyword) (requires : hook.beforeCardPlayedRequiresKeyword = some kw)
+    (ref : ListenerRef) (live : ref ∈ snapshotCombatListeners cs subs)
+    (grant : ((reg ref.modelId).tryModifyKeywordsInCombat (resolveListenerCtx cs ref) cs card).contains kw = true) :
+    beforeCardPlayedEffects cs reg hook ctx card play subs = hook.beforeCardPlayed ctx cs card play := by
+  have active : cardHasKeywordInCombat cs reg card kw subs = true :=
+    Bool.or_eq_true_iff.mpr (.inr (List.any_eq_true.mpr ⟨ref, live, grant⟩))
+  simp [beforeCardPlayedEffects, requires, active]
+
+/-- Without a local keyword or a live grant, a previously eligible card cannot consume the power. -/
+theorem before_play_missing_keyword (cs : CombatState) (reg : BehaviorRegistry) (hook : HookBehavior)
+    (ctx : ListenerCtx) (card : CardInstance) (play : CardPlay) (subs : List (ModId × ModelId))
+    (kw : CardKeyword) (requires : hook.beforeCardPlayedRequiresKeyword = some kw)
+    (absent : card.hasKeyword kw = false)
+    (noneLive : ∀ ref ∈ snapshotCombatListeners cs subs,
+      ((reg ref.modelId).tryModifyKeywordsInCombat (resolveListenerCtx cs ref) cs card).contains kw = false) :
+    beforeCardPlayedEffects cs reg hook ctx card play subs = [] := by
+  have inactive : cardHasKeywordInCombat cs reg card kw subs = false := by
+    rw [cardHasKeywordInCombat, absent, Bool.false_or, List.any_eq_false]
+    intro ref live
+    rw [noneLive ref live]
+    decide
+  simp [beforeCardPlayedEffects, requires, inactive]
+
 /-- Banshee's Cry discounts exactly once for its owner's currently Ethereal card,
     regardless of how many local or global sources grant the keyword. -/
 theorem bansheesCry_live_discount (cs : CombatState) (reg : BehaviorRegistry)

@@ -144,6 +144,32 @@ private def testFreeCardPowers : Bool :=
     !aFinal.hasPower (ModelId.mkPower "FREE_POWER_POWER") &&
     !aFinal.hasPower (ModelId.mkPower "VEILPIERCER_POWER")
 
+private def testHexedFreeCards : Bool := Id.run do
+  let p := mkPlayer 1 101 "IRONCLAD" 1 (hand := [mkCard! "SLICE" 1 20, mkCard! "BASH" 1 21])
+  let ally := mkAlly (powers := [mkPow 10 "VEILPIERCER_POWER" 101 2, mkPow 11 "SPIRIT_OF_ASH_POWER" 101 4])
+  let start := mkState [p] [ally] [mkEnemy 200]
+  let hex := mkGenPower "HEX_POWER" .debuff .single .none false
+  let active := (applyPower start (vanillaBehaviorRegistry start) hex 101 (Dec.ofNat 2) (some 200)).1
+  let slice := execPlayCardHeadless vanillaEffectEnv active 1 20 (some 200)
+  let bash := execPlayCardHeadless vanillaEffectEnv slice.combat 1 21 (some 200)
+  let free := ModelId.mkPower "VEILPIERCER_POWER"
+  return slice.accepted && (findC slice.combat 101).getPowerAmount free == 1 &&
+    bash.accepted && !(findC bash.combat 101).hasPower free && (findC bash.combat 101).block == 8 &&
+    ((bash.combat.findPlayer 1).bind (·.combatState)).any (·.energy == 1) &&
+    (pilesOf bash.combat 1).discard.all (fun c => !c.hasKeyword .ethereal)
+
+private def testStretchWithoutOsty : Bool := Id.run do
+  let p := mkPlayer 1 101 "FOOL" 2 (hand := [mkCard! "BONE_SHARDS" 1 20, mkCard! "DEFEND_FOOL" 1 21])
+  let ally := mkAlly 101 1 "FOOL" (powers := [mkPow 10 "STRETCH_POWER" 101 7])
+  let shards := execPlayCardHeadless vanillaEffectEnv (mkState [p] [ally] [mkEnemy 200]) 1 20 none
+  let owner := findC shards.combat 101
+  let some power := owner.getPower stretchPowerId | return false
+  let defend := execPlayCardHeadless vanillaEffectEnv shards.combat 1 21 none
+  return shards.accepted && owner.block == 0 && power.amount == 7 &&
+    (StretchPlay.fromData power.internalData).isNone &&
+    power.internalData.getInt? InternalKey.stretchStartedAmount == some 7 &&
+    defend.accepted && (findC defend.combat 101).block == 12 && !(findC defend.combat 101).hasPower stretchPowerId
+
 -- 5. Feral returns up to Amount 0-cost non-dupe Attacks to top of hand and resets at turn start
 private def testFeral : Bool :=
   let a1c := mkCard! "SLICE" 1 20
@@ -247,9 +273,25 @@ private def testIterationAndPagestorm : Bool :=
   let aPage := mkAlly 101 1 "NECROBINDER" 70 70 0 (powers := [mkPow 11 "PAGESTORM_POWER" 101 1])
   let csP0 := mkState [pPage] [aPage] [mkEnemy 200]
   let (csP1, _) := drawCards csP0 (vanillaBehaviorRegistry csP0) 1 1
+  -- Hex grants Ethereal dynamically. The chain reaches the hand cap on both
+  -- paths; only the first draw is part of the ordinary turn-start batch.
+  let chain := fun (interactive : Bool) =>
+    let cards := (List.range 11).map fun i => mkCard! "DEFEND_SILENT" 1 (30 + i)
+    let player := mkPlayer 1 101 "SILENT" 3 (draw := cards)
+    let powers := if interactive then mkPow 12 "HELLRAISER_POWER" 101 1 :: aPage.powers else aPage.powers
+    let start := mkState [player] [mkAlly 101 1 "SILENT" (powers := powers)] [mkEnemy 200]
+    let hex := mkGenPower "HEX_POWER" .debuff .single .none false
+    let active := (applyPower start (vanillaBehaviorRegistry start) hex 101 (Dec.ofNat 2) (some 200)).1
+    let (after, _, _, _) := runEffectM vanillaEffectEnv active (some 1) 101 none none 0 []
+      (discard (EffectM.drawFor 1 5 true))
+    let draws := after.history.toList.filterMap fun
+      | .cardDrawn _ _ id fromHand _ => some (id, fromHand)
+      | _ => none
+    draws == (List.range 10).map (fun i => (30 + i, i == 0)) &&
+      (pilesOf after 1).draw.map (·.instanceId) == [40]
   (pilesOf csI1 1).hand.map (·.instanceId) == [20, 23] &&
     (pilesOf csI2 1).hand.map (·.instanceId) == [20, 23, 21] &&
-    (pilesOf csP1 1).hand.map (·.instanceId) == [22, 25]
+    (pilesOf csP1 1).hand.map (·.instanceId) == [22, 25] && chain false && chain true
 
 -- 11. Juggling clones the 3rd Attack played this turn Amount times to hand and resets at turn end
 private def testJuggling : Bool :=
@@ -365,6 +407,8 @@ def allPowerWave6CTests : List (String × Bool) :=
   , ("wave6c_encore_play_limit_and_turn_end_removal", testEncore)
   , ("wave6c_ensemble_teammate_free_cost_and_decrement", testEnsemble)
   , ("wave6c_free_attack_free_power_and_veilpiercer", testFreeCardPowers)
+  , ("wave6c_veilpiercer_and_spirit_of_ash_use_live_hex", testHexedFreeCards)
+  , ("wave6c_stretch_keeps_last_capture_without_osty", testStretchWithoutOsty)
   , ("wave6c_feral_zero_cost_attack_return_and_reset", testFeral)
   , ("wave6c_nostalgia_first_attack_or_skill_to_draw_top", testNostalgia)
   , ("wave6c_gravity_and_oblivion_capture_and_expiry", testGravityAndOblivion)

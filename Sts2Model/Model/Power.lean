@@ -56,9 +56,9 @@ def StretchPlay.fromData (d : InternalData) : Option StretchPlay := do
 def StretchPlay.toPatches (v : Option StretchPlay) : List (String × Option InternalVal) :=
   match v with
   | none =>
+      -- StretchPower.cs:99–109 releases the play, not its last captured amount.
       [ (InternalKey.stretchCardId, none)
       , (InternalKey.stretchPlayIndex, none)
-      , (InternalKey.stretchStartedAmount, none)
       , (InternalKey.stretchUsed, none) ]
   | some sp =>
       [ (InternalKey.stretchCardId, some (.nat sp.cardId))

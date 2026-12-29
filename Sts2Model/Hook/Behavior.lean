@@ -429,6 +429,7 @@ structure HookBehavior where
   modifyEnergyCostInCombat :
     ListenerCtx → CardInstance → Dec → Dec :=
     fun _ _ c => c
+  modifyEnergyCostInCombatLateRequiresKeyword : Option CardKeyword := none
   modifyEnergyCostInCombatLate :
     ListenerCtx → CardInstance → Dec → Dec :=
     fun _ _ c => c
@@ -447,6 +448,7 @@ structure HookBehavior where
     fun _ _ _ _ _ count => count
   afterModifyingCardPlayCount : ListenerCtx → CardInstance → List HookEffect := fun _ _ => []
   captureBeforeCardPlayed : ListenerCtx → CombatState → CardInstance → Option Int := fun _ _ _ => none
+  beforeCardPlayedRequiresKeyword : Option CardKeyword := none
   beforeCardPlayed : ListenerCtx → CombatState → CardInstance → CardPlay → List HookEffect := fun _ _ _ _ => []
   /-- Gate ordinary AfterCardPlayed effects on the played card's live keywords, not its history. -/
   afterCardPlayedRequiresKeyword : Option CardKeyword := none
@@ -511,6 +513,8 @@ structure HookBehavior where
   afterCardGeneratedPile : ListenerCtx → CombatState → CardInstance → Option Player → List CardGeneratedPileStep :=
     fun _ _ _ _ => []
   afterShuffle : ListenerCtx → Player → List ShuffleHookEffect := fun _ _ => []
+  /-- Gate ordinary draw reactions on live combat keywords after the early pass. -/
+  afterCardDrawnRequiresKeyword : Option CardKeyword := none
   afterCardDrawn : ListenerCtx → CombatState → CardInstance → Bool → List HookEffect := fun _ _ _ _ => []
   afterCardDrawnPile : ListenerCtx → CombatState → CardInstance → Bool → List CardPileHookStep :=
     fun _ _ _ _ => []

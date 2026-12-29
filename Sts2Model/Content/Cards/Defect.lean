@@ -828,7 +828,14 @@ def defectCardsChunk2 : List CardDef := [
   , upgradeOps := some [.damage (Dec.ofInt 1)]
   , onPlay := some (effSpec fun up => do
       EffectM.attack .chosenTarget (Dec.ofInt (if up then 14 else 13))
-      let _ ← EffectM.draw (if up then 2 else 1))
+      -- RocketPunch.cs:29–32 reads Cards after the attack: killing Dampen's
+      -- last caster can restore this very instance while it is in Play.
+      let ctx ← EffectM.getCtx
+      let cs ← EffectM.getCombat
+      let upgraded := match ctx.cardPlay, ctx.cardSource with
+        | some play, some source => (cs.cardAtPlayFinish play source).upgradeLevel != 0
+        | _, _ => up
+      let _ ← EffectM.draw (if upgraded then 2 else 1))
   , hooks := some (fun _ => rocketPunchBehavior) },
   { id := "SCAVENGE"
   , className := "Scavenge"

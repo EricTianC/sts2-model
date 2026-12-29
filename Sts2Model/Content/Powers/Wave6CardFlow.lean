@@ -120,12 +120,16 @@ private def feralBehavior : HookBehavior :=
           else []
       | _ => [] }
 
-private def ownerFreeCardBehavior (pred : CardInstance → Bool) (cs : CombatState) : HookBehavior :=
+private def ownerFreeCardBehavior (onlyType : Option CardType) (keyword : Option CardKeyword)
+    (cs : CombatState) : HookBehavior :=
   let applies (state : CombatState) (ctx : ListenerCtx) (card : CardInstance) : Bool :=
-    pred card && (state.findPlayer card.ownerId).any (fun p => ctx.ownerId == some p.creatureId) &&
-      inHandOrPlay state card
-  { modifyEnergyCostInCombatLate := fun ctx card amount =>
+    onlyType.all (· == card.cardType) &&
+      (state.findPlayer card.ownerId).any (fun p => ctx.ownerId == some p.creatureId) && inHandOrPlay state card
+  -- VeilpiercerPower.cs:18–68 reads Card.Keywords independently at cost and at play.
+  { modifyEnergyCostInCombatLateRequiresKeyword := keyword
+  , modifyEnergyCostInCombatLate := fun ctx card amount =>
       if applies cs ctx card then Dec.zero else amount
+  , beforeCardPlayedRequiresKeyword := keyword
   , beforeCardPlayed := fun ctx state card _ =>
       match ctx.ref with
       | .power owner iid _ => if applies state ctx card then [.decrementPower owner iid] else []
@@ -267,11 +271,11 @@ private def orbitBehavior : HookBehavior :=
       | _ => [] }
 
 private def pagestormBehavior : HookBehavior :=
-  { afterCardDrawnPile := fun ctx cs card _ =>
+  { afterCardDrawnRequiresKeyword := some .ethereal
+  , afterCardDrawnPile := fun ctx cs card _ =>
       match ctx.ownerId with
       | some owner =>
-          if (cs.findPlayer card.ownerId).any (·.creatureId == owner) &&
-              card.hasKeyword .ethereal && ctx.amount > 0 then
+          if (cs.findPlayer card.ownerId).any (·.creatureId == owner) && ctx.amount > 0 then
             [.draw card.ownerId ctx.amount.toNat]
           else []
       | none => [] }
@@ -319,10 +323,11 @@ private def songPathBehavior : HookBehavior :=
       | none => [] }
 
 private def spiritOfAshBehavior : HookBehavior :=
-  { beforeCardPlayed := fun ctx cs card _ =>
+  { beforeCardPlayedRequiresKeyword := some .ethereal
+  , beforeCardPlayed := fun ctx cs card _ =>
       match ctx.ownerId with
       | some owner =>
-          if (cs.findPlayer card.ownerId).any (·.creatureId == owner) && card.hasKeyword .ethereal then
+          if (cs.findPlayer card.ownerId).any (·.creatureId == owner) then
             [.gainBlock owner (Dec.ofInt ctx.amount) BlockProps.nonCardUnpowered]
           else []
       | none => [] }
@@ -393,8 +398,8 @@ def wave6CardFlowPowerEntries : List (String × (CombatState → HookBehavior)) 
   , ("ENCORE_POWER", fun _ => encoreBehavior)
   , ("ENSEMBLE_POWER", ensembleBehavior)
   , ("FERAL_POWER", fun _ => feralBehavior)
-  , ("FREE_ATTACK_POWER", ownerFreeCardBehavior (·.cardType == .attack))
-  , ("FREE_POWER_POWER", ownerFreeCardBehavior (·.cardType == .power))
+  , ("FREE_ATTACK_POWER", ownerFreeCardBehavior (some .attack) none)
+  , ("FREE_POWER_POWER", ownerFreeCardBehavior (some .power) none)
   , ("GRAVITY_POWER", fun _ => gravityBehavior)
   , ("HELLRAISER_POWER", fun _ => hellraiserBehavior)
   , ("ITERATION_POWER", fun _ => iterationBehavior)
@@ -412,7 +417,7 @@ def wave6CardFlowPowerEntries : List (String × (CombatState → HookBehavior)) 
   , ("SUBROUTINE_POWER", fun _ => subroutineBehavior)
   , ("TANGLED_POWER", tangledBehavior)
   , ("THE_SEALED_THRONE_POWER", fun _ => theSealedThroneBehavior)
-  , ("VEILPIERCER_POWER", ownerFreeCardBehavior (·.hasKeyword .ethereal))
+  , ("VEILPIERCER_POWER", ownerFreeCardBehavior none (some .ethereal))
   ]
 
 def wave6CardFlowPowerIds : List String :=

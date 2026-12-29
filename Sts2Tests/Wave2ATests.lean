@@ -282,11 +282,24 @@ private def checkReactiveHooksWave2A : Bool :=
   let rpCostReduced := ((playerPiles rBoost.combat).hand.find? (·.instanceId == 10)).getD rp
   let rRp := execPlayCardHeadless vanillaEffectEnv rBoost.combat 1 10 (some 200) -- costs 1 (remaining 1), draws 2
   let rpInDiscard := ((playerPiles rRp.combat).discard.find? (·.instanceId == 10)).getD rp
+  -- The unupgraded 13 damage must finish before the draw count is read.
+  let punch := fun hp =>
+    let initial := mkState [mkPlayer 1 101 2 0 [rp] [d1, d2]] [mkAlly 101 1] [mkEnemy 200 hp, mkEnemy 201]
+    let dampen := { (mkGenPower "DAMPEN_POWER" .debuff .none .none false) with
+      internalData := InternalData.empty.setNatList InternalKey.dampenCasters [200] }
+    let active := (applyPower initial (vanillaBehaviorRegistry initial) dampen 101 Dec.one (some 200)).1
+    execPlayCardHeadless vanillaEffectEnv active 1 10 (some 200)
+  let lethal := punch 13
+  let survived := punch 14
   let rpOk := rBoost.accepted && rRp.accepted &&
     cardCost rBoost.combat rpCostReduced == 1 &&
     (findCreature rRp.combat 200).currentHp == 66 && -- 80 - 14 = 66
     (playerPiles rRp.combat).hand.length == 2 &&
-    cardCost rRp.combat rpInDiscard == 2
+    cardCost rRp.combat rpInDiscard == 2 &&
+    lethal.accepted && (playerPiles lethal.combat).hand.map (·.instanceId) == [20, 21] &&
+    (playerPiles lethal.combat).discard.any (fun c => c.instanceId == 10 && c.upgradeLevel == 1) &&
+    survived.accepted && (findCreature survived.combat 200).currentHp == 1 &&
+    (playerPiles survived.combat).hand.map (·.instanceId) == [20]
   -- 5. MELANCHOLY: reduces cost on confirmed death (`CreatureCmd.cs:635`: `wasRemovalPrevented: false`,
   --    even for Reattach segments where removal is skipped), and reduces again on next confirmed death
   let mel := mkCard! "MELANCHOLY" 1 10

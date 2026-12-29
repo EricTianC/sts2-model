@@ -409,6 +409,8 @@ def dispatchAfterCardDrawnM {m : Type → Type} [Monad m] (cs : CombatState) (re
   for ref in snapshotCombatListeners cs modSubscribers do
     if containsListener s ref then
       let hook := reg ref.modelId
+      if let some kw := hook.afterCardDrawnRequiresKeyword then
+        if !cardHasKeywordInCombat s reg card kw modSubscribers then continue
       s := executeHookEffects s reg (hook.afterCardDrawn (resolveListenerCtx s ref) s card fromHandDraw) modSubscribers
       for step in hook.afterCardDrawnPile (resolveListenerCtx s ref) s card fromHandDraw do
         match step with
@@ -474,7 +476,9 @@ def drawCards (cs : CombatState) (reg : BehaviorRegistry) (pid : PlayerId)
     (count : Nat) (fromHandDraw : Bool := false)
     (modSubscribers : List (ModId × ModelId) := []) :
     CombatState × List CardInstance :=
-  drawCardsDepth 8 cs reg pid count fromHandDraw modSubscribers
+  -- A full hand of Ethereal cards can each request another draw, including
+  -- the final attempt rejected by the hand cap (CardPileCmd.cs:1032–1037).
+  drawCardsDepth (PlayerPiles.maxCardsInHand + 1) cs reg pid count fromHandDraw modSubscribers
 
 /-- Resolve the entire series before its first BeforeCardPlayed. Only modifiers
     that changed the count receive the consumption callback, in listener order. -/
@@ -809,7 +813,8 @@ def captureCardPlayObservers (cs : CombatState) (reg : BehaviorRegistry) (card :
     let captured := match ref with
       | .power _ id _ => (hook.captureBeforeCardPlayed ctx state card).elim amounts (fun n => (id, n) :: amounts)
       | _ => amounts
-    (executeHookEffects state reg (hook.beforeCardPlayed ctx state card play) subs, captured)) (cs, [])
+    let effects := beforeCardPlayedEffects state reg hook ctx card play subs
+    (executeHookEffects state reg effects subs, captured)) (cs, [])
   (started, { play with capturedPowerAmounts := revAmounts.reverse })
 
 /-- Each segment gets its own identity, while captured resources and the

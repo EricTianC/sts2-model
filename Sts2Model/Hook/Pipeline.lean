@@ -211,6 +211,13 @@ def modifyHpLost (cs : CombatState) (reg : BehaviorRegistry)
   let listeners := (snapshotCombatListeners cs modSubscribers).map (resolveListenerCtx cs)
   modifyHpLostWithListeners cs listeners reg target amount props dealer cardSource phases
 
+/-- CardModel.cs:626–631,1302–1329: global grants are live, not local card mutations. -/
+def cardHasKeywordInCombat (cs : CombatState) (reg : BehaviorRegistry) (card : CardInstance)
+    (kw : CardKeyword) (modSubscribers : List (ModId × ModelId) := []) : Bool :=
+  card.hasKeyword kw ||
+    (snapshotCombatListeners cs modSubscribers).any fun ref =>
+      ((reg ref.modelId).tryModifyKeywordsInCombat (resolveListenerCtx cs ref) cs card).contains kw
+
 /-- Ref: `Hook.ModifyEnergyCostInCombat`. -/
 def modifyEnergyCostInCombat (cs : CombatState) (reg : BehaviorRegistry)
     (card : CardInstance) (originalCost : Dec)
@@ -219,7 +226,12 @@ def modifyEnergyCostInCombat (cs : CombatState) (reg : BehaviorRegistry)
   else
     let listeners := (snapshotCombatListeners cs modSubscribers).map (resolveListenerCtx cs)
     let c1 := listeners.foldl (fun acc ctx => (reg ctx.ref.modelId).modifyEnergyCostInCombat ctx card acc) originalCost
-    listeners.foldl (fun acc ctx => (reg ctx.ref.modelId).modifyEnergyCostInCombatLate ctx card acc) c1
+    listeners.foldl (fun acc ctx =>
+      let hook := reg ctx.ref.modelId
+      if hook.modifyEnergyCostInCombatLateRequiresKeyword.all
+          (fun kw => cardHasKeywordInCombat cs reg card kw modSubscribers) then
+        hook.modifyEnergyCostInCombatLate ctx card acc
+      else acc) c1
 
 /-- Ref: `Hook.ModifyStarCost`. -/
 def modifyStarCost (cs : CombatState) (reg : BehaviorRegistry)
@@ -403,11 +415,12 @@ def shouldPlayerResetEnergy (cs : CombatState) (reg : BehaviorRegistry) (player 
   let listeners := (snapshotCombatListeners cs modSubscribers).map (resolveListenerCtx cs)
   (evalShouldAll listeners fun ctx => (reg ctx.ref.modelId).shouldPlayerResetEnergy ctx player).1
 
-def cardHasKeywordInCombat (cs : CombatState) (reg : BehaviorRegistry) (card : CardInstance)
-    (kw : CardKeyword) (modSubscribers : List (ModId × ModelId) := []) : Bool :=
-  card.hasKeyword kw ||
-    (snapshotCombatListeners cs modSubscribers).any fun ref =>
-      ((reg ref.modelId).tryModifyKeywordsInCombat (resolveListenerCtx cs ref) cs card).contains kw
+def beforeCardPlayedEffects (cs : CombatState) (reg : BehaviorRegistry) (hook : HookBehavior)
+    (ctx : ListenerCtx) (card : CardInstance) (play : CardPlay) (subs : List (ModId × ModelId) := []) :
+    List HookEffect :=
+  if hook.beforeCardPlayedRequiresKeyword.all (fun kw => cardHasKeywordInCombat cs reg card kw subs) then
+    hook.beforeCardPlayed ctx cs card play
+  else []
 
 /-- Hook.cs:329–337 invokes each observer in order. Earlier observers may have
     changed the global keywords since CardPlayFinishedEntry was recorded. -/
