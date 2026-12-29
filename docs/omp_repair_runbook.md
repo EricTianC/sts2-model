@@ -1,76 +1,104 @@
-# OMP 差分修复手册（v0.115.0）
+# 单场差分：从签名到修复验收
 
-本手册只用于**明确授权的修复会话**。探索会话仍按 [Fuzz 手册](omp_fuzz_runbook.md) 只读运行。主控先读 `AGENTS.md` 和 [协作规约](collaboration.md)，核对任务卡、版本与文件所有权。不要同时向同一档案写入或同时构建。原始档案、`reference/`、本地报告、构建产物均不提交。
+本手册处理 `campaign` 的**单场战斗签名**。归因可以在[只读探索](omp_fuzz_runbook.md)期间做；签发、修改和结案需要明确的修复授权，按[协作规约](collaboration.md)分配文件和构建权限。`natural_run` 在单场批次中只比较首战；显式启用 `continuous: true` 的整局报告走[整局回放与归档](../tools/Sts2Replay/README.md)，不能以首战通过代替整局复验。
 
-## 1. 主控选择证据，不自动认领全部签名
+## 1. 先决定证据能否用于修复
+
+从仓库根目录操作，同一档案只允许一个写入者。选定实际档案后查看分流结果：
 
 ```bash
 C=.agent_works/campaigns/v01150
 uv run python -m tools.Sts2Replay.campaign repair-status --dir "$C"
 ```
 
-按 `next-tasks --mode triage` 模板在 `triage/reports/<sig_id>.json` 提交一个对象。保留 `sig_id`、`hit_count`、`revision`，填写 `layer`、`cause`（稳定的小写 snake_case 名）、`finding`（首个分歧或错误证据）与 `plan`（如何证伪）。`TRIAGED` 仅表示结构检查通过。旧 Markdown、空白、过期报告不生效；查看 `repair-status` 的 `report_error`。新增同签名样本或结案后复发须按新模板重新核对。旧版只凭重放写入的 `FIXED` 需重新审查。
+| `route` | 下一步 |
+| --- | --- |
+| `recapture` | 查 `missing`、`quarantined`。找回原始文件，或保留原样本并按原请求另批重采；不覆盖历史录像、不补写哈希。请求非法时修正输入，作为新场景统计。 |
+| `triage`、`unknown` | 按下节核对全组。证据不足或同一签名下根因混杂时列出待查证据或拆分依据。 |
+| `scenario`、`oracle`、`protocol`、`timeout` | 分别查输入、原生宿主、协议恢复与比较、超时。不要为这类问题签发模型改动。 |
+| `lean_review`、`design_review` | 前者复核模型归因，后者还须裁决统一原语。两者都不表示已授权写入。 |
+| `closed` | 查看 `review` 和 `last_check`；后续复发须重新归因。 |
 
-`layer` 取 `content`、`shared_rule`、`lifecycle`、`structural_gap` 或 `protocol`、`oracle`、`scenario`、`timeout`、`unknown`。后五类不签发 Lean 任务。根因混杂或证据不足用 `unknown`，在 `plan` 中列出待拆样本或待查证据。不要把状态恢复或时序取样错误派给模型。
+录像必须有入库时的[可信采集证据](omp_fuzz_runbook.md)，且留存文件与登记摘要一致。补审不改账本，重放通过也不能补足原始证据。没有可用录像的原版执行错误，应回到批次请求及错误记录排查。
 
-模型类还须填写 `native`（仓库相对路径 `reference/sts2/…cs:行号`）、`transition`（何时改变哪些状态）、`change` 和 `retain`（键为 `Sts2Model/…lean:行号`、值为改动或保留理由的对象，前者不能为空）、`positive`（另一入口/内容）与 `negative`（不触发情形）。`content` 限一个内容写点。缺共享原语时选 `structural_gap`，另填 `primitive` 并由主控明确加 `--approve-structure`。签发时检查源文件和行号存在；语义、旁路和入口清单是否完整仍由主控判断。
-
-先看 `repair-status` 的 `quarantined`。未通过独立采集审计、无历史证据或留存内容发生变化时，不得派发模型修复，不凭重放结果结案。保留原样本，按相同请求重录；若请求本身非法，修生成器后按新场景统计。
-
-一次只处理一个根因。可重复 `--sig`，但层次、根因、原版入口和共享原语必须一致，且迁移与保留清单不得冲突。`--allow-file` 中的模型文件必须恰好覆盖 `change`，测试和证明文件另行授权。只有结构裁决需要新模块时，报告另填 `new_module` 路径，并同时授权该文件与 `Sts2Model.lean`（仅追加导入）。下例仅说明格式：
-
-```bash
-uv run python -m tools.Sts2Replay.campaign next-tasks --mode repair --dir "$C" \
-  --sig sig_102bb39ca2 --allow-file Sts2Model/Command/CardCmd.lean \
-  --allow-file Sts2Tests/Combat.lean
-```
-
-签发会写 `tasks/repair/` 并在签名账本登记任务、报告快照和白名单，不启动 Agent、不修改模型。重新签发后必须重新复验。白名单不是 OS 沙箱；不得授权目录、通配符、汇总重排或裁判代码。
-
-### 动手前：按状态转换归因
-
-先用一句话写出“谁在何时改变哪些状态，哪些相似操作不改变它们”。按 C# 入口和行号列出对应的 Lean 写入点（含普通执行、续体恢复、批量与基础命令），逐项注明应迁移或保留的理由。签名只用来找证据：不同签名可能同源，同一签名也可能要拆单。
-
-- **内容差异**：仅某项内容的数值或语句错误，留在内容层。
-- **共享规则错误**：已有统一入口，修入口，检查调用者；不在卡牌或角色上加例外。
-- **结构缺口**：原版一处保证不变量，Lean 却依赖多个调用者手动补同一副作用，或另有绕过入口。停止实现，先向主控提交写入清单、最小原语、保留的反例和文件边界，获裁决后按同一契约迁移。不得先分发若干独立的症状修复。
-
-例如 `CardPile.AddInternal` 对应 `addToCombatPile`：抽牌、生成、转交、变形和战中洗牌都提交实际入堆操作；移除、仅重排与战前克隆不同。若新增一种入堆方式还要单独记得检查 `Shoot`，说明规则仍未收拢。
-
-## 2. OMP 派发与求助
-
-主控为 Astra 时，使用已有 `task`（DeepSeek）派发候选实现；先核对 `/agents` 实际模型。只传 `prompt_md`、本机 NixOS/项目环境限制和独占边界。Agent 必须主动阅读仓库规范和任务文件。不同根因仅在文件不相交时并行，8 GB 主机只允许一条构建或回放命令。不要为每次工具调用启动 Advisor。
-
-子代理通过 `write agent://Main` 按需咨询主控，消息写明签名、C#/Lean 文件行号、实际错误、已尝试方案及需要裁决的具体问题。不要用 `?progress` 请求答复。主控以 `write agent://<子代理 ID>` 回应；无消息能力时子代理直接报告阻塞。越界前停手，主控重新审核并签发文件清单。涉及 RNG、Hook 顺序、实例身份或续体恢复时先确认设计；同一问题两次没有进展就升级。
-
-主控或独立 `reviewer` 复核 C# 语义、修改范围与共享调用点。禁止把协议、Oracle、黄金值、已有断言、签名账本交给实现者修改。验收不能仅依赖子代理的自报结果。
-
-## 3. 主控独立验收
-
-**规则验收与录像验收分开记录。** 主控独立复核转换契约与全部入口，检查直接写入是否绕开共享原语、回调顺序变化或不必要的新抽象。至少用另一入口或另一内容验证同一规则，并检查一个不应触发的反例；涉及核心不变量时核查定理与公理依赖。`recheck` 的 `verified` 只是本次全组可信录像通过的签名，不会自动结案。
-
-在**修复会话**内按仓库规约构建更新的 `sts2sim`，检查受影响的见证、调用方及必要的定理与公理依赖。离线复验直接使用 `.lake/build/bin/sts2sim`，不会替你构建。先核对目标签名，再检查留存录像中是否有回归：
+## 2. 按状态转换归因
 
 ```bash
-uv run python -m tools.Sts2Replay.campaign recheck --dir "$C" --sig sig_102bb39ca2
-uv run python -m tools.Sts2Replay.campaign recheck --dir "$C" --all-traces
+uv run python -m tools.Sts2Replay.campaign next-tasks --dir "${C:?}" --mode triage
 ```
 
-默认重放未关闭的可复验签名；`--sig` 复验该签名的全部样本；`--all-traces` 还包括已关闭、原 MATCH 和 INCOMPLETE 留存样本。原版执行失败而没有录像的场景需单独调查。每次报告包含 Oracle、Lean 二进制和协议身份；`state/last_recheck.json` 只存最近一次，需留档时将标准输出重定向到独立本地文件。
-
-- `VERIFIED`：录像整场匹配，有原分歧检查点时还须已通过该点。`trusted: false` 只供对照，不能用于验收。
-- `STILL_FAILING` / `CHANGED`：原问题仍在或症状变化，不能销账。
-- `BLOCKED`：未到达原失败位置、缺录像、读取失败或超时。`PARTIAL`：只有未完战斗的一致前缀。
-- `UNMASKED`：原检查点通过，但后续出现新分歧；将新证据加入归因队列，不自动关闭旧签名。
-
-退出码 1 表示仍有未通过的签名、回归、缺失或阻塞等；全库仍有历史失败时按逐样本结果对比，不能仅看退出码。`--all-traces` 的 `state/replayed.json` 是当前构建在留存语料上的覆盖快照，不重写历史批次统计。主控确认没有新回归后才能集成，之后再切回只读探索。
-
-### 仅主控：显式结案
-
-最后一次检查必须是当前批次、当前构建的 `recheck --all-traces`。按签发时的 `task_id` 写本地审查 JSON；`reviewer` 为独立审查者，`positive`、`negative` 写实际用例、运行结果和观察到的状态差异，`bypass` 写迁移和保留入口复核结果。非 `content` 还须在 `proofs` 写明定理与公理检查，或说明不涉及核心不变量的理由。不得照抄归因建议代替运行结果。
+从 `prompt_md` 取全组样本和模板。`triage/clusters/` 的代表样本只是线索。逐条核对原请求、首个错误检查点 `seq`、原版观察和 Lean 预测；需要时将 `TRACE` 设为对应的本地录像路径，用当前构建复现：
 
 ```bash
-uv run python -m tools.Sts2Replay.campaign accept-repair --dir "$C" --review .agent_works/review.json
+uv run python -m tools.Sts2Replay.differential "${TRACE:?}" --combat 1
 ```
 
-只有已签发的整组报告仍一致、全部目标样本可信且通过、无回归、缺档、阻塞、症状变化或新暴露的后续分歧，才会一起写入 `FIXED`。已知的其他签名仍失败不等于目标失败。工具校验证据绑定和审查字段，不认证操作者身份、不代替代码审查。已结案签名复现、丢失或录像被替换时，复验会撤销结案，旧报告不能直接复用。
+先写清楚：**谁在何时改变哪些状态，哪些相似操作不改变它们？** 对照本地同版本 C#，检查普通执行、选择续体、批量处理和直接调用基础命令的路径，区分状态本身错误与取样时点不同。例如核对 `CardPile.AddInternal` 时，检查各入口是否通过 `addToCombatPile` 完成实际入堆；仅重排、移除或战前克隆不能一概触发入堆副作用。
+
+在 `triage/reports/<sig_id>.json` 写一个 JSON 对象：
+
+- 原样保留模板的 `sig_id`、`hit_count`、`revision`。填 `layer`、稳定的小写 snake_case `cause`、首个差异或错误证据 `finding`、可证伪的 `plan`。非模型层用 `scenario`、`oracle`、`protocol`、`timeout` 或 `unknown`。
+- 只有 `DIVERGED` 和 `UNSUPPORTED` 可归入模型层。另填 `native`（仓库相对路径 `reference/sts2/…cs:行号`）、`transition`（触发条件、时序、写入）、`positive`（另一入口或内容）与 `negative`（不触发的反例）。
+- 模型层的 `change` 和 `retain` 均为对象，键为 `Sts2Model/…lean:行号`，值为迁移或保留理由。`change` 非空，无保留入口时 `retain` 用 `{}`，两者不能重叠。
+
+| 模型 `layer` | 选择依据 |
+| --- | --- |
+| `content` | 单项内容的数值或语句有误，仅一个 `Sts2Model/Content/` 写点。 |
+| `shared_rule` | 已有共享入口，修正该入口并检查调用者，不在各张卡上追加特例。 |
+| `lifecycle` | 阶段、回调顺序或续体恢复有误，明确保存和恢复的状态。 |
+| `structural_gap` | 原版集中保证的规则在模型中依赖多处手动补写，或存在旁路。另填 `primitive`，提出能覆盖这些路径的最小统一原语，先裁决再实现。 |
+
+重新查看 `repair-status`。`TRIAGED` 代表报告通过结构检查，不证明根因；被拒时查 `report_error`。新增样本或结案后复发时，按新模板重新核对全组，不能只改计数。
+
+## 3. 明确授权一次修复
+
+由负责人选定一个根因。下例中 `SIG` 为已归因的签名 ID，`MODEL` 为 `change` 对应的仓库相对文件路径，`TEST` 为获准添加见证的测试文件：
+
+```bash
+uv run python -m tools.Sts2Replay.campaign next-tasks --dir "${C:?}" --mode repair \
+  --sig "${SIG:?}" --allow-file "${MODEL:?}" --allow-file "${TEST:?}"
+```
+
+- 同源签名可重复 `--sig`。各报告的 `layer`、`cause`、`native`、`primitive` 和 `new_module` 必须一致，迁移和保留清单不能冲突。签发会检查文件与行号存在，语义和入口是否完整仍需人工核对。
+- 逐个 `--allow-file` 列出授权的 Lean 文件。模型文件必须恰好覆盖 `change`，测试和证明单独授权。`structural_gap` 需明确批准后加 `--approve-structure`；确需新模块时报告填 `new_module`，额外授权该文件和仅用于追加导入的 `Sts2Model.lean`。
+- 签发写入 `tasks/repair/` 和账本，返回 `task_id`、`prompt_md`、`allowed_files`，不代为修改源码。文件清单不是沙箱。不要修改比较器、协议、Oracle、黄金值、已有断言、原始语料或签名账本来消除差异。发现需要越界或改动契约时，先重新审查和签发，之后重新复验。
+
+## 4. 分开验收规则和录像
+
+**规则验收。** 独立审查者对照原版确认全部迁移与保留入口，检查是否绕过共享原语，特别留意 RNG 消耗、实例身份和回调时序。实际运行跨入口正例和不触发的反例，核对受影响的调用方；涉及核心不变量时检查相关定理和公理依赖。记录实际状态与预期的差异，不用归因报告代替检查结果。
+
+**录像复验。** 按项目规约构建更新后的 `sts2sim`。`recheck` 使用已有 `.lake/build/bin/sts2sim`，不构建、不启动 .NET，但会更新档案。先检查单个签名的所有样本，再复验留存语料：
+
+```bash
+uv run python -m tools.Sts2Replay.campaign recheck --dir "${C:?}" --sig "${SIG:?}"
+```
+
+```bash
+uv run python -m tools.Sts2Replay.campaign recheck --dir "${C:?}" --all-traces
+```
+
+不带选择参数时只复验未关闭的可重放签名。`--all-traces` 还包含已关闭签名、原 `MATCH` 和 `INCOMPLETE` 等留存样本。每次都覆盖 `state/last_recheck.json`；全留存复验另写 `state/replayed.json` 覆盖快照，不重算历史批次。
+
+先查逐样本 `trusted`，为 `false` 时只作诊断。再对照 `old_seq`、`new_seq` 与 `verdict`：
+
+| 判定 | 含义 |
+| --- | --- |
+| `VERIFIED` | 整场匹配；若原有失败检查点，该点也必须实际比较通过。 |
+| `STILL_FAILING` / `CHANGED` | 原症状仍在，或变成其他症状。不能结案。 |
+| `BLOCKED` | 缺录像、读取失败、超时，或未能复验原失败位置。 |
+| `PARTIAL` | 仅有未完战斗的一致前缀。 |
+| `UNMASKED` | 原失败检查点已通过，但后面暴露了新的分歧。核对 `unmasked` 和新签名，重新归因。 |
+
+退出码 1 表示存在未通过签名、回归、缺档、`CHANGED` 或 `BLOCKED`。按报告区分目标和其他历史失败。`verified` 列出本次整组可信样本通过的签名，不自动结案；已关闭签名复发或留存证据失效时，复验可重新打开它。
+
+## 5. 整组结案
+
+负责人确认最近一次复验为当前轮次、Oracle 身份和验证器版本的 `recheck --all-traces`。目标组必须仍与签发快照一致、全部样本可信且通过；全留存报告不得有回归、缺档、阻塞、症状变化或后续新分歧。其他已知签名仍为 `STILL_FAILING` 不等于目标失败。
+
+将独立审查结果写入档案内一个新的本地 JSON 文件，`REVIEW` 指向该文件。填写签发的 `task_id`、独立审查者 `reviewer`、实际正反例及结果 `positive` 和 `negative`、迁移与保留入口核查 `bypass`。非 `content` 另填 `proofs`，列出定理与公理检查结果，或说明不涉及核心不变量的理由。
+
+```bash
+uv run python -m tools.Sts2Replay.campaign accept-repair --dir "${C:?}" --review "${REVIEW:?}"
+```
+
+成功后整组写为 `FIXED`。工具校验审查字段与证据绑定，不认证审查者身份，也不代替代码审查。原版文件、工作档案、录像、审查报告和构建产物不提交。
