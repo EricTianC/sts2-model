@@ -143,6 +143,8 @@ def _power_state(p: Record, arrows: dict[int, int], cards: dict[int, int | None]
                   "OBLIVION_POWER", "SERPENT_FORM_POWER", "STORM_POWER", "STRANGLE_POWER", "SUBROUTINE_POWER"):
         # CardModel.cs:2123–2163: choices can pause between capture and AfterCardPlayed.
         state["amountsForPlayedCards"] = _card_values(name, "amountsForPlayedCards", data, cards)
+    elif name == "RUPTURE_POWER":
+        state["playedCards"] = _card_values(name, "playedCards", data, cards)
     elif name == "INTERCEPT_POWER":
         state["coveredCreatures"] = [c["combat_id"] for c in data.pop("coveredCreatures")]
     elif name == "NIGHTMARE_POWER":

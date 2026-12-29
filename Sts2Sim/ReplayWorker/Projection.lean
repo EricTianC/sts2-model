@@ -83,6 +83,16 @@ private def powerState (net : CardInstanceId → Except String Nat)
     | "AFTERIMAGE_POWER" | "CALAMITY_POWER" | "GRAVITY_POWER" | "MONOLOGUE_POWER" | "OBLIVION_POWER"
     | "SERPENT_FORM_POWER" | "STORM_POWER" | "STRANGLE_POWER" | "SUBROUTINE_POWER" => do
       pure [("amountsForPlayedCards", ← playedAmounts net pending p)]
+    | "RUPTURE_POWER" => do
+      -- RupturePower.cs:41–64: each active card holds its own accumulated
+      -- Strength, including zero until the first hit. This is not a captured stack count.
+      let played ← d.entries.filterMapM fun (key, value) => do
+        unless key.startsWith InternalKey.rupturePlayedCardPrefix do return none
+        let some id := (key.drop InternalKey.rupturePlayedCardPrefix.length).toString.toNat?
+          | throw "invalid Rupture card"
+        let .int amount := value | throw "invalid Rupture amount"
+        return some (toString (← net id), toJson amount)
+      pure [("playedCards", Json.mkObj played)]
     | "DAMPEN_POWER" => do
       let levels ← d.entries.filterMapM fun (key, value) => do
         unless key.startsWith InternalKey.dampenLevelPrefix do return none

@@ -277,6 +277,38 @@ class CombatReplayTest(WorkerTestCase):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 protocol_projection.observed(snap, "ongoing")
 
+    def test_rupture_holds_each_nested_play_until_brand_resumes(self):
+        snap = make_snapshot(players=[{"character": "IRONCLAD", "card_over": {"RUPTURE": {"upgrade": 1}},
+                                       "draw": ["RUPTURE", "HAVOC", "BRAND", "DEFEND_IRONCLAD", "STRIKE_IRONCLAD", "BRAND"]}])
+        # Havoc.cs:21 and Brand.cs:41–49: the inner Brand loses HP before the
+        # exhaust choice. The other Brand in hand must not receive its Strength.
+        steps = [{"stepId": 1, "kind": "begin"},
+                 {"stepId": 2, "kind": "play_card", "player": 1, "card": 0, "entry": "RUPTURE", "target": None},
+                 {"stepId": 3, "kind": "play_card", "player": 1, "card": 1, "entry": "HAVOC", "target": None},
+                 {"stepId": 4, "kind": "answer", "player": 1, "choice": 7, "result": {"type": "cards", "ids": [2]}}]
+        response = self.call_worker(request_from_snapshot(snap, steps))
+        self.assertNotIn("error", response)
+        frames = replay_compare.states(response)
+        heroes = [frames[i]["creatures"]["0"] for i in (2, 3, 4)]
+        self.assertEqual([c["power_state"][0]["playedCards"] for c in heroes], [{}, {"1": 0, "5": 2}, {}])
+        self.assertEqual(heroes[1]["powers"], [{"entry": "RUPTURE_POWER", "amount": 2}])
+        self.assertEqual(heroes[2]["powers"][-1], {"entry": "STRENGTH_POWER", "amount": 3})
+
+        cs = snap["combat_state"]
+        piles = cs["players"][0]["piles"]
+        cards = piles["Draw"]
+        piles.update(Hand=cards[2:5], Play=[cards[1], cards[5]], Draw=[])
+        held = {f"card:{cards[1]['instance_id']}": 0, f"card:{cards[5]['instance_id']}": 2}
+        cs["creatures"][0]["powers"] = [{
+            "entry": "RUPTURE_POWER", "id": "POWER.RUPTURE_POWER", "amount": 2, "instance_id": 77,
+            "owner_combat_id": 0, "instance_type": "None", "skip_next_duration_tick": False,
+            "applier_combat_id": 0, "target_combat_id": None, "internal_data": {"playedCards": held}}]
+        observed = protocol_projection.observed(snap, "ongoing")["creatures"]["0"]["power_state"]
+        self.assertEqual(observed, heroes[1]["power_state"])
+        held["card:9999"] = 0
+        with self.assertRaisesRegex(ValueError, "unresolved RUPTURE_POWER card:9999"):
+            protocol_projection.observed(snap, "ongoing")
+
     def test_possession_compares_refunds_without_rounding_or_accepting_gains(self):
         snap = make_snapshot()
         for name, field in (("POSSESS_STRENGTH_POWER", "stolenStrength"), ("POSSESS_SPEED_POWER", "stolenDexterity")):
