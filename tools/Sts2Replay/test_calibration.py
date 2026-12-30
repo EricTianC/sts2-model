@@ -2,6 +2,7 @@
 
 import copy
 import json
+from decimal import Decimal
 from pathlib import Path
 import tempfile
 import unittest
@@ -31,6 +32,21 @@ class CalibrationTest(unittest.TestCase):
         self.assertEqual(cal._answer(answer, pending)["combat_card_indices"], [8])
         with self.assertRaises(cal.Unsupported):
             cal._answer(dict(answer, choice_id=5), pending)
+
+    def test_card_reward_uses_native_set_and_reserved_alternative_index(self):
+        selected = {"player_net_id": "1", "set_id": 7, "reward_index": 0, "reward": {"reward_type": "Card"}}
+        choice = {"player_net_id": "1", "choice_id": 12, "choice_type": "Index", "indexes": [3]}
+        action = {"kind": "claim_reward", "set_id": 7, "reward_index": 0, "card_index": 3}
+        response = {"observation": {"reward_set_id": 7, "pending_choice": None,
+                    "rewards": [{"reward_type": "Card", "pending": True}],
+                    "state_snapshot": {"synchronizer_ids": {"choice_ids": [12]}}},
+                    "legal_actions": {"actions": [dict(action, alternative="SKIP"), dict(action, card_index=2)]}}
+        self.assertEqual(cal._claim(selected, response, choice), action)
+        for bad in (dict(choice, choice_id=11), dict(choice, indexes=[4]), dict(choice, indexes=[True])):
+            with self.assertRaises(ValueError):
+                cal._claim(selected, response, bad)
+        with self.assertRaises(cal.Unsupported):
+            cal._claim(dict(selected, set_id=6), response, choice)
 
     def test_legal_card_target_and_resume(self):
         action = {"action_class": "PlayCardAction", "owner_id": "1", "state": "WaitingForExecution",
@@ -126,6 +142,70 @@ class CalibrationTest(unittest.TestCase):
         report = self._report([ui, next_ui], [native, other])
         self.assertEqual(report["first_unexplained_divergence"]["ui_seq"], 2)
         self.assertTrue(report["first_unexplained_divergence"]["path"].endswith(".instance_id"))
+
+    def test_fractional_preview_mixed_with_rng_and_missing_terminal_event(self):
+        card = {"dynamic_vars": {"Block": {"base": 5, "preview": Decimal("3.75")}}}
+        turn = self._frame("action_before_execute", action={"card_snapshot": card})
+        turn["state_snapshot"]["combat_state"] = {"creatures": [{"monster": {"rng": {"counter": 12}}}]}
+        after = copy.deepcopy(turn)
+        after["seq"] = 2
+        native = copy.deepcopy([turn, after])
+        for row in native:
+            row["payload"]["action"]["card_snapshot"]["dynamic_vars"]["Block"]["preview"] = 5
+        native[1]["state_snapshot"]["combat_state"]["creatures"][0]["monster"]["rng"]["counter"] += 1
+        native[1]["combat_step_idx"] += 1
+        end = dict(self._frame("run_ended", is_victory=False), seq=3)
+        report, slots = {"recorder_schema": "sts2_ideal.recorder.v2"}, []
+        cal._compare(iter([turn, after, end]), iter(native), report, slots.append)
+        self.assertEqual([s["bucket"] for s in slots],
+                         ["presentation_only_frames", "unexplained_frames", "missing_oracle_frames"])
+        self.assertEqual(report["frames_matched"], 0)
+        self.assertEqual(report["presentation"]["card_preview"]["frames"], 2)
+        self.assertEqual(report["unexplained_by_category"]["rng"]["frames"], 1)
+        self.assertEqual(report["unexplained_by_category"]["rng_at_different_position"]["first"]["ui_seq"], 2)
+        self.assertEqual(report["missing_oracle_events"], {"run_ended": 1})
+        self.assertEqual(report["first_unexplained_divergence"]["path"], "combat_step_idx")
+
+    def test_payload_shape_and_changed_action_result_are_not_state_or_strict_matches(self):
+        first = self._frame("reward_resolved", success=True)
+        second = copy.deepcopy(first)
+        second["seq"] = 2
+        native = [dict(row, payload={"reward_index": 1, "success": row["seq"] == 1}) for row in (first, second)]
+        report = self._report([first, second], native)
+        measured = report["ignoring_presentation"]["by_ui_event"]["reward_resolved"]
+        self.assertEqual(report["frames_matched"], 0)
+        self.assertEqual((measured["payload_only"], measured["payload_keys_only"]), (2, 1))
+        self.assertEqual((measured["same_position_state_and_rng_equal"], measured["same_position_payload_equal"]), (2, 0))
+
+    def test_animation_track_does_not_hide_monster_damage(self):
+        setup = self._frame("combat_setup")
+        fields = {"pressureBuildupIdx": 2, "steamEruptionDamage": 9}
+        setup["state_snapshot"]["combat_state"] = {"creatures": [
+            {"model_id": "MONSTER.WATERFALL_GIANT", "combat_id": 1, "monster": {"custom_fields": fields}}]}
+        oracle = copy.deepcopy(setup)
+        fields["pressureBuildupIdx"] += 1
+        self.assertEqual(self._report([setup], [oracle])["presentation_only_frames"], 1)
+        fields["steamEruptionDamage"] += 1
+        report = self._report([setup], [oracle])
+        self.assertEqual(report["presentation_only_frames"], 0)
+        self.assertTrue(report["first_unexplained_divergence"]["path"].endswith(".steamEruptionDamage"))
+
+    def test_counter_flash_requires_equal_gameplay_counter_and_valid_display(self):
+        frame = self._frame("combat_history_entry", history_entry={})
+        relic = {"id": "RELIC.LETTER_OPENER", "instance_id": 17, "status": "Normal", "display_amount": 3,
+                 "dynamic_vars": {"Cards": {"base": 3}}, "custom_fields": {"skillsPlayedThisTurn": 8, "isActivating": True}}
+        frame["state_snapshot"]["run_state"]["players"] = [{"relics": [relic]}]
+        oracle = copy.deepcopy(frame)
+        other = oracle["state_snapshot"]["run_state"]["players"][0]["relics"][0]
+        other.update(instance_id=42, status="Active", display_amount=2)
+        other["custom_fields"]["isActivating"] = False
+        report = self._report([frame], [oracle])
+        self.assertEqual((report["frames_matched"], report["presentation_only_frames"]), (0, 1))
+        other["status"] = "Normal"
+        self.assertEqual(self._report([frame], [oracle])["presentation"], {})
+        other["status"] = "Active"
+        other["custom_fields"]["skillsPlayedThisTurn"] = 5
+        self.assertEqual(self._report([frame], [oracle])["presentation"], {})
 
     def test_intent_animation_does_not_mask_repeats_or_missing_fields(self):
         ui = self._frame("combat_history_entry", history_entry={"move": {"intents": [

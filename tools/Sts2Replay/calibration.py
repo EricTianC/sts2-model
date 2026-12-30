@@ -9,14 +9,16 @@ import tempfile
 import zlib
 from collections import Counter
 from collections.abc import Callable, Iterator
+from contextlib import nullcontext
 from decimal import Decimal
-from itertools import chain, zip_longest
+from itertools import chain, takewhile, zip_longest
 from pathlib import Path
 from typing import Any
 
 if __package__:
-    from . import oracle_audit, protocol, recording
+    from . import campaign_store, oracle_audit, protocol, recording
 else:
+    import campaign_store
     import oracle_audit
     import protocol
     import recording
@@ -28,12 +30,16 @@ _MAP_ACTIONS = {"VoteForMapCoordAction", "MoveToMapCoordAction"}
 # subscribes to JustBeforeFinished in NonInteractiveMode. These are accounted
 # for separately, not matched to an unrelated adjacent headless snapshot.
 _UI_ONLY = {
-    "run_initialized_new", "run_ended", "run_cleanup", "map_changed",
-    "event_began", "event_vote_changed", "event_option_chosen", "card_select_cmd_choice",
+    "map_changed", "card_select_cmd_choice", "rewards_skipped_during_room_exit",
     "action_just_before_finished", "checksum_generated", "rng_consumed",
-    "rewards_set_began", "rewards_skipped_during_room_exit",
+    "rest_site_began", "rest_site_option_before", "rest_site_option_after",
+    "merchant_entered", "merchant_entry_purchased", "merchant_exited",
+    "treasure_votes_changed", "treasure_relics_awarded",
 }
 _SHARED = {
+    "run_initialized_new", "run_initialized_from_save", "run_ended", "run_cleanup",
+    "event_began", "event_vote_changed", "event_option_chosen", "rewards_set_began",
+    "reward_selected", "reward_resolved", "rewards_set_skipped",
     "run_started", "act_entered", "map_vote_changed", "room_entered", "room_exited", "combat_creatures_changed",
     "combat_setup", "combat_began", "combat_history_entry", "turn_started", "turn_ended",
     "player_ended_turn", "player_unended_turn", "about_to_switch_to_enemy_turn",
@@ -103,7 +109,8 @@ def _reset(row: Record) -> Record:
     if not isinstance(seed, str) or not seed.strip():
         raise ValueError("missing string_seed")
     # ActModel.GetRandomList is itself under calibration; never force its output via act1.
-    return {"mode": "natural_run", "seed": seed, "ascension": _nat(run["ascension_level"], "ascension_level"),
+    return {"mode": "natural_run", "continuous": True, "game_mode": run["game_mode"], "seed": seed,
+            "ascension": _nat(run["ascension_level"], "ascension_level"),
             "character": protocol.entry(player["character_id"], "CHARACTER"), "ui_unlock_state": _unlocks(run)}
 
 
@@ -199,11 +206,9 @@ def _step(row: Record, response: Record) -> Record | None:
         else:
             step["slot"] = _nat(a["potion_index"], "potion_index")
             match = step
-    elif kind in _SHARED or kind in _UI_ONLY:
+    elif kind in _SHARED or (kind in _UI_ONLY and not p.get("input_kind")):
         return None
     else:
-        # In particular, proceeding from the rewards screen is NOT picking,
-        # rerolling or skipping a reward. There is no worker API for those.
         raise Unsupported(f"unsupported RecorderMod event/decision {kind}")
     legal = [a for a in response["legal_actions"]["actions"] if all(
         type(a.get(k)) is type(v) and a[k] == v for k, v in match.items())]
@@ -219,13 +224,47 @@ def _step(row: Record, response: Record) -> Record | None:
     return step
 
 
-def _drive(client: Any, rows: Iterator[Record], result: Record) -> None:
-    reset = result["reset"]
-    response = client.reset(**reset)
+def _claim(selected: Record, response: Record, choice: Record | None = None) -> Record:
+    """CardReward reserves and resolves its synchronous choice inside claim_reward."""
+    obs = response["observation"]
+    index = _nat(selected["reward_index"], "reward_index")
+    set_id = _nat(selected["set_id"], "set_id")
+    if (selected["player_net_id"] != "1" or obs["reward_set_id"] != set_id
+            or obs["pending_choice"] is not None or index >= len(obs["rewards"])):
+        raise Unsupported("reward set, owner or index not offered")
+    reward = selected["reward"]
+    offer = obs["rewards"][index]
+    if reward["reward_type"] != offer["reward_type"] or offer["pending"] is not True:
+        raise Unsupported("reward kind changed or already claimed")
+    step = {"kind": "claim_reward", "set_id": set_id, "reward_index": index}
+    if choice is not None:
+        next_id, = obs["state_snapshot"]["synchronizer_ids"]["choice_ids"] or [0]
+        if (choice["player_net_id"] != "1" or _nat(choice["choice_id"], "choice_id") != next_id
+                or choice["choice_type"] != "Index"):
+            raise Unsupported("wrong reward choice owner, ID or type")
+        card, = choice["indexes"]
+        step["card_index"] = _nat(card, "card_index")
+    legal = [a for a in response["legal_actions"]["actions"]
+             if all(type(a.get(k)) is type(v) and a[k] == v for k, v in step.items())
+             and ("card_index" in a) == (choice is not None)]
+    if len(legal) != 1:
+        raise Unsupported("no unique native reward selection")
+    return step
+
+
+def _launch(client: Any, result: Record) -> Record:
+    response = client.reset(**result["reset"])
     if response["state_origin"] != "natural":
         raise ValueError("expected natural Oracle reset")
-    started = active = began = False
-    vote = None
+    result["capture_id"] = response["observation"]["capture_id"]
+    return response
+
+
+def _drive(client: Any, rows: Iterator[Record], result: Record) -> None:
+    reset = result["reset"]
+    response = _launch(client, result)
+    started = active = began = claimed = False
+    vote = reward = None
     battles = result["combats"]
     for row in rows:
         seq, kind = row["seq"], row["event_kind"]
@@ -267,20 +306,58 @@ def _drive(client: Any, rows: Iterator[Record], result: Record) -> None:
                     raise Unsupported("missing or conflicting UI map vote")
                 if action["action_class"] == "MoveToMapCoordAction":
                     vote = None
-        step = _step(row, response)
+        payload = row.get("payload", {})
+        if kind == "map_vote_changed" and response["observation"]["reward_set_id"] is not None:
+            # A later vote witnesses Proceed. Cleanup alone is not a request to skip.
+            proceed = {"kind": "proceed_rewards", "set_id": response["observation"]["reward_set_id"]}
+            if proceed not in response["legal_actions"]["actions"]:
+                raise Unsupported("cannot leave native reward screen")
+            result["inputs"].append({"seq": seq, "combat_index": row["combat_index"], **proceed})
+            response = client.step(**proceed)
+        if kind == "reward_selected":
+            if reward is not None:
+                raise Unsupported("another reward selected before resolution")
+            reward = payload
+            claimed = reward["reward"]["reward_type"] != "Card"
+            if not claimed:
+                continue
+            step = _claim(reward, response)
+        elif kind == "player_choice_received" and reward and not claimed:
+            step = _claim(reward, response, payload)
+            claimed = True
+        elif kind == "reward_resolved":
+            if (not reward or any(reward[k] != payload[k] for k in ("player_net_id", "set_id", "set_instance_id"))
+                    or reward["reward"]["reward_instance_id"] != payload["reward"]["reward_instance_id"]):
+                raise Unsupported("reward resolution identity changed")
+            if not claimed:
+                raise Unsupported("missing reward choice")
+            reward = None
+            continue
+        else:
+            step = _step(row, response)
         if step is None:
             continue
         if step["kind"] == "select_map_node":
             if vote is not None:
                 raise Unsupported("unresolved UI map vote")
             vote = (step["col"], step["row"])
+        if step["kind"] == "answer_choice":
+            step["choice_id"] = payload["choice_id"]
+            if "combat_card_indices" in step:
+                positions = {o["combat_card_index"]: o["option_index"]
+                             for o in response["observation"]["pending_choice"]["options"]}
+                step["option_indices"] = [positions[c] for c in step.pop("combat_card_indices")]
+            elif step.pop("skip", False):
+                step["option_indices"] = []
+        elif step["kind"] == "play_card":
+            step["entry"] = protocol.entry(payload["action"]["card_model_id"], "CARD")
         if active and kind in ("action_before_execute", "player_choice_received"):
             battles[-1]["choices" if kind == "player_choice_received" else "actions"] += 1
         result["inputs"].append({"seq": seq, "combat_index": row["combat_index"], **step})
         response = client.step(**step)
     obs = response["observation"]
-    if obs["pending_choice"] is not None or vote is not None:
-        raise Unsupported("missing UI choice or map execution")
+    if obs["pending_choice"] is not None or vote is not None or reward is not None:
+        raise Unsupported("missing UI choice, reward resolution or map execution")
     if not battles or active or obs["combat_index"] != len(battles) or obs["combat_ended"] is not True:
         raise Unsupported("missing completed battle or different Oracle combat count")
 
@@ -296,24 +373,36 @@ def _normalize_queue(snapshot: Record) -> None:
     for action in player["queued_actions"]:
         action.pop("summary", None)
 
-def _frames(rows: Iterator[Record], ui_only: Counter | None = None) -> Iterator[tuple[int, Record]]:
+
+def _frames(rows: Iterator[Record], ui_only: Counter | None = None,
+            oracle_only: Counter | None = None) -> Iterator[tuple[int, Record]]:
     checksums = 0
     for row in rows:
         seq, kind = row["seq"], row["event_kind"]
         p = row.get("payload", {})
         action = p.get("action")
         if ui_only is not None:
+            if "oracle_audit" in row:
+                raise Unsupported("Oracle export is not a UI recording")
+            if kind == "run_initialized_from_save":
+                checksums = 0
             if kind == "checksum_generated":
                 if _nat(p["checksum_id"], "checksum_id") != checksums:
                     raise ValueError(f"out-of-sequence checksum at seq {seq}")
                 checksums += 1
-            if kind in _UI_ONLY:
+            # Host cleanup emits a snapshot on reload, not when closing the worker.
+            if kind in _UI_ONLY or (kind == "run_cleanup" and not row.get("interrupted")):
                 ui_only[kind] += 1
                 continue
-        elif kind == "combat_ended":
-            issues = oracle_audit.terminal_health_issues(row["oracle_audit"])
-            if issues:
-                raise RuntimeError(f"unhealthy Oracle combat {row['combat_index']}: {issues}")
+        else:
+            if kind in ("combat_ended", "run_decision"):
+                issues = oracle_audit.terminal_health_issues(row["oracle_audit"])
+                if issues:
+                    raise RuntimeError(f"unhealthy Oracle {kind} at seq {seq}: {issues}")
+            if kind in ("run_decision", "queued_play_diagnostic"):
+                if oracle_only is not None:
+                    oracle_only[kind] += 1
+                continue
         if kind not in _SHARED:
             raise Unsupported(f"unknown native event {kind} at seq {seq}")
         snapshot = row["state_snapshot"]
@@ -338,7 +427,11 @@ def _frames(rows: Iterator[Record], ui_only: Counter | None = None) -> Iterator[
         if _nat(snapshot["synchronizer_ids"].pop("next_checksum_id"), "next_checksum_id") != checksums:
             raise ValueError(f"inconsistent checksum cursor at seq {seq}")
         _normalize_queue(snapshot)
-        if action:
+        if kind == "action_cancelled":
+            # The native audit still needs the original summary for its
+            # subsequent queued_play_diagnostic cancellation check.
+            p = {**p, "action": {k: v for k, v in action.items() if k != "summary"}}
+        elif action:
             action.pop("summary", None)
         if kind == "combat_history_entry":
             p = p["history_entry"]  # The UI and worker clear the active observer at different times.
@@ -370,7 +463,6 @@ class _Comparison:
             if isinstance(ui, list):
                 if len(ui) != len(native):
                     yield {"path": path, "ui_length": len(ui), "oracle_length": len(native)}
-                    return
                 for index, (left, right) in enumerate(zip(ui, native)):
                     yield from self.differences(left, right, f"{path}[{index}]")
                 return
@@ -383,7 +475,9 @@ class _Comparison:
             else:
                 yield {"path": path, "ui": str(ui), "oracle": str(native), "value_type": type(ui).__name__}
                 return
-            if forward.setdefault(ui, native) == native and reverse.setdefault(native, ui) == ui:
+            if forward.get(ui, native) == native and reverse.get(native, ui) == ui:
+                forward[ui] = native
+                reverse[native] = ui
                 return
         yield {"path": path, "ui": repr(ui)[:200], "oracle": repr(native)[:200],
                "ui_type": type(ui).__name__, "oracle_type": type(native).__name__}
@@ -392,10 +486,44 @@ class _Comparison:
 _INTENT_CACHE = re.compile(
     r"(?:state_snapshot\.combat_state\.creatures\[\d+\]\.monster\.next_move|payload\.move)"
     r"\.intents\[\d+\]\.fields\.cachedAnimationName")
-_DAMAGE_PREVIEW = re.compile(
+_PRESSURE_ANIMATION = re.compile(
+    r"state_snapshot\.combat_state\.creatures\[(\d+)\]\.monster\.custom_fields\.pressureBuildupIdx")
+_CARD_PREVIEW = re.compile(
     r"(?:state_snapshot\.combat_state\.players\[\d+\]\.piles\.\w+\[\d+\]|payload\.card|"
     r"(?:payload\.action|state_snapshot\.action_queues\.(?:currently_running_action|"
-    r"player_queues\[\d+\]\.queued_actions\[\d+\]))\.card_snapshot)\.dynamic_vars\.CalculatedDamage\.preview")
+    r"player_queues\[\d+\]\.queued_actions\[\d+\]))\.card_snapshot)\.dynamic_vars\.(\w+)\.preview")
+
+
+_RELIC_FLASH = re.compile(
+    r"state_snapshot\.run_state\.players\[(\d+)\]\.relics\[(\d+)\]\.(?:display_amount|status|custom_fields\.isActivating)")
+# These models share LetterOpener.cs:27-35,73-84,109-129: a fire-and-forget
+# DoActivateVisuals holds the counter at Cards for one second. Neither the
+# counter that triggers the effect nor the effect itself is cosmetic.
+_FLASH_COUNTER = {
+    "RELIC.LETTER_OPENER": "skillsPlayedThisTurn", "RELIC.KUNAI": "attacksPlayedThisTurn",
+    "RELIC.KUSARIGAMA": "attacksPlayedThisTurn", "RELIC.NUNCHAKU": "attacksPlayed",
+    "RELIC.IRON_CLUB": "cardsPlayed",
+}
+
+
+def _flash_matches(match: re.Match, a: Record, b: Record) -> bool:
+    player, index = map(int, match.groups())
+    left, right = (frame["state_snapshot"]["run_state"]["players"][player]["relics"][index] for frame in (a, b))
+    key = _FLASH_COUNTER.get(left.get("id"))
+    if not key or left["id"] != right.get("id"):
+        return False
+    for relic, flashing in ((left, True), (right, False)):
+        fields = relic.get("custom_fields") or {}
+        total = fields.get(key)
+        period = ((relic.get("dynamic_vars") or {}).get("Cards") or {}).get("base")
+        if (fields.get("isActivating") is not flashing or type(total) is not int
+                or type(period) is not int or period <= 0 or type(relic.get("display_amount")) is not int):
+            return False
+        amount = period if flashing else total % period
+        if relic["display_amount"] != amount or relic.get("status") != ("Active" if amount == period - 1 else "Normal"):
+            return False
+    return (left["custom_fields"][key] == right["custom_fields"][key]
+            and left["dynamic_vars"]["Cards"]["base"] == right["dynamic_vars"]["Cards"]["base"])
 
 
 def _presentation(diff: Record, a: Record, b: Record) -> str | None:
@@ -405,9 +533,22 @@ def _presentation(diff: Record, a: Record, b: Record) -> str | None:
     if (_INTENT_CACHE.fullmatch(path) and diff.get("ui_type") == "str"
             and diff.get("oracle_type") == "NoneType"):
         return "intent_animation_cache"
-    # AttackCommand.cs:700 calls Calculate(target), not PreviewValue.
-    if _DAMAGE_PREVIEW.fullmatch(path) and diff.get("value_type") in ("int", "Decimal"):
-        return "calculated_damage_preview"
+    # DynamicVar.cs:26-32,70-76,98-101. PreviewValue is display-only, often
+    # fractional even when the unmodified value serializes as an integer.
+    preview = _CARD_PREVIEW.fullmatch(path)
+    if preview and all(diff.get(key, diff.get("value_type")) in ("int", "Decimal")
+                       for key in ("ui_type", "oracle_type")):
+        return "calculated_damage_preview" if preview[1] == "CalculatedDamage" else "card_preview"
+    # WaterfallGiant.cs:170,300,328-342. The TestMode guard suppresses
+    # animation track increments, not SteamEruptionDamage or the transition.
+    track = _PRESSURE_ANIMATION.fullmatch(path)
+    if track and diff.get("value_type") == "int" and int(diff["ui"]) > int(diff["oracle"]) >= 0:
+        left, right = (frame["state_snapshot"]["combat_state"]["creatures"][int(track[1])] for frame in (a, b))
+        if left["model_id"] == right["model_id"] and left["combat_id"] == right["combat_id"]:
+            return "monster_animation_track"
+    flash = _RELIC_FLASH.fullmatch(path)
+    if flash and _flash_matches(flash, a, b):
+        return "relic_counter_flash"
     if path not in ("payload.description", "payload.human_readable") or a["event_kind"] != "combat_history_entry":
         return None
     left, right = a["payload"], b["payload"]
@@ -423,14 +564,80 @@ def _presentation(diff: Record, a: Record, b: Record) -> str | None:
     return "localized_attack_text"
 
 
-def _compare(ui: Iterator[Record], native: Iterator[Record], result: Record) -> None:
+def _categories(diff: Record) -> Iterator[str]:
+    path = diff["path"]
+    if path in ("event_kind", "combat_index", "combat_step_idx"):
+        yield "sequence"
+    if path == "state_snapshot" or path.startswith("state_snapshot."):
+        yield "state"
+        if "." in path:
+            yield path.split(".", 2)[1].split("[", 1)[0]
+    if path == "payload" or path.startswith("payload."):
+        yield "payload"
+        yield "payload_keys" if "ui_only_keys" in diff else "payload_values"
+    fields = [*diff.get("ui_only_keys", ()), *diff.get("oracle_only_keys", ()), *path.split(".")]
+    if any(k in ("run_rng_set", "player_rng_set", "encounter_rng", "rng", "rngs") for k in fields):
+        yield "rng"
+    if any(k.endswith("_id") or k == "combat_card_index" for k in fields):
+        yield "identity"
+    if ".potion_slots[" in path and path.endswith(".dynamic_vars"):
+        # PotionModel.cs:133-147 initializes on first access. Missing the whole
+        # set (including base values) is not just a numeric preview difference.
+        yield "potion_dynamic_vars"
+
+
+def _measure(counts: Counter, bucket: str, categories: dict) -> None:
+    """Independent diagnostics on the same strict slots; never resynchronize by action ID."""
+    counts["slots"] += 1
+    if bucket in ("missing_ui_frames", "missing_oracle_frames"):
+        counts[bucket] += 1
+        return
+    counts["paired"] += 1
+    same_position = "sequence" not in categories
+    state_rng = "state" not in categories and "rng" not in categories
+    payload = "payload" not in categories
+    counts["same_position"] += same_position
+    counts["state_and_rng_equal"] += state_rng
+    counts["same_position_state_and_rng_equal"] += same_position and state_rng
+    counts["same_position_payload_equal"] += same_position and payload
+    counts["same_position_both_equal"] += same_position and state_rng and payload
+    counts["rng_different"] += "rng" in categories
+    counts["same_position_rng_different"] += same_position and "rng" in categories
+    if same_position and state_rng and not payload:
+        counts["payload_only"] += 1
+        counts["payload_keys_only"] += "payload_values" not in categories
+
+
+def _compare(ui: Iterator[Record], native: Iterator[Record], result: Record,
+             emit: Callable[[Record], None] | None = None) -> None:
     comparison = _Comparison()
-    counts = Counter()
-    result.update(frames_matched=0, frames_total=0, ui_only_events=counts, first_divergence=None,
-                  presentation_only_frames=0, presentation={}, first_unexplained_divergence=None)
-    for left, right in zip_longest(_frames(ui, counts), _frames(native)):
+    counts, extra = Counter(), Counter()
+    ui_events, oracle_events = Counter(), Counter()
+    totals, by_event = Counter(), {}
+    result["ignoring_presentation"] = {"all": totals, "by_ui_event": by_event}
+    result.update(frames_matched=0, frames_total=0, ui_only_events=counts, oracle_only_events=extra,
+                  first_divergence=None, strict_prefix_frames=0, presentation_only_frames=0,
+                  presentation={}, first_unexplained_divergence=None, unexplained_frames=0,
+                  missing_ui_frames=0, missing_oracle_frames=0, unexplained_by_category={})
+    for left, right in zip_longest(_frames(ui, counts), _frames(native, oracle_only=extra)):
         result["frames_total"] += 1
         frame = (left or right)[1]
+        slot = {"ui_seq": left[0] if left else None, "oracle_seq": right[0] if right else None,
+                "combat_index": frame["combat_index"], "event_kind": frame["event_kind"],
+                "oracle_event_kind": right[1]["event_kind"] if right else None,
+                "oracle_combat_index": right[1]["combat_index"] if right else None,
+                "ui_step": left[1]["combat_step_idx"] if left else None,
+                "oracle_step": right[1]["combat_step_idx"] if right else None}
+        if left:
+            ui_events[left[1]["event_kind"]] += 1
+            resume = result.get("resume")
+            if resume and left[0] > resume["seq_offset"]:
+                slot.update(ui_file=resume["file"], ui_file_seq=left[0] - resume["seq_offset"])
+        if right:
+            oracle_events[right[1]["event_kind"]] += 1
+        if left and left[1]["event_kind"] == "run_initialized_from_save":
+            # A second UI session has its own process-local observation IDs.
+            comparison = _Comparison()
         if left and right:
             a, b = left[1], right[1]
             if a["event_kind"] == b["event_kind"] == "run_started":
@@ -439,33 +646,140 @@ def _compare(ui: Iterator[Record], native: Iterator[Record], result: Record) -> 
             if result["recorder_schema"] == _V1:
                 ui_combat = a["state_snapshot"].get("combat_state")
                 if ui_combat and "next_combat_card_index" not in ui_combat:
-                    b["state_snapshot"].get("combat_state", {}).pop("next_combat_card_index", None)
+                    (b["state_snapshot"].get("combat_state") or {}).pop("next_combat_card_index", None)
                     counts["v1_missing_next_combat_card_index"] += 1
             diffs = comparison.differences(a, b)
         else:
             diffs = ({"path": "missing UI frame" if not left else "missing Oracle frame"},)
-        matched = explained = True
+        first = unexplained = None
+        categories, labels = {}, set()
         for diff in diffs:
-            matched = False
-            diff.update(ui_seq=left[0] if left else None, oracle_seq=right[0] if right else None,
-                        combat_index=frame["combat_index"], event_kind=frame["event_kind"])
+            first = first or diff
             if result["first_divergence"] is None:
-                result["first_divergence"] = diff
+                result["first_divergence"] = {**slot, **diff}
             label = _presentation(diff, left[1], right[1]) if left and right else None
             if label:
-                group = result["presentation"].setdefault(label, {"differences": 0, "first": diff})
+                group = result["presentation"].get(label)
+                if group is None:
+                    group = result["presentation"][label] = {"differences": 0, "frames": 0, "first": {**slot, **diff}}
                 group["differences"] += 1
+                labels.add(label)
             else:
-                explained = False
+                unexplained = unexplained or diff
                 if result["first_unexplained_divergence"] is None:
-                    result["first_unexplained_divergence"] = diff
-        if matched:
-            result["frames_matched"] += 1
-        elif explained:
-            result["presentation_only_frames"] += 1
+                    result["first_unexplained_divergence"] = {**slot, **diff}
+                for category in _categories(diff):
+                    categories.setdefault(category, diff)
+        if "rng" in categories and "sequence" in categories:
+            categories["rng_at_different_position"] = categories["rng"]
+        for label in labels:
+            result["presentation"][label]["frames"] += 1
+        for category, example in categories.items():
+            group = result["unexplained_by_category"].get(category)
+            if group is None:
+                group = result["unexplained_by_category"][category] = {"frames": 0, "first": {**slot, **example}}
+            group["frames"] += 1
+        if not left or not right:
+            bucket = "missing_ui_frames" if not left else "missing_oracle_frames"
+        elif unexplained:
+            bucket = "unexplained_frames"
+        elif first:
+            bucket = "presentation_only_frames"
+        else:
+            bucket = "frames_matched"
+            if result["first_divergence"] is None:
+                result["strict_prefix_frames"] += 1
+        result[bucket] += 1
+        _measure(totals, bucket, categories)
+        event = frame["event_kind"] if left else "missing_ui"
+        if event not in by_event:
+            by_event[event] = Counter()
+        _measure(by_event[event], bucket, categories)
+        if emit is not None:
+            emit({**slot, "bucket": bucket, "first": first, "first_unexplained": unexplained,
+                  "presentation": sorted(labels), "categories": categories})
+    # A dropped interior event shifts later strict slots. Report the multiplicity
+    # deficit independently; never slide the streams to manufacture matches.
+    result.update(ui_shared_events=ui_events, oracle_shared_events=oracle_events,
+                  missing_oracle_events=ui_events - oracle_events, missing_ui_events=oracle_events - ui_events)
 
 
-def _replay(path: Path, open_client: Callable, result: Record, combats: int | None) -> None:
+def _route_rows(path: Path, resume: Path | None, result: Record) -> Iterator[Record]:
+    """The host spans reloads; RecorderMod starts both local indices over."""
+    seq_offset = combat_offset = 0
+    for source in (path, resume) if resume else (path,):
+        for row in _rows(source):
+            row["seq"] += seq_offset
+            row["combat_index"] += combat_offset
+            kind = row["event_kind"]
+            if kind == "combat_setup":
+                result["combats"].append({"combat_index": row["combat_index"], "setup_seq": row["seq"],
+                                          "encounter_id": row["payload"]["encounter_id"]})
+            elif kind == "combat_ended":
+                result["combats"][-1]["end_seq"] = row["seq"]
+            elif kind == "run_cleanup" and resume and source == path:
+                row["interrupted"] = True
+                result["combats"][-1]["interrupted_seq"] = row["seq"]
+                result["resume"] = {"file": resume.name, "seq_offset": row["seq"],
+                                    "combat_offset": row["combat_index"]}
+            yield row
+        seq_offset, combat_offset = row["seq"], row["combat_index"]
+
+
+def _drive_route(client: Any, path: Path, resume: Path | None, result: Record) -> None:
+    # The existing converter also joins overlapping queued plays and validates
+    # rest/merchant/treasure, nested rewards, interrupted combat and act travel.
+    if __package__:
+        from . import run_script, run_views
+    else:
+        import run_script
+        import run_views
+
+    config, specs = run_script.recording_script(path, resume)
+    reset = result["reset"]
+    if config != {k: v for k, v in reset.items() if k not in ("mode", "continuous")}:
+        raise ValueError("inconsistent recorded launch")
+    response = _launch(client, result)
+    actions = run_script.bound_recording(specs, lambda: run_views.boundary(
+        response["observation"], response["legal_actions"]))
+    for action in actions:
+        result["inputs"].append(action)
+        response = client.step(**action)
+    obs = response["observation"]
+    result["terminal"] = obs["run_progress"]["terminal"]
+    if result["terminal"] not in ("victory", "defeat"):
+        raise Unsupported("recorded route did not reach a native terminal decision")
+
+
+def _native_rows(path: Path, result: Record, caps: Record, combats: int | None) -> Iterator[Record]:
+    """Reuse the native half of continuous evidence validation, never a Lean prediction."""
+    if __package__:
+        from . import run_evidence
+    else:
+        import run_evidence
+
+    actions = result["inputs"]
+    if actions and "seq" in actions[0]:
+        actions = [{k: v for k, v in item.items() if k not in ("seq", "combat_index")} for item in actions]
+    frames = result["native_decisions"] = []
+    audit = run_evidence._Trace({
+        "config": {k: v for k, v in result["reset"].items() if k not in ("mode", "continuous")},
+        "actions": actions, "frames": frames, "capture_id": result["capture_id"],
+        "oracle": campaign_store._extract_oracle_identity(caps),
+    })
+    for row in _rows(path, combats):
+        audit.observe(row)
+        if row["event_kind"] == "run_decision":
+            frames.append({"seq": row["seq"]})
+            audit.decision(row)
+        yield row
+    if combats is None and (len(frames) != len(actions) + 1 or frames[-1]["seq"] != result["export"]["event_count"]):
+        raise ValueError("incomplete native decision stream")
+
+
+def _replay(path: Path, open_client: Callable, result: Record, combats: int | None, *,
+            output: Path | None = None, emit: Callable[[Record], None] | None = None,
+            route: bool = False, resume: Path | None = None) -> None:
     rows = _rows(path, combats)
     first = next(rows, None)
     if not first:
@@ -474,14 +788,26 @@ def _replay(path: Path, open_client: Callable, result: Record, combats: int | No
     if "oracle_kind" in meta or "recorder_version" not in meta or first["session_id"].startswith("headless_"):
         raise Unsupported("requires original RecorderMod UI evidence, not a headless export")
     players = first["state_snapshot"]["run_state"]["players"]
-    result.update(recorder_schema=first["schema"], recorder_version=meta["recorder_version"], runtime=meta["runtime"],
+    result.update(ui_session=first["session_id"], recorder_schema=first["schema"],
+                  recorder_version=meta["recorder_version"], runtime=meta["runtime"],
                   player_count=len(players), characters=[p["character_id"] for p in players])
     if len(players) != 1:
         raise Unsupported(f"requires solo UI recording, got {len(players)} players")
-    if first["schema"] != _V1 and meta["schema_health"]["ok"] is not True:
-        raise Unsupported("unhealthy RecorderMod schema")
+    if first["schema"] != _V1 and (meta["schema_health"]["ok"] is not True
+                                  or meta["version_match"] is not True or meta["assembly_match"] is not True):
+        raise Unsupported("unhealthy or mismatched RecorderMod schema or assembly")
+    if resume:
+        loaded = next(_rows(resume), None)
+        if (not loaded or loaded["event_kind"] != "run_initialized_from_save"
+                or loaded["session_id"].startswith("headless_")
+                or loaded["version_metadata"].get("recorder_version") != meta["recorder_version"]
+                or "oracle_kind" in loaded["version_metadata"]):
+            raise Unsupported("requires original RecorderMod continuation")
+        _identity(loaded["version_metadata"]["runtime"], meta["runtime"])
+        result["resume_session"] = loaded["session_id"]
     result.update(reset=_reset(first), inputs=[], combats=[], version_match=False)
-    with open_client() as client, tempfile.TemporaryDirectory(prefix="sts2-calibration-") as directory:
+    work = nullcontext(output) if output is not None else tempfile.TemporaryDirectory(prefix="sts2-calibration-")
+    with open_client() as client, work as directory:
         caps = client.describe_capabilities()
         result.update(oracle_runtime=caps["runtime"], oracle_version=caps["oracle_version"],
                       patch_ledger_hash=caps["patch_ledger"]["hash"])
@@ -490,42 +816,52 @@ def _replay(path: Path, open_client: Callable, result: Record, combats: int | No
         if (caps["schema_health"]["ok"] is not True or caps["failed_harmony_patches"] != []
                 or not oracle_audit._valid_ledger(caps)):
             raise RuntimeError("unhealthy Oracle schema or patches")
+        trace = Path(directory) / "oracle.ndjson"
         try:
-            _drive(client, chain([first], rows), result)
+            if route:
+                _drive_route(client, path, resume, result)
+            else:
+                _drive(client, chain([first], rows), result)
         except Unsupported as exc:
             result.update(status="unsupported", error=str(exc))
-            if not any("end_seq" in battle for battle in result["combats"]):
-                return
-        trace = Path(directory) / "oracle.ndjson"
+        except (ValueError, RuntimeError, LookupError, TypeError):
+            if output is not None and result["inputs"]:
+                client.export_trace(path=trace, fmt="ndjson")
+            raise
         export = client.export_trace(path=trace, fmt="ndjson")
+        result["export"] = {key: export[key] for key in ("session_id", "event_count", "combat_count", "oracle_audit")}
+        issues = oracle_audit.terminal_health_issues(export["oracle_audit"])
+        if issues:
+            raise RuntimeError(f"unhealthy Oracle export: {issues}")
         if combats is not None and result.get("status") != "unsupported" and len(result["combats"]) != combats:
             raise Unsupported(f"recording ended before requested combat {combats}")
-        original = _rows(path, combats)
-        if result.get("status") == "unsupported":
-            # Preserve evidence for a completed prefix, never promote it to a match.
-            original = (row for row in original if row["seq"] < result["ui_seq"])
-        _compare(original, _rows(trace), result)
+        original = _route_rows(path, resume, result) if route else _rows(path, combats)
+        if result.get("status") == "unsupported" and not route:
+            # Preserve evidence for the executable prefix, never promote it to a match.
+            original = takewhile(lambda row: row["seq"] < result["ui_seq"], original)
+        _compare(original, _native_rows(trace, result, caps, combats), result, emit)
         if result.get("status") != "unsupported":
             if export["combat_count"] != len(result["combats"]) or not result["frames_total"]:
                 raise ValueError("incomplete Oracle export")
             result["status"] = "diverged" if result["first_divergence"] else "match"
 
 
+def _one(path: Path, open_client: Callable, combats: int | None = None, **options: Any) -> Record:
+    entry = {"file": path.name}
+    try:
+        _replay(path, open_client, entry, combats, **options)
+    except Unsupported as exc:
+        entry.update(status="unsupported", error=str(exc))
+    except (ValueError, TypeError, AttributeError, LookupError, EOFError, lzma.LZMAError, zlib.error) as exc:
+        entry.update(status="invalid", error=f"{type(exc).__name__}: {exc}")
+    except (RuntimeError, OSError) as exc:
+        entry.update(status="error", error=str(exc))
+    return entry
+
+
 def calibrate(rec_dir: Path, open_client: Callable, combats: int | None = None) -> Record:
-    entries = []
-    for path in sorted(rec_dir.iterdir()):
-        if not path.is_file() or not path.name.endswith(recording.ARCHIVE_SUFFIXES):
-            continue
-        entry = {"file": path.name}
-        try:
-            _replay(path, open_client, entry, combats)
-        except Unsupported as exc:
-            entry.update(status="unsupported", error=str(exc))
-        except (ValueError, TypeError, AttributeError, LookupError, EOFError, lzma.LZMAError, zlib.error) as exc:
-            entry.update(status="invalid", error=f"{type(exc).__name__}: {exc}")
-        except (RuntimeError, OSError) as exc:
-            entry.update(status="error", error=str(exc))
-        entries.append(entry)
+    entries = [_one(path, open_client, combats) for path in sorted(rec_dir.iterdir())
+               if path.is_file() and path.name.endswith(recording.ARCHIVE_SUFFIXES)]
     solo = sum(e.get("player_count") == 1 for e in entries)
     statuses = Counter(e["status"] for e in entries)
     # Multiplayer files have no solo evidence; missing/corrupt files must not
