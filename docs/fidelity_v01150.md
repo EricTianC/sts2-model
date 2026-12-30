@@ -10,7 +10,7 @@
 
 ## 版本与能力
 
-校准与首轮 A 的运行基线为 `382c460e2301`，修复版 B 为 `b7214fb9438a`，C 为 `6ceb8049c9f5`。桌面诊断见 `44e8152e828d`、`aa71099a2f70`。Lean 4.36.0，.NET 9 宿主 `0.5.0-spirehost`。锁定 STS2 `5b7e59a8`，不是可互换的同名安装。以下为 SHA-256：
+校准与首轮 A 的运行基线为 `382c460e2301`，修复版 B 为 `b7214fb9438a`，C 为 `6ceb8049c9f5`，D 为 `be5fe02a3f0b`。桌面诊断见 `44e8152e828d`、`aa71099a2f70`。Lean 4.36.0，.NET 9 宿主 `0.5.0-spirehost`。锁定 STS2 `5b7e59a8`，不是可互换的同名安装。以下为 SHA-256：
 
 | 对象 | 摘要 |
 |---|---|
@@ -19,6 +19,7 @@
 | `sts2sim` A | `b7b4c9bdfe9d96a727455d75e2c80b44f2bbca860b4fe7d37c051963c435aad0` |
 | `sts2sim` B | `c2c4a89ffc5b46e92f76a7273777ed9d09344a3a8688ec44c2f145c5e4e4a3f2` |
 | `sts2sim` C | `fc4042ffb21d92133d94eaffe7164dd893bf3f48e195507c9b2527d98fb9c2da` |
+| `sts2sim` D | `dd76aa928cc2d114c2e5e3b3da1bc126e53fc4e318008f12d5ddee3116e7b6e6` |
 
 无头宿主直接调用本机原版游戏逻辑，加载真实 `GodotSharp.dll`，不改写磁盘游戏文件。`TestMode` 不运行完整场景树。此版有 225 个 NullGodot 入口和 114 条运行时补丁：45 条宿主接入、7 条调度、47 条观测、15 条恢复原版非测试路径。账本分类为 `Behaviour` 的替代补丁为 0，装载失败为 0。**零替代不等于零改动**：选包和暂停、商店价格随机数、自然败北回调等都依赖适配。桌面和无头还共用状态提取器，双方同漏的字段无法被这个比较发现。
 
@@ -52,7 +53,7 @@
 
 ### 同一批操作能否重演
 
-将相同桌面输入分别交给两个新开的无头进程，再由修复版 C 的 Lean 从开局配置独立推进。两次采集的 ID 和文件摘要均不同。按命令顺序检查两份原生 `run_decision` 的公共视图和 Lean 的预测，包括合法动作、选项顺序与资源。9 条命令流全部走完，长路线另查桌面和两份原生 `run_ended.is_victory`。短录像没有完整胜负要求。
+将相同桌面输入分别交给两个新开的无头进程，再由 C、D 两版 Lean 各自从开局配置独立推进。两次原生采集的 ID 和文件摘要均不同。按命令顺序检查两份原生 `run_decision` 的公共视图和 Lean 的预测，包括合法动作、选项顺序与资源。9 条命令流全部走完，长路线另查桌面和两份原生 `run_ended.is_victory`。短录像没有完整胜负要求。
 
 | 桌面来源 | 转换后命令 | 相同决策视图（含初态） | 与桌面直接核对的终局 |
 |---|---:|---:|---|
@@ -65,7 +66,7 @@
 
 ### 能否从桌面录像直接检验 Lean
 
-这项检查不启动无头客户端。对同一批源文件以 C 的 `sts2sim` 做两种重放，分别见[战斗差分](../tools/Sts2Replay/README.md#战斗差分)和[单人连续回放](../tools/Sts2Replay/README.md#单人连续回放)。
+这项检查不启动无头客户端。对同一批源文件以 C 和 D 的 `sts2sim` 分别重放，结果相同，样本只计一次。方法见[战斗差分](../tools/Sts2Replay/README.md#战斗差分)和[单人连续回放](../tools/Sts2Replay/README.md#单人连续回放)。
 
 | 输入 | 单战：从战斗快照开始 | 连续：从种子及账号配置开始 |
 |---|---|---|
@@ -328,16 +329,50 @@ B 对这 16 件另做了[局外遗物对照](modder_guide.md#局外遗物对照)
 | A 的 330 份流程 | 62,013 | `c2f3633590cd7eae3d5e0699e95b13be54b9f45c1e361a0b7a214c0f6b58ccb0` |
 | B 的 2,000 场战斗和 330 份流程 | 107,384 | `7d33ddf5b18496986e308fbcf749793ae866b7c329f82009455dac0e7ff7c78b` |
 
+### 修复版 D：冻结范围
+
+- 设计 `4d7a40ba6c7e74929265f214d5249c46e7c8ca77417cb936d8be62d9793a85ee`，抽样种子 `4046322425455296762`，输入 `982c9c31767d42d419037f15765b4d8a3098253b7d4eadcb8831033dd43b1953`。本轮 2,330 个游戏种子两两不同，与前三轮及上述校准来源的 12,505 个不同种子无交集。相对 C，锁定的源文件只有 Lean 侧改变，原生、策略、协议和抽样规模不变。
+- **修复复验，不是新盲测**：重新读取 `fuzz_con_0510_ironclad` 的 19 个检查点，全部匹配。`AS5Q6GA7GF6M` 原录像前 458 步连同初态均匹配，毛皮大衣的命中位在拾取、战后、回地图、进事件依次为 0、1、1、0。按原策略重新开局，所有原有命令和观测不变，第 599 步到达一致败局。新录像 `2fcbea6f810c2bae28f3e743d19fe4cc15b55de6f7c8d8914aa3497fc6d02385`。
+
+### 快速复跑前三轮的反例
+
+不需要原始录制，但需要同版游戏、编好的原生宿主和 `sts2sim`。以下只生成原抽样规格，**仅执行**其中五场战斗和三条策略路线。编号从 0 开始，不能缩小生成规模或把策略种子当游戏种子。D 的预期结果为五场战斗合计 125 个检查点匹配、三条路线分别在 181、410、599 步以相同败局结束。
+
+```bash
+mkdir -p .agent_works
+R=$(mktemp -d .agent_works/repro.XXXXXXXX)
+uv run python - > "$R/cases.jsonl" <<'PY'
+import json
+from tools.Sts2Replay import scenario_fuzz, scenario_spec
+catalog = scenario_spec.load_catalog()
+for seed, indices in [(11701971226943978304, [1052, 1993]),
+                      (10865984945551809430, [1170, 1827]),
+                      (2624557563711396121, [510])]:
+    specs = scenario_fuzz.generate_fuzz_specs(catalog, count=2000, fuzz_seed=seed, natural_ratio=0.25)
+    for i in indices:
+        print(json.dumps(specs[i]))
+PY
+uv run python -m tools.Sts2Replay.batch_oracle --specs "$R/cases.jsonl" \
+  --out-dir "$R/battles" --keep-traces all
+play() { uv run python -m tools.Sts2Replay.run_differential --out-dir "$R" --limit 2500 "$@"; }
+play --id particle --seed TSPZLQCG1MEA --character REGENT --ascension 2 \
+  --policy survival --policy-seed 16532548689402574457
+play --id pael --seed BVSTAWFQGRZ2 --character DEFECT --ascension 7 \
+  --policy survival --policy-seed 4513610266642181714
+play --id coat --seed AS5Q6GA7GF6M --character DEFECT --ascension 2 \
+  --policy search --policy-seed 6530383060340879261 --max-nodes 1000 --max-depth 80
+```
+
 ### 怎样复跑
 
 原始录像、游戏 DLL 和本机路径不入库。保有原目录时，用[逐项证据与盲测](../tools/Sts2Replay/README.md#逐项证据与盲测)的 `holdout verify` 检查身份、抽样、输入次序、文件哈希和每条原始流。不能仅凭本页摘要离线签发验收结果。
 
-没有原始目录时，在对应代码版本按[宿主说明](../tools/Sts2Replay/README.md)构建 `Sts2HeadlessOracle` 和 `sts2sim`，准备本机同版游戏和反编译目录。下例在新目录重建 C 的测试输入。复跑其他轮次时，A 使用 `382c460e2301` 和 `11701971226943978304`，B 使用 `b7214fb9438a` 和 `10865984945551809430`。固定种子复跑不是新的盲测，也不复现人工暂停、时间戳、录像 ID 或文件哈希。
+没有原始目录时，在对应代码版本按[宿主说明](../tools/Sts2Replay/README.md)构建 `Sts2HeadlessOracle` 和 `sts2sim`，准备本机同版游戏和反编译目录。下例在新目录重建 D 的测试输入。复跑其他轮次时，切换到页首相应运行基线并使用该轮的抽样种子。固定种子复跑不是新的盲测，也不复现人工暂停、时间戳、录像 ID 或文件哈希。
 
 ```sh
 mkdir -p .agent_works
 D=$(mktemp -d .agent_works/recheck.XXXXXXXX)
-SEED=2624557563711396121
+SEED=4046322425455296762
 uv run python -m tools.Sts2Replay.batch_oracle --fuzz 2000 --fuzz-seed "$SEED" \
   --natural-ratio 0.25 --keep-traces all --workers 4 --out-dir "$D/battles"
 uv run python -m tools.Sts2Replay.run_batch --seed "$SEED" --count 330 \
