@@ -317,11 +317,10 @@ private def resolveEnchantment (env : EffectEnv) (stepIdx : Nat) (r : HeadlessCa
                              attributions := r.attributions ++ attrs }
     beginAfterPlay env resolved play played rest
   match step with
-  | some (.awaitDraw owner count) =>
+  | some (.draw owner count) =>
     let draw ← playerEffect env enchanted owner (discard (EffectM.drawFor owner count))
     return ({ r with combat := enchanted }, draw :: .finishEnchantment play played :: rest)
   | none => return beginAfterPlay env { r with combat := enchanted } play played rest
-  | some (.draw owner cards) => return finish (cards.map (drawEffectEntry enchanted owner)) []
   | some (.block owner amount) =>
     return finish [.blockGained enchanted.roundNumber enchanted.currentSide owner amount
       BlockProps.card (some played.instanceId)] []
@@ -980,7 +979,7 @@ private def runCardTasksCore (env : EffectEnv) (actionOwner : PlayerId) (stepIdx
               runCardTasksCore env actionOwner stepIdx deferAutomatic vakuuAutoSelect n cont r
             else
               let pick : EffectM Unit := do
-                EffectM.shuffleIfNecessary targetPid
+                EffectM.shuffle targetPid (onlyIfNecessary := true)
                 let _ ← EffectM.awaitChoice targetPid (.moveFromPile .draw .hand .all false) count count
               match playerEffect env cs0 targetPid pick with
               | .error msg => { r with error := some msg }
@@ -1008,17 +1007,12 @@ private def runCardTasksCore (env : EffectEnv) (actionOwner : PlayerId) (stepIdx
                   runCardTasksCore env actionOwner stepIdx deferAutomatic vakuuAutoSelect n
                     (.continueTurnSetup pid baseDraw false [] refTail :: rest) r
             | [] =>
-                if hasInteractiveDrawOrShuffleHook cs0 reg [] then
-                  let (beforeDraw, drawCount) := preparePlayerTurnHandDraw cs0 reg pid baseDraw []
-                  match playerEffect env beforeDraw pid (discard (EffectM.drawFor pid drawCount true)) with
-                  | .error msg => { r with error := some msg }
-                  | .ok task =>
-                      runCardTasksCore env actionOwner stepIdx deferAutomatic vakuuAutoSelect n
-                        (task :: .finishHandDraw pid baseDraw :: rest) { r with combat := beforeDraw }
-                else
-                  let drawn := drawPlayerTurnHand cs0 reg pid baseDraw []
-                  runCardTasksCore env actionOwner stepIdx deferAutomatic vakuuAutoSelect n
-                    (.finishHandDraw pid baseDraw :: rest) { r with combat := drawn }
+                let (beforeDraw, drawCount) := preparePlayerTurnHandDraw cs0 reg pid baseDraw []
+                match playerEffect env beforeDraw pid (discard (EffectM.drawFor pid drawCount true)) with
+                | .error msg => { r with error := some msg }
+                | .ok task =>
+                    runCardTasksCore env actionOwner stepIdx deferAutomatic vakuuAutoSelect n
+                      (task :: .finishHandDraw pid baseDraw :: rest) { r with combat := beforeDraw }
       else
         let reg := env.behaviorReg cs0
         match pendingRefs with

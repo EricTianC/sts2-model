@@ -169,14 +169,13 @@ def removeCardFromCombat (piles : PlayerPiles) (cid : CardInstanceId) : PlayerPi
 /-- CardPileCmd.cs:1077–1135. A selection suspends this listener, not just
     the caller of Shuffle: later listeners see the selected cards in Hand. -/
 def shufflePlayerDrawM {m : Type → Type} [Monad m] (cs : CombatState) (reg : BehaviorRegistry)
-    (pid : PlayerId) (choose : CombatState → PlayerId → Nat → m CombatState)
+    (pid : PlayerId) (piles : PlayerPiles) (choose : CombatState → PlayerId → Nat → m CombatState)
     (modSubscribers : List (ModId × ModelId) := []) : m CombatState := do
-  let some player := cs.findPlayer pid | return cs
-  let some pcs := player.combatState | return cs
   if !cs.isInProgress || cs.isEnding || isCombatEnding cs reg modSubscribers then return cs
-  let mut state := recycleCombatPiles cs pid pcs.piles
+  let mut state := recycleCombatPiles cs pid piles
   for ref in snapshotCombatListeners state modSubscribers do
     if containsListener state ref then
+      let some player := state.findPlayer pid | return { state with deathEffectError := some "missing shuffler" }
       let effects := (reg ref.modelId).afterShuffle (resolveListenerCtx state ref) player
       for effect in effects do
         match effect with
@@ -188,56 +187,19 @@ def shufflePlayerDrawM {m : Type → Type} [Monad m] (cs : CombatState) (reg : B
                   (some pid) .draw position modSubscribers
         | .chooseDrawToHand targetPid count =>
             if count > 0 then state ← choose state targetPid count
+        if state.deathEffectError.isSome then return state
   return state
+
+private def rejectShuffleChoice (cs : CombatState) (_ : PlayerId) (_ : Nat) : Id CombatState :=
+  { cs with deathEffectError := some "shuffle selection requires a resumable effect" }
 
 /-- Unconditionally shuffle discard + draw into draw and dispatch `AfterShuffle`.
     Ref: `CardPileCmd.Shuffle`. -/
 def shufflePlayerDraw (cs : CombatState) (reg : BehaviorRegistry) (pid : PlayerId)
     (modSubscribers : List (ModId × ModelId) := []) : CombatState :=
-  shufflePlayerDrawM (m := Id) cs reg pid (fun s _ _ =>
-    { s with deathEffectError := some "shuffle selection requires a resumable effect" }) modSubscribers
-
-/-- True iff any live combat listener has an interactive draw/shuffle hook (`Hellraiser`, `Stratagem`). -/
-def hasInteractiveDrawOrShuffleHook (cs : CombatState) (reg : BehaviorRegistry)
-    (modSubscribers : List (ModId × ModelId) := []) : Bool :=
-  (snapshotCombatListeners cs modSubscribers).any fun ref =>
-    let b := reg ref.modelId
-    b.hasInteractiveDrawHook || b.hasInteractiveShuffleHook
-
-/-- Recycle an empty draw pile, then resolve its listeners before the caller
-    attempts to draw or reserve the next card. This is not the opening shuffle. -/
-def shuffleIfDrawEmpty (cs : CombatState) (reg : BehaviorRegistry) (pid : PlayerId)
-    (modSubscribers : List (ModId × ModelId) := []) : CombatState :=
   match (cs.findPlayer pid).bind (·.combatState) with
   | none => cs
-  | some pcs =>
-      if !pcs.piles.draw.isEmpty || pcs.piles.discard.isEmpty then cs
-      else shufflePlayerDraw cs reg pid modSubscribers
-
-private def takeDrawTopToHand (cs : CombatState) (reg : BehaviorRegistry) (pid : PlayerId)
-    (player : Player) (pcs : PlayerCombatState) (modSubscribers : List (ModId × ModelId)) :
-    CombatState × Option CardInstance :=
-  let take := fun (state : CombatState) (owner : Player) (playerState : PlayerCombatState) =>
-    match playerState.piles.draw with
-    | [] => (state, none)
-    | top :: draw =>
-        let added := addToCombatPile state owner { playerState with piles.draw := draw } .hand (.bottom top)
-        let next := state.updatePlayer pid fun p =>
-          { p with combatState := some added }
-        (next, some top)
-  if !pcs.piles.draw.isEmpty then take cs player pcs
-  else if pcs.piles.discard.isEmpty then (cs, none)
-  else
-    let shuffled := shuffleIfDrawEmpty cs reg pid modSubscribers
-    if shuffled.isEnding || isCombatEnding shuffled reg modSubscribers then (shuffled, none)
-    else match shuffled.findPlayer pid with
-      | some livePlayer =>
-          match livePlayer.combatState with
-          | some live =>
-              if live.piles.hand.length ≥ PlayerPiles.maxCardsInHand then (shuffled, none)
-              else take shuffled livePlayer live
-          | none => (shuffled, none)
-      | none => (shuffled, none)
+  | some pcs => shufflePlayerDrawM cs reg pid pcs.piles rejectShuffleChoice modSubscribers
 
 /-- Upgrade a card using an explicit upgrade lookup, or reject an unmodeled upgrade. -/
 def upgradeCardWith (lookup : CardUpgradeLookup) (card : CardInstance) : Except String CardInstance := do
@@ -417,68 +379,54 @@ def dispatchAfterCardDrawnM {m : Type → Type} [Monad m] (cs : CombatState) (re
         | .draw pid count => s ← nested s pid count
         | .run eff => s := executeHookEffectsWith none s reg [eff] modSubscribers
         | _ => continue
+        if s.deathEffectError.isSome then return s
   return s
 
-private def drawCardsLoop (reg : BehaviorRegistry) (pid : PlayerId)
-    (fromHandDraw : Bool) (modSubscribers : List (ModId × ModelId))
-    (turn : CombatTurnStamp)
-    (onNestedDraw : CombatState → PlayerId → Nat → CombatState) :
-    Nat → CombatState → List CardInstance → CombatState × List CardInstance
-  | 0, state, drawn => (state, drawn)
-  | n + 1, state, drawn =>
-      match state.findPlayer pid with
-      | none => (state, drawn)
-      | some pl =>
-          match pl.combatState with
-          | none => (state, drawn)
-          | some pcs =>
-              if pcs.piles.hand.length ≥ PlayerPiles.maxCardsInHand then
-                (state, drawn)
-              else
-                let (state', top) := takeDrawTopToHand state reg pid pl pcs modSubscribers
-                match top with
-                | none => (state', drawn)
-                | some topCard =>
-                    let recorded := state'.recordHistory (.cardDrawn turn pid topCard.instanceId fromHandDraw topCard.cardType)
-                    let (early, auto) := dispatchAfterCardDrawnEarly recorded reg topCard fromHandDraw modSubscribers
-                    let notified := if auto then
-                        { early with deathEffectError := some "early auto-play requires a resumable effect" }
-                      else dispatchAfterCardDrawnM (m := Id) early reg topCard fromHandDraw onNestedDraw modSubscribers
-                    if n > 0 && (!notified.isInProgress || notified.isEnding ||
-                        isCombatEnding notified reg modSubscribers) then (notified, topCard :: drawn)
-                    else
-                      drawCardsLoop reg pid fromHandDraw modSubscribers turn onNestedDraw n notified (topCard :: drawn)
+/-- `CardPileCmd.cs:1010–1069`, `Hook.cs:253–269`. Each request returns only
+    its own draws. Every draw, including a nested one, publishes its event before
+    Early auto-play and finishes both listener passes before taking another card. -/
+def drawCardsM {m : Type → Type} [Monad m] (behaviorReg : CombatState → BehaviorRegistry)
+    (choose : CombatState → PlayerId → Nat → m CombatState)
+    (observe : CombatState → CardInstance → Bool → Bool → m CombatState)
+    (cs : CombatState) (pid : PlayerId) (count : Nat) (fromHandDraw : Bool)
+    (subs : List (ModId × ModelId) := []) : m (CombatState × List CardInstance) :=
+  -- Structural recursion on both dimensions keeps the Id path kernel-reducible.
+  let rec take (owner : PlayerId) (turn : CombatTurnStamp) (opening : Bool)
+      (nested : CombatState → PlayerId → Nat → m CombatState) :
+      Nat → CombatState → List CardInstance → m (CombatState × List CardInstance)
+    | 0, state, drawn => pure (state, drawn.reverse)
+    | remaining + 1, state, drawn => do
+      let (next, card?) ← drawOneM state owner turn opening fun piles =>
+        shufflePlayerDrawM state (behaviorReg state) owner piles choose subs
+      let some card := card? | return (next, drawn.reverse)
+      let drawn := card :: drawn
+      let (early, auto) := dispatchAfterCardDrawnEarly next (behaviorReg next) card opening subs
+      let played ← observe early card opening auto
+      if played.deathEffectError.isSome then return (played, drawn.reverse)
+      let live ← dispatchAfterCardDrawnM played (behaviorReg played) card opening nested subs
+      if live.deathEffectError.isSome || (remaining > 0 && (!live.isInProgress || live.isEnding ||
+          isCombatEnding live (behaviorReg live) subs)) then return (live, drawn.reverse)
+      take owner turn opening nested remaining live drawn
+  let rec batch : Nat → CombatState → PlayerId → Nat → Bool → m (CombatState × List CardInstance)
+    | 0, s, _, _, _ => pure ({ s with deathEffectError := some "nested draw limit exceeded" }, [])
+    | depth + 1, s, owner, n, opening => do
+      let reg := behaviorReg s
+      if !s.isInProgress || s.isEnding || isCombatEnding s reg subs then return (s, [])
+      let some player := s.findPlayer owner | return (s, [])
+      if !(shouldDraw s reg player opening subs).1 then return (s, [])
+      take owner s.turnStamp opening (fun live target amount =>
+        Prod.fst <$> batch depth live target amount false) n s []
+  -- An Ethereal chain may fill the hand and make one last, rejected request.
+  batch (PlayerPiles.maxCardsInHand + 1) cs pid count fromHandDraw
 
-/-- Draw up to `count` cards respecting hand limit (`maxCardsInHand = 10`),
-    auto-shuffling discard into draw when draw is empty, checking `Hook.ShouldDraw`,
-    and supporting bounded nested draws from `afterCardDrawnPile` (`Pagestorm`, `Iteration`).
-    Purely structural recursion on `depth` and `count` for Lean kernel reducibility.
-    Ref: `CardPileCmd.Draw`. -/
-def drawCardsDepth : Nat → CombatState → BehaviorRegistry → PlayerId →
-    Nat → Bool → List (ModId × ModelId) → CombatState × List CardInstance
-  | 0, cs, _, _, _, _, _ => (cs, [])
-  | depth + 1, cs, reg, pid, count, fromHandDraw, modSubscribers =>
-      if !cs.isInProgress || cs.isEnding || isCombatEnding cs reg modSubscribers then (cs, [])
-      else match cs.findPlayer pid with
-      | none => (cs, [])
-      | some player =>
-          if !(shouldDraw cs reg player fromHandDraw modSubscribers).1 then (cs, [])
-          else
-            let (next, drawn) := drawCardsLoop reg pid fromHandDraw modSubscribers cs.turnStamp
-              (fun acc dPid dCount => (drawCardsDepth depth acc reg dPid dCount false modSubscribers).1)
-              count cs []
-            (next, drawn.reverse)
-
-/-- Draw up to `count` cards respecting hand limit (`maxCardsInHand = 10`),
-    auto-shuffling discard into draw when draw is empty, and checking `Hook.ShouldDraw`.
-    Ref: `CardPileCmd.Draw`. -/
+/-- State-only interpreter. Do not silently consume a real choice or skip an auto-play. -/
 def drawCards (cs : CombatState) (reg : BehaviorRegistry) (pid : PlayerId)
     (count : Nat) (fromHandDraw : Bool := false)
     (modSubscribers : List (ModId × ModelId) := []) :
     CombatState × List CardInstance :=
-  -- A full hand of Ethereal cards can each request another draw, including
-  -- the final attempt rejected by the hand cap (CardPileCmd.cs:1032–1037).
-  drawCardsDepth (PlayerPiles.maxCardsInHand + 1) cs reg pid count fromHandDraw modSubscribers
+  drawCardsM (m := Id) (fun _ => reg) rejectShuffleChoice (fun state _ _ auto =>
+    if auto then { state with deathEffectError := some "early auto-play requires a resumable effect" } else state)
+    cs pid count fromHandDraw modSubscribers
 
 /-- Hook-driven draws use the same shuffle, history and draw callbacks as a direct
     CardPileCmd.Draw (not just a movement from Draw to Hand). -/
@@ -881,8 +829,7 @@ def startCardSegment (cs : CombatState) (reg : BehaviorRegistry) (card : CardIns
 inductive CardEnchantmentStep where
   | block (owner : CreatureId) (amount : Int)
   | selfDamage (basis : DamageBasis) (results : List DamageResult)
-  | draw (owner : PlayerId) (cards : List CardInstance)
-  | awaitDraw (owner : PlayerId) (count : Nat)
+  | draw (owner : PlayerId) (count : Nat)
 
 /-- Resolve the attached enchantment's `OnPlay` after the card body, using
     the same CardPlay so powered Block listeners see the correct segment.
@@ -892,10 +839,7 @@ def runCardEnchantmentOnPlay (cs : CombatState) (reg : BehaviorRegistry) (card :
   let some enchantment := card.enchantment | return (cs, none)
   if enchantment.modelId == ModelId.mkEnchantment "SWIFT" then
     if enchantment.disabled then return (cs, none)
-    if hasInteractiveDrawOrShuffleHook cs reg subs then
-      return (cs, some (.awaitDraw card.ownerId enchantment.amount.toNat))
-    let (next, drawn) := drawCards cs reg card.ownerId enchantment.amount.toNat false subs
-    return (next, if drawn.isEmpty then none else some (.draw card.ownerId drawn))
+    return (cs, some (.draw card.ownerId enchantment.amount.toNat))
   if enchantment.modelId == ModelId.mkEnchantment "SOWN" then
     if enchantment.disabled then return (cs, none)
     return (gainPlayerEnergy cs reg card.ownerId (Dec.ofInt enchantment.amount) subs, none)
@@ -986,7 +930,7 @@ private def playSegments (reg : BehaviorRegistry) (actor : CreatureId) (source :
       let played := after.cardAtPlayFinish startedPlay card
       let (state, step) := runCardEnchantmentOnPlay after reg played startedPlay subs
       let enchanted := match step with
-        | some (.awaitDraw owner count) => (drawCards state reg owner count false subs).1
+        | some (.draw owner count) => (drawCards state reg owner count false subs).1
         | _ => state
       if let some msg := enchanted.deathEffectError then throw msg
       if (enchanted.findCreature actor).any Creature.isDead then return enchanted

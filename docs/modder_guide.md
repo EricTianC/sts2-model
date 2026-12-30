@@ -89,6 +89,12 @@ lake env lean --run contrib/examples/RunRelicComparison.lean
 
 参见[房间与结算](traceability.md#房间与结算)及[逐项证据的边界](fidelity_v01150.md#怎样阅读逐项证据)。
 
+## 对照抽牌返回值与历史
+
+[抽牌见证](../Sts2Tests/PowerWave6DTests.lean#L627)里，牌堆从顶到底是虚无牌 20、防御 21、痛击 22、防御 23。起手请求两张，Pagestorm 见到 20 又抽一张。要修改**这次请求抽到的牌**，遍历 `drawFor` 的返回值 `[20,22]`；要统计**实际抽牌次数**，读历史里的 `20 起手 → 21 额外 → 22 起手`。Stratagem 在重洗后选入手牌的卡不算抽牌，选满手时后续抽牌停止。
+
+自定义洗牌监听直接返回 `chooseDrawToHand`，无需另设交互标志。有手选或自动牌时用 `setupPlayerTurnResumable` 或 `execPlayCardHeadless`，把 `pending` 交给 `resumeCardPlay`。不要从头重放整个批次。
+
 ## 队伍重放
 
 `lake exe sts2sim --seeded-replay 种子 [选项] 动作文件 角色...` 从 Neow 开始，用**原版环境**重演动作文本，不加载上面的 `modEffectEnv`。种子为非空 ASCII，去首尾空白、转大写并将 O/I 换成 0/1。按席位给 1–4 个角色，默认全解锁、已发现；换位会改变个人随机流。标准模式默认 A0，`--ascension N` 取 0–10，`--a10` 等价于 `--ascension 10`；`--dread` 固定 10，`--blitz` 取 0–5。选项放在动作文件之前，`-` 表示标准输入。

@@ -619,6 +619,85 @@ private def emptyHandShuffleResume : Except String Bool := do
     done.sync == direct.sync && play.history ++ done.history == direct.history &&
     play.attributions ++ done.attributions == direct.attributions
 
+private def auditDraws (history : List CombatHistoryEntryEx) : List (CardInstanceId × Bool) :=
+  history.filterMap fun
+    | .cardDrawn _ _ 1 id opening => some (id, opening)
+    | _ => none
+
+/-- Pagestorm interleaves a separate request between two opening draws. The
+    outer return value is not the event log. Hellraiser is present but idle. -/
+private def nestedDrawAccounting : Except String Bool := do
+  let cards := [mkCard! "DAZED" 1 20, defend 21, mkCard! "BASH" 1 22, defend 23]
+  let page := mkPow 10 "PAGESTORM_POWER" 101 1
+  let expected := [(20, true), (21, false), (22, true)]
+  for powers in [[page], [page, hellraiser]] do
+    let start := mkState [mkPlayer (draw := cards)] [mkAlly (powers := powers)] [mkEnemy 200]
+    let (cmd, batch) := drawCards start (vanillaBehaviorRegistry start) 1 2 true
+    let (after, history, _, _) := runEffectM vanillaEffectEnv start (some 1) 101 none none 0 []
+      (discard (EffectM.drawFor 1 2 true))
+    let opening ← setupPlayerTurnResumable vanillaEffectEnv start 1 2
+    let rules := after.history.toList.filterMap fun
+      | .cardDrawn _ 1 id flag _ => some (id, flag)
+      | _ => none
+    unless batch.map (·.instanceId) == [20,22] && after == cmd && rules == expected &&
+        auditDraws history == expected && auditDraws opening.history == expected &&
+        (pilesOf opening.combat 1).hand.map (·.instanceId) == [20,21,22] &&
+        (pilesOf opening.combat 1).draw.map (·.instanceId) == [23] do return false
+    let swift := { defend 24 with enchantment := some { modelId := ModelId.mkEnchantment "SWIFT", amount := 2 } }
+    let cast := start.updatePlayer 1 fun p =>
+      { p with combatState := p.combatState.map fun pcs => { pcs with piles.hand := [swift] } }
+    let r := execPlayCardHeadless vanillaEffectEnv cast 1 24 (some 101)
+    unless r.accepted && r.error.isNone && r.pending.isNone &&
+        auditDraws r.history == [(20,false), (21,false), (22,false)] do return false
+  -- Fiddle vetoes only the nested request. The last hand slot stops it too,
+  -- but in that case even the second opening card stays in the draw pile.
+  let restricted := fun (hand : List CardInstance) (relics : List RelicInstance) =>
+    let player := { mkPlayer (hand := hand) (draw := cards) with relics }
+    let cs := mkState [player] [mkAlly (powers := [page])] [mkEnemy 200]
+    let (next, hist, _, _) := runEffectM vanillaEffectEnv cs (some 1) 101 none none 0 []
+      (discard (EffectM.drawFor 1 2 true))
+    (auditDraws hist, (pilesOf next 1).draw.map (·.instanceId))
+  return restricted [] [{ modelId := ModelId.mkRelic "FIDDLE" }] == ([(20,true),(21,true)], [22,23]) &&
+    restricted ((List.range 9).map (fun i => defend (100+i))) [] == ([(20,true)], [21,22,23])
+
+/-- A Stratagem selection is a move, not a draw. The next listener must see
+    the selected card, and resumption must not recycle or draw a second time. -/
+private def shuffleSelectionWindow : Except String Bool := do
+  let observer : ModelId := ⟨"MODIFIER", "AFTER_SHUFFLE_OBSERVER"⟩
+  let watch : HookBehavior :=
+    { afterShuffle := fun _ player =>
+        if player.combatState.any (fun st =>
+            st.piles.hand.any (·.instanceId == 21) && st.piles.discard.isEmpty) then
+          [.run (.gainStars 1 2)] else [] }
+  let env := { vanillaEffectEnv with behaviorReg := fun cs mid =>
+    if mid == observer then watch else vanillaBehaviorRegistry cs mid }
+  let start := fun slots discard =>
+    let hand := (List.range (10 - slots)).map (fun i => defend (100+i))
+    { mkState [mkPlayer (hand := hand) (discard := discard)] [mkAlly (powers := [stratagem])] [mkEnemy 200] with
+      modifiers := [observer] }
+  let full := start 0 [defend 20, defend 21]
+  let noRoom ← setupPlayerTurnResumable env full 1 2
+  unless noRoom.pending.isNone && noRoom.combat.shuffleRng == full.shuffleRng &&
+      auditDraws noRoom.history == [] && (pilesOf noRoom.combat 1).discard == [defend 20, defend 21] do return false
+  for slots in [1,2] do
+    let cs := start slots [defend 20, defend 21]
+    let wait ← setupPlayerTurnResumable env cs 1 2
+    let some p := wait.pending | return false
+    let answer : Sts2Model.Multiplayer.ChoiceStream := [(1,p.choiceId,.cards [21])]
+    let done ← resumeCardPlay env wait.combat p 0 answer wait.sync
+    let direct ← setupPlayerTurnResumable env cs 1 2 (choiceStream := answer)
+    let some pcs := (done.combat.findPlayer 1).bind (·.combatState) | return false
+    unless wait.combat.shuffleRng != cs.shuffleRng && wait.combat.shuffleRng == done.combat.shuffleRng &&
+        auditDraws wait.history == [] && done.pending.isNone && done.error.isNone &&
+        pcs.stars == 2 && pcs.piles.hand.length == 10 &&
+        pcs.piles.draw.map (·.instanceId) == (if slots == 1 then [20] else []) &&
+        auditDraws done.history == (if slots == 1 then [] else [(20,true)]) &&
+        wait.history ++ done.history == direct.history && done.sync == direct.sync && done.combat == direct.combat do
+      return false
+  let last ← setupPlayerTurnResumable env (start 2 [defend 21]) 1 2
+  return last.pending.isNone && auditDraws last.history == [] &&
+    (pilesOf last.combat 1).hand.map (·.instanceId) == (List.range 8).map (100 + ·) ++ [21]
+
 def allPowerWave6DTests : List (String × Bool) :=
   [ ("wave6d_aggression_pulls_and_upgrades_discard_attacks", testAggression)
   , ("wave6d_calamity_generates_attacks_on_attack_play", testCalamity)
@@ -651,6 +730,8 @@ def allPowerWave6DTests : List (String × Bool) :=
   , ("empty_hand_draw_potion_preplay_and_opening", emptyHandDraw.toOption == some true)
   , ("empty_hand_shuffle_resumes_after_early_strike",
       emptyHandShuffleResume.toOption == some true && swiftDrawResume.toOption == some true)
+  , ("draw_batch_excludes_nested_but_audit_includes_each_draw", nestedDrawAccounting.toOption == some true)
+  , ("shuffle_choice_is_not_a_draw_and_updates_later_listeners", shuffleSelectionWindow.toOption == some true)
   ]
 
 end Sts2Tests.PowerWave6DTests

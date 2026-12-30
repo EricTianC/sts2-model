@@ -141,23 +141,40 @@ theorem disabled_resourceEnchantments_skip_command (cs : CombatState) (reg : Beh
       play subs) = (cs, none) := by
   rcases hEntry with rfl | rfl <;> rfl
 
-/-- An interactive Swift leaves both the draw pile and its history untouched until resumed. -/
+/-- Swift always delegates one whole batch. Even a seemingly ordinary batch can
+    suspend when an earlier listener adds a power or changes the draw pile. -/
 theorem swift_defers_entire_draw (cs : CombatState) (reg : BehaviorRegistry)
-    (card : CardInstance) (play : CardPlay) (subs : List (ModId × ModelId)) (amount : Int)
-    (interactive : hasInteractiveDrawOrShuffleHook cs reg subs = true) :
+    (card : CardInstance) (play : CardPlay) (subs : List (ModId × ModelId)) (amount : Int) :
     runCardEnchantmentOnPlay cs reg
       { card with enchantment := some { modelId := ModelId.mkEnchantment "SWIFT", amount } } play subs =
-      (cs, some (.awaitDraw card.ownerId amount.toNat)) := by
-  simp [runCardEnchantmentOnPlay, interactive]
+      (cs, some (.draw card.ownerId amount.toNat)) := by
+  simp [runCardEnchantmentOnPlay]
 
-/-- Without interactive hooks Swift performs exactly one normal draw batch. -/
-theorem swift_synchronous_draw (cs : CombatState) (reg : BehaviorRegistry)
-    (card : CardInstance) (play : CardPlay) (subs : List (ModId × ModelId)) (amount : Int)
-    (plain : hasInteractiveDrawOrShuffleHook cs reg subs = false) :
-    (runCardEnchantmentOnPlay cs reg
-      { card with enchantment := some { modelId := ModelId.mkEnchantment "SWIFT", amount } } play subs).1 =
-      (drawCards cs reg card.ownerId amount.toNat false subs).1 := by
-  simp [runCardEnchantmentOnPlay, plain]
+/-- A full hand prevents even the shuffle callback: no RNG use, choice or history. -/
+theorem drawOneM_full_hand {m : Type → Type} [Monad m] (cs : CombatState) (pid : PlayerId)
+    (turn : CombatTurnStamp) (opening : Bool) (shuffle : PlayerPiles → m CombatState)
+    (pcs : PlayerCombatState) (found : (cs.findPlayer pid).bind (·.combatState) = some pcs)
+    (full : pcs.piles.hand.length ≥ PlayerPiles.maxCardsInHand) :
+    drawOneM cs pid turn opening shuffle = pure (cs, none) := by
+  have skip : takeDrawTop cs pid turn opening pcs.piles = (cs, none) := by
+    unfold takeDrawTop
+    split <;> simp [full]
+  simp [drawOneM, found, full, skip]
+
+/-- A successful take publishes exactly the returned identity, preserving the
+    network registry and both RNG streams. A failed take publishes nothing. -/
+theorem takeDrawTop_receipt (cs : CombatState) (pid : PlayerId)
+    (turn : CombatTurnStamp) (opening : Bool) (piles : PlayerPiles) :
+    let (next, drawn) := takeDrawTop cs pid turn opening piles
+    next.enteredCardIds = cs.enteredCardIds ∧ next.rng = cs.rng ∧ next.shuffleRng = cs.shuffleRng ∧
+      next.history = match drawn with
+        | none => cs.history
+        | some c => cs.history.push (.cardDrawn turn pid c.instanceId opening c.cardType) := by
+  cases top : piles.draw with
+  | nil => simp [takeDrawTop, top]
+  | cons card rest =>
+    by_cases full : piles.hand.length ≥ PlayerPiles.maxCardsInHand <;>
+      simp [takeDrawTop, top, full, CombatState.recordHistory, CombatState.updatePlayer]
 
 theorem countMatching_eq_allCards (p : PlayerPiles) (pred : CardInstance → Bool) :
     p.countMatching pred = p.allCards.countP pred := by

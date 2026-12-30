@@ -504,9 +504,6 @@ def livingAllyPlayer (cs : CombatState) (pid : PlayerId)
 def automaticCardChoice (ids : List CardInstanceId) (minimum maximum : Nat) : Bool :=
   ids.isEmpty || (minimum == maximum && ids.length ≤ minimum)
 
-def drawEffectEntry (cs : CombatState) (pid : PlayerId) (card : CardInstance) : CombatHistoryEntryEx :=
-  .cardDrawn cs.roundNumber cs.currentSide pid card.instanceId false
-
 def execDiscard (cs : CombatState) (behaviorReg : CombatState → BehaviorRegistry)
     (cards : List CardInstance) : CombatState × List CombatHistoryEntryEx × List CardInstance :=
   let (next, processed, sly) := discardCombatCards cs behaviorReg cards
@@ -930,71 +927,35 @@ def autoPlayCards (cards : List CardInstance) (type : AutoPlayType := .default)
   else .autoPlay cards type forceExhaust forcedTarget upgradeBeforePlay st (fun _ st' => .done () st')
 
 
-private def shuffle (pid : PlayerId) : EffectM Unit := do
-  let cs ← getCombat
-  let ctx ← getCtx
-  let next ← shufflePlayerDrawM cs (ctx.behaviorReg cs) pid fun state chooser count => do
-    setCombat state
-    let _ ← awaitChoice chooser (.moveFromPile .draw .hand .all false) count count
-    getCombat
-  setCombat next
+private def chooseAfterShuffle (state : CombatState) (chooser : PlayerId) (count : Nat) : EffectM CombatState := do
+  setCombat state
+  let _ ← awaitChoice chooser (.moveFromPile .draw .hand .all false) count count
+  getCombat
 
-def shuffleIfNecessary (pid : PlayerId) : EffectM Unit := do
-  let some pcs := ((← getCombat).findPlayer pid).bind (·.combatState) | return ()
-  if pcs.piles.draw.isEmpty && !pcs.piles.discard.isEmpty then shuffle pid
+/-- Ki Chant and Reboot explicitly shuffle a nonempty draw pile. Only
+    `CardPileCmd.ShuffleIfNecessary` requires an empty draw and a nonempty discard. -/
+def shuffle (pid : PlayerId) (onlyIfNecessary : Bool := false) : EffectM Unit := do
+  let state ← getCombat
+  let some pcs := (state.findPlayer pid).bind (·.combatState) | throw "missing shuffle piles"
+  if onlyIfNecessary && (!pcs.piles.draw.isEmpty || pcs.piles.discard.isEmpty) then return ()
+  let reg := (← getCtx).behaviorReg state
+  setCombat (← shufflePlayerDrawM state reg pid pcs.piles chooseAfterShuffle)
 
-/-- DrawInternal awaits one complete Early → play → ordinary chain before
-    inspecting the next card. Nested draws use the same bounded depth as drawCards. -/
-private def drawForDepth : Nat → PlayerId → Nat → Bool → EffectM (List CardInstance)
-  | 0, _, _, _ => fail "nested draw limit exceeded"
-  | depth + 1, pid, count, fromHandDraw => do
-    let ctx ← getCtx
-    let cs ← getCombat
-    let reg := ctx.behaviorReg cs
-    if !cs.isInProgress || cs.isEnding || isCombatEnding cs reg then return []
-    let some player := cs.findPlayer pid | return []
-    if !(shouldDraw cs reg player fromHandDraw []).1 then return []
-    let mut drawn := []
-    for _ in [:count] do
-      let state ← getCombat
-      if ← isCombatEndingM then break
-      let some pcs := (state.findPlayer pid).bind (·.combatState) | break
-      if pcs.piles.hand.length ≥ PlayerPiles.maxCardsInHand then break
-      if pcs.piles.draw.isEmpty then
-        if pcs.piles.discard.isEmpty then break
-        shuffle pid
-      let live ← getCombat
-      if ← isCombatEndingM then break
-      let some owner := live.findPlayer pid | break
-      let some pcs := owner.combatState | break
-      if pcs.piles.hand.length ≥ PlayerPiles.maxCardsInHand then break
-      let card :: rest := pcs.piles.draw | break
-      let added := addToCombatPile live owner { pcs with piles.draw := rest } .hand (.bottom card)
-      let moved := live.updatePlayer pid fun p => { p with combatState := some added }
-      let recorded := moved.recordHistory (.cardDrawn moved.turnStamp pid card.instanceId fromHandDraw card.cardType)
-      emitHistory [.cardDrawn recorded.roundNumber recorded.currentSide pid card.instanceId fromHandDraw]
-      let (early, auto) := dispatchAfterCardDrawnEarly recorded (ctx.behaviorReg recorded) card fromHandDraw
-      setCombat early
-      if auto then autoPlayCards [card]
-      let played ← getCombat
-      let notified ← dispatchAfterCardDrawnM played (ctx.behaviorReg played) card fromHandDraw fun s target n => do
-        setCombat s
-        let _ ← drawForDepth depth target n false
-        getCombat
-      setCombat notified
-      drawn := card :: drawn
-    return drawn.reverse
+/-- The event belongs to the draw, not to its caller's returned list. An
+    auto-play may suspend; resume the ordinary pass with its resulting state. -/
+private def observeDraw (state : CombatState) (card : CardInstance) (opening auto : Bool) : EffectM CombatState := do
+  emitHistory [.cardDrawn state.roundNumber state.currentSide card.ownerId card.instanceId opening]
+  if !auto then return state
+  setCombat state
+  autoPlayCards [card]
+  getCombat
 
 def drawFor (pid : PlayerId) (count : Nat) (fromHandDraw : Bool := false) : EffectM (List CardInstance) := do
   let ctx ← getCtx
-  let cs ← getCombat
-  let reg := ctx.behaviorReg cs
-  if hasInteractiveDrawOrShuffleHook cs reg then drawForDepth (PlayerPiles.maxCardsInHand + 1) pid count fromHandDraw
-  else
-    let (next, drawn) := drawCards cs reg pid count fromHandDraw
-    setCombat next
-    emitHistory (drawn.map fun c => .cardDrawn next.roundNumber next.currentSide pid c.instanceId fromHandDraw)
-    return drawn
+  let (next, drawn) ← drawCardsM ctx.behaviorReg chooseAfterShuffle observeDraw (← getCombat) pid count fromHandDraw
+  if let some err := next.deathEffectError then fail err
+  setCombat next
+  return drawn
 
 def draw (count : Nat) : EffectM (List CardInstance) := do
   let some pid := (← getCtx).actorPid | return []
@@ -1961,7 +1922,7 @@ def autoPlayDrawTop (count : Nat) (forceExhaust : Bool := false)
   let mut remaining := count
   let mut reserved := []
   for _ in [:count] do
-    shuffleIfNecessary pid
+    shuffle pid (onlyIfNecessary := true)
     if ← isCombatEndingM then return ()
     let batch ← reserve remaining
     if batch.isEmpty then break

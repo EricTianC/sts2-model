@@ -112,8 +112,7 @@ private def spectrumShiftBehavior (lookupCard : String → Option CardDef) : Hoo
       else [] }
 
 private def stratagemBehavior : HookBehavior :=
-  { hasInteractiveShuffleHook := true
-  , afterShuffle := fun ctx player =>
+  { afterShuffle := fun ctx player =>
       if ctx.ownerId == some player.creatureId && ctx.amount > 0 then
         [.chooseDrawToHand player.playerId ctx.amount.toNat]
       else [] }

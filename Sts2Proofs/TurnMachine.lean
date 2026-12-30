@@ -764,48 +764,36 @@ private theorem recycleCombatPiles_preserves_orbCapacities (cs : CombatState) (p
 private theorem drawCardBasicOne_preserves_orbCapacities (cs : CombatState) (reg : BehaviorRegistry)
     (pid : PlayerId) (subs : List (ModId × ModelId)) :
     playerOrbCapacities (drawCardBasicOne cs reg pid subs).1 = playerOrbCapacities cs := by
+  have take (s : CombatState) (piles : PlayerPiles) :
+      playerOrbCapacities (takeDrawTop s pid cs.turnStamp false piles).1 = playerOrbCapacities s := by
+    unfold takeDrawTop
+    split
+    · rfl
+    · split
+      · rfl
+      · rw [orbCapacities_of_players (recordHistory_preserves_players _ _)]
+        apply updatePlayer_preserves_orbCapacities
+        intro p
+        cases p.combatState <;> exact ⟨rfl, rfl⟩
   unfold drawCardBasicOne
   split
   · rfl
-  · cases (cs.findPlayer pid).bind (·.combatState) with
+  · unfold drawOneM
+    cases (cs.findPlayer pid).bind (·.combatState) with
     | none => rfl
     | some pcs =>
-        dsimp only
-        split
+      dsimp only
+      split
+      · exact take cs pcs.piles
+      · split
         · rfl
-        · let afterShuffle :=
-            if pcs.piles.draw.isEmpty && !pcs.piles.discard.isEmpty then
-              recycleCombatPiles cs pid pcs.piles
-            else cs
-          have hShuf : playerOrbCapacities afterShuffle = playerOrbCapacities cs := by
-            dsimp only [afterShuffle]
-            split
-            · exact recycleCombatPiles_preserves_orbCapacities _ _ _
-            · rfl
-          change playerOrbCapacities
-            (match (afterShuffle.findPlayer pid).bind (·.combatState) with
-            | none => (afterShuffle, false)
-            | some pcs2 =>
-                match pcs2.piles.draw with
-                | [] => (afterShuffle, false)
-                | top :: rest =>
-                    let moved := afterShuffle.updatePlayer pid fun p =>
-                      { p with combatState := p.combatState.map fun (st : PlayerCombatState) =>
-                          addToCombatPile afterShuffle p { st with piles.draw := rest } .hand (.bottom top) }
-                    (moved.recordHistory (.cardDrawn moved.turnStamp pid top.instanceId false top.cardType), true)).1 =
-            playerOrbCapacities cs
-          cases (afterShuffle.findPlayer pid).bind (·.combatState) with
-          | none => exact hShuf
-          | some pcs2 =>
-              dsimp only
-              cases pcs2.piles.draw with
-              | nil => exact hShuf
-              | cons _ _ =>
-                  dsimp only
-                  rw [orbCapacities_of_players (recordHistory_preserves_players _ _), ← hShuf]
-                  apply updatePlayer_preserves_orbCapacities
-                  intro p
-                  cases p.combatState <;> exact ⟨rfl, rfl⟩
+        · have recycled := recycleCombatPiles_preserves_orbCapacities cs pid pcs.piles
+          simp only [bind, pure]
+          split
+          · exact recycled
+          · split
+            · exact (take _ _).trans recycled
+            · exact recycled
 
 private theorem drawCardsBasicLoop_preserves_orbCapacities (reg : BehaviorRegistry) (pid : PlayerId)
     (subs : List (ModId × ModelId)) :

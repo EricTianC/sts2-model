@@ -151,8 +151,7 @@ private def gravityBehavior : HookBehavior :=
       | _ => [] }
 
 private def hellraiserBehavior : HookBehavior :=
-  { hasInteractiveDrawHook := true
-  , afterCardDrawnEarlyAutoPlay := fun ctx cs card _ =>
+  { afterCardDrawnEarlyAutoPlay := fun ctx cs card _ =>
       match ctx.ref with
       | .power owner iid _ =>
           if !(cs.findPlayer card.ownerId).any (·.creatureId == owner) || !card.hasTag .strike then none

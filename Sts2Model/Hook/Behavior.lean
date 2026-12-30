@@ -524,8 +524,6 @@ structure HookBehavior where
     ListenerCtx → CombatState → CardInstance → Bool →
       Option (CreatureId × PowerInstanceId × List (String × Option InternalVal) × Bool) :=
     fun _ _ _ _ => none
-  hasInteractiveDrawHook : Bool := false
-  hasInteractiveShuffleHook : Bool := false
   afterHandEmptied : ListenerCtx → CombatState → Player → List CardPileHookStep := fun _ _ _ => []
   afterCardDiscarded : ListenerCtx → CombatState → CardInstance → List HookEffect := fun _ _ _ => []
   afterCardExhausted : ListenerCtx → CombatState → CardInstance → Bool → List HookEffect := fun _ _ _ _ => []

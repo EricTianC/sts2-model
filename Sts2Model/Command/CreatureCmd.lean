@@ -20,34 +20,16 @@ open Sts2Model.Model
 open Sts2Model.Hook
 
 def drawCardBasicOne (cs : CombatState) (reg : BehaviorRegistry) (pid : PlayerId)
-    (subs : List (ModId × ModelId)) : CombatState × Bool :=
-  if !cs.isInProgress || cs.isEnding || isCombatEnding cs reg subs then (cs, false)
-  else match (cs.findPlayer pid).bind (·.combatState) with
-    | none => (cs, false)
-    | some pcs =>
-        if pcs.piles.hand.length ≥ PlayerPiles.maxCardsInHand then (cs, false)
-        else
-          let afterShuffle :=
-            if pcs.piles.draw.isEmpty && !pcs.piles.discard.isEmpty then
-              recycleCombatPiles cs pid pcs.piles
-            else cs
-          match (afterShuffle.findPlayer pid).bind (·.combatState) with
-          | none => (afterShuffle, false)
-          | some pcs2 =>
-              match pcs2.piles.draw with
-              | [] => (afterShuffle, false)
-              | top :: rest =>
-                  let moved := afterShuffle.updatePlayer pid fun p =>
-                    { p with combatState := p.combatState.map fun st =>
-                        addToCombatPile afterShuffle p { st with piles.draw := rest } .hand (.bottom top) }
-                  (moved.recordHistory (.cardDrawn moved.turnStamp pid top.instanceId false top.cardType), true)
+    (subs : List (ModId × ModelId)) : CombatState × Option CardInstance :=
+  if !cs.isInProgress || cs.isEnding || isCombatEnding cs reg subs then (cs, none)
+  else drawOneM (m := Id) cs pid cs.turnStamp false (recycleCombatPiles cs pid)
 
 def drawCardsBasicLoop (reg : BehaviorRegistry) (pid : PlayerId)
     (subs : List (ModId × ModelId)) : Nat → CombatState → CombatState
   | 0, state => state
   | n + 1, state =>
       let (next, drew) := drawCardBasicOne state reg pid subs
-      if drew then drawCardsBasicLoop reg pid subs n next else next
+      if drew.isSome then drawCardsBasicLoop reg pid subs n next else next
 
 /-- Basic fallback draw helper when a full card-pile draw callback is not supplied. -/
 def drawCardsBasic (cs : CombatState) (reg : BehaviorRegistry) (pid : PlayerId)

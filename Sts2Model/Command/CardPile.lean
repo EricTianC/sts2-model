@@ -122,4 +122,31 @@ def recycleCombatPiles (cs : CombatState) (pid : PlayerId) (piles : PlayerPiles)
         addToCombatPile cs p { st with piles.draw := [], piles.discard := [] } .draw (.batch cards) }
   if cs.shuffleRng.isSome then { moved with shuffleRng := some next } else { moved with rng := next }
 
+/-- `CardPileCmd.DrawInternal:1056–1064`. Moving a card and recording the draw
+    are one step. A shuffle selection may have filled the hand or taken the last card. -/
+def takeDrawTop (cs : CombatState) (pid : PlayerId) (turn : CombatTurnStamp)
+    (fromHandDraw : Bool) (piles : PlayerPiles) : CombatState × Option CardInstance :=
+  match piles.draw with
+  | [] => (cs, none)
+  | card :: rest =>
+    if piles.hand.length ≥ PlayerPiles.maxCardsInHand then (cs, none) else
+      let moved := cs.updatePlayer pid fun player =>
+        { player with combatState := player.combatState.map fun pcs =>
+            addToCombatPile cs player { pcs with piles.draw := rest } .hand (.bottom card) }
+      (moved.recordHistory (.cardDrawn turn pid card.instanceId fromHandDraw card.cardType), some card)
+
+/-- At most one recycle per attempt. The continuation reads the post-hook piles,
+    never the draw order from before `AfterShuffle` (`CardPileCmd.cs:1047–1055`). -/
+def drawOneM {m : Type → Type} [Monad m] (cs : CombatState) (pid : PlayerId)
+    (turn : CombatTurnStamp) (fromHandDraw : Bool) (shuffle : PlayerPiles → m CombatState) :
+    m (CombatState × Option CardInstance) := do
+  let some pcs := (cs.findPlayer pid).bind (·.combatState) | return (cs, none)
+  if !pcs.piles.draw.isEmpty || pcs.piles.discard.isEmpty then
+    return takeDrawTop cs pid turn fromHandDraw pcs.piles
+  if pcs.piles.hand.length ≥ PlayerPiles.maxCardsInHand then return (cs, none)
+  let live ← shuffle pcs.piles
+  if live.isEnding || live.deathEffectError.isSome then return (live, none)
+  let some updated := (live.findPlayer pid).bind (·.combatState) | return (live, none)
+  return takeDrawTop live pid turn fromHandDraw updated.piles
+
 end Sts2Model.Command
