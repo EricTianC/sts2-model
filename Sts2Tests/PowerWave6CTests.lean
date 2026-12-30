@@ -219,6 +219,41 @@ private def testFeralAfterChaos : Bool := Id.run do
       return false
   return true
 
+/-- Skewer's hit count uses captured X. Feral and Ivory Tile instead read the
+    value at AutoPlay, *after* the Earring's payment and any Orbit refund. -/
+private def autoPlayEnergyWindow : Bool := Id.run do
+  let tile : RelicInstance := { modelId := .mkRelic "IVORY_TILE", rarity := .rare }
+  let ear : RelicInstance := { modelId := .mkRelic "WHISPERING_EARRING", rarity := .ancient }
+  let card := mkCard! "SKEWER" 1 20
+  let base := mkPlayer 1 101 "SILENT" 4 [card]
+  let setup := fun (p : Player) (powers : List PowerInstance) =>
+    mkState [p] [mkAlly 101 1 "SILENT" (powers := powers)] [mkEnemy 200 100 100]
+  let check := fun (r : HeadlessCardResult) (spent remaining hp : Nat) (values : List (Nat × Nat)) =>
+    let pays := r.combat.history.foldl (fun total e => match e with
+      | .energySpent _ 1 amount => total + amount
+      | _ => total) 0
+    let plays := r.combat.history.toList.filterMap fun
+      | .cardPlayStarted _ play _ => some (play.energySpent, play.resourceEnergyValue)
+      | _ => none
+    r.accepted && r.error.isNone && r.pending.isNone && pays == spent && plays == values &&
+      (r.combat.findCreature 200).any (·.currentHp == hp) &&
+      ((r.combat.findPlayer 1).bind (·.combatState)).any fun pcs =>
+        pcs.energy == remaining && pcs.piles.discard.map (·.instanceId) == [20]
+  let manual := execPlayCardHeadless vanillaEffectEnv (setup { base with relics := [tile] } []) 1 20 (some 200)
+  let free := { mkPlayer 1 101 "SILENT" 4 [] [card] with
+                relics := [tile], potions := [some { modelId := .mkPotion "DISTILLED_CHAOS" }] }
+  let chaos := execUsePotionResumable vanillaEffectEnv (setup free []) 1 0 none
+  unless check manual 4 1 68 [(4,4)] && check chaos 0 5 68 [(0,4)] do return false
+  let paid := fun (c : CardInstance) (powers : List PowerInstance) =>
+    runAutoPhase vanillaEffectEnv (setup { mkPlayer 1 101 "SILENT" 4 [c] with relics := [tile, ear] } powers) 1 false 0 {}
+  let .ok ordinary := paid card [] | return false
+  let .ok refund := paid card [mkPow 21 "ORBIT_POWER" 101 2] | return false
+  let .ok returned := paid card [mkPow 22 "FERAL_POWER" 101 1] | return false
+  let strike := mkCard! "STRIKE_IRONCLAD" 1 20
+  let .ok fixed := paid { strike with energyCost := strike.energyCost.setThisCombat 3 } [] | return false
+  return check ordinary 4 0 68 [(0,0)] && check refund 4 2 68 [(0,2)] &&
+    check returned 4 0 68 [(0,0), (0,0)] && check fixed 3 2 94 [(0,3)]
+
 -- 6. Nostalgia sends first Amount Attack/Skill plays to top of draw pile instead of discard
 private def testNostalgia : Bool :=
   let s1 := mkCard! "STRIKE_IRONCLAD" 1 20
@@ -450,6 +485,7 @@ def allPowerWave6CTests : List (String × Bool) :=
   , ("wave6c_stretch_keeps_last_capture_without_osty", testStretchWithoutOsty)
   , ("wave6c_feral_zero_cost_attack_return_and_reset", testFeral)
   , ("feral_counts_energy_value_before_application_and_retains_it_on_stack", testFeralAfterChaos)
+  , ("autoplay_x_payment_refund_feral_and_ivory_tile", autoPlayEnergyWindow)
   , ("wave6c_nostalgia_first_attack_or_skill_to_draw_top", testNostalgia)
   , ("wave6c_gravity_and_oblivion_capture_and_expiry", testGravityAndOblivion)
   , ("wave6c_storm_and_subroutine_capture_no_self_trigger", testStormAndSubroutine)

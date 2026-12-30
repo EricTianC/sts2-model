@@ -286,21 +286,12 @@ private def resolveCardPlaySpec (env : EffectEnv) (cs : CombatState) (pid : Play
 
 /-- Enter Play after the caller has resolved payment or chosen auto-play captures. -/
 private def enterCardPlay (env : EffectEnv) (cs : CombatState) (player : Player)
-    (card : CardInstance) (play : CardPlay) (capture : CardInstance → CardInstance)
-    (skipXCapture : Bool := false) :
+    (card : CardInstance) (play : CardPlay) (capture : CardInstance → CardInstance) :
     CombatState × CardPlay × CardInstance :=
   let inPlay := cs.updatePlayer player.playerId fun p =>
     { p with combatState := p.combatState.map fun pcs =>
         let moved := moveCombatCard cs p pcs card.instanceId .play .bottom capture
         { moved with playedTagsThisTurn := moved.playedTagsThisTurn ++ card.tags } }
-  let play :=
-    if play.isAutoPlay then
-      let cost := if card.energyCost.costsX then
-        if skipXCapture then card.energyCost.capturedXValue
-        else ((inPlay.findPlayer card.ownerId).bind (·.combatState)).elim 0 (·.energy)
-      else (effectiveEnergyCost inPlay (env.behaviorReg inPlay) card).toNat
-      { play with energyValue := some cost }
-    else play
   let (resolved, play) := resolveCardPlayResultLocation inPlay (env.behaviorReg inPlay) player card play
   let source := resolved.cardAtPlayFinish play card
   let (prepared, play) := resolveCardPlayCount resolved (env.behaviorReg resolved) source play
@@ -537,10 +528,14 @@ private def prepareAutoPlay (env : EffectEnv) (r : HeadlessCardResult) (candidat
   match resolveCardPlaySpec env cs pid card with
   | .error e => return (none, { r with error := some e })
   | .ok spec =>
-      let play : CardPlay := { cardId := card.instanceId, playerId := pid, targetId := picked, isAutoPlay := true }
-      let capture := if skipXCapture then id else
-        fun (c : CardInstance) => c.capturePayments pcs.energy (effectiveStarCost cs reg pcs card).toNat
-      let (prepared, play, source) := enterCardPlay env cs player card play capture skipXCapture
+      -- CardCmd.cs:99–130: prepayment preserves X for the effect, not for EnergyValue.
+      -- Listeners see GetAmountToSpend on the live balance before the move to Play.
+      let captured := if skipXCapture then card else
+        card.capturePayments pcs.energy (effectiveStarCost cs reg pcs card).toNat
+      let cost := if captured.energyCost.costsX then pcs.energy else (effectiveEnergyCost cs reg captured).toNat
+      let play : CardPlay := { cardId := card.instanceId, playerId := pid, targetId := picked,
+                               isAutoPlay := true, energyValue := some cost }
+      let (prepared, play, source) := enterCardPlay env cs player captured play (fun _ => captured)
       return (some (.startSegment play source (some spec)), { r with combat := prepared })
 
 /-- Automatic picks consume no input. Both inline and resumed selectors record

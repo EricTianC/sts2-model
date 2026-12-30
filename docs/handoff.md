@@ -27,7 +27,7 @@
 
 `CreatureCmd.cs:285–344,421–457` 每个实际命中只取一次修正伤害。`BeforeDamageReceived` 前的 `GetDamageResults` 用于表现，之后才按反应后的格挡、生命和重定向结算。`DamageHit.basis` 留下前者使用的输入和修正值，不缓存预览回执。死亡攻击者在批次开始前短路，仍返回空伤害回执，但不触发监听、记史或归因；反伤中途击杀不能撤回已开始的批次。
 
-[普通命中](../Sts2Model/Combat/EffectM.lean#L1049) 在批次后置反应前观察生命；[CORRUPTED 自伤](../Sts2Model/Combat/CardExec.lean#L323) 在自伤结算完成后观察。两者共享同一归因函数。核对[命中证明](../Sts2Proofs/DamagePipeline.lean#L617)、[逐击见证](../Sts2Tests/TimelineTests.lean#L1357)及[暂停恢复](../Sts2Tests/PowerWave6DTests.lean#L437)，不能只比最终 HP。
+[普通命中](../Sts2Model/Combat/EffectM.lean#L1049) 在批次后置反应前观察生命；[CORRUPTED 自伤](../Sts2Model/Combat/CardExec.lean#L314) 在自伤结算完成后观察。两者共享同一归因函数。核对[命中证明](../Sts2Proofs/DamagePipeline.lean#L617)、[逐击见证](../Sts2Tests/TimelineTests.lean#L1357)及[暂停恢复](../Sts2Tests/PowerWave6DTests.lean#L437)，不能只比最终 HP。
 
 例：Osty 主动攻击荆棘怪，反伤直接命中 Osty，**先记宠物，再记主人**，即使主人零格挡也保留通知。敌方攻击玩家、Osty 替主人承伤则是另一条路径，先记主人再记宠物。两者不能根据最终 HP 推回。
 
