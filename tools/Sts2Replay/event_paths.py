@@ -17,12 +17,13 @@ import random
 import re
 
 if __package__:
-    from . import recording, run_coverage, run_decisions, run_differential, run_policy, scenario_spec
+    from . import recording, run_coverage, run_decisions, run_differential, run_evidence, run_policy, scenario_spec
 else:
     import recording
     import run_coverage
     import run_decisions
     import run_differential
+    import run_evidence
     import run_policy
     import scenario_spec
 
@@ -67,17 +68,16 @@ def _delta(before: dict, after: dict) -> dict:
 
 
 def _decisions(path: Path):
-    chosen = None
+    receipts = []
     for line in recording.recording_lines(path):
         row = json.loads(line)
         if row['event_kind'] == 'event_option_chosen':
-            if chosen is not None:
-                raise ValueError('multiple native selections in one decision')
-            chosen = row['payload']
+            receipts.append(row['payload'])
         elif row['event_kind'] == 'run_decision':
             room = row['state_snapshot']['run_state']['room_stack']
+            chosen = run_evidence.event_selection(row['payload']['action'], receipts) if receipts else None
             yield row['payload'], chosen, room[-1]['model_id'] if room else None
-            chosen = None
+            receipts.clear()
 
 
 def _options(payload: dict, name: str) -> dict:
@@ -97,11 +97,29 @@ def _options(payload: dict, name: str) -> dict:
     return available
 
 
+def _claim(action: dict, previous: dict, menu: dict) -> dict:
+    i = action['reward_index']
+    reward = previous['rewards'][i]
+    if 'card_index' not in action:
+        return reward
+    j = action['card_index']
+    if j < len(reward['cards']):
+        return {'card': reward['cards'][j]}
+    # HeadlessSession.Rewards.cs:116–121,142–156 appends alternatives after
+    # the cards. A Skip or Reroll records an action, not an obtained card.
+    choice, = (a for a in menu['legal_actions']['actions'] if a['kind'] == 'claim_reward'
+               and a['reward_index'] == i and a['card_index'] == j)
+    option, = (a for a in menu['observation']['rewards'][i]['alternatives'] if a['card_index'] == j)
+    if not choice.get('alternative') or choice['alternative'] != option['alternative']:
+        raise ValueError('inconsistent reward alternative')
+    return {'alternative': choice['alternative']}
+
+
 def _extract(frames: list[dict], native) -> list[dict]:
     visits = []
     visit = None
     offers = {}
-    previous = None
+    previous = menu = None
     ancients = {}
     for frame, (payload, chosen, room) in zip(frames, native, strict=True):
         step, view, action = frame['step'], frame['observed'], frame['action']
@@ -132,10 +150,7 @@ def _extract(frames: list[dict], native) -> list[dict]:
                 visit['answers'].append({'step': step, 'choice': action['choice_id'],
                                          'picked': [domain['options'][i] for i in action['option_indices']]})
             elif kind == 'claim_reward':
-                reward = previous['rewards'][action['reward_index']]
-                if 'card_index' in action:
-                    reward = {'card': reward['cards'][action['card_index']]}
-                visit['claims'].append({'step': step, 'picked': reward})
+                visit['claims'].append({'step': step, 'picked': _claim(action, previous, menu)})
             elif kind == 'reload_room':
                 raise ValueError('cannot attribute event effects across room reload')
             if phase == 'combat' and previous['phase'] != 'combat':
@@ -168,7 +183,7 @@ def _extract(frames: list[dict], native) -> list[dict]:
                 visit['pages'].append({'step': step, 'seq': frame['seq'], 'selected': None,
                                        'legal': {str(i): o['text_key'] for i, o in offers.items()},
                                        'locked': [o['text_key'] for o in obs['event_options'] if o['is_locked']]})
-        previous = view
+        previous, menu = view, payload
     return visits
 
 

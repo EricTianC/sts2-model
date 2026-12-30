@@ -69,6 +69,25 @@ class EventPathTests(unittest.TestCase):
         self.assertEqual(visit['path'], ['buy:FAKE_ANCHOR'])
         self.assertEqual(visit['pages'], [])
 
+    def test_alternative_then_card_uses_each_preceding_native_menu(self):
+        start = frame(0, 'ancient', event='E')
+        card = {'entry': 'CLAW', 'upgrade': 0}
+        rewards = [dict(cards=[card])]
+        offer = frame(1, 'rewards', dict(kind='choose_event_option', index=0), rewards=rewards)
+        skip = frame(2, 'rewards', dict(kind='claim_reward', reward_index=0, card_index=1), rewards=rewards)
+        take = frame(3, 'map', dict(kind='claim_reward', reward_index=0, card_index=0))
+        menu = native(chosen=(0, 'CARDS'))
+        alt = dict(card_index=1, alternative='Skip')
+        menu[0]['observation']['rewards'] = [dict(alternatives=[alt])]
+        menu[0]['legal_actions']['actions'] = [dict(kind='claim_reward', reward_index=0, **alt)]
+        rows = [native('CARDS'), menu, native(), native()]
+        visit, = ep._extract([start, offer, skip, take], rows)
+        self.assertEqual(visit['claims'], [{'step': 2, 'picked': {'alternative': 'Skip'}},
+                                           {'step': 3, 'picked': {'card': card}}])
+        alt['alternative'] = 'REROLL'
+        with self.assertRaisesRegex(ValueError, 'reward alternative'):
+            ep._extract([start, offer, skip, take], rows)
+
     def test_claimed_audit_cannot_promote_untrusted_reports(self):
         with self.assertRaisesRegex(ep.run_coverage.CoverageError, 'untrusted run'):
             ep._collect({'status': 'TRUNCATED', 'trace_path': 'fake.sts2rec', 'audit': {'trusted': True}}, 'fake')

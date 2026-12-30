@@ -56,6 +56,22 @@ def _equal(left, right, label: str) -> None:
         raise ValueError(f'{label} mismatch: {diff["path"] or "value"}')
 
 
+def event_selection(action: dict, receipts: list[dict]) -> dict | None:
+    """One player choice, or the complete automatic victory dialogue (not a branch)."""
+    if action['kind'] == 'confirm_victory':
+        # TheArchitect.cs:161–171,330–367. There may be no dialogue before PROCEED.
+        _require(receipts, 'missing Architect confirmation')
+        for i, row in enumerate(receipts):
+            label = 'PROCEED' if i + 1 == len(receipts) else f'THE_ARCHITECT.dialogue.{i}'
+            _equal([row['event_id'], row['player_net_id'], row['chosen_option_index'], row['text_key']],
+                   ['EVENT.THE_ARCHITECT', '1', 0, label], f'Architect option {i}')
+        return None
+    _require(action['kind'] == 'choose_event_option' and len(receipts) == 1, 'expected one native event selection')
+    row, = receipts
+    _equal([row['player_net_id'], row['chosen_option_index']], ['1', action['index']], 'event selection')
+    return row
+
+
 def _historical_identity(identity: dict) -> None:
     # Only for previously admitted, content-addressed reports. Do not open an
     # executable or source path supplied by the archive, or require the old build.
@@ -415,13 +431,13 @@ class _Trace:
             _require(self.inputs and self.inputs[0].get('kind') == expected, f'missing native {expected}')
             event = self.inputs[0]
             payload = event['payload']
-            if kind != 'reload_room':
+            if kind in ('select_map_node', 'answer_choice'):
                 _require(payload['player_net_id'] == '1', 'wrong command owner')
             if kind == 'select_map_node':
                 coord = payload['new_vote']['coord']
                 _equal([coord['col'], coord['row']], [action['col'], action['row']], 'map vote')
             elif kind in ('choose_event_option', 'confirm_victory'):
-                _equal(payload['chosen_option_index'], action.get('index', 0), 'event selection')
+                event_selection(action, [item['payload'] for item in self.inputs if item.get('kind') == expected])
             elif kind == 'answer_choice':
                 _require(self.pending is not None, 'answer without a pending choice')
                 _equal(payload['choice_id'], action['choice_id'], 'choice reply')

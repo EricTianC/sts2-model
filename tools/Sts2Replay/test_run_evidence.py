@@ -119,6 +119,21 @@ class RunEvidenceTests(unittest.TestCase):
         self.write_trace()
         self.report['trace_sha256'] = campaign_store.digest(self.path)
 
+    def test_only_victory_groups_dialogue_buttons_and_requires_the_final_proceed(self):
+        def receipt(label):
+            return dict(event_id='EVENT.THE_ARCHITECT', player_net_id='1', chosen_option_index=0, text_key=label)
+
+        confirm = dict(kind='confirm_victory')
+        first, second, end = map(receipt, ['THE_ARCHITECT.dialogue.0', 'THE_ARCHITECT.dialogue.1', 'PROCEED'])
+        self.assertIsNone(run_evidence.event_selection(confirm, [first, second, end]))
+        self.assertIsNone(run_evidence.event_selection(confirm, [end]))
+        for rows in ([], [first], [second, end], [end, end], [first, dict(end, event_id='EVENT.NEOW')],
+                     [first, dict(second, chosen_option_index=1), end], [first, dict(end, player_net_id='2')]):
+            with self.subTest(rows=rows), self.assertRaisesRegex(ValueError, 'Architect'):
+                run_evidence.event_selection(confirm, rows)
+        with self.assertRaisesRegex(ValueError, 'one native event selection'):
+            run_evidence.event_selection(dict(kind='choose_event_option', index=0), [first, end])
+
     def test_missing_setup_is_not_a_trusted_standard_run(self):
         del self.rows[-1]['payload']['observation']['run_progress']['seed']
         self.repack()
