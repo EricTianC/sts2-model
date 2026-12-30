@@ -71,6 +71,26 @@ class PartyReceiptTests(unittest.TestCase):
             ledger._step(2, reply, wrong, pending, wrong)
         self.assertNotIn('picked', ledger.events[0])
 
+    def test_mend_during_smith_separates_intermediate_hp_from_committed_reply(self):
+        ledger = coverage.Ledger({}, 0)
+        menu = dict(kind='answer_choice', choice_id=2, options=[dict(combat_card_index=None)])
+        target = dict(seat=0, legal=[menu], next_choice_id=3)
+        other = dict(seat=1, legal=[], hp=73, next_choice_id=1)
+        paused = dict(combat=None, players=[target, other])
+
+        def native(hp):
+            return dict(observation=dict(players=[dict(hp=hp), other]))
+
+        ledger.frame(0, None, native(63), paused)
+        ledger.frame(1, dict(kind='rest', seat=1, option='MEND', target_seat=0), native(66), paused)
+        event, = ledger.events
+        self.assertEqual(event['native_hp'], [63, 66])
+        self.assertNotIn('hp', event)
+        self.assertNotIn('resolved', event)
+        resolved = dict(combat=None, players=[dict(target, legal=[], hp=66), other])
+        ledger.frame(2, dict(kind='answer_choice', seat=0, choice_id=2, option_indices=[0]), native(66), resolved)
+        self.assertEqual((event['kind'], event['resolved'], event['committed_hp']), ('mend_while_paused', 2, 66))
+
     def test_remote_choice_waits_for_the_receiver_and_the_selected_instance(self):
         tutor, draw = [19, 'TUTOR', 1], [14, 'CHARGE_BATTERY', 0]
         act = dict(kind='play_card', seat=1, target_id=2, entry=tutor[1], hand_index=0, combat_card_index=tutor[0])

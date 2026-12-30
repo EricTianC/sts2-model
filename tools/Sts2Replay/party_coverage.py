@@ -220,11 +220,13 @@ class Ledger:
         self.events = []
         self.scrolls = {}
         self.pending = {}
+        self.paused_mends = {}
 
     def frame(self, step: int, action: dict | None, native: dict, view: dict) -> None:
         if step:
             self._step(step, action, native['observation'], self.previous, view)
         self.previous = view
+        self.previous_native = native['observation']
 
     def _step(self, step: int, action: dict, obs: dict, before: dict, after: dict) -> None:
         seat, kind = action['seat'], action['kind']
@@ -256,6 +258,9 @@ class Ledger:
                     play.update(resumed=step, chooser=seat, choice_id=key[1], received=selected)
                     play['teammates'].append(_recipient(old, new))
                     card['plays'].append(play)
+            if key in self.paused_mends and seat not in replies:
+                for mend in self.paused_mends.pop(key):
+                    mend.update(resolved=step, committed_hp=new['hp'])
             if key in self.scrolls:
                 scroll, initial = self.scrolls.pop(key)
                 taken = [scroll['offer'][i] for i in action['option_indices']]
@@ -274,8 +279,18 @@ class Ledger:
             self.scrolls[seat, choice['choice_id']] = scroll, old
         if kind == 'rest' and action['option'] == 'MEND':
             target = action['target_seat']
-            hp = [v['players'][target]['hp'] for v in (before, after)]
-            self.events.append(dict(ref, kind='mend', target_seat=target, hp=hp, choice_id=old['next_choice_id']))
+            mend = dict(ref, target_seat=target, choice_id=old['next_choice_id'])
+            if target in choices:
+                # A suspended room selector deliberately projects only the menu.
+                # Do not present the native mid-transaction delta as a Lean checkpoint.
+                _equal(replies[target], choices[target], 'MEND changed a paused selector')
+                waiting = choices[target]['choice_id']
+                hp = [v['players'][target]['hp'] for v in (self.previous_native, obs)]
+                mend.update(kind='mend_while_paused', native_hp=hp, paused_choice_id=waiting)
+                self.paused_mends.setdefault((target, waiting), []).append(mend)
+            else:
+                mend.update(kind='mend', hp=[v['players'][target]['hp'] for v in (before, after)])
+            self.events.append(mend)
         if len(replies) > 1 and set(replies) - set(choices):
             self.events.append(dict(ref, kind='concurrent_choices', combat=after['combat'] is not None,
                                     selectors=[[s, a['choice_id']] for s, a in replies.items()]))
