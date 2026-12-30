@@ -1,6 +1,6 @@
 # 用 Lean 验证 Mod 规则
 
-先在一场可重复的战斗里回答两个问题：自定义牌实际扣了多少资源？把队友的易伤提前，能否击杀？然后用[队伍重放](#队伍重放)从种子走到一次真实的选牌决策。示例只运行 Lean 模型，不加载游戏、安装 Mod 或验证 Harmony 补丁。
+先在一场可重复的战斗里回答两个问题：自定义牌实际扣了多少资源？把队友的易伤提前，能否击杀？然后用[队伍重放](#队伍重放)从种子走到一次真实的选牌决策。前两个示例只运行 Lean 模型，不加载游戏、安装 Mod 或验证 Harmony 补丁。另有[局外遗物对照](#局外遗物对照)，需要本机原版。
 
 在仓库根目录执行。第一行只构建两个[下游示例](../contrib/README.md)的依赖；改过示例后重跑相应的 `lake env lean` 即可。
 
@@ -48,6 +48,30 @@ lake exe sts2sim --inspect .agent_works/sample_trace.json --verify --viewer 2 --
 ```
 
 `--seek 2` 显示前两个事件之后的状态；`--viewer` 用玩家 ID。未知卡牌会在第一次尝试出牌时中止回放，不从面板伤害或格挡猜测效果。`--verify` 检查给定的校验点，注意 `checked` 和 `mismatches`。FNV 校验只覆盖选定字段，不证明所有状态一致。`opaqueStep` 是输入提供的增量，不是模型推导出的效果。v1 Trace 不是局存档；原生录制、差分和证据审计见 [Sts2Replay](../tools/Sts2Replay/README.md)。
+
+## 局外遗物对照
+
+有些遗物仅改变某次机会的候选、价格、次数或库存，不能从“持有过它”推定触发。[RunRelicComparison](../contrib/examples/RunRelicComparison.lean) 在仓库根运行，使用[原生无头宿主](../tools/Sts2Replay/README.md#无头原生-oracle-差分tier-3)的游戏安装配置。
+
+```sh
+lake build Sts2Model.Content.Encounters.SeededRun Sts2Model.Replay.TraceCodec.Wire Sts2Model.Run.RoomDecision.Domain
+dotnet build tools/Sts2HeadlessOracle/Sts2HeadlessOracle.csproj --nologo
+lake env lean --run contrib/examples/RunRelicComparison.lean
+```
+
+示例现场调用 `--probe-run-relics`，要求原生检查通过。Lean 端用 `prepareRunRequest` 和原始种子 `RELIC155` 开普通 A0 铁甲战士局，不走会把 `I` 变成 `1` 的大厅输入规范化。对每个 ID 从同一不可变起点分别算“不持有”和“获得一件”，不把原生掉落、商店或牌组作为模型输入。两边都要匹配，且两组必须有区别。
+
+检查的是 16 件遗物的特定触发点，不是 16 条自然路线。比如商店比较商品、价格或整店收购与删牌后的库存；局末奖励比较金额、遗物、药水、卡牌顺序、升级、附魔和重掷资格。非重掷奖励不保留来源赔率标签，故不比较 `odds` 名称。`DINGY_RUG` 检查加入无色池的规则，不证明每一次随机抽取。战斗胜利、进店等触发条件由实验指定，不计入整局匹配或 L6。
+
+## 从幕队列抽事件
+
+单人到达事件房、还没有抽取内容时，用 `Expedition.enterNextActEvent env s rooms`。后续同时使用它返回的冒险状态和幕队列，不能把旧队列传给下一次抽取。多人由 `travelParty` 完成同一次抽取，不能让各席位各抽一次。
+
+- 实现 `EventSpec` 时，普通约束放 `isAllowed`，依赖解锁角色或可交易遗物的条件放 `isAllowedWithEnv`。二者读取同一份抽取前状态。多人要每个席位都满足；例如巨花要求每人至少 19 HP。
+- 如果自己驱动 `ActRoomSet.pullNextEvent`，传入 `runState`、事件注册表和 `EventSpec → Except String Bool` 判定器。单人用 `s.eventAllowed env`。不再只传生命和袋子是否为空。未知事件、缺少个人遗物袋和空队列会报错。
+- 原版最多筛一圈，再执行任务替换并记录最终 ID。一整圈都不合格时仍使用绕回的槽位，不能无限重抽，也不能在入房后重新判定。按名字请求 `.enterEvent` 没有经过抽取，仍须满足入池条件或本幕的强制任务条件。
+
+参见[房间与结算](traceability.md#房间与结算)及[逐项证据的边界](fidelity_v01150.md#怎样阅读逐项证据)。
 
 ## 队伍重放
 
