@@ -78,6 +78,12 @@ flowchart TD
 
 [RunSession](../Sts2Sim/RunSession.lean) 与 [PartySession](../Sts2Sim/PartySession.lean) 在持久工作进程中处理单人和多席请求。`DecisionPoint` 把待选、投票与战斗分开；候选只描述当前可提交输入，不承诺所有后续效果均可执行。
 
+[Run.Decision 的 `Transition`](../Sts2Model/Run/Decision.lean#L51) 保存下一个决策点和可选的入战证据，供第一次抽牌前建立网络编号。它依赖整局和队伍战斗，不是 `Command` 或 `Combat` 可以反向导入的通用容器。战斗内要区分三件事：
+
+- [规则历史](../Sts2Model/Model/State.lean#L318) 属于当前状态。后续规则会按回合和实例查询；缺失的历史不能推断成没发生过。
+- [选择与续体](../Sts2Model/Combat/Driver.lean#L239) 决定下一步能执行什么。当前资源一样，不代表两个待答者、任务尾或回合屏障相同。
+- [扩展历史与伤害归因](../Sts2Model/Combat/EffectM.lean#L442) 供回放观察，不是再次结算的指令。局部重构的候选和验收边界见[转换审计](handoff.md#六个转换域的结构审计)。
+
 `solve` 从当前单人战斗状态规划，不写回会话。剪枝后的候选全部失败且预算足够时，规划器可保留累计开销、扩大搜索宽度再试。`check` 只从同一战斗根独立重放所声明的动作，不依赖搜索排名。只有显式提交动作才推进会话。搜索失败或超预算不能推断没有解。
 
 ## 2. 四大核心抽象设计
