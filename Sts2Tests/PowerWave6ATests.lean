@@ -368,15 +368,43 @@ private def testRegenAndRollingBoulder : Bool :=
           (findC csB 101).getPowerAmount (ModelId.mkPower "ROLLING_BOULDER_POWER") == 10 &&
           (findC afterEnd 200).currentHp == 31 &&
           (findC afterEnd 200).getPowerAmount (ModelId.mkPower "REGEN_POWER") == 5
-  -- The first Boulder takes the last enemy. The following Mantle still
-  -- deals self damage before victory; its GainBlock command is gated.
+  -- Boulder takes the last enemy. Mantle in the SAME pass must still
+  -- deal self damage, but neither GainBlock nor the late Blood Vial fires.
   let mantle := { mkPow 11 "CRIMSON_MANTLE_POWER" 101 35 with
     internalData := InternalData.empty.set InternalKey.crimsonMantleSelfDamage (.nat 5) }
-  let seq := mkState [p1] [{ a1 with powers := a1.powers ++ [mantle] }] [{ e1 with currentHp := 5 }]
+  let vial := { p1 with relics := [{ modelId := .mkRelic "BLOOD_VIAL" }] }
+  let seq := mkState [vial] [{ a1 with powers := a1.powers ++ [mantle] }] [{ e1 with currentHp := 5 }]
   let ends := fun (cs : CombatState) =>
     cs.hittableEnemies.isEmpty && (findC cs 101).currentHp == 45 && (findC cs 101).block == 0
   okBoulder && (setupPlayerTurn seq (vanillaBehaviorRegistry seq) 1 0).toOption.any ends &&
     (setupPlayerTurnResumable vanillaEffectEnv seq 1 0).toOption.any (fun r => r.error.isNone && ends r.combat)
+
+/-- A lethal Lightning Rod is in an EARLIER pass than Crimson Mantle.
+    Compare both executors, with and without the interactive draw path. -/
+private def resetBeforeMantle : Bool :=
+  let owner := mkPlayer 1 101 "IRONCLAD" 3 4 (draw := [mkCard! "DEFEND_IRONCLAD" 1 80])
+    (orbs := [.mkDefault 30 .lightning, .mkDefault 31 .frost, .mkDefault 32 .frost])
+    (relics := [{ modelId := .mkRelic "BURNING_BLOOD", rarity := .starter }])
+  let mantle := { mkPow 11 "CRIMSON_MANTLE_POWER" 101 7 with
+    internalData := InternalData.empty.set InternalKey.crimsonMantleSelfDamage (.nat 1) }
+  let exercise := fun (interactive lethal : Bool) =>
+    let powers := [mkPow 10 "LIGHTNING_ROD_POWER" 101 2, mantle] ++
+      (if interactive then [mkPow 12 "HELLRAISER_POWER" 101 1 .buff .single] else [])
+    let hero := mkAlly 101 1 "IRONCLAD" 71 80 (powers := powers)
+    let cs := mkState [owner] [hero] [mkEnemy 200 (if lethal then 4 else 9)]
+    let observe := fun (s : CombatState) =>
+      let body := findC s 101
+      let hand := (s.findPlayer 1).bind (·.combatState) |>.map fun pcs => pcs.piles.hand.map (·.instanceId)
+      let (settled, outcome) := checkWinCondition s (vanillaBehaviorRegistry s)
+      if lethal then
+        body.currentHp == 71 && body.block == 0 && hand == some [] &&
+          outcome == .victory && (findC settled 101).currentHp == 77
+      else
+        (findC s 200).currentHp == 1 && body.currentHp == 70 && body.block == 7 &&
+          hand == some [80] && outcome == .ongoing
+    (setupPlayerTurn cs (vanillaBehaviorRegistry cs) 1 1).toOption.any observe &&
+      (setupPlayerTurnResumable vanillaEffectEnv cs 1 1).toOption.any (fun r => r.error.isNone && observe r.combat)
+  [false, true].all fun interactive => exercise interactive true && exercise interactive false
 
 /-- Spinner evokes the first Glass during AfterEnergyReset. Only a surviving
     primary enemy lets the Phylactery's separate late pass grow Osty. -/
@@ -449,6 +477,7 @@ def allPowerWave6ATests : List (String × Bool) :=
   , ("wave6a_friendship_genesis_and_turn_start_stat_buffs", testTurnStartStatAndResourcePowers)
   , ("wave6a_insatiable_lagavulin_and_you_are_mine_dominions", testDominionPowers)
   , ("wave6a_regen_multiplayer_scale_and_rolling_boulder", testRegenAndRollingBoulder)
+  , ("lightning_rod_lethal_skips_later_mantle_and_keeps_victory_heal", resetBeforeMantle)
   , ("spinner_lethal_prevents_late_phylactery_summon", spinnerBeforeSummon)
   , ("wave6a_serrated_arrows_impaled_and_38_power_registry", testSerratedArrowsAndRegistry)
   ]

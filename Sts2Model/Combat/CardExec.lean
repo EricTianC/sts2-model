@@ -950,7 +950,7 @@ private def runCardTasksCore (env : EffectEnv) (actionOwner : PlayerId) (stepIdx
       if cs.isInProgress && (cs.findPlayer pid).any (fun p =>
           p.combatState.isSome && !(cs.findCreature p.creatureId).any Creature.isDead) then
         let energized := setupPlayerTurnEnergy cs (env.behaviorReg cs) pid []
-        let refs := snapshotCombatListeners energized []
+        let refs := turnHookListeners energized (env.behaviorReg energized) []
         runCardTasksCore env actionOwner stepIdx deferAutomatic vakuuAutoSelect n
           (.continueTurnSetup pid baseDraw false [] refs :: rest) { r with combat := energized }
       else runCardTasksCore env actionOwner stepIdx deferAutomatic vakuuAutoSelect n rest r
@@ -962,8 +962,8 @@ private def runCardTasksCore (env : EffectEnv) (actionOwner : PlayerId) (stepIdx
       | .error msg => { r with error := some msg }
       | .ok (work, next) => runCardTasksCore env actionOwner stepIdx deferAutomatic vakuuAutoSelect n work next
   | n + 1, .finishHandDraw pid baseDraw :: rest, r =>
-      let early := runPlayerTurnStartEarly r.combat (env.behaviorReg r.combat) pid []
-      let task := CardTask.continueTurnSetup pid baseDraw true [] (snapshotCombatListeners early [])
+      let (early, refs) := beginPlayerTurnStartHooks r.combat (env.behaviorReg r.combat) pid
+      let task := CardTask.continueTurnSetup pid baseDraw true [] refs
       runCardTasksCore env actionOwner stepIdx deferAutomatic vakuuAutoSelect n (task :: rest) { r with combat := early }
   | n + 1, .continueTurnSetup pid baseDraw inStartChoices pendingEffects pendingRefs :: rest, r =>
       let cs0 := r.combat
@@ -1011,7 +1011,7 @@ private def runCardTasksCore (env : EffectEnv) (actionOwner : PlayerId) (stepIdx
         | [] =>
             match pendingRefs with
             | ref :: refTail =>
-                if !cs0.isEnding && !isCombatEnding cs0 reg [] && containsListener cs0 ref then
+                if containsListener cs0 ref then
                   match cs0.findPlayer pid with
                   | none =>
                       runCardTasksCore env actionOwner stepIdx deferAutomatic vakuuAutoSelect n
@@ -1033,10 +1033,8 @@ private def runCardTasksCore (env : EffectEnv) (actionOwner : PlayerId) (stepIdx
                         (task :: .finishHandDraw pid baseDraw :: rest) { r with combat := beforeDraw }
                 else
                   let drawn := drawPlayerTurnHand cs0 reg pid baseDraw []
-                  let early := runPlayerTurnStartEarly drawn (env.behaviorReg drawn) pid []
                   runCardTasksCore env actionOwner stepIdx deferAutomatic vakuuAutoSelect n
-                    (.continueTurnSetup pid baseDraw true [] (snapshotCombatListeners early []) :: rest)
-                    { r with combat := early }
+                    (.finishHandDraw pid baseDraw :: rest) { r with combat := drawn }
       else
         let reg := env.behaviorReg cs0
         match pendingRefs with

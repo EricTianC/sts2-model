@@ -251,25 +251,6 @@ def modifyXValue (cs : CombatState) (reg : BehaviorRegistry) (card : CardInstanc
     (snapshotCombatListeners cs mods).foldl (fun value ref =>
       (reg ref.modelId).modifyXValue (resolveListenerCtx cs ref) card value) originalValue
 
-/-- `Hook.ModifyHandDraw`: all normal listeners precede all late listeners. The count
-    stays decimal throughout; only changes to its truncated value qualify as modifiers. -/
-def modifyHandDraw (cs : CombatState) (reg : BehaviorRegistry) (player : Player) (count : Dec)
-    (modSubscribers : List (ModId × ModelId) := []) : Dec × List ListenerRef :=
-  let listeners := (snapshotCombatListeners cs modSubscribers).map (resolveListenerCtx cs)
-  let runPhase (apply : HookBehavior → ListenerCtx → Player → Dec → Dec) :=
-    listeners.foldl fun (current, mods) ctx =>
-      let next := apply (reg ctx.ref.modelId) ctx player current
-      (next, if current.truncate != next.truncate then ctx.ref :: mods else mods)
-  let (finalCount, mods) := runPhase HookBehavior.modifyHandDrawLate
-    (runPhase HookBehavior.modifyHandDraw (count, []))
-  (finalCount, mods.reverse)
-
-/-- Ref: `Hook.ModifyMaxEnergy`; `PlayerCombatState.MaxEnergy` truncates the result. -/
-def modifyMaxEnergy (cs : CombatState) (reg : BehaviorRegistry) (player : Player) (amount : Dec)
-    (modSubscribers : List (ModId × ModelId) := []) : Dec :=
-  (snapshotCombatListeners cs modSubscribers).foldl (fun current ref =>
-    (reg ref.modelId).modifyMaxEnergy (resolveListenerCtx cs ref) player current) amount
-
 /-- Ref: `Hook.ModifyEnergyGain`. The vanilla after-modification callback only flashes the power. -/
 def modifyEnergyGain (cs : CombatState) (reg : BehaviorRegistry) (player : Player) (amount : Dec)
     (modSubscribers : List (ModId × ModelId) := []) : Dec :=
@@ -358,11 +339,6 @@ def shouldDie (cs : CombatState) (reg : BehaviorRegistry) (c : Creature)
   if !ok1 then (false, p1)
   else evalShouldAll listeners fun ctx => (reg ctx.ref.modelId).shouldDieLate ctx c
 
-def shouldDraw (cs : CombatState) (reg : BehaviorRegistry) (player : Player) (fromHandDraw : Bool)
-    (modSubscribers : List (ModId × ModelId) := []) : Bool × Option ListenerRef :=
-  let listeners := (snapshotCombatListeners cs modSubscribers).map (resolveListenerCtx cs)
-  evalShouldAll listeners fun ctx => (reg ctx.ref.modelId).shouldDraw ctx player fromHandDraw
-
 def shouldEtherealTrigger (cs : CombatState) (reg : BehaviorRegistry) (card : CardInstance)
     (modSubscribers : List (ModId × ModelId) := []) : Bool :=
   let listeners := (snapshotCombatListeners cs modSubscribers).map (resolveListenerCtx cs)
@@ -393,6 +369,30 @@ def turnHookListeners (cs : CombatState) (reg : BehaviorRegistry)
   if !cs.isInProgress || cs.isEnding || isCombatEnding cs reg mods then []
   else snapshotCombatListeners cs mods
 
+/-- Hook.cs:1762–1785. These two pure passes share the same state. Only
+    changes to the truncated count qualify for AfterModifyingHandDraw. -/
+def modifyHandDraw (cs : CombatState) (reg : BehaviorRegistry) (player : Player) (count : Dec)
+    (modSubscribers : List (ModId × ModelId) := []) : Dec × List ListenerRef :=
+  let listeners := (turnHookListeners cs reg modSubscribers).map (resolveListenerCtx cs)
+  let runPhase (apply : HookBehavior → ListenerCtx → Player → Dec → Dec) :=
+    listeners.foldl fun (current, mods) ctx =>
+      let next := apply (reg ctx.ref.modelId) ctx player current
+      (next, if current.truncate != next.truncate then ctx.ref :: mods else mods)
+  let (finalCount, mods) := runPhase HookBehavior.modifyHandDrawLate
+    (runPhase HookBehavior.modifyHandDraw (count, []))
+  (finalCount, mods.reverse)
+
+/-- Hook.cs:1848–1856. `PlayerCombatState.MaxEnergy` truncates the result. -/
+def modifyMaxEnergy (cs : CombatState) (reg : BehaviorRegistry) (player : Player) (amount : Dec)
+    (modSubscribers : List (ModId × ModelId) := []) : Dec :=
+  (turnHookListeners cs reg modSubscribers).foldl (fun current ref =>
+    (reg ref.modelId).modifyMaxEnergy (resolveListenerCtx cs ref) player current) amount
+
+def shouldDraw (cs : CombatState) (reg : BehaviorRegistry) (player : Player) (fromHandDraw : Bool)
+    (modSubscribers : List (ModId × ModelId) := []) : Bool × Option ListenerRef :=
+  let listeners := (turnHookListeners cs reg modSubscribers).map (resolveListenerCtx cs)
+  evalShouldAll listeners fun ctx => (reg ctx.ref.modelId).shouldDraw ctx player fromHandDraw
+
 def shouldClearBlock (cs : CombatState) (reg : BehaviorRegistry) (c : Creature)
     (modSubscribers : List (ModId × ModelId) := []) : Bool × Option ListenerRef :=
   let listeners := (turnHookListeners cs reg modSubscribers).map (resolveListenerCtx cs)
@@ -412,7 +412,7 @@ def shouldPayExcessEnergyCostWithStars (cs : CombatState) (reg : BehaviorRegistr
 
 def shouldPlayerResetEnergy (cs : CombatState) (reg : BehaviorRegistry) (player : Player)
     (modSubscribers : List (ModId × ModelId) := []) : Bool :=
-  let listeners := (snapshotCombatListeners cs modSubscribers).map (resolveListenerCtx cs)
+  let listeners := (turnHookListeners cs reg modSubscribers).map (resolveListenerCtx cs)
   (evalShouldAll listeners fun ctx => (reg ctx.ref.modelId).shouldPlayerResetEnergy ctx player).1
 
 def beforeCardPlayedEffects (cs : CombatState) (reg : BehaviorRegistry) (hook : HookBehavior)

@@ -200,7 +200,7 @@ def afterModifyingHandDraw (cs : CombatState) (reg : BehaviorRegistry)
     (mods : List ListenerRef) (modSubscribers : List (ModId × ModelId)) : CombatState :=
   if mods.isEmpty then cs
   else
-    let snapshot := (snapshotCombatListeners cs modSubscribers).filter mods.contains
+    let snapshot := (turnHookListeners cs reg modSubscribers).filter mods.contains
     runSnapshotHooks snapshot cs fun acc ref =>
       let effects := (reg ref.modelId).afterModifyingHandDraw (resolveListenerCtx acc ref) acc
       executeHookEffects acc reg effects modSubscribers
@@ -310,9 +310,8 @@ def applyOneBeforeHandDrawEffect (state : CombatState) (reg : BehaviorRegistry)
 
 def runBeforeHandDraw (cs : CombatState) (reg : BehaviorRegistry)
     (pid : PlayerId) (mods : List (ModId × ModelId)) : Except String CombatState := do
-  if !cs.isInProgress || cs.isEnding || isCombatEnding cs reg mods then return cs
   let mut state := cs
-  for ref in snapshotCombatListeners cs mods do
+  for ref in turnHookListeners cs reg mods do
     if containsListener state ref then
       if let some player := state.findPlayer pid then
         let effects := (reg ref.modelId).beforeHandDraw (resolveListenerCtx state ref) state player
@@ -363,20 +362,19 @@ def drawPlayerTurnHand (cs : CombatState) (reg : BehaviorRegistry) (pid : Player
   let (beforeDraw, count) := preparePlayerTurnHandDraw cs reg pid baseDraw modSubscribers
   (drawCards beforeDraw reg pid count true modSubscribers).1
 
-/-- Hook.cs:944–966 dispatches all three passes before CheckWinCondition
-    (CombatManager.cs:858,954). Killing the last enemy does not cancel
-    surviving listeners. Each command still applies its own IsEnding check. -/
-def runPlayerTurnStartEarly (cs : CombatState) (reg : BehaviorRegistry) (pid : PlayerId)
-    (modSubscribers : List (ModId × ModelId) := []) : CombatState :=
-  runSnapshotHooks (snapshotCombatListeners cs modSubscribers) cs fun current ref =>
-    if !current.isInProgress || current.isEnding then current
-    else match current.findPlayer pid with
-      | none => current
-      | some player =>
-          let effects := (reg ref.modelId).afterPlayerTurnStartEarly (resolveListenerCtx current ref) current player
-          if effects.isEmpty then current else executeHookEffects current reg effects modSubscribers
+/-- Hook.cs:35–67,945–967: each pass checks for lethal *before* it
+    takes its snapshot. Preserve the normal pass across any suspensions. -/
+def beginPlayerTurnStartHooks (cs : CombatState) (reg : BehaviorRegistry) (pid : PlayerId)
+    (modSubscribers : List (ModId × ModelId) := []) : CombatState × List ListenerRef :=
+  let early := runSnapshotHooks (turnHookListeners cs reg modSubscribers) cs fun current ref =>
+    match current.findPlayer pid with
+    | none => current
+    | some player =>
+        let effects := (reg ref.modelId).afterPlayerTurnStartEarly (resolveListenerCtx current ref) current player
+        if effects.isEmpty then current else executeHookEffects current reg effects modSubscribers
+  (early, turnHookListeners early reg modSubscribers)
 
-/-- `Hook.cs:933–956`: finish one listener, including any choices, before the next. -/
+/-- `Hook.cs:954–960`: finish one listener, including any choices, before the next. -/
 def runPlayerTurnStartListener (state : CombatState) (reg : BehaviorRegistry) (pid : PlayerId)
     (ref : ListenerRef) (mods : List (ModId × ModelId)) :
     Except String (CombatState × List TurnStartChoiceEffect) := do
@@ -395,8 +393,7 @@ def runPlayerTurnStartListener (state : CombatState) (reg : BehaviorRegistry) (p
 def finishPlayerTurnSetup (cs : CombatState) (reg : BehaviorRegistry) (pid : PlayerId)
     (modSubscribers : List (ModId × ModelId) := []) : Except String CombatState := do
   let mut current := cs
-  for ref in snapshotCombatListeners cs modSubscribers do
-    if !current.isInProgress || current.isEnding then break
+  for ref in turnHookListeners cs reg modSubscribers do
     if containsListener current ref then
       if let some player := current.findPlayer pid then
         let effects ← (reg ref.modelId).afterPlayerTurnStartLate (resolveListenerCtx current ref) current player
@@ -415,10 +412,10 @@ def setupPlayerTurn (cs : CombatState) (reg : BehaviorRegistry) (pid : PlayerId)
   if original.combatState.isNone || (cs.findCreature original.creatureId).any (·.isDead) then return cs
   let energized := setupPlayerTurnEnergy cs reg pid modSubscribers
   let prepared ← runBeforeHandDraw energized reg pid modSubscribers
-  let cs4 := runPlayerTurnStartEarly (drawPlayerTurnHand prepared reg pid baseDraw modSubscribers) reg pid modSubscribers
-  let mut started := cs4
-  for ref in snapshotCombatListeners cs4 modSubscribers do
-    if !started.isInProgress || started.isEnding then break
+  let drawn := drawPlayerTurnHand prepared reg pid baseDraw modSubscribers
+  let (early, refs) := beginPlayerTurnStartHooks drawn reg pid modSubscribers
+  let mut started := early
+  for ref in refs do
     let (next, choices) ← runPlayerTurnStartListener started reg pid ref modSubscribers
     started := next
     for choice in choices do

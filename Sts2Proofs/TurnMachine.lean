@@ -2916,4 +2916,24 @@ theorem enemy_end_preserves_checkpoint (cs closed : CombatState) (reg : Behavior
       ∀ pcs, exit.1.turnNumberOnExit pcs = pcs.turnNumber + 1 := by
   cases outcome <;> simp_all [checkEnemyTurnEnd, CombatState.turnNumberOnExit]
 
+/-- After a lethal reset, the next seat cannot change the reset policy,
+    maximum energy, draw count or draw modifiers before the win check. -/
+theorem ending_turn_setup_has_no_modifiers (cs : CombatState) (reg : BehaviorRegistry)
+    (p : Player) (base draws : Dec) (mods : List (ModId × ModelId))
+    (ending : isCombatEnding cs reg mods = true) :
+    shouldPlayerResetEnergy cs reg p mods = true ∧ modifyMaxEnergy cs reg p base mods = base ∧
+    modifyHandDraw cs reg p draws mods = (draws, []) ∧ shouldDraw cs reg p true mods = (true, none) := by
+  simp [shouldPlayerResetEnergy, modifyMaxEnergy, modifyHandDraw, shouldDraw, turnHookListeners,
+    ending, evalShouldAll]
+
+/-- This is a boundary property, not a per-listener veto. A previously
+    opened normal pass retains its tail, but no new pass can be opened. -/
+theorem ending_blocks_fresh_player_start_passes (cs : CombatState) (reg : BehaviorRegistry)
+    (pid : PlayerId) (mods : List (ModId × ModelId)) (ending : isCombatEnding cs reg mods = true) :
+    runBeforeHandDraw cs reg pid mods = .ok cs ∧
+    beginPlayerTurnStartHooks cs reg pid mods = (cs, []) ∧
+    finishPlayerTurnSetup cs reg pid mods = .ok cs := by
+  simp [runBeforeHandDraw, beginPlayerTurnStartHooks, finishPlayerTurnSetup,
+    turnHookListeners, ending, runSnapshotHooks, pure, Except.pure, bind, Except.bind]
+
 end Sts2Proofs
