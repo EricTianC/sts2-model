@@ -8,6 +8,7 @@ import tempfile
 import unittest
 
 from . import calibration as cal
+from . import ui_fidelity
 
 
 class CalibrationTest(unittest.TestCase):
@@ -162,6 +163,26 @@ class CalibrationTest(unittest.TestCase):
             values = {"StrengthPower": {**vars_["StrengthPower"], **changed}}
             self.assertEqual(compare(values, slot)["unexplained_frames"], 1)
         self.assertNotIn("pristine_potion_cache", compare(vars_, dict(slot, id="POTION.ENERGY_POTION"))["presentation"])
+
+    def test_route_has_one_denominator_even_on_reload_and_invalid_prefix_stays_out(self):
+        ui = self._frame("turn_started")
+        late = dict(self._frame("turn_started"), seq=2, combat_step_idx=1)
+        report = self._report([ui, late], [ui])
+        report.update(route=True, status="diverged", sources=[{"sha256": "a"}, {"sha256": "b"}],
+                      trace={"sha256": "trace"}, ledger={"sha256": "ledger"},
+                      runtime=dict(game_version="v1", game_commit="abc", assembly_sha256="app"),
+                      oracle_version="one", patch_ledger_hash="patch")
+        short = dict(report, route=False, status="unsupported", sources=[{"sha256": "c"}])
+        summary = ui_fidelity._summary([short, report])
+        self.assertEqual(summary["total"]["statuses"], {"diverged": 1, "unsupported": 1})
+        self.assertEqual(summary["total"]["strict"]["frames_total"], 2)
+        self.assertEqual(summary["routes"]["strict"]["missing_oracle_frames"], 1)
+        self.assertEqual(summary["total"]["ignoring_presentation"]["by_ui_event"]["turn_started"]["paired"], 1)
+        self.assertFalse(summary["short"]["strict"])
+        with self.assertRaisesRegex(ValueError, "duplicate UI"):
+            ui_fidelity._summary([report, dict(short, sources=[{"sha256": "b"}])])
+        with self.assertRaisesRegex(ValueError, "different native"):
+            ui_fidelity._summary([report, dict(short, status="diverged", patch_ledger_hash="other")])
 
     def test_fractional_preview_mixed_with_rng_and_missing_terminal_event(self):
         card = {"dynamic_vars": {"Block": {"base": 5, "preview": Decimal("3.75")}}}
