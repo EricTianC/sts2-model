@@ -125,7 +125,9 @@ def _upgrades() -> Iterator[Record]:
     for rider in protocol.TINKER_RIDERS:
         for upgraded, suffix in ((False, "base"), (True, "plus")):
             hand = [_science(rider, upgraded), STRIKE, DEFEND, STRIKE, "WOUND"]
-            yield _probe(f"rider_{rider.lower()}_{suffix}", hand, ["MAD_SCIENCE", STRIKE, DEFEND, END])
+            # Keep the same target alive for the full script, including Violence's three hits.
+            yield _probe(f"rider_{rider.lower()}_{suffix}", hand, ["MAD_SCIENCE", STRIKE, DEFEND, END],
+                         encounter=GIANT, hp=96)
     # Start at +1. Three Armaments fit alongside Dagger and Wound; use potions beyond that.
     for level in (3, 6):
         arms = ["ARMAMENTS+"] * min(3, level - 1)
