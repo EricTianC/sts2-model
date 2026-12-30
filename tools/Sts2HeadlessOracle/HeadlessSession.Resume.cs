@@ -60,6 +60,7 @@ internal sealed partial class HeadlessSession
         // Keep the trace sequence and combat index monotone across native launches.
         RecordEvent("run_cleanup", new JsonObject { ["interrupted"] = true }, includeFullState: true);
         _recordingEnabled = false;
+        _signals.Clear();
         CancelCrystalSphere();
         ResetRunRewards();
         ResetRunRooms();

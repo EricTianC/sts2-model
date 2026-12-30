@@ -358,6 +358,7 @@ internal sealed partial class HeadlessSession : IDisposable
 
         static MethodInfo Observer(string name) => PatchLedger.M(typeof(ObserverPatches), name);
         ObserveRunTravel();
+        Signals.Install();
         PatchLedger.Observe(AccessTools.Method(typeof(EventSynchronizer), nameof(EventSynchronizer.BeginEvent)),
             postfix: Observer(nameof(ObserverPatches.Postfix_EventBegan)));
         PatchLedger.Observe(AccessTools.Method(typeof(EventSynchronizer), "GetChosenOption"),
@@ -845,6 +846,7 @@ internal sealed partial class HeadlessSession : IDisposable
             envelope["payload"] = payload;
         if (audit != null)
             envelope["oracle_audit"] = audit;
+        DrainSignals(envelope);
         if (includeFullState)
         {
             bool compactRun = !_uiCalibration && _inCombat && eventKind is not
@@ -1927,6 +1929,7 @@ internal sealed partial class HeadlessSession : IDisposable
     private void TeardownCurrentRun()
     {
         _recordingEnabled = false;
+        _signals.Clear();
         _audit?.Dispose();
         _audit = null;
         _pendingDrawOrder = null;
