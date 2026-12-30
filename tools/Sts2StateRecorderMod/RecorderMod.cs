@@ -54,6 +54,10 @@ public static class RecorderMod
                 {
                     RngAudit.Install(_harmony);
                 }
+                if (Environment.GetEnvironmentVariable("STS2_RECORDER_DESKTOP_DECISIONS") == "1")
+                {
+                    DesktopDecisions.Install(_harmony);
+                }
 
                 Log.Info("[Sts2StateRecorder] Initialization complete.");
             }
@@ -346,6 +350,7 @@ public static class RecorderMod
                     eventKind: "action_enqueued",
                     payload: payload,
                     includeFullState: true);
+                DesktopDecisions.OnEnqueued(action);
             });
 
             SubscribeEvent(actionQueueSet, "ActionResumed", args =>
@@ -668,11 +673,12 @@ public static class RecorderMod
         TryPatch(harmony, "MegaCrit.Sts2.Core.Commands.CardSelectCmd", "LogChoice", nameof(Postfix_CardSelectCmd_LogChoice));
     }
 
-    private static void TryPatch(Harmony harmony, string typeName, string methodName,
-        string? postfix = null, string? prefix = null, Type? returnType = null)
+    internal static void TryPatch(Harmony harmony, string typeName, string methodName,
+        string? postfix = null, string? prefix = null, Type? returnType = null,
+        Type? observerType = null, string? finalizer = null)
     {
-        static HarmonyMethod? Observer(string? name) => name == null ? null : new HarmonyMethod(
-            typeof(RecorderMod).GetMethod(name, BindingFlags.NonPublic | BindingFlags.Static)!);
+        HarmonyMethod? Observer(string? name) => name == null ? null : new HarmonyMethod(
+            (observerType ?? typeof(RecorderMod)).GetMethod(name, BindingFlags.NonPublic | BindingFlags.Static)!);
 
         try
         {
@@ -686,7 +692,7 @@ public static class RecorderMod
                 {
                     continue;
                 }
-                harmony.Patch(method, prefix: Observer(prefix), postfix: Observer(postfix));
+                harmony.Patch(method, prefix: Observer(prefix), postfix: Observer(postfix), finalizer: Observer(finalizer));
                 count++;
             }
             if (count == 0)
@@ -709,6 +715,7 @@ public static class RecorderMod
             ["player_net_id"] = NetIdOf(player),
             ["choice_id"] = __result
         });
+        DesktopDecisions.OnReserved(player, __result);
     }
 
     private static void Prefix_PauseAction(object action, object options)

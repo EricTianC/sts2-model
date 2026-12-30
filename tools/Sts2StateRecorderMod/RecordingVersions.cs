@@ -13,6 +13,8 @@ internal static class RecordingVersions
 
     internal static JsonNode ForSession() => Metadata.Value.DeepClone();
 
+    internal static bool MatchesReference => Metadata.Value["assembly_match"]?.GetValue<bool>() == true;
+
     private static JsonObject Capture(Assembly? game)
     {
         var build = typeof(RecordingVersions).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()

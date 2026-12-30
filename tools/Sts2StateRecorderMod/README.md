@@ -77,6 +77,36 @@ uv run python tools/Sts2Replay/recording.py "<录制目录>/run_example.sts2rec"
 - `run` / `player` 流名对应快照里的 RNG 枚举名（如 `Shuffle`、`MonsterAi`、`Rewards`）。模型专属流、具名临时流和全局 `Chaotic` 分开标记；能确定归属时附 `player_net_id` 或 `combat_id`。`local` / `Unbound` 表示未绑定的临时流。用同一录像中的 `stream_id` 区分同名实例，不能跨局比较该编号。
 - 观察的是推进计数器的基础操作，不是上层包装或底层随机数生成器的内部迭代。选取随机元素记录实际抽取下标的 `NextInt`；高斯采样记录各次 `NextDouble`，不会重复计入包装调用。只覆盖录制文件打开期间的调用。随机结果是观测证据，不能当作玩家输入传给模型。
 
+### 1.7 单人桌面决策见证（可选）
+
+启动游戏前设置 `STS2_RECORDER_DESKTOP_DECISIONS=1`。建议与 `STS2_RECORDER_SNAPSHOT_MODE=full` 同用，并只加载本录制器。默认不开启。`desktop_decision` 是独立的无快照帧，不提前读取战斗历史，也不替换增量基准。它不是玩家输入；仍按原有动作和应答事件回放。未启用、旧录像、没有打开选择界面、延期入队或钩子不可用都可能没有见证，**缺帧不能按空菜单计算**。
+
+**普通战斗**：在原生手动出牌、使用药水、弃药或结束回合的入口，先于入队特效、药水 `BeforeUse`、按钮禁用取样。仅当同一次同步调用实际触发相应 `action_enqueued` 时才写出，按本段的 `(combat_index, player_net_id, action_id)` 关联 `action.owner_id`、`action.action_id`；不把被取消或尚未执行的动作当作执行结果。以下是 `payload` 示例：
+
+```json
+{"domain":"combat","player_net_id":"1","action_id":7,"unknown":[],"actions":[
+  {"kind":"play_card","hand_index":1,"combat_card_index":17,"entry":"STRIKE_IRONCLAD","target_type":"AnyEnemy","valid_targets":[2]},
+  {"kind":"use_potion","slot":0,"entry":"STRENGTH_POTION","target_type":"AnyPlayer","valid_targets":[0]},
+  {"kind":"discard_potion","slot":0,"entry":"STRENGTH_POTION"},
+  {"kind":"end_turn","turn_number":3}
+]}
+```
+
+这里见证的是**稳定出牌阶段的原生规则域**，不是光标瞬间可点击的像素、教程弹窗或稍后结算时的合法性。只在单人、同版程序集、仅加载录制器、队列和执行器空闲且无选牌或覆盖层时，读取原生 `CanPlay`、`IsValidTarget`、敌方 `IsHittable` 和目标钩子、药水弹窗可用性与锁、结束回合按钮。单人自用药水记自动指向的玩家生物 ID；无需点目标的牌或群体药水记 `[]`。`unknown` 列出不能安全穷尽的动作种类，如 `["play_card","use_potion"]`；该种类不写部分候选、不按空集比较。尚未初始化的卡牌费用或关键词、缺网络编号、目标规则不可读都可能触发。多席、回放、自动行动及战斗外药水不属此域。
+
+**选牌**：用同一段的 `(player_net_id, choice_id)` 关联 `player_choice_reserved`，不靠相邻帧或最近一次选择。只在普通选牌命令实际打开界面并等待时记录初始候选，不记录自动选完的伪菜单，也不把 `card_select_cmd_choice` 的结果反推为候选。例如一个可空选、不可取消的手牌选择：
+
+```json
+{"domain":"choice","player_net_id":"1","choice_id":2,"unknown":[],"choice":{
+  "source":"FromHand","choice_id":2,"raw_min_select":0,"raw_max_select":999999999,
+  "min_select":0,"max_select":2,"cancelable":false,"options":[
+    {"option_index":0,"entry":"STRIKE_SILENT","upgrade_level":0,"combat_card_index":5,"deck_index":null,"pile":"Hand"},
+    {"option_index":1,"entry":"STRIKE_SILENT","upgrade_level":1,"combat_card_index":0,"deck_index":null,"pile":"Hand"}
+  ]}}
+```
+
+`FromHand` / `FromHandForUpgrade` 读已过滤的可见牌托，按手牌顺序；`FromCombatPile` 读已过滤的整个网格，抽牌堆可因显示语言改变排序，应按 `combat_card_index` 对比集合。`FromSimpleGrid` / `FromSimpleGridForRewards` 保留显示排序前的应答下标；`FromChooseACardScreen` 读取真实 `canSkip`；`FromDeckGeneric`、升级、变换、附魔页保留已过滤列表及原牌组下标。生成候选可没有牌堆，此时两个网络下标均为 `null`，不能用 `option_index` 补号。`raw_*` 是请求范围，`min_select/max_select` 是考虑候选数的有效范围，允许取消另记。无法辨认全部候选时 `options:null`，`unknown` 含 `options`；确认范围不明（如战斗牌堆网格尚未完整显示）则有效上下界均为 `null`，`unknown` 含 `bounds`。不重跑筛选函数、不追踪打开后候选变化，不覆盖卡包、奖励替代项或自定义选择器。
+
 ## 2. 轨道 A 录制覆盖范围
 
 初始化、`run_started` 到 `run_cleanup` 共用 `session_id` 和连续 `seq`，同秒同种子重开追加文件名后缀，不覆盖旧文件。还原后每行是一个完整 UTF-8 JSON 对象。
@@ -93,6 +123,7 @@ uv run python tools/Sts2Replay/recording.py "<录制目录>/run_example.sts2rec"
 | **`GameAction` 全生命周期** | `action_enqueued`<br>`action_before_execute`<br>`action_paused_for_player_choice`<br>`action_ready_to_resume_after_choice`<br>`action_resumed_in_queue`<br>`action_resumed_after_choice`<br>`action_just_before_finished`<br>`action_after_execute`<br>`action_cancelled` | 每个玩家/钩子动作（出牌、喝药、弃药、结束回合、地图移动、选遗物、`GenericHookGameAction`）从入队、执行前、因选牌暂停、唤醒恢复、完成前、完成后到取消的全过程及前后完整状态快照 |
 | **微观战斗历史流 (18 类)** | `combat_history_entry` | 实时捕获 `CombatManager.Instance.History` 新增的每一条微观事件（`CardPlayStarted`、`CardPlayFinished`、`CardDrawn`、`CardDiscarded`、`CardExhausted`、`CardGenerated`、`CardAfflicted`、`CreatureAttacked`、`DamageReceived`、`BlockGained`、`EnergySpent`、`MonsterPerformedMove`、`OrbChanneled`、`ArrowShot`、`PotionUsed`、`PowerReceived`、`StarsModified`、`Summoned`），**每条微观事件均附带当步完整 `state_snapshot`** |
 | **玩家交互与选牌** | `player_choice_reserved`、`player_choice_received`、`card_select_cmd_choice` | 用 `(player_net_id, choice_id)` 对齐预留与收到的结果，允许远端结果先到、预留后无选择。暂停记录 `cancel_play_card_actions`，恢复请求记录旧、新动作 ID。 |
+| **单人决策见证** | `desktop_decision` | 可选的普通战斗规则域或选牌初始候选，见 §1.7；不参与输入消费。 |
 | **局外房间交互** | `event_began`、`event_vote_changed`、`event_option_chosen`、`merchant_entered`、`merchant_entry_purchased`、`merchant_purchase_failed`、`merchant_exited`、`rest_site_began`、`rest_site_option_before`、`rest_site_option_after` | 事件选项的玩家、原文键及遗物；每位玩家的货架、基础价和折后价、交易前后库存（含补货）、火堆可用选项和结果。 |
 | **奖励与宝箱** | `rewards_set_began`、`reward_selected`、`reward_resolved`、`card_reward_rerolled`、`rewards_set_skipped`、`rewards_skipped_during_room_exit`、`treasure_votes_changed`、`treasure_relics_awarded` | `rewards_set_began.rewards`（在 `payload` 内）是入栈前的初始候选，`reward_states` 是当时已有的栈。按玩家、`set_id` 和 `reward_instance_id` 对齐嵌套奖励；`reward_selected` 表示尝试，`reward_resolved.success` 才是结果。宝箱区分预测投票与实际分配。 |
 | **联机校验和与同步快照** | `checksum_generated`<br>`state_diverged` | 捕获原版 `ChecksumTracker` 在每个 Action 后及 5 个回合阶段生成的 32 位引擎校验和、上下文与原版 `NetFullCombatState` |

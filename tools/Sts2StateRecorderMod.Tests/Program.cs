@@ -6,7 +6,7 @@ using Sts2StateRecorder;
 
 namespace Sts2StateRecorderMod.Tests;
 
-internal static class Program
+internal static partial class Program
 {
     private static int _passed;
     private const int StatefulEvents = 200;
@@ -152,6 +152,8 @@ internal static class Program
 
     private static void RunTests()
     {
+        DesktopDecisionTests();
+
         // CRC-32 IEEE reference vector.
         Equal(Crc32.Compute(Encoding.ASCII.GetBytes("123456789"), ReadOnlySpan<byte>.Empty, ReadOnlySpan<byte>.Empty),
             0xCBF43926u, "CRC-32 IEEE");
