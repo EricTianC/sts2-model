@@ -366,7 +366,6 @@ inductive EventEffect where
   | chooseGeneratedCardsGrid (kind : EventGeneratedGridKind) (generatedCount pickCount : Nat)
   | startCrystalSphere (divinationCount : Nat) (curse : String)
   | addWongoPoints (points : Nat) (reward : ModelId)
-  | abandonRun
   | completeAndRemoveDeckCards (modelId : ModelId) (firstOnly : Bool)
   | setExtraFlag (flag : String)
   deriving Repr, DecidableEq

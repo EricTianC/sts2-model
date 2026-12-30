@@ -209,7 +209,9 @@ def tinkerTimeEvent : EventSpec :=
 
 /-- `Trial.cs:26–218`:
     `INITIAL`: `ACCEPT` rolls defendant `Rng.NextInt(3)` (`0` Merchant, `1` Noble, `2` Nondescript);
-    `REJECT` → `ACCEPT` or `DOUBLE_DOWN` (abandons run).
+    `DOUBLE_DOWN` opens a cancellable popup, not an abandonment. Closing it
+    leaves REJECT clickable; only OnYesButtonPressed submits `.abandon`
+    (NAbandonRunConfirmPopup.cs:139–157).
     Note: `CalculateVars` uses `Rng.Chaotic` for flavor `EntrantNumber` only and does not advance Event `Rng`. -/
 def trialEvent : EventSpec :=
   let acceptOpt : EventOptionSpec :=
@@ -228,7 +230,7 @@ def trialEvent : EventSpec :=
           , { optionId := "REJECT", nextPage := fun _ => some "REJECT" } ]
       | "REJECT" =>
           [ acceptOpt
-          , { optionId := "DOUBLE_DOWN", effects := [.abandonRun] } ]
+          , { optionId := "DOUBLE_DOWN", nextPage := fun _ => some "REJECT" } ]
       | "TRIAL" =>
           match vars.getNatD "defendant" 0 with
           | 0 =>

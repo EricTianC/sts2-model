@@ -44,7 +44,7 @@ private def deckOffer (s : Expedition) (id : Nat) (sel : RoomSelection) : Except
         | _ => throw "missing generated grid"
       pure (cs.map fun c => optionCard c none none)
     else sel.candidates.mapM fun cid => do
-      let some (c, i) := deck.zipIdx.find? (·.1.instanceId == cid) | throw s!"absent deck candidate: {cid}"
+      let some (c, i) := sel.deckCard? deck cid | throw s!"absent deck candidate: {cid}"
       pure (optionCard c (some i) none)
   return selector (.deck id) id sel.minCount sel.maxCount sel.canCancel cards
 

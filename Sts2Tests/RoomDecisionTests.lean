@@ -127,8 +127,8 @@ private def reroll : Except String Bool := do
     !(back.applyRoom env hooks 0 (.reroll 0)).isOk && (back.applyRoom env hooks 0 .proceedRewards).isOk &&
     (← done.atSeat 0).rewards.head?.any (·.status == .claimed 0 (some 0))
 
-/-- A page change can reuse an option index. Reject the old page before
-    executing the new index's irreversible, terminal effect. -/
+/-- A stale index cannot open a confirmation on a different page. Dismissing
+    it leaves both options enabled; a separate abandon command ends the run. -/
 private def stalePage : Except String Bool := do
   let r ← begin 1 (.standard 10)
   let s ← r.atSeat 0
@@ -136,8 +136,13 @@ private def stalePage : Except String Bool := do
   let event ← r.updateSeat 0 (← base.step env (.enterEvent "TRIAL"))
   let reject := RoomAction.event 1 "TRIAL" "INITIAL" "REJECT" false
   let page ← event.applyRoom env hooks 0 reject
-  let terminal ← page.applyRoom env hooks 0 (.event 1 "TRIAL" "REJECT" "DOUBLE_DOWN" false)
-  return !(page.applyRoom env hooks 0 reject).isOk && terminal.allAt (.terminal .abandoned) &&
+  let double := RoomAction.event 1 "TRIAL" "REJECT" "DOUBLE_DOWN" false
+  let dismissed ← page.applyRoom env hooks 0 double
+  let repeated ← dismissed.applyRoom env hooks 0 double
+  let terminal ← repeated.updateSeat 0 (← (← repeated.atSeat 0).step env .abandon)
+  return !(page.applyRoom env hooks 0 reject).isOk &&
+    (← repeated.roomDecisions env 0).map (·.action) == [.event 0 "TRIAL" "REJECT" "ACCEPT" false, double] &&
+    terminal.allAt (.terminal .abandoned) &&
     (← terminal.roomDecisions env 0).map (·.action) == [.terminal .abandoned] &&
     !(terminal.applyRoom env hooks 0 (.terminal .abandoned)).isOk
 

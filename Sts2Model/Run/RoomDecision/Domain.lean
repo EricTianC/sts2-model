@@ -119,11 +119,13 @@ def eventSelection (env : EffectEnv) (s : Expedition) (rng : Rng) (effects : Lis
   for eff in effects do
     if remaining == 0 then break
     if maySelect eff then
-      if let some prompt ← effectSelection env cur stream (← cur.singlePlayer) eff then return some prompt
+      let owner ← cur.singlePlayer
+      if let some prompt ← effectSelection env cur stream owner eff then
+        return some { prompt with eventDeck := some owner.deck }
       remaining := remaining - 1
       if remaining == 0 then break
     let (next, after, stop) ← Expedition.applyEventEffect env cur stream none eff
-    if stop || next.phase == .terminal .defeat || next.phase == .terminal .abandoned then break
+    if stop || next.phase == .terminal .defeat then break
     cur := next
     stream := after
   return none

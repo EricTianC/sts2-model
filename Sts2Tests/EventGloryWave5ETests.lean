@@ -1,5 +1,6 @@
 import Sts2Tests.Fixtures.EventFixture
 import Sts2Model.Content.Encounters.Glory
+import Sts2Model.Run.RoomDecision.Domain
 
 namespace Sts2Tests.EventGloryWave5ETests
 
@@ -201,13 +202,15 @@ private def tinkerTimeTest : Except String Bool := do
     ms.gainsBlock == (expCt == .skill) &&
     ms.internalData.getStr? InternalKey.madScienceRider == some rider0
 
-/-- 10. `TRIAL`: `REJECT` → `DOUBLE_DOWN` abandons run; `ACCEPT` covers all 3 defendants (Merchant, Noble, Nondescript). -/
+/-- 10. `TRIAL`: cancellation, explicit abandonment and all three defendants. -/
 private def trialTest : Except String Bool := do
   let s0 ← startRun ["STRIKE_SILENT", "DEFEND_SILENT", "SURVIVOR"] 50 80 100 77
   let ev0 ← enterEvent s0 "TRIAL"
   let rej ← step ev0 (.chooseEventOption 1)
-  let abandoned ← step rej (.chooseEventOption 1)
-  let abandonOk := abandoned.phase == .terminal .abandoned
+  let dismissed ← step rej (.chooseEventOption 1)
+  let abandoned ← step dismissed .abandon
+  let abandonOk := dismissed.phase == rej.phase && abandoned.phase == .terminal .abandoned &&
+    (← step dismissed (.chooseEventOption 0)).phase == (← step ev0 (.chooseEventOption 0)).phase
   -- Find seeds producing defendants 0 (Merchant), 1 (Noble), 2 (Nondescript).
   let findSeed (target : Nat) : UInt64 :=
     (List.range 64).find? (fun k =>
@@ -231,6 +234,15 @@ private def trialTest : Except String Bool := do
   -- Defendant 2: Nondescript (Guilty: DOUBT + 2 card rewards; Innocent: DOUBT + transform 2)
   let sD ← startRun ["STRIKE_SILENT", "DEFEND_SILENT", "SURVIVOR"] 50 80 100 (findSeed 2)
   let trD ← step (← enterEvent sD "TRIAL") (.chooseEventOption 0)
+  let page ← trD.eventPage vanillaEffectEnv
+  let some chooser ← RoomDecision.eventSelection vanillaEffectEnv trD page.rng (← page.unlocked 1).effects
+    | throw "missing transform selection"
+  let initial := (← player trD).deck
+  let [added, first] ← chooser.decode [3, 0] | throw "expected a curse and the first card"
+  let some (curse, atIndex) := chooser.deckCard? initial added | throw "missing added candidate"
+  let changed ← player (← step trD (.chooseEventOption 1 (some [added, first])))
+  let selectedNew := initial.length == 3 && atIndex == 3 && curse.modelId == ModelId.mkCard "DOUBT" &&
+    changed.deck.length == 4 && changed.deck.all (fun c => c.instanceId != added && c.instanceId != first)
   let dG ← step trD (.chooseEventOption 0)
   let dI ← step trD (.chooseEventOption 1 (some [1, 2]))
   let pDG ← player dG
@@ -238,7 +250,7 @@ private def trialTest : Except String Bool := do
   let nondescriptOk := pDG.deck.any (·.modelId == ModelId.mkCard "DOUBT") &&
     dG.phase == .rewards && dG.rewards.length == 2 &&
     pDI.deck.any (·.modelId == ModelId.mkCard "DOUBT") && pDI.deck.length == 4
-  return abandonOk && merchantOk && nobleOk && nondescriptOk
+  return abandonOk && merchantOk && nobleOk && nondescriptOk && selectedNew
 
 /-- 11. Glory `9 / 9` event catalog completeness & `EVENT2_EPOCH` gate on `REFLECTIONS`. -/
 private def gloryEventRosterIntegrationTest : Except String Bool := do
@@ -261,7 +273,7 @@ def allEventGloryWave5ETests : List (String × Bool) :=
   , ("glory_shrine_of_the_warlord_tanx_gate_and_options", shrineOfTheWarlordTest.toOption == some true)
   , ("glory_thermae_nonupeipe_gates_and_drink_waters_rng", thermaeNonupeipeTest.toOption == some true)
   , ("glory_tinker_time_mad_science_type_and_rider", tinkerTimeTest.toOption == some true)
-  , ("glory_trial_all_three_defendants_and_double_down_abandon", trialTest.toOption == some true)
+  , ("glory_trial_defendants_prefix_transform_and_confirm_abandon", trialTest.toOption == some true)
   , ("glory_9_event_roster_and_event2_epoch_gate", gloryEventRosterIntegrationTest.toOption == some true) ]
 
 end Sts2Tests.EventGloryWave5ETests

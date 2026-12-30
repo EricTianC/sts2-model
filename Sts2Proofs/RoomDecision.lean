@@ -2,7 +2,31 @@ import Sts2Model.Run.RoomDecision
 
 namespace Sts2Proofs
 
-open Sts2Model.Run Sts2Model.Combat
+open Sts2Model.Run Sts2Model.Combat Sts2Model.Model
+
+/-- Every displayed position addresses exactly the requested permanent
+    instance in the deck visible at suspension, even for duplicate models. -/
+theorem room_deck_position_sound (d : RoomSelection) (base : List CardInstance) (id i : Nat)
+    (c : CardInstance) (shown : d.deckCard? base id = some (c, i)) :
+    (d.eventDeck.getD base)[i]? = some c ∧ c.instanceId = id := by
+  unfold RoomSelection.deckCard? at shown
+  dsimp only at shown
+  cases h : (d.eventDeck.getD base)[(d.eventDeck.getD base).findIdx (·.instanceId == id)]? with
+  | none => simp [h] at shown
+  | some found =>
+    rw [h] at shown
+    cases shown
+    have same := List.findIdx_of_getElem?_eq_some (p := fun x : CardInstance => x.instanceId == id) h
+    exact ⟨h, eq_of_beq same⟩
+
+/-- Prefix effects can add candidates absent from the committed deck. Every
+    member of the event snapshot is resolvable, independently of that deck. -/
+theorem room_event_deck_complete (d : RoomSelection) (base visible : List CardInstance)
+    (frozen : d.eventDeck = some visible) (c : CardInstance) (present : c ∈ visible) :
+    (d.deckCard? base c.instanceId).isSome = true := by
+  have lt : visible.findIdx (·.instanceId == c.instanceId) < visible.length :=
+    List.findIdx_lt_length_of_exists ⟨c, present, by simp⟩
+  simp [RoomSelection.deckCard?, frozen, lt]
 
 /-- A fixed deck prompt recognizes exactly the ordered replies accepted by
     the acquisition code. When all candidates fit there is no such prompt. -/

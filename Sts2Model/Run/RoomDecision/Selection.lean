@@ -14,9 +14,20 @@ structure RoomSelection where
   maxCount : Nat
   canCancel : Bool := false
   isGrid : Bool := false
+  /-- A suspended event may already have changed the deck. This persistent
+      snapshot is for displaying choices only; the reply commits the action. -/
+  eventDeck : Option (List CardInstance) := none
   deriving Repr, DecidableEq
 
 namespace RoomSelection
+
+/-- Resolve a filtered candidate in the full deck at the point of selection.
+    A missing instance in that deck never falls back to a pre-event card. -/
+def deckCard? (d : RoomSelection) (committed : List CardInstance) (id : CardInstanceId) :
+    Option (CardInstance × Nat) :=
+  let deck := d.eventDeck.getD committed
+  let i := deck.findIdx (·.instanceId == id)
+  deck[i]?.map (·, i)
 
 def accepts (d : RoomSelection) (ids : List Nat) : Bool :=
   (d.canCancel && ids.isEmpty || (d.minCount ≤ ids.length && ids.length ≤ d.maxCount)) &&

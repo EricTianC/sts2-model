@@ -317,8 +317,6 @@ protected def applyEventEffect (env : EffectEnv) (s : Expedition) (rng : Rng)
         pure (obtained, rng, false)
       else
         pure (base, rng, false)
-  | .abandonRun =>
-      pure ({ s with phase := .terminal .abandoned, battle := none, rewards := [] }, rng, true)
   | .completeAndRemoveDeckCards mid firstOnly => do
       let p ← s.singlePlayer
       let act := s.nav.runState.currentActIndex
