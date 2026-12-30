@@ -344,6 +344,10 @@ def obtainRunRelicWithState (runRelics : RunRelicRegistry) (upgradeSpec : CardUp
   let some owner := nav.runState.players.find? (·.playerId == pid) | throw s!"unknown relic recipient: {pid}"
   let relic : RelicInstance := { modelId := mid, rarity, counter := beh.initialCounter, isWax, internalData := initialData }
   let (owner, relic, nextCardId) ← match beh.pickup with
+    | .replacePath .. =>
+        -- GoldenCompass.cs:31–36 saves the acquisition act on the owner's relic.
+        -- The replacement map below is shared; the saved property is not.
+        pure (owner, { relic with counter := Int.ofNat nav.runState.currentActIndex }, nextCardId)
     | .storeDeckCards count => do
         let (deck, storedCards) ← storeDeckCards upgradeSpec owner currentHp count selected
         pure ({ owner with deck }, { relic with storedCards, counter := Int.ofNat storedCards.length },

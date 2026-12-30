@@ -24,6 +24,7 @@ private def compass : Except String Bool := do
   let v ← s.enterResolvedAncient "TEZCATARA" (["VERY_HOT_COCOA", "STORYBOOK", "GOLDEN_COMPASS"].map ModelId.mkRelic)
   let ready ← step (← step v (.chooseAncientRelic 2)) .leaveRoom
   let route := ready.nav.actMap
+  let [item] := (← ready.singlePlayer).relics | throw "missing path relic"
   let s ← step ready (.enterPoint ⟨3,1⟩ .monster)
   let battle ← step s (.startEncounter {
     id := ⟨"ENCOUNTER","DUMMY"⟩
@@ -33,7 +34,8 @@ private def compass : Except String Bool := do
   let resume ← step (← step battle (.combatInput (.playCard strike.instanceId (some 2)))) .leaveRewards
   return route.points.map (·.pointType) == [.ancient, .monster, .unknown, .monster, .restSite, .monster,
     .restSite, .unknown, .treasure, .unknown, .treasure, .unknown, .shop, .elite, .restSite, .elite, .restSite, .boss] &&
-    ready.nav.runState.rngSet == v.nav.runState.rngSet && !(step ready (.enterPoint ⟨3,2⟩ .event)).isOk &&
+    item.counter == 1 && ready.nav.runState.rngSet == v.nav.runState.rngSet &&
+    !(step ready (.enterPoint ⟨3,2⟩ .event)).isOk &&
     (step resume (.enterPoint ⟨3,2⟩ .event)).isOk && !(step resume (.enterPoint ⟨3,2⟩ .shop)).isOk &&
     !(step resume (.enterPoint ⟨3,2⟩ .monster)).isOk
 
@@ -41,7 +43,9 @@ private def shorter : Except String Bool := do
   let s ← base 1 true
   let nav ← obtainRunRelic env.runRelic s.nav 2 (ModelId.mkRelic "GOLDEN_COMPASS")
   let later := { nav with runState.currentActIndex := 2 }
-  return nav.actMap.bossPoint == ⟨3,16⟩ && (nav.actMap.getPoint ⟨3,3⟩).any (·.pointType == .restSite) &&
+  let [other, owner] := later.runState.players | throw "missing party"
+  return other.relics.isEmpty && owner.relics.map (·.counter) == [1] &&
+    nav.actMap.bossPoint == ⟨3,16⟩ && (nav.actMap.getPoint ⟨3,3⟩).any (·.pointType == .restSite) &&
     (nav.unknownOdds.rollFromSample (nav.unknownExclusions env.runRelic [.event]) Dec.zero).1 == .event &&
     later.unknownExclusions env.runRelic [.event] == [.event]
 
