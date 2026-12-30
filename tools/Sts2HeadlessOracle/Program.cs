@@ -75,6 +75,15 @@ internal static class Program
             return 0;
         }
 
+        if (args.Count == 1 && args[0] == "--probe-passives")
+        {
+            HeadlessBootstrap.EnsureInitialized(dataDir);
+            using var session = new HeadlessSession();
+            protocolOut.WriteLine(session.ProbePassives());
+            protocolOut.Flush();
+            return 0;
+        }
+
         if (args.Count == 1 && args[0] == "--probe-run-relics")
         {
             HeadlessBootstrap.EnsureInitialized(dataDir);
@@ -98,7 +107,7 @@ internal static class Program
             return RunWorkerLoop(protocolOut);
         }
 
-        Console.Error.WriteLine("Usage: Sts2HeadlessOracle [--data-dir <dir>] (--info | --probe-micro [tsv...] | --probe-run-relics | --probe-ungranted-powers | --self-check-health | --worker)");
+        Console.Error.WriteLine("Usage: Sts2HeadlessOracle [--data-dir <dir>] (--info | --probe-micro [tsv...] | --probe-run-relics | --probe-ungranted-powers | --probe-passives | --self-check-health | --worker)");
         return 2;
     }
 
