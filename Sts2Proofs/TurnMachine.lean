@@ -396,11 +396,14 @@ private theorem damagePreBlockStage_players (cs : CombatState) (reg : BehaviorRe
   unfold damagePreBlockStage
   cases (modifyPreBlockDamageTarget cs reg orig amt props d subs).bind cs.findCreature <;> rfl
 
-private theorem damageBlockStage_players (cs1 : CombatState) (bhId : CreatureId)
-    (dmgAfterPre : Dec) (props : ValueProp) :
-    (damageBlockStage cs1 bhId dmgAfterPre props).1.players = cs1.players := by
+private theorem damageBlockStage_players (cs : CombatState) (target : Creature)
+    (holder receiver : CreatureId) (blocked : Nat) :
+    (damageBlockStage cs target holder receiver blocked).players = cs.players := by
   unfold damageBlockStage
-  cases cs1.findCreature bhId <;> rfl
+  split
+  · rfl
+  · dsimp only
+    split <;> split <;> rfl
 
 theorem dispatchAfterModifyingHpLost_preserves_orbCapacities (cs : CombatState) (reg : BehaviorRegistry)
     (modifiers : List ListenerRef) (subs : List (ModId × ModelId)) :
@@ -426,14 +429,18 @@ theorem gainMaxHp_preserves_players (cs : CombatState) (reg : BehaviorRegistry) 
   split <;> rfl
 
 private theorem damageUnblockedStage_orbCapacities (cs2 : CombatState) (reg : BehaviorRegistry)
-    (ubId origId : CreatureId) (u0 dmgRem bDec : Dec) (blkB fullB : Bool)
+    (ubId : CreatureId) (target : Creature) (holder : CreatureId) (u0 dmgRem bDec : Dec) (blkB : Bool)
     (props : ValueProp) (d : Option Creature) (card : Option CardInstance) (subs : List (ModId × ModelId)) :
-    playerOrbCapacities (damageUnblockedStage cs2 reg ubId origId u0 dmgRem bDec blkB fullB props d card subs).1 =
+    playerOrbCapacities (damageUnblockedStage cs2 reg ubId target holder u0 dmgRem bDec blkB props d card subs).1 =
       playerOrbCapacities cs2 := by
+  have charged : playerOrbCapacities (damageBlockStage cs2 target holder ubId bDec.toNat) =
+      playerOrbCapacities cs2 := by
+    unfold playerOrbCapacities
+    rw [damageBlockStage_players]
   unfold damageUnblockedStage
   cases cs2.findCreature ubId with
-  | none => rfl
-  | some _ => exact dispatchAfterModifyingHpLost_preserves_orbCapacities _ _ _ _
+  | none => exact charged
+  | some _ => exact (dispatchAfterModifyingHpLost_preserves_orbCapacities _ _ _ _).trans charged
 
 private theorem damageOverkillStage_orbCapacities (cs3 : CombatState) (reg : BehaviorRegistry)
     (ubId origId : CreatureId) (overkill : Nat) (bDec : Dec) (blkB fullB : Bool)
@@ -510,7 +517,7 @@ private theorem resolveDamageHit_preserves_orbCapacities (cs : CombatState) (reg
           · rfl
         rw [history, damageOverkillStage_orbCapacities, damageUnblockedStage_orbCapacities]
         unfold playerOrbCapacities at hBefore ⊢
-        rw [damageBlockStage_players, damagePreBlockStage_players]
+        rw [damagePreBlockStage_players]
         exact hBefore _ _ _
 
 theorem lastPlayerTurn_ignores_round_and_side (a b : CombatTurnStamp)

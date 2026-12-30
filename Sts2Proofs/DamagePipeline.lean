@@ -661,4 +661,40 @@ theorem damageSingleTarget_dead_dealer (cs : CombatState) (reg : BehaviorRegistr
   simp only [dead, Bool.not_false, Bool.true_and, ↓reduceIte]
   rfl
 
+/-- Sharing a shield duplicates the block notification but neither doubles the hit's
+    attributed block nor transfers the pet's actual HP loss or death to the owner. -/
+theorem directDamageResults_shared_block (cs after : CombatState) (step : Nat) (b : DamageBasis)
+    (r : DamageResult) (holder : CreatureId) (pre : List DamageResult) (shared : holder ≠ r.receiverId) :
+    let results := directDamageResults r holder pre
+    ∃ receipt, results = r :: receipt :: pre ∧
+      receipt.receiverId = holder ∧ receipt.originalTargetId = holder ∧
+      receipt.blockedDamage = r.blockedDamage ∧ receipt.intendedHpLoss = r.overkillDamage ∧
+      receipt.unblockedDamage = 0 ∧ receipt.wasTargetKilled = false ∧
+      (describeDamageHit cs after step b results).2.blockedDamage = r.blockedDamage ∧
+      (describeDamageHit cs after step b results).2 = (describeDamageHit cs after step b (r :: pre)).2 := by
+  simp [directDamageResults, shared, describeDamageHit]
+
+/-- Applying the block receipts, including two distinct block debits, cannot
+    consume HP or change the receiver order seen by later hooks. -/
+theorem damageBlockStage_preserves_roster_hp (cs : CombatState) (target : Creature)
+    (holder receiver : CreatureId) (blocked : Nat) :
+    let view := fun (c : Creature) => (c.id, c.currentHp)
+    (damageBlockStage cs target holder receiver blocked).allCreatures.map view = cs.allCreatures.map view := by
+  let view := fun (c : Creature) => (c.id, c.currentHp)
+  let debit := fun (c : Creature) => { c with block := c.block - blocked }
+  have step (s : CombatState) (id : CreatureId) :
+      (s.updateCreature id debit).allCreatures.map view = s.allCreatures.map view := by
+    have keep (c : Creature) : view (if c.id == id then debit c else c) = view c := by
+      split <;> rfl
+    simp only [CombatState.allCreatures, CombatState.updateCreature, List.map_append, List.map_map,
+      Function.comp_def, keep]
+  unfold damageBlockStage
+  dsimp only
+  split
+  · rfl
+  · split <;> split <;> first
+      | rfl
+      | exact step cs _
+      | exact (step (cs.updateCreature holder debit) target.id).trans (step cs holder)
+
 end Sts2Proofs

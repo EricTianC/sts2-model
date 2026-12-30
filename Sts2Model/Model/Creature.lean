@@ -107,7 +107,7 @@ def hasPower (c : Creature) (mid : ModelId) : Bool :=
 
 /-- Ref: `Creature.DamageBlockInternal(decimal amount, ValueProp props)`.
     Returns `(updatedCreature, blockedAmountDec)`. -/
-def damageBlockInternal (c : Creature) (amount : Dec) (props : ValueProp) : Creature × Dec :=
+@[inline] def damageBlockInternal (c : Creature) (amount : Dec) (props : ValueProp) : Creature × Dec :=
   let blocked : Dec :=
     if props.unblockable then
       Dec.zero

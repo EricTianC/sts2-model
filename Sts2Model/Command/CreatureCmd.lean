@@ -118,19 +118,15 @@ def damagePreBlockStage (cs : CombatState) (reg : BehaviorRegistry)
         originalTargetId := originalTargetId }
       (cs.updateCreature preTarget.id (fun _ => preTarget'), Dec.ofNat resW.overkillDamage, [resW'])
 
-/-- Stage 2 of `damageSingleTargetCore`: Block absorption on target or PetOwner. -/
-def damageBlockStage (cs1 : CombatState) (blockHolderId : CreatureId)
-    (dmgAfterPre : Dec) (props : ValueProp) :
-    CombatState × Dec × Bool × Bool :=
-  match cs1.findCreature blockHolderId with
-  | none => (cs1, Dec.zero, false, false)
-  | some bh =>
-      let hadBlock := bh.block > 0
-      let (bh', bDec) := bh.damageBlockInternal dmgAfterPre props
-      let broken := bh'.block == 0 && bDec > Dec.zero
-      let remAfter := Dec.maxZero (Dec.sub dmgAfterPre bDec)
-      let fully := !props.unblockable && (bDec > Dec.zero || hadBlock) && remAfter.truncate == 0
-      (cs1.updateCreature bh.id (fun _ => bh'), bDec, broken, fully)
+/-- `CreatureCmd.cs:598–602`: apply the integer absorption to the original target and,
+    only for a direct pet hit, to its separate block holder as well. -/
+def damageBlockStage (cs : CombatState) (target : Creature) (holder receiver : CreatureId)
+    (blocked : Nat) : CombatState :=
+  if blocked == 0 then cs
+  else
+    let debit := fun (c : Creature) => { c with block := c.block - blocked }
+    let charged := if holder != target.id && receiver == target.id then cs.updateCreature holder debit else cs
+    if target.block == 0 then charged else charged.updateCreature target.id debit
 
 /-- Notify the actual modifiers in current run-listener order before deducting HP.
     Ordinary and Late phases share one callback per listener. -/
@@ -148,11 +144,15 @@ def dispatchAfterModifyingHpLost (cs : CombatState) (reg : BehaviorRegistry)
 
 /-- Stage 3 of `damageSingleTargetCore`: Unblocked target HP loss (with Osty redirect). -/
 def damageUnblockedStage (cs2 : CombatState) (reg : BehaviorRegistry)
-    (ubTargetId originalTargetId : CreatureId)
-    (unblockedAmt0 dmgRemaining blockedDec : Dec) (blkBroken fullyBlocked : Bool)
+    (ubTargetId : CreatureId) (target : Creature) (holder : CreatureId)
+    (unblockedAmt0 dmgRemaining blockedDec : Dec) (blkBroken : Bool)
     (props : ValueProp) (dealer : Option Creature) (cardSource : Option CardInstance)
     (modSubscribers : List (ModId × ModelId)) :
     CombatState × DamageResult × Nat × Bool :=
+  let originalTargetId := target.id
+  let charged := damageBlockStage cs2 target holder ubTargetId blockedDec.toNat
+  let fullyBlocked := fun (lost : Dec) =>
+    !props.unblockable && (blockedDec > Dec.zero || target.block > 0) && lost.truncate == 0
   match cs2.findCreature ubTargetId with
   | none =>
       let zeroRes : DamageResult :=
@@ -160,15 +160,14 @@ def damageUnblockedStage (cs2 : CombatState) (reg : BehaviorRegistry)
         , originalTargetId := originalTargetId
         , props := props
         , intendedHpLoss := dmgRemaining.truncate }
-      (cs2, zeroRes, 0, fullyBlocked)
+      (charged, zeroRes, 0, fullyBlocked dmgRemaining)
   | some ubTarget =>
       let (ubAmt, mods) :=
         modifyHpLost cs2 reg ubTarget unblockedAmt0 props dealer cardSource HpLossHookPhase.afterOstyOnly modSubscribers
-      let reacted := dispatchAfterModifyingHpLost cs2 reg mods modSubscribers
+      let reacted := dispatchAfterModifyingHpLost charged reg mods modSubscribers
       let live := if mods.isEmpty then ubTarget else (reacted.findCreature ubTargetId).getD ubTarget
       let (ubTarget', resU) := live.loseHpInternal ubAmt props
-      let originalBlock := (cs2.findCreature originalTargetId).elim 0 (·.block)
-      let fullyBlocked := !props.unblockable && (blockedDec > Dec.zero || originalBlock > 0) && ubAmt.truncate == 0
+      let fullyBlocked := fullyBlocked ubAmt
       let resU' :=
         if ubTargetId == originalTargetId then
           { resU with
@@ -181,7 +180,9 @@ def damageUnblockedStage (cs2 : CombatState) (reg : BehaviorRegistry)
           { resU with
             intendedHpLoss := dmgRemaining.truncate
             originalTargetId := originalTargetId }
-      (reacted.updateCreature ubTargetId (fun _ => ubTarget'), resU', resU.overkillDamage, fullyBlocked)
+      -- The HP preview can still hold the pre-debit block value.
+      (reacted.updateCreature ubTargetId (fun c => { c with currentHp := ubTarget'.currentHp }),
+        resU', resU.overkillDamage, fullyBlocked)
 
 /-- Stage 4 of `damageSingleTargetCore`: Overkill spill-over onto original target (`CreatureCmd.cs:183`). -/
 def damageOverkillStage (cs3 : CombatState) (reg : BehaviorRegistry)
@@ -217,6 +218,18 @@ def damageOverkillStage (cs3 : CombatState) (reg : BehaviorRegistry)
             , wasBlockBroken := blkBroken
             , wasFullyBlocked := fullyBlocked }
           (reacted, [resZero])
+
+/-- `CreatureCmd.cs:541–558`, `DamageResults.cs:24–39`. A direct pet hit gives the
+    owner a separate block notification, even if nothing was absorbed. -/
+def directDamageResults (original : DamageResult) (holder : CreatureId) (pre : List DamageResult) :
+    List DamageResult :=
+  if holder == original.receiverId then original :: pre
+  else
+    let shared : DamageResult :=
+      { receiverId := holder, originalTargetId := holder, props := original.props
+      , intendedHpLoss := original.overkillDamage, blockedDamage := original.blockedDamage
+      , wasBlockBroken := original.wasBlockBroken, wasFullyBlocked := original.wasFullyBlocked }
+    original :: shared :: pre
 
 /-- `CreatureCmd.cs:291–294`: a dead dealer returns receipts, but no hit took place. -/
 def emptyDamageResult (tid : CreatureId) (props : ValueProp) : DamageResult :=
@@ -265,22 +278,23 @@ structure DamageHit where
           let blockHolderId := (target.petOwnerId.bind started.findPlayer).map (·.creatureId) |>.getD originalTargetId
           let (cs1, dmgAfterPre, preResults) :=
             damagePreBlockStage started reg target originalTargetId modifiedAmt props dealer cardSource modSubscribers
-          let (cs2, blockedDec, holderBroken, fullyBlocked) :=
-            damageBlockStage cs1 blockHolderId dmgAfterPre props
-          let blkBroken := if blockHolderId == originalTargetId then holderBroken
-            else target.block == 0 && blockedDec > Dec.zero
+          -- GetDamageResults previews the holder's block, but tests breakage on the target.
+          let blockedDec := (cs1.findCreature blockHolderId).elim Dec.zero fun holder =>
+            (holder.damageBlockInternal dmgAfterPre props).2
+          let blkBroken := blockedDec > Dec.zero && target.block ≤ blockedDec.toNat
           let dmgRemaining := Dec.maxZero (Dec.sub dmgAfterPre blockedDec)
           let (unblockedAmt0, _) :=
-            modifyHpLost cs2 reg target dmgRemaining props dealer cardSource HpLossHookPhase.beforeOstyOnly modSubscribers
+            modifyHpLost cs1 reg target dmgRemaining props dealer cardSource HpLossHookPhase.beforeOstyOnly modSubscribers
           let ubTargetId :=
-            modifyUnblockedDamageTarget cs2 reg originalTargetId unblockedAmt0 props dealer modSubscribers
+            modifyUnblockedDamageTarget cs1 reg originalTargetId unblockedAmt0 props dealer modSubscribers
           let (cs3, ubRes, overkill, fullyBlocked) :=
-            damageUnblockedStage cs2 reg ubTargetId originalTargetId unblockedAmt0 dmgRemaining blockedDec blkBroken fullyBlocked props dealer cardSource modSubscribers
+            damageUnblockedStage cs1 reg ubTargetId target blockHolderId unblockedAmt0 dmgRemaining blockedDec
+              blkBroken props dealer cardSource modSubscribers
           let (cs4, extraResults) :=
             damageOverkillStage cs3 reg ubTargetId originalTargetId overkill blockedDec blkBroken fullyBlocked props dealer cardSource modSubscribers
           -- DamageResults.cs:24–39: compute redirects first, but publish the original
           -- receiver first, including a zero spill. Kill consumes this same order.
-          let allRes := if ubTargetId == originalTargetId then ubRes :: preResults
+          let allRes := if ubTargetId == originalTargetId then directDamageResults ubRes blockHolderId preResults
             else extraResults ++ preResults ++ [ubRes]
           let turn := cs4.turnStamp
           let cs5 := if cs4.isInProgress && !cs4.isEnding then

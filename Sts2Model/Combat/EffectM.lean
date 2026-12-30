@@ -456,7 +456,8 @@ def describeDamageHit (cs csAfter : CombatState) (stepIdx : Nat) (basis : Damage
     , targetVulnerable := target.hasPower (ModelId.mkPower "VULNERABLE_POWER")
     , paperPhrog := dealer.any (dealerHasPaperPhrog cs)
     , modifiedDamage := modified
-    , blockedDamage := results.foldl (fun acc r => acc + r.blockedDamage) 0
+    -- The original receipt owns the absorption; the pet owner's notification mirrors it.
+    , blockedDamage := results.head?.elim 0 (·.blockedDamage)
     , unblockedDamage := results.foldl (fun acc r => acc + r.unblockedDamage) 0
     , overkillDamage := results.foldl (fun acc r => acc + r.overkillDamage) 0
     , targetHpBefore := target.currentHp

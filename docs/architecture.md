@@ -82,7 +82,7 @@ flowchart TD
 
 - [规则历史](../Sts2Model/Model/State.lean#L318) 属于当前状态。后续规则会按回合和实例查询；缺失的历史不能推断成没发生过。
 - [选择与续体](../Sts2Model/Combat/Driver.lean#L239) 决定下一步能执行什么。当前资源一样，不代表两个待答者、任务尾或回合屏障相同。
-- [单次命中](../Sts2Model/Command/CreatureCmd.lean#L226) 返回状态、有序回执和可选的命中依据。`DamageBasis` 保存反应前的目标、来源和修正伤害；`DamageHit.finish` 只对实际命中派发后置效果。[扩展历史与伤害归因](../Sts2Model/Combat/EffectM.lean#L442) 消费这次计算，不再运行修正钩子，也不参与下一步结算。见[转换边界](handoff.md#单次命中的转换边界)。
+- [单次命中](../Sts2Model/Command/CreatureCmd.lean#L239) 返回状态、有序回执和可选的命中依据。`DamageBasis` 保存反应前的目标、来源和修正伤害；`DamageHit.finish` 只对实际命中派发后置效果。[扩展历史与伤害归因](../Sts2Model/Combat/EffectM.lean#L442) 消费这次计算，不再运行修正钩子。直接命中宠物时主人也收到格挡通知，归因只计一次吸收。见[转换边界](handoff.md#单次命中的转换边界)。
 
 `solve` 从当前单人战斗状态规划，不写回会话。剪枝后的候选全部失败且预算足够时，规划器可保留累计开销、扩大搜索宽度再试。`check` 只从同一战斗根独立重放所声明的动作，不依赖搜索排名。只有显式提交动作才推进会话。搜索失败或超预算不能推断没有解。
 

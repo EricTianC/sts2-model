@@ -252,7 +252,8 @@ def thornsBehavior : HookBehavior :=
       match ctx.ownerId, dealer with
       | some oid, some d =>
           if target.id == oid && props.isPoweredAttack && ctx.amount > 0 then
-            [.dealDamage (some oid) d.id (Dec.ofInt ctx.amount) DamageProps.nonCardUnpowered]
+            [.dealDamage (some oid) d.id (Dec.ofInt ctx.amount)
+              { DamageProps.nonCardUnpowered with skipHurtAnim := true }]
           else []
       | _, _ => [] }
 

@@ -21,6 +21,7 @@ lake env lean contrib/examples/ReplayAnalyzerExample.lean
    卡牌定义的 `toCardUpgradeSpec` 同时供战斗内外查询。只对原版 `AfterDowngraded` 会恢复的成长标记 `growthOnDowngrade := .damage` 或 `.block`。例如爪击从 3 升到 4，再通过出牌成长到 16，压制后变为 15；普通打击的临时加伤则随降级清除。
 3. **看结算后的状态。** `strikeCheck` 调用 [execPlayCardHeadless](../Sts2Model/Combat/CardExec.lean)。40 HP 时打出星击消耗 1 能量、2 星，实例进入弃牌堆；目标从 50 降到 29（14 × 1.5），升级后降到 23（18 × 1.5）。试把示例副本里的升级增量从 4 改成 6：升级分支应先报错；按新设计算出目标剩 20，再修改该示例的预期。
    检查某一击时，`attributions` 中的 `modifiedDamage` 是 `BeforeDamageReceived` 之前已经算好的数值，也是 `modifyPreBlockDamageTarget` 收到的数值。它不是生命差：格挡、转移和随后治疗都能改变最终结果。一次命中可有多个按接收者排列的回执；真正的零伤害仍有归因，出手前已死亡的攻击者则没有。见[逐击示例](../Sts2Tests/TimelineTests.lean#L1357)。
+   例如直接打 Osty 5 点，主人有 3 格挡和反射：Osty 扣 2 HP，主人也收到 3 点格挡的回执，攻击者被反射 3 点。两张回执的 `blockedDamage` 都是 3，按命中统计应读归因里的 3，不能相加成 6。
 4. **分清拒绝、错误和暂停。** `rejectionCheck` 对比星数不足（`accepted = false`，无错误）与拿原版环境执行未知牌（`error` 有值）；这两种预检失败都不扣费。`cardEffect` 返回 `none` 是缺失程序，已确认的空行为才用 `emptyPlaySpec`。有 `pending` 时保留状态与续体，按选择协议恢复，不要再付费出牌。
 
 `modStarStrike_pile_and_resource_safe` 复用 [CardPiles](../Sts2Proofs/CardPiles.lean)：预检通过时所需资源不超余额；在实例 ID 原本唯一且移动成功的前提下，纯 `moveCard` 保持总数与唯一性。它不证明出牌过程中没有抽牌、生成或耗尽。战斗中移动已有实例用 `moveCombatCard`，生成新牌用 `EffectM.addGeneratedCard`，免得绕开入堆处理。

@@ -1462,6 +1462,34 @@ private def corruptedPlayDamage : Bool := Id.run do
     selfHit.unblockedDamage == 3 && selfHit.targetHpBefore == 80 && selfHit.targetHpAfter == 78 &&
     (out.combat.findCreature 101).any (fun c => c.currentHp == 78 && c.block == 7)
 
+/-- A direct hit on Osty is not DieForYou. The owner's block receipt triggers
+    Reflect, but the same absorption must not be summed twice by the viewer. -/
+private def sharedPetBlock : Bool := Id.run do
+  let some cs := sampleCoopInit.combat | return false
+  let (summoned, _) := summonOsty cs (vanillaEffectEnv.behaviorReg cs) 1 (Dec.ofNat 20)
+  let some pet := findOsty summoned 1 | return false
+  let ready := summoned.updateCreature 101 fun c =>
+    { c with block := 3, powers := [{ instanceId := 77, ownerId := 101, modelId := ModelId.mkPower "REFLECT_POWER", amount := 1 }] }
+  let hit := EffectM.dealDamage (.creature pet.id) (Dec.ofNat 5) 1 DamageProps.monsterMove false
+  let .done _ out := hit (vanillaEffectEnv.toEffectCtx none 200) { combat := ready } | return false
+  let (sync, rs) := Sts2Model.Command.damageSingleTarget ready (vanillaEffectEnv.behaviorReg ready)
+    pet.id (Dec.ofNat 5) DamageProps.monsterMove (some 200) none
+  let [direct, owner] := rs | return false
+  let [attr] := out.attributions | return false
+  let thorny := summoned.updateCreature 200 fun c => { c with powers := [mkThornsPower 5 c.id] }
+  let .done _ counter := EffectM.dealDamage (.creature 200) (Dec.ofNat 5) 1 DamageProps.card false
+    (vanillaEffectEnv.toEffectCtx (some 1) pet.id) { combat := thorny } | return false
+  return out.combat == sync && receivedHits out.history == rs &&
+    direct.receiverId == pet.id && direct.blockedDamage == 3 && direct.unblockedDamage == 2 &&
+    owner.receiverId == 101 && owner.originalTargetId == 101 && owner.wasBlockBroken &&
+    owner.blockedDamage == 3 && owner.unblockedDamage == 0 && !owner.wasTargetKilled &&
+    (dealtHits sync).map (fun r => (r.receiverId, r.unblockedDamage)) == [(pet.id,2), (101,0), (200,3)] &&
+    attr.targetId == pet.id && attr.blockedDamage == 3 && attr.unblockedDamage == 2 &&
+    (sync.findCreature 101).any (fun c => c.block == 0 && c.currentHp == 80) &&
+    (sync.findCreature pet.id).any (·.currentHp == 18) && (sync.findCreature 200).any (·.currentHp == 31) &&
+    (dealtHits counter.combat).map (fun r => (r.receiverId, r.props.toBitmask, r.unblockedDamage)) ==
+      [(pet.id,20,5), (101,20,0), (200,8,5)] && (counter.combat.findCreature pet.id).any (·.currentHp == 15)
+
 def allTimelineTests : List (String × Bool) :=
   [ ("tl_01_concurrent_queues_player_choice_pause_resume", tl_01_concurrent_queues_player_choice_pause_resume)
   , ("tl_02_early_resume_buffered_before_pause", tl_02_early_resume_buffered_before_pause)
@@ -1516,6 +1544,7 @@ def allTimelineTests : List (String × Bool) :=
   , ("damage_skipped_dealer_vs_zero_hit", skippedOrZeroHit)
   , ("damage_redirect_receipts_and_zero_spill", redirectedHit)
   , ("damage_lethal_thorns_during_committed_batch", lethalThornsDuringBatch)
-  , ("damage_corrupted_play_and_heal_timing", corruptedPlayDamage) ]
+  , ("damage_corrupted_play_and_heal_timing", corruptedPlayDamage)
+  , ("damage_pet_block_receipt_reflect_and_thorns", sharedPetBlock) ]
 
 end Sts2Tests

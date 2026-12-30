@@ -17,7 +17,7 @@
 | 语义域 | 可收拢的位置 | 必须分开的边界 |
 |---|---|---|
 | 移牌、生成、归堆与身份 | [CardPile](../Sts2Model/Command/CardPile.lean#L23) 已有普通插入和首次登记；[CardCmd](../Sts2Model/Command/CardCmd.lean#L70) 组织生成和变换。 | 批量物化、生成历史、入堆和通知有先后。移动、初始牌序与新入战登记不是同一动作，不能按实例号推网络编号。 |
-| 伤害、格挡、生命、死亡 | [单次命中](../Sts2Model/Command/CreatureCmd.lean#L226) 已把修正值交给[归因](../Sts2Model/Combat/EffectM.lean#L442)，不再重跑监听器。 | 合法零格挡仍可能触发监听；主动清盾、破盾不同。HP 归零不是确认死亡，回执后置反应和批次死亡不能提前。 |
+| 伤害、格挡、生命、死亡 | [单次命中](../Sts2Model/Command/CreatureCmd.lean#L239) 已把修正值交给[归因](../Sts2Model/Combat/EffectM.lean#L442)，不再重跑监听器。 | 合法零格挡仍可能触发监听；主动清盾、破盾不同。HP 归零不是确认死亡，回执后置反应和批次死亡不能提前。 |
 | 能力施加、叠层、移除 | [PowerCmd](../Sts2Model/Command/PowerCmd.lean#L321) 已区分新实例与叠层。优先核对直接赋值、减时、自动过期与完整移除通知。 | `PowerCmd.cs:105–203,219–255`：新施加与零偏移叠层的记史条件不同，不能把请求量当作实际增量。 |
 | 能量、星数与费用捕获 | [canPlay 和 spendResources](../Sts2Model/Command/CardCmd.lean#L658) 可复用同一报价计算，但入队和支付时要重新取值。 | `CardModel.cs:1998–2034` 先扣能量并发回调，再扣星。Lean 同时扣两者，需用能读到星数的消费者核实；自动出牌还须区分是否已付费。 |
 | 抽牌、选牌、暂停恢复 | [基本抽牌](../Sts2Model/Command/CreatureCmd.lean#L23)、[命令](../Sts2Model/Command/CardCmd.lean#L422)、[可暂停路径](../Sts2Model/Combat/EffectM.lean#L946) 可共用洗牌回调后重读牌堆、单张入手与记史。 | 逐张监听和任务尾仍由各解释器负责。[同步解释器](../Sts2Model/Combat/EffectM.lean#L3121) 对手选可续以空答，对自动牌可跳过；须先找实际调用见证，不能代表可恢复执行。动作所有者未必是答题席。 |
@@ -27,7 +27,9 @@
 
 `CreatureCmd.cs:285–344,421–457` 每个实际命中只取一次修正伤害。`BeforeDamageReceived` 前的 `GetDamageResults` 用于表现，之后才按反应后的格挡、生命和重定向结算。`DamageHit.basis` 留下前者使用的输入和修正值，不缓存预览回执。死亡攻击者在批次开始前短路，仍返回空伤害回执，但不触发监听、记史或归因；反伤中途击杀不能撤回已开始的批次。
 
-[普通命中](../Sts2Model/Combat/EffectM.lean#L1048) 在批次后置反应前观察生命；[CORRUPTED 自伤](../Sts2Model/Combat/CardExec.lean#L323) 在自伤结算完成后观察。两者共享同一归因函数。核对[命中证明](../Sts2Proofs/DamagePipeline.lean#L617)、[逐击见证](../Sts2Tests/TimelineTests.lean#L1357)及[暂停恢复](../Sts2Tests/PowerWave6DTests.lean#L437)，不能只比最终 HP。下一个领域也应先找到实际重复求值或可观察的反例，再决定是否提取局部转换。
+[普通命中](../Sts2Model/Combat/EffectM.lean#L1049) 在批次后置反应前观察生命；[CORRUPTED 自伤](../Sts2Model/Combat/CardExec.lean#L323) 在自伤结算完成后观察。两者共享同一归因函数。核对[命中证明](../Sts2Proofs/DamagePipeline.lean#L617)、[逐击见证](../Sts2Tests/TimelineTests.lean#L1357)及[暂停恢复](../Sts2Tests/PowerWave6DTests.lean#L437)，不能只比最终 HP。
+
+例：Osty 主动攻击荆棘怪，反伤直接命中 Osty，**先记宠物，再记主人**，即使主人零格挡也保留通知。敌方攻击玩家、Osty 替主人承伤则是另一条路径，先记主人再记宠物。两者不能根据最终 HP 推回。
 
 ## 按手头材料选工作
 
