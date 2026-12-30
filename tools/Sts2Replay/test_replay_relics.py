@@ -150,6 +150,21 @@ class RelicReplayTest(WorkerTestCase):
         self.assertEqual(win["creatures"]["0"]["current_hp"], 47)
         self.assertEqual([r["status"] for r in win["players"]["1"]["relics"]], ["Normal"] * 3)
 
+    def test_belt_buckle_waits_for_the_last_potion_choice(self):
+        for result in ({"type": "skipped"}, {"type": "index", "index": 2}):
+            with self.subTest(result=result):
+                snap = make_snapshot(players=[{"draw": ["DEFEND_SILENT"], "relics": ["BELT_BUCKLE"],
+                                               "potions": ["POWER_POTION"]}])
+                steps = [{"stepId": 1, "kind": "begin"},
+                         {"stepId": 2, "kind": "use_potion", "player": 1, "slot": 0, "target": 0},
+                         {"stepId": 3, "kind": "answer", "player": 1, "choice": 7, "result": result}]
+                frames = replay_compare.states(self.call_worker(request_from_snapshot(snap, steps)))
+                self.assertEqual(frames[2]["players"]["1"]["potions"], [None])
+                self.assertEqual([frames[i]["players"]["1"]["relics"][0]["status"] for i in (1, 2, 3)],
+                                 ["Normal", "Normal", "Active"])
+                self.assertEqual([frames[i]["creatures"]["0"]["powers"] for i in (2, 3)],
+                                 [[], [{"entry": "DEXTERITY_POWER", "amount": 2}]])
+
     def test_pending_loss_retains_armed_relics_but_lethal_hit_does_not_arm_chip(self):
         steps = [{"stepId": 1, "kind": "begin"}, {"stepId": 2, "kind": "end_turn", "player": 1},
                  {"stepId": 3, "kind": "advance_turn"}]

@@ -196,7 +196,9 @@ private def relicState (cs : CombatState) (p : Player) (hero : Creature) (turn :
       | "POLLINOUS_CORE" => n == 3
       | "FAKE_HAPPY_FLOWER" => n == 4
       | "POCKETWATCH" => n ≤ 3
-      | "BELT_BUCKLE" => p.potions.all Option.isNone
+      -- PotionModel removes the bottle before OnUse may pause. BeltBuckle
+      -- refreshes its status only when AfterPotionUsed applies Dexterity.
+      | "BELT_BUCKLE" => data.getBoolD InternalKey.beltBuckleApplied
       | "MEAT_ON_THE_BONE" => hero.currentHp ≤ hero.maxHp / 2
       | "RED_SKULL" => data.getBoolD InternalKey.redSkullStrengthApplied
       | "RAINBOW_RING" => data.getBoolD InternalKey.rainbowRingActivated
