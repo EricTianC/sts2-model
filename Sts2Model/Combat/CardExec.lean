@@ -284,18 +284,12 @@ private def resolveCardPlaySpec (env : EffectEnv) (cs : CombatState) (pid : Play
     throw s!"missing combat history for card: {card.modelId.entry}"
   return spec
 
-/-- Enter Play after the caller has resolved payment or chosen auto-play captures. -/
-private def enterCardPlay (env : EffectEnv) (cs : CombatState) (player : Player)
-    (card : CardInstance) (play : CardPlay) (capture : CardInstance → CardInstance) :
-    CombatState × CardPlay × CardInstance :=
-  let inPlay := cs.updatePlayer player.playerId fun p =>
-    { p with combatState := p.combatState.map fun pcs =>
-        let moved := moveCombatCard cs p pcs card.instanceId .play .bottom capture
-        { moved with playedTagsThisTurn := moved.playedTagsThisTurn ++ card.tags } }
-  let (resolved, play) := resolveCardPlayResultLocation inPlay (env.behaviorReg inPlay) player card play
-  let source := resolved.cardAtPlayFinish play card
-  let (prepared, play) := resolveCardPlayCount resolved (env.behaviorReg resolved) source play
-  (prepared.beginCardOrPotionEffect player.playerId, play, source)
+/-- Audit only the two amounts charged for this play, not unrelated gains
+    produced by its payment listeners. -/
+private def paymentHistory (cs : CombatState) (pid : PlayerId) (pay : CardPayment) : List CombatHistoryEntryEx :=
+  let stars := if pay.stars == 0 then [] else
+    [CombatHistoryEntryEx.starsModified cs.roundNumber cs.currentSide pid (-(pay.stars : Int))]
+  if pay.energy == 0 then stars else .energySpent cs.roundNumber cs.currentSide pid pay.energy :: stars
 
 private def playerEffect (env : EffectEnv) (cs : CombatState) (pid : PlayerId)
     (eff : EffectM Unit) : Except String CardTask := do
@@ -532,11 +526,12 @@ private def prepareAutoPlay (env : EffectEnv) (r : HeadlessCardResult) (candidat
       -- Listeners see GetAmountToSpend on the live balance before the move to Play.
       let captured := if skipXCapture then card else
         card.capturePayments pcs.energy (effectiveStarCost cs reg pcs card).toNat
-      let cost := if captured.energyCost.costsX then pcs.energy else (effectiveEnergyCost cs reg captured).toNat
       let play : CardPlay := { cardId := card.instanceId, playerId := pid, targetId := picked,
-                               isAutoPlay := true, energyValue := some cost }
-      let (prepared, play, source) := enterCardPlay env cs player captured play (fun _ => captured)
-      return (some (.startSegment play source (some spec)), { r with combat := prepared })
+                               isAutoPlay := true, energyValue := some (energyToSpend cs reg pcs captured) }
+      match enterCardPlay cs env.behaviorReg captured play with
+      | .error e => return (none, { r with error := some e })
+      | .ok (prepared, play, source) =>
+          return (some (.startSegment play source (some spec)), { r with combat := prepared })
 
 /-- Automatic picks consume no input. Both inline and resumed selectors record
     a submitted answer once; replay may already have logged it on receipt. -/
@@ -733,8 +728,9 @@ private def scheduleAuto (env : EffectEnv) (r : HeadlessCardResult) (act : AutoP
       let some owner := cs.findCreature player.creatureId | throw "missing auto-play creature"
       if owner.isDead then return (rest, r)
       let some pcs := player.combatState | throw "missing auto-play hand"
-      let some card := pcs.piles.hand.find? (fun c => (Sts2Model.Command.canPlay cs reg pid c .none []).1)
-        | return (rest, r)
+      let some (card, pay) := pcs.piles.hand.findSome? (fun card =>
+        let (pay, reason) := quoteCardPlay cs reg player pcs card
+        if reason.isPlayable then some (card, pay) else none) | return (rest, r)
       let (target?, sTarget) := match (reg card.modelId).cardTargetType cs card with
         | .anyEnemy => (cs.hittableEnemies.head?.map Creature.id, cs)
         | .anyAlly =>
@@ -743,17 +739,12 @@ private def scheduleAuto (env : EffectEnv) (r : HeadlessCardResult) (act : AutoP
             (picked.map Creature.id, { cs with rng := nextRng })
         | .anyPlayer => (some owner.id, cs)
         | _ => (none, cs)
-      let (csSpent, eSpent, sSpent) := spendResources sTarget reg pid card
-      let preHist : List CombatHistoryEntryEx :=
-        (if eSpent > 0 then [CombatHistoryEntryEx.energySpent sTarget.roundNumber sTarget.currentSide pid eSpent] else []) ++
-        (if sSpent > 0 then [CombatHistoryEntryEx.starsModified sTarget.roundNumber sTarget.currentSide pid (-(sSpent : Int))] else [])
-      let csCaptured := modifyCardInPiles csSpent pid card.instanceId (·.capturePayments eSpent sSpent)
-      let cardCaptured := ((csCaptured.findPlayer pid).bind (·.combatState)).bind
-        (·.piles.findCard card.instanceId) |>.getD (card.capturePayments eSpent sSpent)
+      let paid ← spendResources sTarget reg card pay
       let tail := if maxCards == 1 then rest else
         CardTask.phase (.act (.autoPlayWhisperingEarring pid (maxCards - 1))) :: rest
-      return (.autoPlay [cardCaptured] .default false target? false true :: tail,
-        { r with combat := csCaptured, history := r.history ++ preHist })
+      -- prepareAutoPlay re-reads the paid instance by ID before the next task.
+      return (.autoPlay [card] .default false target? false true :: tail,
+        { r with combat := paid, history := r.history ++ paymentHistory sTarget pid pay })
 
 private def phaseStep (env : EffectEnv) (step : AutoPhaseStep) (rest : List CardTask)
     (r : HeadlessCardResult) : Except String (List CardTask × HeadlessCardResult) := do
@@ -1075,12 +1066,13 @@ private def runCardTasks (env : EffectEnv) (actionOwner : PlayerId) (stepIdx : N
 /-- CardModel.cs:1916–1946, PlayCardAction.cs:85–89. Check the card once,
     before choosing among legal targets. A rule veto cancels a queued play;
     missing history or an unmodeled program is an execution error instead. -/
-def preflightCardPlay (env : EffectEnv) (cs : CombatState) (pid : PlayerId)
-    (card : CardInstance) : Except String (Option CardPlaySpec) := do
+def preflightCardPlay (env : EffectEnv) (cs : CombatState) (player : Player) (pcs : PlayerCombatState)
+    (card : CardInstance) : Except String (Option (CardPlaySpec × CardPayment)) := do
   if cardSeriesNeedsHistory cs card || (!cs.historyComplete && Mechanics.melodyCostNeedsHistory card) then
     throw s!"missing combat history for card: {card.modelId.entry}"
-  unless (Sts2Model.Command.canPlay cs (env.behaviorReg cs) pid card).1 do return none
-  return some (← resolveCardPlaySpec env cs pid card)
+  let (pay, reason) := quoteCardPlay cs (env.behaviorReg cs) player pcs card
+  unless reason.isPlayable do return none
+  return some (← resolveCardPlaySpec env cs player.playerId card, pay)
 
 /-- Begin paying and resolving a play. A pending choice leaves the same card in Play.
     Native queue callers defer even automatic choices to the recorded resume slot. -/
@@ -1099,22 +1091,18 @@ def execPlayCardHeadless (env : EffectEnv) (cs : CombatState) (pid : PlayerId)
           match pcs.piles.hand.find? (·.instanceId == cid) with
           | none => rejected
           | some card =>
-              match preflightCardPlay env cs pid card with
+              match preflightCardPlay env cs player pcs card with
               | .error e => { rejected with error := some e }
               | .ok none => rejected
-              | .ok (some spec) =>
+              | .ok (some (spec, pay)) =>
                 if (reg card.modelId).cardTargetType cs card == .anyAlly &&
                     (livingAllyPlayer cs pid targetId).isNone then rejected
-                else
-                  let (csSpent, eSpent, sSpent) := spendResources cs reg pid card
-                  let play : CardPlay :=
-                    { cardId := cid, playerId := pid, targetId, energySpent := eSpent, starsSpent := sSpent }
-                  let (prepared, play, source) := enterCardPlay env csSpent player card play (·.capturePayments eSpent sSpent)
-                  let preHist : List CombatHistoryEntryEx :=
-                    (if eSpent > 0 then [.energySpent cs.roundNumber cs.currentSide pid eSpent] else []) ++
-                    (if sSpent > 0 then [.starsModified cs.roundNumber cs.currentSide pid (-(sSpent : Int))] else [])
+                else match beginPaidPlay cs env.behaviorReg card targetId pay with
+                | .error e => { rejected with error := some e }
+                | .ok (prepared, play, source) =>
                   runCardTasks env pid stepIdx deferAutomatic cardWorkLimit [.startSegment play source (some spec)]
-                    { combat := prepared, accepted := true, history := preHist, stream := choiceStream, sync := sync }
+                    { combat := prepared, accepted := true, history := paymentHistory cs pid pay,
+                      stream := choiceStream, sync := sync }
 
 /-- Execute using a potion at `slotIdx`, supporting resumable `awaitChoice` and nested `autoPlay`. -/
 def execUsePotionResumable (env : EffectEnv) (cs : CombatState) (pid : PlayerId)

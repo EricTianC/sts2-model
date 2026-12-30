@@ -506,8 +506,8 @@ theorem effectiveEnergyCost_preserves_local_rank (cs : CombatState) (reg : Behav
   dsimp only at unchanged
   simp [CardEnergyCost.getResolved, CardEnergyCost.getWithModifiers, CostModifiers.all, unchanged]
 
-/-- If `canPlay` succeeds, `checkResourcesFor` guarantees `energy` and `stars` never underflow.
-    Ref: `CardModel.CanPlay` & `CardModel.SpendResources`. -/
+/-- At admission the amounts passed to `beginPaidPlay` do not exceed either
+    balance. A queued action must establish this again in its execution state. -/
 theorem canPlay_implies_sufficient_resources (cs : CombatState) (reg : BehaviorRegistry)
     (pid : PlayerId) (card : CardInstance) (autoPlay : AutoPlayType)
     (modSubscribers : List (ModId × ModelId))
@@ -515,13 +515,8 @@ theorem canPlay_implies_sufficient_resources (cs : CombatState) (reg : BehaviorR
     (hFind : cs.findPlayer pid = some player)
     (hPcs : player.combatState = some pcs)
     (hCan : (canPlay cs reg pid card autoPlay modSubscribers).1 = true) :
-    let eCost : Int :=
-      if card.energyCost.costsX then (pcs.energy : Int)
-      else effectiveEnergyCost cs reg card modSubscribers
-    let sCost : Int := effectiveStarCost cs reg pcs card modSubscribers
-    let excessWithStars := shouldPayExcessEnergyCostWithStars cs reg player modSubscribers
-    let (eReq, sReq, _) := pcs.checkResourcesFor eCost sCost excessWithStars
-    eReq ≤ pcs.energy ∧ sReq ≤ pcs.stars := by
+    let pay := (quoteCardPlay cs reg player pcs card autoPlay modSubscribers).1
+    pay.energy ≤ pcs.energy ∧ pay.stars ≤ pcs.stars := by
   unfold canPlay at hCan
   rw [hFind] at hCan
   dsimp only at hCan
@@ -529,12 +524,36 @@ theorem canPlay_implies_sufficient_resources (cs : CombatState) (reg : BehaviorR
   dsimp only at hCan
   unfold UnplayableReason.isPlayable UnplayableReason.none at hCan
   have heq := beq_iff_eq.mp hCan
-  dsimp only at heq ⊢
+  simp only [quoteCardPlay, PlayerCombatState.checkResourcesFor] at heq ⊢
   injection heq with _ _ _ hE hS _
-  simp only [PlayerCombatState.checkResourcesFor] at hE hS ⊢
   constructor
   · exact Nat.le_of_not_gt (fun h => by rw [decide_eq_true h] at hE; cases hE)
   · exact Nat.le_of_not_gt (fun h => by rw [decide_eq_true h] at hS; cases hS)
+
+/-- Regardless of the old captures and the star quote, the first payment
+    window exposes the *new* energy X and the *previous* star X. -/
+theorem chargeEnergy_capture_window (pay : CardPayment) (cs : CombatState) (card : CardInstance)
+    (x : card.energyCost.costsX = true) :
+    let (charged, live) := pay.chargeEnergy cs card
+    live.energyCost.capturedXValue = pay.energy ∧ live.lastStarsSpent = card.lastStarsSpent ∧
+    charged.history = if pay.energy == 0 then cs.history
+      else cs.history.push (.energySpent cs.turnStamp card.ownerId pay.energy) := by
+  by_cases same : card.energyCost.capturedXValue = pay.energy <;>
+    simp [CardPayment.chargeEnergy, x, same, CardInstance.capturePayments,
+      modifyCardInPiles, CombatState.updatePlayer, CombatState.recordHistory] <;> split <;> simp_all
+
+/-- `AutoPlay` prices X from the current balance even when a previous
+    `SpendResources` captured a different amount. Neither capture is overwritten. -/
+theorem autoplay_energy_value_after_payment (cs : CombatState) (reg : BehaviorRegistry)
+    (pcs : PlayerCombatState) (card : CardInstance) (pay : CardPayment)
+    (x : card.energyCost.costsX = true) :
+    let captured := card.capturePayments pay.energy pay.stars
+    energyToSpend cs reg pcs captured = pcs.energy ∧
+      captured.energyCost.getResolved captured.isCanonical = pay.energy ∧
+      captured.lastStarsSpent = pay.stars := by
+  by_cases same : card.lastStarsSpent = pay.stars <;>
+    simp [energyToSpend, CardInstance.capturePayments, CardEnergyCost.getAmountToSpend,
+      CardEnergyCost.getResolved, same, x]
 
 /-- `CanonicalModel` can never be marked mutable; cloning via `.toMutable` produces a distinct `MutableModel`
     preserving `modelId`. Ref: `AbstractModel.IsCanonical` / `ToMutable`. -/

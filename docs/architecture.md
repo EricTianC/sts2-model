@@ -81,6 +81,7 @@ flowchart TD
 [Run.Decision 的 `Transition`](../Sts2Model/Run/Decision.lean#L51) 保存下一个决策点和可选的入战证据，供第一次抽牌前建立网络编号。它依赖整局和队伍战斗，不是 `Command` 或 `Combat` 可以反向导入的通用容器。战斗内要区分三件事：
 
 - [规则历史](../Sts2Model/Model/State.lean#L318) 属于当前状态。后续规则会按回合和实例查询；缺失的历史不能推断成没发生过。
+- [手牌支付](../Sts2Model/Command/CardCmd.lean#L682)在每次执行前重新检查，不保存决策时的报价。同步和可暂停出牌共用扣费、进入 Play、归堆与次数判定；选择恢复和重复段不再支付。自动牌不产生手动扣费，其费用读数与预付捕获分离。
 - [选择与续体](../Sts2Model/Combat/Driver.lean#L239) 决定下一步能执行什么。当前资源一样，不代表两个待答者、任务尾或回合屏障相同。
 - [单次命中](../Sts2Model/Command/CreatureCmd.lean#L239) 返回状态、有序回执和可选的命中依据。`DamageBasis` 保存反应前的目标、来源和修正伤害；`DamageHit.finish` 只对实际命中派发后置效果。[扩展历史与伤害归因](../Sts2Model/Combat/EffectM.lean#L442) 消费这次计算，不再运行修正钩子。直接命中宠物时主人也收到格挡通知，归因只计一次吸收。见[转换边界](handoff.md#单次命中的转换边界)。
 

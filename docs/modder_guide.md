@@ -24,6 +24,8 @@ lake env lean contrib/examples/ReplayAnalyzerExample.lean
    例如直接打 Osty 5 点，主人有 3 格挡和反射：Osty 扣 2 HP，主人也收到 3 点格挡的回执，攻击者被反射 3 点。两张回执的 `blockedDamage` 都是 3，按命中统计应读归因里的 3，不能相加成 6。
 4. **分清拒绝、错误和暂停。** `rejectionCheck` 对比星数不足（`accepted = false`，无错误）与拿原版环境执行未知牌（`error` 有值）；这两种预检失败都不扣费。`cardEffect` 返回 `none` 是缺失程序，已确认的空行为才用 `emptyPlaySpec`。有 `pending` 时保留状态与续体，按选择协议恢复，不要再付费出牌。
 
+`AfterEnergySpent` 即使花费为零也会触发。这时牌仍在手中，能量 X 已写入，星数还没扣。若一张星 X 牌按 5 星报价，这个回调再给 2 星，接下来仍然花 5 星，剩 2 星。`AfterStarsSpent` 只在花星时触发。自动牌的 `EnergyValue` 也不是牌面效果的 X：耳环代付 4 点后若 Orbit 返 2，Skewer 打 4 次，Ivory Tile 看到 2 而不返能。
+
 `modStarStrike_pile_and_resource_safe` 复用 [CardPiles](../Sts2Proofs/CardPiles.lean)：预检通过时所需资源不超余额；在实例 ID 原本唯一且移动成功的前提下，纯 `moveCard` 保持总数与唯一性。它不证明出牌过程中没有抽牌、生成或耗尽。战斗中移动已有实例用 `moveCombatCard`，生成新牌用 `EffectM.addGeneratedCard`，免得绕开入堆处理。
 
 ### 免费打出不一定是零费牌

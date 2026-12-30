@@ -476,6 +476,63 @@ private def testRageTangledAndRegistry : Bool :=
     !anyEntangled &&
     allResolved
 
+/-- A mod can observe both payment windows. Its two-star grant must survive,
+    but must not increase Stardust's X. The same card is still in hand during
+    both callbacks, then in Play for the destination hook. -/
+private def paymentWindows : Bool := Id.run do
+  let observer : ModelId := ⟨"MODIFIER", "PAYMENT_OBSERVER"⟩
+  let cases : List (String × Nat × Nat × Nat × Nat × Nat × Nat) :=
+    [("SKEWER",4,5,3,4,3,68), ("STARDUST",3,5,0,0,5,75), ("SKEWER",0,0,0,0,0,100),
+     ("STRIKE_IRONCLAD",1,5,1,1,5,94), ("STRIKE_IRONCLAD",1,4,1,1,5,100), ("STARDUST",3,0,0,0,0,100)]
+  for (entry, energy, stars, starCost, paid, spent, hp) in cases do
+    let some base := instantiateCard entry 1 20 | return false
+    let cost := if entry == "STRIKE_IRONCLAD" then base.energyCost.setThisCombat 3 else base.energyCost
+    let card := { base with energyCost := cost, baseStarCost := starCost, lastStarsSpent := 7 }
+    let p := { mkPlayer 1 101 "REGENT" with combatState := some { energy, stars, piles.hand := [card] } }
+    let cs := { mkState [p] [mkAlly 101 1 "REGENT"] [mkEnemy 200 100 100] with modifiers := [observer] }
+    let finalStars := stars + 2 - spent
+    let behavior : HookBehavior :=
+      { shouldPayExcessEnergyCostWithStars := fun _ _ => true
+        afterEnergySpent := fun _ state live amount =>
+          let logged := state.history.toList.filterMap fun | .energySpent _ 1 n => some n | _ => none
+          if amount == paid && logged == (if paid == 0 then [] else [paid]) &&
+              live.lastStarsSpent == 7 && (!live.energyCost.costsX || live.energyCost.capturedXValue == paid) &&
+              ((state.findPlayer 1).bind (·.combatState)).any (fun st =>
+                st.energy == energy - paid && st.stars == stars && st.piles.hand == [live]) then
+            [.gainStars 1 2, .addCardKeyword 1 live.instanceId .innate]
+          else []
+        afterStarsSpent := fun _ owner n =>
+          if owner.combatState.any (fun st => st.stars == finalStars &&
+              st.piles.hand.any (fun c => c.lastStarsSpent == n && c.hasKeyword .innate)) then
+            [.gainBlock owner.creatureId (Dec.ofNat (n+1)) BlockProps.nonCardUnpowered]
+          else []
+        modifyCardPlayResultLocation := fun _ owner live play =>
+          if live.lastStarsSpent == spent && live.hasKeyword .innate &&
+              owner.combatState.any (fun st => st.stars == finalStars && st.piles.play == [live]) then
+            (.draw, .top)
+          else (play.resultPile, play.resultPosition) }
+    let env := { vanillaEffectEnv with behaviorReg := fun state mid =>
+      if mid == observer then behavior else vanillaBehaviorRegistry state mid }
+    let target := if card.targetType == .anyEnemy then some 200 else none
+    let r := execPlayCardHeadless env cs 1 20 target
+    let (sync, ok) := playCard cs (env.behaviorReg cs) 1 20 target
+    if spent > stars then
+      unless !ok && sync == cs && !r.accepted && r.error.isNone && r.combat == cs && r.history.isEmpty do return false
+      continue
+    let receipts := r.history.filterMap fun
+      | .energySpent _ _ 1 n => some (Int.ofNat n)
+      | .starsModified _ _ 1 n => some n
+      | _ => none
+    let expected := (if paid == 0 then [] else [Int.ofNat paid]) ++ (if spent == 0 then [] else [-(Int.ofNat spent)])
+    unless ok && r.accepted && r.error.isNone && r.pending.isNone && receipts == expected &&
+        (r.combat.findCreature 200).any (·.currentHp == hp) do return false
+    for state in [sync, r.combat] do
+      let some st := (state.findPlayer 1).bind (·.combatState) | return false
+      unless st.energy == energy - paid && st.stars == finalStars && st.piles.draw.map (·.instanceId) == [20] &&
+          (state.findCreature 101).any (·.block == if spent == 0 then 0 else spent+1) &&
+          !(playCard state (env.behaviorReg state) 1 20 target).2 do return false
+  return true
+
 def allPowerWave6CTests : List (String × Bool) :=
   [ ("wave6c_danse_macabre_spirit_of_ash_and_sealed_throne", testBeforePlayTriggers)
   , ("wave6c_encore_play_limit_and_turn_end_removal", testEncore)
@@ -495,6 +552,7 @@ def allPowerWave6CTests : List (String × Bool) :=
   , ("wave6c_motif_and_song_path_first_melody_tags", testMotifAndSongPath)
   , ("wave6c_orbit_energy_threshold_and_pale_blue_dot_five_plays", testOrbitAndPaleBlueDot)
   , ("wave6c_rage_tangled_affliction_and_24_power_registry", testRageTangledAndRegistry)
+  , ("card_energy_then_stars_live_hand_and_paid_entry", paymentWindows)
   ]
 
 end Sts2Tests.PowerWave6CTests

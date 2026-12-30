@@ -247,9 +247,8 @@ private def evalCardCost (fields : List String) : String :=
       shouldPayExcessEnergyCostWithStars := fun _ _ => excessStars }
   let reg : BehaviorRegistry := fun mid => if mid == ⟨"DIFF", "COST_MOD"⟩ then costBeh else HookBehavior.neutral
   let eff := if costsX then (energy : Int) else effectiveEnergyCost cs reg card
-  let (eReq, sReq, _) := pcs.checkResourcesFor eff starCost excessStars
-  let (ok, _) := canPlay cs reg 1 card .none
-  s!"{eff},{if ok then 1 else 0},{eReq},{sReq}"
+  let (pay, reason) := quoteCardPlay cs reg player pcs card
+  s!"{eff},{if reason.isPlayable then 1 else 0},{pay.energy},{pay.stars}"
 
 private def evalPotionRewardOdds (samples : String) : String :=
   let format (sample : Float32) (room : RoomType) :=

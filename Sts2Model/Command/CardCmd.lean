@@ -666,73 +666,92 @@ def effectiveStarCost (cs : CombatState) (reg : BehaviorRegistry) (pcs : PlayerC
   if card.hasStarCostX then (pcs.stars : Int)
   else (modifyStarCost cs reg card (Dec.ofInt card.currentStarCost) modSubscribers).truncate
 
-/-- Full `CardModel.CanPlay` check. Ref: `CardModel.cs` lines 1887-1917. -/
+/-- `GetAmountToSpend`, not the previously captured X used by the card's effect. -/
+def energyToSpend (cs : CombatState) (reg : BehaviorRegistry) (pcs : PlayerCombatState)
+    (card : CardInstance) (subs : List (ModId × ModelId) := []) : Nat :=
+  card.energyCost.getAmountToSpend pcs.energy card.isCanonical fun localAmt =>
+    (modifyEnergyCostInCombat cs reg card (Dec.ofInt localAmt) subs).truncate
+
+/-- Amounts fixed before either payment callback. Never kept on a queued action. -/
+structure CardPayment where
+  energy : Nat
+  stars : Nat
+
+/-- `CardModel.CanPlay`, `PlayerCombatState.cs:210–229`. One evaluation per
+    decision or execution, including the two-stars-per-missing-energy exchange. -/
+def quoteCardPlay (cs : CombatState) (reg : BehaviorRegistry) (player : Player) (pcs : PlayerCombatState)
+    (card : CardInstance) (autoPlay : AutoPlayType := .none)
+    (subs : List (ModId × ModelId) := []) : CardPayment × UnplayableReason :=
+  let energy := energyToSpend cs reg pcs card subs
+  let stars := effectiveStarCost cs reg pcs card subs
+  let exchange := energy > pcs.energy && shouldPayExcessEnergyCostWithStars cs reg player subs
+  let (e, s, reason) := pcs.checkResourcesFor energy stars exchange
+  (⟨e, s⟩, { reason with
+    hasUnplayableKeyword := card.hasKeyword .unplayable || card.affliction.any (·.preventsPlay)
+    noLivingAllies := (reg card.modelId).cardTargetType cs card == .anyAlly &&
+      cs.allies.countP (fun c => c.isPlayer && c.isAlive) ≤ 1
+    blockedByHook := !(shouldPlay cs reg card autoPlay subs).1
+    blockedByCardLogic := !(reg card.modelId).cardIsPlayable cs card })
+
 def canPlay (cs : CombatState) (reg : BehaviorRegistry) (pid : PlayerId)
     (card : CardInstance) (autoPlay : AutoPlayType := .none)
     (modSubscribers : List (ModId × ModelId) := []) : Bool × UnplayableReason :=
   match cs.findPlayer pid with
   | none => (false, UnplayableReason.none)
   | some player =>
-      match player.combatState with
-      | none => (false, UnplayableReason.none)
-      | some pcs =>
-          let unplayableKw := card.hasKeyword .unplayable ||
-            (match card.affliction with | some a => a.preventsPlay | none => false)
-          let eCost : Int :=
-            if card.energyCost.costsX then (pcs.energy : Int)
-            else effectiveEnergyCost cs reg card modSubscribers
-          let sCost : Int := effectiveStarCost cs reg pcs card modSubscribers
-          let excessWithStars := shouldPayExcessEnergyCostWithStars cs reg player modSubscribers
-          let (_, _, resReason) := pcs.checkResourcesFor eCost sCost excessWithStars
-          let noLivingAllies :=
-            (reg card.modelId).cardTargetType cs card == .anyAlly &&
-              cs.allies.countP (fun c => c.isPlayer && c.isAlive) ≤ 1
-          let blockedByHook := !(shouldPlay cs reg card autoPlay modSubscribers).1
-          let blockedByCardLogic := !(reg card.modelId).cardIsPlayable cs card
-          let reason : UnplayableReason :=
-            { hasUnplayableKeyword := unplayableKw
-            , blockedByHook := blockedByHook
-            , blockedByCardLogic := blockedByCardLogic
-            , energyCostTooHigh := resReason.energyCostTooHigh
-            , starCostTooHigh := resReason.starCostTooHigh
-            , noLivingAllies := noLivingAllies }
-          (reason.isPlayable, reason)
+    match player.combatState with
+    | none => (false, UnplayableReason.none)
+    | some pcs =>
+      let reason := (quoteCardPlay cs reg player pcs card autoPlay modSubscribers).2
+      (reason.isPlayable, reason)
 
-/-- Spend energy & stars for `card`, returning `(updatedCombatState, energySpent, starsSpent)`.
-    Guaranteed never to underflow when `canPlay` held. Ref: `CardModel.SpendResources`. -/
-def spendResources (cs : CombatState) (reg : BehaviorRegistry) (pid : PlayerId)
-    (card : CardInstance) (modSubscribers : List (ModId × ModelId) := []) :
-    CombatState × Nat × Nat :=
-  match cs.findPlayer pid with
-  | none => (cs, 0, 0)
-  | some player =>
-      match player.combatState with
-      | none => (cs, 0, 0)
-      | some pcs =>
-          let eCost : Int :=
-            if card.energyCost.costsX then (pcs.energy : Int)
-            else effectiveEnergyCost cs reg card modSubscribers
-          let sCost : Int := effectiveStarCost cs reg pcs card modSubscribers
-          let excessWithStars := shouldPayExcessEnergyCostWithStars cs reg player modSubscribers
-          let (eReq, sReq, _) := pcs.checkResourcesFor eCost sCost excessWithStars
-          let eSpent := min pcs.energy eReq
-          let sSpent := min pcs.stars sReq
-          let pcs' := (pcs.loseEnergy eSpent).loseStars sSpent
-          let cs1 := cs.updatePlayer pid (fun p => { p with combatState := some pcs' })
-          let turn := cs1.turnStamp
-          let cs2 := if eSpent > 0 then cs1.recordHistory (.energySpent turn pid eSpent) else cs1
-          let csAfterEnergy := runSnapshotHooks (snapshotCombatListeners cs2 modSubscribers) cs2 fun acc ref =>
-            let effects := (reg ref.modelId).afterEnergySpent (resolveListenerCtx acc ref) acc card eSpent
-            executeHookEffects acc reg effects modSubscribers
-          let cs3 := if sSpent > 0 then csAfterEnergy.recordHistory (.starsModified turn pid (-(sSpent : Int))) else csAfterEnergy
-          let next := if sSpent == 0 then cs3
-            else runSnapshotHooks (snapshotCombatListeners cs3 modSubscribers) cs3 fun acc ref =>
-              match acc.findPlayer pid with
-              | none => acc
-              | some spender =>
-                  let effects := (reg ref.modelId).afterStarsSpent (resolveListenerCtx acc ref) spender sSpent
-                  executeHookEffects acc reg effects modSubscribers
-          (next, eSpent, sSpent)
+/-- `CardModel.cs:2013–2025`: capture X on the instance still in hand. The
+    energy observer sees this payment, but the original stars and LastStarsSpent. -/
+def CardPayment.chargeEnergy (pay : CardPayment) (cs : CombatState) (card : CardInstance) :
+    CombatState × CardInstance :=
+  let pid := card.ownerId
+  let (captured, live) := if card.energyCost.costsX && card.energyCost.capturedXValue != pay.energy then
+      let live := card.capturePayments pay.energy card.lastStarsSpent
+      (modifyCardInPiles cs pid card.instanceId (fun _ => live), live)
+    else (cs, card)
+  if pay.energy == 0 then (captured, live) else
+    let logged := captured.recordHistory (.energySpent cs.turnStamp pid pay.energy)
+    (logged.updatePlayer pid fun p => { p with combatState := p.combatState.map (·.loseEnergy pay.energy) }, live)
+
+/-- `CardModel.cs:2027–2035`: use the live balance after energy callbacks but
+    the previously quoted price, including when paying zero clears an old X. -/
+def CardPayment.chargeStars (pay : CardPayment) (cs : CombatState) (card : CardInstance) : CombatState :=
+  let pid := card.ownerId
+  let captured := if card.lastStarsSpent != pay.stars then
+      modifyCardInPiles cs pid card.instanceId fun c => { c with lastStarsSpent := pay.stars }
+    else cs
+  if pay.stars == 0 then captured else
+    let spent := captured.updatePlayer pid fun p => { p with combatState := p.combatState.map (·.loseStars pay.stars) }
+    spent.recordHistory (.starsModified cs.turnStamp pid (-(pay.stars : Int)))
+
+/-- `CardModel.SpendResources` takes a fresh listener snapshot for each hook.
+    Energy observers fire even on a zero cost; star observers only on a positive cost. -/
+def spendResources (cs : CombatState) (reg : BehaviorRegistry) (card : CardInstance) (pay : CardPayment)
+    (subs : List (ModId × ModelId) := []) : Except String CombatState := do
+  let (charged, captured) := pay.chargeEnergy cs card
+  let mut state := charged
+  let mut live := captured
+  for ref in snapshotCombatListeners state subs do
+    unless containsListener state ref do continue
+    let effects := (reg ref.modelId).afterEnergySpent (resolveListenerCtx state ref) state live pay.energy
+    if effects.isEmpty then continue
+    state := executeHookEffects state reg effects subs
+    let some held := ((state.findPlayer card.ownerId).bind (·.combatState)).bind
+        (·.piles.hand.find? (·.instanceId == card.instanceId)) | throw "paid card left hand during energy payment"
+    live := held
+  state := pay.chargeStars state live
+  if pay.stars > 0 then
+    for ref in snapshotCombatListeners state subs do
+      unless containsListener state ref do continue
+      let some spender := state.findPlayer card.ownerId | throw "missing player during star payment"
+      let effects := (reg ref.modelId).afterStarsSpent (resolveListenerCtx state ref) spender pay.stars
+      state := executeHookEffects state reg effects subs
+  return state
 
 /-- Populate the draw pile with fresh instances linked to the permanent deck,
     as in `Player.PopulateCombatState`. Ordinary combat clones have no such link. -/
@@ -758,6 +777,34 @@ def resolveCardPlayResultLocation (cs : CombatState) (reg : BehaviorRegistry) (p
   let next := runSnapshotHooks modifiers.reverse cs0 fun s ref =>
     executeHookEffects s reg ((reg ref.modelId).afterModifyingCardPlayResultLocation (resolveListenerCtx s ref)) subs
   (next, final)
+
+/-- `CardModel.cs:2055–2079`. Manual payment already updated the live hand.
+    Free plays instead bring their captured instance from the auto-play command.
+    Destination and replay-count hooks see the card and owner *after* the move. -/
+def enterCardPlay (cs : CombatState) (behaviorReg : CombatState → BehaviorRegistry)
+    (card : CardInstance) (play : CardPlay) (subs : List (ModId × ModelId) := []) :
+    Except String (CombatState × CardPlay × CardInstance) := do
+  let inPlay := cs.updatePlayer play.playerId fun p =>
+    { p with combatState := p.combatState.map fun pcs =>
+        let moved := moveCombatCard cs p pcs card.instanceId .play .bottom
+          (if play.isAutoPlay then fun _ => card else id)
+        { moved with playedTagsThisTurn := moved.playedTagsThisTurn ++ card.tags } }
+  let some player := inPlay.findPlayer play.playerId | throw "missing player entering Play"
+  let some played := player.combatState.bind (·.piles.play.find? (·.instanceId == play.cardId))
+    | throw "missing card entering Play"
+  let (resolved, play) := resolveCardPlayResultLocation inPlay (behaviorReg inPlay) player played play subs
+  let source := resolved.cardAtPlayFinish play played
+  let (prepared, play) := resolveCardPlayCount resolved (behaviorReg resolved) source play subs
+  return (prepared.beginCardOrPotionEffect play.playerId, play, source)
+
+/-- Share the paid transition through the start of the series, not through any
+    of its segments: a replay or choice resume never pays a second time. -/
+def beginPaidPlay (cs : CombatState) (behaviorReg : CombatState → BehaviorRegistry)
+    (card : CardInstance) (targetId : Option CreatureId) (pay : CardPayment)
+    (subs : List (ModId × ModelId) := []) : Except String (CombatState × CardPlay × CardInstance) := do
+  let spent ← spendResources cs (behaviorReg cs) card pay subs
+  enterCardPlay spent behaviorReg card
+    { cardId := card.instanceId, playerId := card.ownerId, targetId, energySpent := pay.energy, starsSpent := pay.stars } subs
 
 /-- Final movement shared by ordinary and resumable play. -/
 def movePlayedCard (cs : CombatState) (reg : BehaviorRegistry) (play : CardPlay)
@@ -960,37 +1007,20 @@ def playCard (cs : CombatState) (reg : BehaviorRegistry) (pid : PlayerId)
       match player.combatState with
       | none => (cs, false)
       | some pcs =>
-          match pcs.piles.findCard cid with
+          match pcs.piles.hand.find? (·.instanceId == cid) with
           | none => (cs, false)
           | some card =>
-              let (ok, _) := canPlay cs reg pid card .none modSubscribers
-              if !ok || cardSeriesNeedsHistory cs card then (cs, false)
-              else
-                let (csSpent, eSpent, sSpent) := spendResources cs reg pid card modSubscribers
-                -- Move Hand -> Play
-                let csInPlay := csSpent.updatePlayer pid fun p =>
-                  match p.combatState with
-                  | none => p
-                  | some pSt =>
-                      let movedPcs := moveCombatCard csSpent p pSt cid .play .bottom (·.capturePayments eSpent sSpent)
-                      { p with
-                        combatState := some { movedPcs with
-                          playedTagsThisTurn := pSt.playedTagsThisTurn ++ card.tags } }
-                let playInfo : CardPlay :=
-                  { cardId := cid
-                  , playerId := pid
-                  , targetId := targetId
-                  , energySpent := eSpent
-                  , starsSpent := sSpent }
-                let (resolved, playInfo) := resolveCardPlayResultLocation csInPlay reg player card playInfo modSubscribers
-                let (prepared, playInfo) := resolveCardPlayCount resolved reg card playInfo modSubscribers
-                let active := prepared.beginCardOrPotionEffect pid
-                match playSegments reg player.creatureId card effectFn modSubscribers playInfo.playCount active playInfo with
+              let (pay, reason) := quoteCardPlay cs reg player pcs card .none modSubscribers
+              if !reason.isPlayable || cardSeriesNeedsHistory cs card then (cs, false)
+              else match beginPaidPlay cs (fun _ => reg) card targetId pay modSubscribers with
+              | .error _ => (cs, false)
+              | .ok (active, play, source) =>
+                match playSegments reg player.creatureId source effectFn modSubscribers play.playCount active play with
                 | .error _ => (cs, false)
                 | .ok observed =>
                     let finished := endCardOrPotionEffect observed pid
                     if (finished.findCreature player.creatureId).any Creature.isDead then (finished, true)
-                    else ((movePlayedCard finished reg playInfo modSubscribers).1, true)
+                    else ((movePlayedCard finished reg play modSubscribers).1, true)
 
 /-- Generate and insert `count` cards into `pid`'s `pile` with full `afterCardEnteredCombat` / `afterCardGenerated` hooks. -/
 def addGeneratedCardsFull (behaviorReg : CombatState → BehaviorRegistry) (cs : CombatState)

@@ -125,15 +125,12 @@ theorem modStarStrike_pile_and_resource_safe (cs : CombatState) (reg : BehaviorR
     (hFound : (moveCard pcs.piles cid .discard .bottom).2.isSome = true)
     (hInv : CombatPileInvariant pcs.piles) :
     let card := modStarStrike.instantiate pid cid
-    let (energy, stars, _) := pcs.checkResourcesFor (effectiveEnergyCost cs reg card [])
-      (effectiveStarCost cs reg pcs card []) (shouldPayExcessEnergyCostWithStars cs reg player [])
+    let pay := (quoteCardPlay cs reg player pcs card).1
     let moved := (moveCard pcs.piles cid .discard .bottom).1
-    (energy ≤ pcs.energy ∧ stars ≤ pcs.stars) ∧
+    (pay.energy ≤ pcs.energy ∧ pay.stars ≤ pcs.stars) ∧
       moved.totalCount = pcs.piles.totalCount ∧ CombatPileInvariant moved := by
   have paid := canPlay_implies_sufficient_resources cs reg pid (modStarStrike.instantiate pid cid)
     .none [] player pcs hFind hPcs hCan
-  have fixed : (modStarStrike.instantiate pid cid).energyCost.costsX = false := rfl
-  simp only [fixed, Bool.false_eq_true, ↓reduceIte] at paid
   exact ⟨paid, moveCard_totalCount pcs.piles cid .discard .bottom id rfl hFound,
     moveCard_preserves_invariant pcs.piles cid .discard .bottom id (fun _ => rfl) rfl hInv⟩
 

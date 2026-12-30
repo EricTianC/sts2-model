@@ -86,9 +86,9 @@ structure CombatDecision where
 
 namespace CombatDecision
 
-private def plays (cs : CombatState) (env : EffectEnv) (p : Player)
+private def plays (cs : CombatState) (env : EffectEnv) (p : Player) (pcs : PlayerCombatState)
     (card : CardInstance) : List ExpeditionCombatInput :=
-  match preflightCardPlay env cs p.playerId card with
+  match preflightCardPlay env cs p pcs card with
   | .ok (some _) =>
     let kind := (env.behaviorReg cs card.modelId).cardTargetType cs card
     let targeted := fun (creatures : List Creature) => creatures.filterMap fun c =>
@@ -132,7 +132,7 @@ private def actionsFor (d : Driver) (env : EffectEnv) (pid : PlayerId) : List Ex
   let .ok (p, pcs, _, _) := d.prepareAction pid (.endPlayerTurn true) | return []
   let env := Driver.executable env
   let cards := if d.queues.queues.any (fun q => q.ownerId == pid && q.cancellingPlayCardActionId.isSome)
-    then [] else pcs.piles.hand.flatMap (plays cs env p)
+    then [] else pcs.piles.hand.flatMap (plays cs env p pcs)
   return cards ++ potions cs env p ++ [.endTurn]
 
 def choiceFor (d : Driver) (pid : PlayerId) (item : Nat × PendingCardChoice) : Option CombatChoiceDomain :=
