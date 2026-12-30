@@ -158,9 +158,11 @@ def _recipient(before: dict, after: dict) -> dict:
 def _play(card: dict, action: dict, before: dict, after: dict) -> dict | None:
     # CardModel.cs:2159–2213. An input, or a card stranded in Play, isn't a result.
     seat, index, entry = action['seat'], action['combat_card_index'], action['entry']
-    hand = before['players'][seat]['combat']['hand']
-    _equal(hand[action['hand_index']][:2], [index, entry], 'played instance')
-    result = dict(combat_card_index=index, hand_index=action['hand_index'])
+    # In-combat upgrades can differ from the deck, and a post-play upgrade
+    # (Razor Tooth) didn't apply to the play that triggered it.
+    instance = before['players'][seat]['combat']['hand'][action['hand_index']]
+    _equal(instance[:2], [index, entry], 'played instance')
+    result = dict(combat_card_index=index, hand_index=action['hand_index'], upgrade=instance[2])
     if card['target_type'] == 'AnyAlly':
         target, = (p for p in before['players'] if p['combat']['combat_id'] == action['target_id'])
         _require(target['seat'] != seat and target['hp'] > 0, 'invalid teammate target')
@@ -321,11 +323,17 @@ def audit(pairs: list[tuple[Path, Path]], identity: dict, run: Callable) -> dict
         events.extend(ledger.events)
     missing = sorted(entry for entry, card in cards.items() if not card['plays'])
     plays = [play for card in cards.values() for play in card['plays']]
+    base = {entry for entry, card in cards.items() if any(p['upgrade'] == 0 for p in card['plays'])}
+    upgraded = {entry for entry, card in cards.items() if any(p['upgrade'] > 0 for p in card['plays'])}
+    upgraded_plays = sum(p['upgrade'] > 0 for p in plays)
     scrolls = [e for e in events if e['kind'] == 'MASSIVE_SCROLL']
     summary = dict(reports=len(sources), terminal=sum(s['status'] == 'MATCH' for s in sources),
                    prefixes=sum(s['status'] == 'TRUNCATED' for s in sources),
                    frames=sum(s['matched_frames'] for s in sources), covered=len(cards) - len(missing),
                    missing=missing, plays=len(plays), ally_targets=sum('target_seat' in p for p in plays),
+                   base_plays=len(plays) - upgraded_plays, upgraded_plays=upgraded_plays,
+                   base_covered=len(base), upgraded_covered=len(upgraded),
+                   missing_base=sorted(cards.keys() - base), missing_upgraded=sorted(cards.keys() - upgraded),
                    teammate_changes=sum(bool(p['teammates']) for p in plays),
                    teammate_resource_gains=sum(any(t['gains'] for t in p['teammates']) for p in plays),
                    transfers=sum(p.get('result_seat', p['seat']) != p['seat'] for p in plays),

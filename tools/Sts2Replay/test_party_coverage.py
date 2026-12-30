@@ -20,7 +20,7 @@ class PartyReceiptTests(unittest.TestCase):
     def test_ally_selection_requires_the_actual_instance_to_finish(self):
         card = dict(target_type='AnyAlly', card_type='Skill')
         action = dict(seat=1, target_id=7, entry='BELIEVE_IN_YOU', hand_index=1, combat_card_index=4)
-        left, right = [3, action['entry'], 0], [4, action['entry'], 0]
+        left, right = [3, action['entry'], 0], [4, action['entry'], 1]
         before = _frame(2, _seat(0, 7), _seat(1, 8, hand=[left, right]))
         for after in (_frame(3, _seat(0, 7), _seat(1, 8, hand=[right], discard=[left])),
                       _frame(3, _seat(0, 7), _seat(1, 8, hand=[left], play=[right]))):
@@ -29,8 +29,19 @@ class PartyReceiptTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             coverage._play(card, dict(action, target_id=8), before, after)
         result = coverage._play(card, action, before, after)
+        self.assertEqual(result['upgrade'], 1)
         self.assertEqual(result['target_seat'], 0)
         self.assertEqual(result['teammates'], [dict(seat=0, gains={'energy': [3, 4]}, effects={})])
+
+    def test_post_play_upgrade_on_a_transferred_card_is_not_retroactive(self):
+        card = dict(target_type='AnyEnemy', card_type='Attack')
+        action = dict(seat=0, target_id=2, entry='THE_BALL', hand_index=0, combat_card_index=5)
+        before = _frame(3, _seat(0, 0, hand=[[5, 'THE_BALL', 0]]), _seat(1, 1))
+        after = _frame(4, _seat(0, 0), _seat(1, 1, draw=[[5, 'THE_BALL', 1]]))
+        for view, hp in ((before, 40), (after, 30)):
+            view['combat']['enemies'] = [dict(combat_id=2, hp=hp, block=0, powers=[])]
+        play = coverage._play(card, action, before, after)
+        self.assertEqual((play['upgrade'], play['result_seat']), (0, 1))
 
     def test_power_disappearance_and_teammate_effect_are_distinct(self):
         card = dict(target_type='AnyAlly', card_type='Power')
@@ -61,7 +72,7 @@ class PartyReceiptTests(unittest.TestCase):
         self.assertNotIn('picked', ledger.events[0])
 
     def test_remote_choice_waits_for_the_receiver_and_the_selected_instance(self):
-        tutor, draw = [19, 'TUTOR', 0], [14, 'CHARGE_BATTERY', 0]
+        tutor, draw = [19, 'TUTOR', 1], [14, 'CHARGE_BATTERY', 0]
         act = dict(kind='play_card', seat=1, target_id=2, entry=tutor[1], hand_index=0, combat_card_index=tutor[0])
         reply = dict(kind='answer_choice', seat=0, choice_id=1, option_indices=[0])
         before = _frame(3, _seat(0, 2, draw=[draw]), _seat(1, 3, hand=[tutor]))
@@ -74,4 +85,4 @@ class PartyReceiptTests(unittest.TestCase):
             self.assertFalse(plays)
             after = _frame(6, _seat(0, 2, hand=[[received, draw[1], 0]]), _seat(1, 3, discard=[tutor]))
             ledger._step(10, reply, {}, waiting, after)
-            self.assertEqual([p['received'] for p in plays], [[14]] if received == 14 else [])
+            self.assertEqual([(p['received'], p['upgrade']) for p in plays], [([14], 1)] if received == 14 else [])
