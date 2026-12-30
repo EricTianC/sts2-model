@@ -82,6 +82,27 @@ class DecisionTests(unittest.TestCase):
         self.assertEqual(list(run_script._queues(specs, run_script._play_timing(rows))),
                          [{"kind": "play_cards", "plays": [glacier, zap]}, *specs[2:]])
 
+    def test_cancelled_end_turn_keeps_the_click_but_does_not_invent_an_execution(self):
+        play = {"kind": "play_card", "entry": "POISONED_STAB", "combat_card_index": 25, "target_id": 1}
+        card = {"action_class": "PlayCardAction", "action_id": 290, "owner_id": "1",
+                "card_model_id": "CARD.POISONED_STAB", "combat_card_index": 25, "target_id": 1}
+        end = {"action_class": "EndPlayerTurnAction", "action_id": 291, "instance_id": 399, "owner_id": "1"}
+        rows = [dict(event_kind=kind, payload={"action": action}, active_action_class="PlayCardAction",
+                     active_action_id=290, combat_index=9, combat_step_idx=step) for kind, action, step in (
+                         ("action_before_execute", card, 143), ("action_enqueued", end, 148),
+                         ("action_cancelled", end, 151))]
+        queue = {"kind": "play_cards", "plays": [play], "end_turn_after": 5}
+        self.assertEqual(list(run_script._queues([play], run_script._play_timing(rows))), [queue])
+        self.assertEqual(list(run_script._queues([play], run_script._play_timing(rows[:2]))), [play])
+        view = {"legal": [dict(play, hand_index=1), {"kind": "end_turn"}]}
+        self.assertEqual(list(run_script.bound_recording([queue], lambda: view)),
+                         [dict(queue, plays=[dict(play, hand_index=1)])])
+        for invalid in [0, True, None, -1, 1.5, 2**31]:
+            with self.assertRaises(ValueError):
+                run_script.bind(view, dict(queue, end_turn_after=invalid))
+        with self.assertRaises(ValueError):
+            run_script.bind({"legal": view["legal"][:1]}, queue)
+
     def test_recorded_overlap_rebinds_generated_cards_without_dropping_inputs(self):
         dance = {"kind": "play_card", "entry": "BLADE_DANCE", "combat_card_index": 1}
         shiv = {"kind": "play_card", "entry": "SHIV", "combat_card_index": 10, "target_id": 3}

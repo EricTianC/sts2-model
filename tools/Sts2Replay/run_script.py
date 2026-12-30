@@ -34,18 +34,38 @@ def _play(step: dict) -> dict:
     return spec
 
 
-def _play_timing(rows: Iterable[dict]) -> Iterator[tuple[dict, int, int | None]]:
-    """Join enqueue timing to first executions, not to outcomes or checkpoint snapshots."""
+Timing = tuple[dict, int, int | None, int | None]
+
+
+def _play_timing(rows: Iterable[dict]) -> Iterator[Timing]:
+    """Join clicks by action identity. A cancelled End has no execution step:
+    preserve its position within the active play, never a predicted result."""
     pending = {}
+    starts = {}
+    endings = {}
+    plays: list[Timing] = []
     for row in rows:
         kind = row["event_kind"]
-        if kind not in ("action_enqueued", "action_before_execute"):
+        if kind not in ("action_enqueued", "action_before_execute", "action_cancelled"):
             continue
         action = row["payload"]["action"]
-        if action["action_class"] != "PlayCardAction":
-            continue
         action_id = action["action_id"]
         key = (row["combat_index"], action_id, action.get("instance_id"))
+        if action["action_class"] == "EndPlayerTurnAction":
+            if kind == "action_enqueued" and row.get("active_action_class") == "PlayCardAction":
+                origin = (row["combat_index"], row["active_action_id"])
+                if origin in starts:
+                    pos, start = starts[origin]
+                    endings[key] = pos, row["combat_step_idx"] - start
+            elif kind == "action_cancelled" and key in endings:
+                pos, ordinal = endings.pop(key)
+                spec, play_id, active, prior = plays[pos]
+                if prior is not None or ordinal < 1:
+                    raise ValueError("ambiguous in-play end turn timing")
+                plays[pos] = spec, play_id, active, ordinal
+            continue
+        if action["action_class"] != "PlayCardAction" or kind == "action_cancelled":
+            continue
         if kind == "action_enqueued":
             active = row.get("active_action_id")
             if active is not None and row.get("active_action_class") == "PlayCardAction":
@@ -55,14 +75,18 @@ def _play_timing(rows: Iterable[dict]) -> Iterator[tuple[dict, int, int | None]]
             active, enqueued = pending.pop(key, (None, spec))
             if enqueued != spec:
                 raise ValueError(f"seq {row['seq']}: queued play identity changed")
-            yield spec, action_id, active
+            starts[key[:2]] = len(plays), row.get("combat_step_idx")
+            plays.append((spec, action_id, active, None))
+    yield from plays
 
 
-def _composition(plays: list[dict]) -> dict:
+def _composition(plays: list[dict], end_turn_after: int | None = None) -> dict:
+    if end_turn_after is not None:
+        return {"kind": "play_cards", "plays": plays, "end_turn_after": end_turn_after}
     return plays[0] if len(plays) == 1 else {"kind": "play_cards", "plays": plays}
 
 
-def _queues(specs: Iterable[dict], timing: Iterator[tuple[dict, int, int | None]]) -> Iterator[dict]:
+def _queues(specs: Iterable[dict], timing: Iterator[Timing]) -> Iterator[dict]:
     """Keep only contiguous execution-order overlaps. Choices and reloads break a queue."""
     plays = []
     ids = set()
@@ -71,13 +95,17 @@ def _queues(specs: Iterable[dict], timing: Iterator[tuple[dict, int, int | None]
             event = next(timing, None)
             if event is None or event[0] != spec:
                 raise ValueError(f"recorded play execution does not match step: {spec}")
-            _, action_id, active = event
+            _, action_id, active, end_turn_after = event
             if active not in ids and plays:
                 yield _composition(plays)
                 plays = []
                 ids.clear()
             plays.append(spec)
             ids.add(action_id)
+            if end_turn_after is not None:
+                yield _composition(plays, end_turn_after)
+                plays = []
+                ids.clear()
         else:
             if plays:
                 yield _composition(plays)
@@ -214,8 +242,14 @@ def decisions(request: dict) -> Iterator[dict]:
 
 def _resolve_plays(view: dict, spec: dict, *, start: int = 0, allow_prefix: bool = False) -> list[dict]:
     plays = spec.get("plays")
-    if spec.keys() != {"kind", "plays"} or not isinstance(plays, list) or len(plays) < 2:
-        raise ValueError("play_cards requires two or more play_card actions")
+    timed = "end_turn_after" in spec
+    if timed:
+        ordinal = spec["end_turn_after"]
+        if type(ordinal) is not int or not 0 < ordinal < 2**31:
+            raise ValueError("end_turn_after requires a positive combat history ordinal")
+        run_decisions.resolve(view["legal"], {"kind": "end_turn"})
+    if spec.keys() - {"kind", "plays", "end_turn_after"} or not isinstance(plays, list) or len(plays) < (1 if timed else 2):
+        raise ValueError("play_cards requires two or more actions beginning with a card")
     resolved = []
     ids = set()
     for i in range(start, len(plays)):
@@ -246,7 +280,7 @@ def bound_recording(specs: Iterable[dict], view: Callable[[], dict]) -> Iterator
         while True:
             prefix = _resolve_plays(view(), spec, start=start, allow_prefix=True)
             start += len(prefix)
-            yield _composition(prefix)
+            yield _composition(prefix, spec.get("end_turn_after") if start == len(spec["plays"]) else None)
             if start == len(spec["plays"]):
                 break
 
@@ -254,7 +288,7 @@ def bound_recording(specs: Iterable[dict], view: Callable[[], dict]) -> Iterator
 def bind(view: dict, spec: dict) -> dict:
     """Resolve only identities in the current public offer. Never substitute a different card."""
     if spec.get("kind") == "play_cards":
-        return _composition(_resolve_plays(view, spec))
+        return _composition(_resolve_plays(view, spec), spec.get("end_turn_after"))
     if spec == {"kind": "reload_room"}:
         if view["phase"] != "combat":
             raise ValueError("cannot restart a settled room")

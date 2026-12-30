@@ -227,6 +227,7 @@ class _Trace:
         self.ended: bool | None = None
         self.end_site = None
         self.inputs: list[dict] = []
+        self.play_start = self.timed_end = None
         self.cancelled = self.finishing = None
         self.audit = self._audit()
 
@@ -377,8 +378,13 @@ class _Trace:
         _require(not self.audit.issues, ', '.join(self.audit.issues))
         _equal(row['combat_index'], self.combat, 'combat counter')
         _equal(row['combat_step_idx'], self.history, 'combat step')
+        if kind == 'action_before_execute' and row['payload']['action']['action_class'] == 'PlayCardAction':
+            self.play_start = (row['payload']['action']['action_id'], self.history)
         if kind == 'action_enqueued' and 'input_kind' in row['payload']['action']:
-            self.inputs.append(row['payload']['action'])
+            item = row['payload']['action']
+            self.inputs.append(item)
+            if item['input_kind'] == 'end_turn' and self.play_start and row['active_action_id'] == self.play_start[0]:
+                self.timed_end = (self.play_start[0], self.history - self.play_start[1])
         elif kind in ('map_vote_changed', 'event_option_chosen', 'player_choice_received', 'run_cleanup'):
             self.inputs.append({'kind': kind, 'payload': row['payload'], 'audit': row.get('oracle_audit')})
 
@@ -386,6 +392,12 @@ class _Trace:
         kind = action['kind']
         if kind in ('play_card', 'play_cards', 'use_potion', 'discard_potion', 'end_turn', 'undo_end_turn'):
             plays = action['plays'] if kind == 'play_cards' else [action]
+            if 'end_turn_after' in action:
+                ids = [item['action_id'] for item in self.inputs if item.get('input_kind') == 'play_card']
+                _require(kind == 'play_cards' and ids and self.timed_end is not None, 'missing timed end turn')
+                _equal(list(self.timed_end), [ids[-1], action['end_turn_after']], 'end turn timing')
+                plays = [*plays, {'kind': 'end_turn'}]
+            self.play_start = self.timed_end = None
             queued = (item for item in self.inputs if 'input_kind' in item)
             for item, command in zip(queued, plays, strict=True):
                 _require(item['input_kind'] == command['kind'] and item['owner_id'] == '1', 'wrong native action')
