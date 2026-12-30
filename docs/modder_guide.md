@@ -63,6 +63,12 @@ lake env lean --run contrib/examples/RunRelicComparison.lean
 
 检查的是 16 件遗物的特定触发点，不是 16 条自然路线。比如商店比较商品、价格或整店收购与删牌后的库存；局末奖励比较金额、遗物、药水、卡牌顺序、升级、附魔和重掷资格。非重掷奖励不保留来源赔率标签，故不比较 `odds` 名称。`DINGY_RUG` 检查加入无色池的规则，不证明每一次随机抽取。战斗胜利、进店等触发条件由实验指定，不计入整局匹配或 L6。
 
+## 判断遗物在某房间是否生效
+
+给局外遗物配置 `.markCombatRooms count` 后，`nav.markedCombats` 中的每组 `CombatRoomMarks` 分别保存 `owner`、`relic`、`actIndex` 和 `coords`。组装存档时保留成对坐标，不能把列和行分开查找。用 `nav.isMarkedCombatAt playerId relic coord` 查询，普通观察传 `nav.currentCoord`，加载中的房间传存档目的地。
+
+以毛皮大衣为例，打完标记战斗，在奖励页和地图页仍命中原坐标，走进未标记事件时才变为未命中。获得幕限制图标再生成，不限制坐标判断。不能把战斗监听用的 `counter` 当作剩余次数。见[换幕与进房见证](../Sts2Tests/EventRelicWave4B9Tests.lean)。
+
 ## 从幕队列抽事件
 
 单人到达事件房、还没有抽取内容时，用 `Expedition.enterNextActEvent env s rooms`。后续同时使用它返回的冒险状态和幕队列，不能把旧队列传给下一次抽取。多人由 `travelParty` 完成同一次抽取，不能让各席位各抽一次。

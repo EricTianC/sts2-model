@@ -104,6 +104,7 @@ flowchart TD
 4. **`HashMap` O(1) `Registry` 与字符/遭遇模板**（[Sts2Model/Content/Registry.lean](../Sts2Model/Content/Registry.lean)、[Sts2Model/Content/Characters/SharedPools.lean](../Sts2Model/Content/Characters/SharedPools.lean)）
    - `vanillaBehaviorRegistry` 与 `vanillaEffectEnv` 通过编译期证明 `Nodup`、运行期 `Std.HashMap` 实现 O(1) 查表。
    - 池外遗物的领取与初始计数器在 `eventAncientRunEntries`，战斗逻辑见 [EventAncient.lean](../Sts2Model/Content/Relics/EventAncient.lean) 与共享钩子。`eventAncientPickups_modeled` 核证每件至少有领取、永久牌入堆、营火、奖励、胜利或战斗效果。跨战斗的剩余次数存于持有者的遗物实例；Velvet Choker 只查询本回合已开始的出牌历史。
+   - [战斗房标记](../Sts2Model/Run/Acquisition/Navigation.lean)按持有者、遗物、获得幕和坐标对保存。只有获得幕的地图重挂标记；开战与回放检查点用同一 `isMarkedCombatAt` 查询当前坐标。读档时用已投票的目的地，不用离开前的房间或上一战的计数。
    - [Cards](../Sts2Model/Run/Acquisition/Cards.lean) 的 `selectDeckInstances` 校验永久牌实例，[DeckEffects](../Sts2Model/Run/Acquisition/DeckEffects.lean) 的 `stableUpgradeTargets` 只排序候选牌，不重排牌组。`Expedition` 在胜利后、奖励生成前应用 `upgradeDeckOnVictory`，再回写玩家的 `NonCombatGeneration`。局外拾取伤害通过非战斗状态调用 `damageSingleTarget`，保留遗物减伤与药水防死。
    - 固定赠牌、镜像、商店和战后选牌共享 `DeckAcquisition`：从移除前的牌组确定永久 ID 下界，逐张执行入堆前修正和入堆后监听。监听产生的副本先完成自身结算再返回外层；副本禁止再次复制，其余监听读取最新计数器。
    - `RunRewardSpec` 按声明顺序消耗 `Rewards`，生成后再按原版显示顺序排列。战斗和营火的遭遇牌会读写稀有度偏移，其他来源用基础概率。直接赠药走 `NonCombatGeneration`；批量取样在本批内排除已抽 ID，逐瓶补满则每次重用完整池。
@@ -114,7 +115,7 @@ flowchart TD
    - 遗物拾取可暂停在 `.relicCardChoice`（单张可跳过）、`.relicBundleChoice`（整包必选）或 `.relicCardGrid`（按选择顺序逐张加入），选完恢复原阶段。三者使用玩家 `Rewards` 流，但不是 `CardReward`。`EffectEnv` 提供解锁角色及局外卡池，不沿用战斗生成排除表。随机变换另用 `Transformations`，定牌变换不消耗随机数。
    - `Timeline` 用 `execEnemyTurnResumable` 执行整回合；`Driver` 分席执行到首次暂停或完成。自动出牌和普通出牌共用 `CardTask`；选择后延续原批次和监听者快照，不重放抽牌或样本选择，已结束的战斗保留当次胜负。
    - 敌方行动中的受击抽牌也可暂停。保留当前伤害批次、未完成的攻击和原敌方名单的尾部；最后一个动作完成前不进入玩家回合。
-   - 一个准备回合的钩子可多次请求选择，恢复第一个自动选择不能连带消费第二个。重置能量的常规、晚期钩子分两次取快照：本批激发的玻璃球击杀最后一个主敌人时，本批继续，晚期不再开批。
+   - 一个准备回合的钩子可多次请求选择，恢复第一个自动选择不能连带消费第二个。重置能量、抽牌修正、抽牌前和玩家回合开始的各个阶段分别取监听快照。最后一个主敌人死亡后，已取快照中仍有效的监听者继续执行，新批次不再启动。直接执行与选牌恢复共用这一边界。
    - 战斗结束检查点不一定等于房间最后读取的回合。末日处决发生在敌方回合末时，先保留敌方的战斗结束帧，再把切换后的各玩家回合数交给房间，不开始玩家抽牌；若在敌方回合开始或某个行动后已胜利，则没有这次切换。
    - [Combat.Driver](../Sts2Model/Combat/Driver.lean) 持有战斗、队列、选择游标和挂起动作。单人、队伍和录像共享玩家输入、恢复与换边决策。回放只负责网络身份映射、输入解码和检查点投影；局外驱动在最后一名玩家就绪后继续到下一回合或终局。
    - 选牌按选择者预留同步编号，空候选和强制全选也占号；私有选择器不占号。自动阶段的队列恢复不提交玩家答案。开场自动结束仍先发布玩家回合开始，再汇合后置任务与换边。 伤害监听触发的抽牌也逐张通知能力。例如中毒触发百年积木时，混乱在回合清牌前消耗费用随机流。
