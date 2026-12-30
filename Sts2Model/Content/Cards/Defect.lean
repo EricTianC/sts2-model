@@ -8,6 +8,14 @@ namespace Sts2Model.Content
 
 open Sts2Model.Core Sts2Model.Model Sts2Model.Combat Sts2Model.Command Sts2Model.Hook Sts2Model.Mechanics
 
+/-- Only the first application reads earlier plays this turn. Stacking
+    modifies the existing instance (PowerCmd.cs:116–121; FeralPower.cs:31–35). -/
+private def feralNeedsHistory (cs : CombatState) (pid : PlayerId) : Bool :=
+  !(cs.findPlayer pid).any fun p =>
+    (cs.findCreature p.creatureId).any (·.hasPower (ModelId.mkPower "FERAL_POWER")) ||
+    p.combatState.any fun pcs =>
+      cs.historyLoadedDuringTurns.any fun (id, turn) => id == pid && turn < pcs.turnNumber
+
 def defectCardsChunk0 : List CardDef := [
   { id := "ADAPTIVE_STRIKE"
   , className := "AdaptiveStrike"
@@ -363,7 +371,8 @@ def defectCardsChunk1 : List CardDef := [
   , rarity := .uncommon
   , targetType := .self
   , upgradeOps := some [.energy (-1)]
-  , onPlay := some (constSpec (EffectM.applyPower .self (mkGenPower "FERAL_POWER" .buff .counter .none false) (Dec.ofInt 1))) },
+  , onPlay := some (histSpec feralNeedsHistory fun _ =>
+      EffectM.applyPower .self (mkGenPower "FERAL_POWER" .buff .counter .none false) (Dec.ofInt 1)) },
   { id := "FIGHT_THROUGH"
   , className := "FightThrough"
   , baseCost := 1

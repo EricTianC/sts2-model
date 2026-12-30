@@ -406,7 +406,7 @@ def countStartedZeroCostAttacksThisTurn (cs : CombatState) (pid : PlayerId) : Na
   cs.history.countP fun
     | .cardPlayStarted turn played _ =>
         cs.matchesTurnStamp turn && played.playerId == pid && played.kind == .attack &&
-          played.energySpent == 0
+          played.resourceEnergyValue == 0
     | _ => false
 
 def countStartedTagThisTurn (cs : CombatState) (pid : PlayerId) (tag : CardTag) : Nat :=

@@ -585,7 +585,7 @@ private def oneForAllBehavior (cs : CombatState) : HookBehavior :=
               let zeroCost := match cardPlay with
                 | some play =>
                     if !play.isAutoPlay then play.energySpent == 0
-                    else play.energyValue.getD 0 == 0
+                    else play.resourceEnergyValue == 0
                 | none => card.energyCost.getWithModifiers card.isCanonical CostModifiers.localOnly == 0
               if zeroCost then Dec.ofInt ctx.amount else Dec.zero }
 

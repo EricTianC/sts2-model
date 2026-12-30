@@ -56,13 +56,13 @@ private def letterOpenerBehavior : HookBehavior :=
 
 private def intimidatingHelmetBehavior : HookBehavior :=
   { beforeCardPlayed := fun ctx _ card play =>
-      if ctx.playerId == some card.ownerId && play.energyValue.getD play.energySpent >= 2 then
+      if ctx.playerId == some card.ownerId && play.resourceEnergyValue >= 2 then
         ctx.ownerId.elim [] fun owner => [.gainBlock owner (Dec.ofNat 4) BlockProps.nonCardUnpowered]
       else [] }
 
 private def ivoryTileBehavior : HookBehavior :=
   { afterCardPlayed := fun ctx _ card play =>
-      if ctx.playerId == some card.ownerId && play.energyValue.getD play.energySpent >= 3 then
+      if ctx.playerId == some card.ownerId && play.resourceEnergyValue >= 3 then
         [.gainEnergy card.ownerId 1]
       else [] }
 

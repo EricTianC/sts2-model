@@ -94,7 +94,7 @@ def rightHandHandBehavior : HookBehavior :=
   { afterCardPlayedLate := fun ctx _ _ play =>
       match ctx.ref with
       | .card pid cid _ =>
-          if play.playerId == pid && play.energyValue.getD play.energySpent >= 2 then
+          if play.playerId == pid && play.resourceEnergyValue >= 2 then
             [.moveDiscardCardToHand pid cid] else []
       | _ => [] }
 

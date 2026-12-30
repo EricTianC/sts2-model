@@ -24,6 +24,12 @@ lake env lean contrib/examples/ReplayAnalyzerExample.lean
 
 `modStarStrike_pile_and_resource_safe` 复用 [CardPiles](../Sts2Proofs/CardPiles.lean)：预检通过时所需资源不超余额；在实例 ID 原本唯一且移动成功的前提下，纯 `moveCard` 保持总数与唯一性。它不证明出牌过程中没有抽牌、生成或耗尽。战斗中移动已有实例用 `moveCombatCard`，生成新牌用 `EffectM.addGeneratedCard`，免得绕开入堆处理。
 
+### 免费打出不一定是零费牌
+
+钩子若按实际扣除的能量触发，查 `play.energySpent`；若原版查 `Resources.EnergyValue`，用 `play.resourceEnergyValue`。例如蒸馏混沌自动打出的打击不扣能量，但费用值为 1。此时再打出 `FERAL`，本回合第一张零费攻击仍能回手。若自动打出的是 `SLICE`，回手名额已经用掉。
+
+首次施加要回查本人的当回合出牌。只有回合中途的快照、没有此前历史时，执行器在扣费前拒绝这次出牌。已持有该能力时叠层沿用原计数；进入本人的下一回合后也不再需要缺失的那段历史。见[正反对照](../Sts2Tests/PowerWave6CTests.lean)。
+
 ## 拼池和订阅是两套规则
 
 对照 [ModHelper.lean](../Sts2Model/Hook/ModHelper.lean) 的两个注册表与示例末尾的 `registrationCheck`：

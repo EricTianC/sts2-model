@@ -336,6 +336,11 @@ structure CardPlay where
   cardSnapshot : Option CardInstance := none
   deriving Repr, DecidableEq, Inhabited
 
+/-- `ResourceInfo.EnergyValue`: normal plays use the payment (PlayCardAction.cs:92–101);
+    an auto-play captures its cost independently of the zero payment (CardCmd.cs:123–130). -/
+def CardPlay.resourceEnergyValue (play : CardPlay) : Nat :=
+  play.energyValue.getD play.energySpent
+
 /-- Five combat card piles belonging to a `PlayerCombatState`.
     Ref: `Core.Entities.Players/PlayerCombatState.cs` & `Core.Entities.Cards/CardPile.cs`. -/
 structure PlayerPiles where

@@ -693,4 +693,25 @@ theorem downgrade_keeps_earned_damage (card base : CardInstance) (printed bonus 
     Dec.ofInt, Dec.add, Dec.sub, Dec.neg, Dec.pow10]
   omega
 
+/-- The recorded value, not the amount of energy removed, determines the
+    increment. This applies equally to paid, auto-played and repeated attacks. -/
+theorem zeroCostAttacks_record_start (cs : CombatState) (pid : PlayerId) (turn : CombatTurnStamp)
+    (play : CardPlay) (tags : List CardTag) :
+    (cs.recordHistory (.cardPlayStarted turn play tags)).countStartedZeroCostAttacksThisTurn pid =
+      cs.countStartedZeroCostAttacksThisTurn pid +
+        if cs.matchesTurnStamp turn && play.playerId == pid && play.kind == .attack &&
+            play.energyValue.getD play.energySpent == 0 then 1 else 0 := by
+  unfold CombatState.countStartedZeroCostAttacksThisTurn CombatState.recordHistory
+  exact Array.countP_push
+
+/-- No history, including a multiplayer or multi-play history, can charge
+    more zero-cost attack slots than this player started in this turn. -/
+theorem zeroCostAttacks_le_started (cs : CombatState) (pid : PlayerId) :
+    cs.countStartedZeroCostAttacksThisTurn pid ≤ cs.countStartedAttacksThisTurn pid := by
+  unfold CombatState.countStartedZeroCostAttacksThisTurn CombatState.countStartedAttacksThisTurn
+  apply Array.countP_mono_left
+  intro entry _ h
+  cases entry <;> simp only [Bool.and_eq_true, Bool.false_eq_true] at h ⊢
+  all_goals first | contradiction | exact h.1
+
 end Sts2Proofs

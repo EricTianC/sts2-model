@@ -188,6 +188,37 @@ private def testFeral : Bool :=
   let r3 := execPlayCardHeadless vanillaEffectEnv csReset 1 20 (some 200)
   inHand1 == [20, 21] && inDisc2 == [21] && (pilesOf r3.combat 1).hand.map (·.instanceId) == [20]
 
+-- Distilled Chaos spends no energy for either card. Only Slice consumes
+-- Feral's first return before the power even exists (FeralPower.cs:31–35).
+private def testFeralAfterChaos : Bool := Id.run do
+  for (entry, returns) in [("STRIKE_DEFECT", true), ("SLICE", false)] do
+    let hand := [mkCard! "FERAL" 1 20, mkCard! "SLICE" 1 21, mkCard! "FERAL" 1 22]
+    let p := { mkPlayer 1 101 "DEFECT" 4 hand [mkCard! entry 1 23] with
+               potions := [some { modelId := .mkPotion "DISTILLED_CHAOS" }] }
+    let cs := mkState [p] [mkAlly 101 1 "DEFECT"] [mkEnemy 200]
+    let (auto, ok, _, _, _, _) := execUsePotionHeadless vanillaEffectEnv cs 1 0 none
+    unless ok && ((auto.findPlayer 1).bind (·.combatState)).any (·.energy == 4) &&
+        (pilesOf auto 1).discard.map (·.instanceId) == [23] do return false
+    let first := execPlayCardHeadless vanillaEffectEnv auto 1 20 none
+    let attack := execPlayCardHeadless vanillaEffectEnv first.combat 1 21 (some 200)
+    let piles := pilesOf attack.combat 1
+    unless first.accepted && attack.accepted && piles.hand.any (·.instanceId == 21) == returns &&
+        piles.discard.any (·.instanceId == 21) == !returns do return false
+    let restore (s : CombatState) :=
+      { s with history := #[], historyComplete := false, historyLoadedDuringTurns := [(1, 1)] }
+    let partialHistory := restore auto
+    let rejected := execPlayCardHeadless vanillaEffectEnv partialHistory 1 20 none
+    let later := partialHistory.updatePlayer 1 fun q =>
+      { q with combatState := q.combatState.map fun pcs => { pcs with turnNumber := 2 } }
+    let stack := execPlayCardHeadless vanillaEffectEnv (restore attack.combat) 1 22 none
+    let some power := (findC stack.combat 101).getPower (ModelId.mkPower "FERAL_POWER") | return false
+    unless !rejected.accepted && rejected.combat == partialHistory &&
+        rejected.error == some "missing combat history for card: FERAL" &&
+        (execPlayCardHeadless vanillaEffectEnv later 1 20 none).accepted &&
+        stack.accepted && power.amount == 2 && power.internalData.getNat? InternalKey.feralZeroAttacks == some 1 do
+      return false
+  return true
+
 -- 6. Nostalgia sends first Amount Attack/Skill plays to top of draw pile instead of discard
 private def testNostalgia : Bool :=
   let s1 := mkCard! "STRIKE_IRONCLAD" 1 20
@@ -418,6 +449,7 @@ def allPowerWave6CTests : List (String × Bool) :=
   , ("wave6c_veilpiercer_and_spirit_of_ash_use_live_hex", testHexedFreeCards)
   , ("wave6c_stretch_keeps_last_capture_without_osty", testStretchWithoutOsty)
   , ("wave6c_feral_zero_cost_attack_return_and_reset", testFeral)
+  , ("feral_counts_energy_value_before_application_and_retains_it_on_stack", testFeralAfterChaos)
   , ("wave6c_nostalgia_first_attack_or_skill_to_draw_top", testNostalgia)
   , ("wave6c_gravity_and_oblivion_capture_and_expiry", testGravityAndOblivion)
   , ("wave6c_storm_and_subroutine_capture_no_self_trigger", testStormAndSubroutine)

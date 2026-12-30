@@ -102,7 +102,7 @@ private def feralBehavior : HookBehavior :=
       | none => d
   , modifyCardPlayResultLocation := fun ctx player card play =>
       if ctx.ownerId == some player.creatureId && card.cardType == .attack &&
-          playResolvedEnergy play == 0 && !card.isDupe &&
+          play.resourceEnergyValue == 0 && !card.isDupe &&
           Int.ofNat (ctx.internalData.getNatD InternalKey.feralZeroAttacks 0) < ctx.amount then
         (.hand, .top)
       else (play.resultPile, play.resultPosition)
