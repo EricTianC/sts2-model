@@ -58,12 +58,12 @@ private def twoCoats : Except String Bool := do
   let s ← base 2 true
   let nav ← obtainRunRelic env.runRelic { s.nav with actMap.points := s.nav.actMap.points.reverse } 1 coat
   let both ← obtainRunRelic env.runRelic nav 2 coat
-  let [(1,_,a),(2,_,b)] := both.markedCombats | throw "missing one coat"
+  let [⟨1,_,2,a⟩,⟨2,_,2,b⟩] := both.markedCombats | throw "missing one coat"
   let restored ← markCombatRooms { both with runState.rngSet := RunRngSet.fromNativeSeed 17 } 1 coat 8
   let smaller ← markCombatRooms { nav with actMap := linearActMap [.restSite,.elite] } 1 coat 8
   return a.map (·.row) == [4,6,11,5,1,8,9,2] && b.length == 3 && (a ++ b).eraseDups.length == 11 &&
     (a ++ b).all (fun c => c.row > 0 && c.row ≤ 11) && restored.markedCombats == both.markedCombats &&
-    smaller.markedCombats == [(1,coat,[⟨3,2⟩])] && both.runState.rngSet == s.nav.runState.rngSet &&
+    smaller.markedCombats == [⟨1,coat,2,[⟨3,2⟩]⟩] && both.runState.rngSet == s.nav.runState.rngSet &&
     nav.markedCombats == (← marked).nav.markedCombats
 
 private def dummy (id : Nat) (visible := true) : Creature :=
@@ -72,7 +72,7 @@ private def dummy (id : Nat) (visible := true) : Creature :=
 
 private def fight (active : Bool) : Except String (Expedition × CombatState) := do
   let s ← marked
-  let [(_,_,coords)] := s.nav.markedCombats | throw "missing marks"
+  let [⟨_,_,_,coords⟩] := s.nav.markedCombats | throw "missing marks"
   let some c := s.nav.actMap.points.find? (fun p => p.pointType == .monster && coords.contains p.coord == active)
     | throw "missing monster room"
   let room ← step { s with nav.currentCoord := ⟨3,c.coord.row-1⟩ } (.enterPoint c.coord .monster)
@@ -94,6 +94,26 @@ private def spawn (active : Bool) : Except String Bool := do
   return ally.allies == cs.allies && s.nav.markedCombatHistory.isEmpty == !active &&
     ally.enemies.map (·.currentHp) == (if active then [1,45,1] else [45,45,45]) &&
     (ally.findCreature 4).any (fun c => c.block == 7 && c.maxHp == 50)
+
+private def coatTravel : Except String Bool := do
+  let s ← base 1
+  let nav ← obtainRunRelic env.runRelic { s.nav with actMap := linearActMap [.monster,.unknown] } 1 coat
+  let later ← step { s with nav, phase := .nextAct } (.enterNextAct (linearActMap [.monster,.unknown]))
+  let ancient ← later.enterNonupeipe (["SIGNET_RING", "GLITTER", "DIAMOND_DIADEM"].map ModelId.mkRelic)
+  let ready ← step (← step ancient (.chooseAncientRelic 0)) .leaveRoom
+  let room ← step ready (.enterPoint ⟨3,1⟩ .monster)
+  let battle ← step room (.startEncounter { id := ⟨"ENCOUNTER","DUMMY"⟩, enemies := [{ dummy 2 with block := 0 }] })
+  let some cs := battle.combat | throw "missing fight"
+  let some pcs := (cs.findPlayer 1).bind (·.combatState) | throw "missing player"
+  let [strike] := pcs.piles.hand | throw "missing hand"
+  let rewards ← step battle (.combatInput (.playCard strike.instanceId (some 2)))
+  let map ← step rewards .leaveRewards
+  let event ← step map (.enterPoint ⟨3,2⟩ .event)
+  let some r := (← event.singlePlayer).relics.find? (·.modelId == coat) | throw "missing coat"
+  return cs.enemies.map (·.currentHp) == [1] && (later.nav.actMap.questsAt ⟨3,1⟩).isEmpty &&
+    rewards.nav.isMarkedCombatAt 1 r rewards.nav.currentCoord && map.nav.isMarkedCombatAt 1 r map.nav.currentCoord &&
+    !event.nav.isMarkedCombatAt 1 r event.nav.currentCoord && !event.nav.isMarkedCombatAt 2 r ⟨3,1⟩ &&
+    !event.nav.isMarkedCombatAt 1 { r with isMelted := true } ⟨3,1⟩
 
 private def offer (nav : RunNavigationState) :=
   Expedition.offerMultiplayerRelic env nav {} 1 50 80 2 scroll
@@ -122,6 +142,7 @@ def allEventRelicWave4B9Tests : List (String × Bool) :=
   [ ("golden_compass_solo_route_and_unknown", compass.toOption == some true)
   , ("golden_compass_multi_shorter_and_expires", shorter.toOption == some true)
   , ("fur_coat_owners_disjoint_reload_and_regenerate", twoCoats.toOption == some true)
+  , ("fur_coat_marked_win_map_then_unmarked_event_across_acts", coatTravel.toOption == some true)
   , ("fur_coat_opening_only_hittable_and_history", opening.toOption == some true)
   , ("fur_coat_summon_including_hidden_enemy", (spawn true).toOption == some true)
   , ("fur_coat_unmarked_opening_and_summons", (spawn false).toOption == some true)

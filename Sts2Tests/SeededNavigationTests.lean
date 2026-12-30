@@ -115,11 +115,14 @@ private def revalidateMarks : Except String Bool := do
   let coat := ModelId.mkRelic "FUR_COAT"
   let equipped ← obtainRunRelic reg m.nav 2 coat
   let spec ← standardMapSpec m.act.id 1
-  let (repaired, _) ← ({ equipped with actMap := m.nav.actMap, markedCombats := [(2,coat,[⟨3,0⟩])] } :
+  let (repaired, _) ← ({ equipped with actMap := m.nav.actMap, markedCombats := [⟨2,coat,1,[⟨3,0⟩]⟩] } :
     RunNavigationState).applyGeneratedMapHooks reg spec true
-  let [(_,_,cs)] := repaired.markedCombats | throw "missing coat"
-  return repaired.markedCombats == equipped.markedCombats && cs.length == 8 &&
-    cs.all (fun c => (repaired.actMap.questsAt c).contains coat) && repaired.runState.rngSet == r.rngSet
+  let [marks] := repaired.markedCombats | throw "missing coat"
+  let (later, _) ← ({ equipped with actMap := m.nav.actMap, runState.currentActIndex := 2 } :
+    RunNavigationState).applyGeneratedMapHooks reg spec true
+  return repaired.markedCombats == equipped.markedCombats && marks.coords.length == 8 &&
+    marks.coords.all (fun c => (repaired.actMap.questsAt c).contains coat) && repaired.runState.rngSet == r.rngSet &&
+    later.markedCombats == equipped.markedCombats && marks.coords.all (fun c => !(later.actMap.questsAt c).contains coat)
 
 def allSeededNavigationTests : List (String × Bool) :=
   [ ("navigation_overgrowth_ordered_fork", forkOrder)

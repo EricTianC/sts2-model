@@ -93,12 +93,11 @@ def prepareCombatPlayer (env : EffectEnv) (s : Expedition) (nextId : Nat) :
       playerId := some p.playerId, currentHp := s.currentHp, maxHp := s.maxHp }
   let ncg := (s.nav.rngsFor p.playerId).nonCombatGeneration
   -- Marked encounters are fixed before opening hooks and before summons.
-  let active := s.nav.markedCombats.filterMap fun (pid, mid, coords) =>
-    if pid == p.playerId && coords.contains s.nav.currentCoord &&
-       p.relics.any (fun r => r.modelId == mid && !r.isMelted) then some mid else none
+  let active := p.relics.filterMap fun r =>
+    if s.nav.isMarkedCombatAt p.playerId r s.nav.currentCoord then some r.modelId else none
   let relics := p.relics.map fun r =>
     match (env.runRelic r.modelId).pickup with
-    | .markCombatRooms _ => { r with counter := if active.contains r.modelId then 1 else 0 }
+    | .markCombatRooms _ => { r with counter := if !r.isMelted && active.contains r.modelId then 1 else 0 }
     | _ => r
   let p := { p with relics }
   let entering := { p with gold := rs.gold, nonCombatGenerationRng := ncg, combatState := some pCombat }

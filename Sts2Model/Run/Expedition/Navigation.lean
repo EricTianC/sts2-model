@@ -164,7 +164,7 @@ protected def enterNextAct (s : Expedition) (map : ActMap) : Except String Exped
   let (players', map') := attachSpoilsMapToActMap s.nav.runState.players map next
   pure { s with
     phase := .map, nav.actMap := map', nav.currentCoord := map'.startPoint
-    nav.visited := [], nav.markedCombats := [], nav.unknownOdds := s.nav.unknownOdds.resetToBase
+    nav.visited := [], nav.unknownOdds := s.nav.unknownOdds.resetToBase
     nav.runState.currentActIndex := next, nav.runState.players := players' }
 
 protected def enterFinalEvent (env : EffectEnv) (s : Expedition) : Except String Expedition := do

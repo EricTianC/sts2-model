@@ -1463,4 +1463,20 @@ theorem event_cursor_stops_at_eligible (events : List String) (rs : RunState) (r
   simp at fresh
   simp [ActRoomSet.advanceToValidEvent, entry, known, allowed, fresh]
 
+/-- A room hit has a saved owner/relic/coordinate witness. Neither a stale
+    hook counter nor a different owner's identical relic can activate it. -/
+theorem marked_combat_iff (nav : RunNavigationState) (pid : PlayerId) (r : RelicInstance) (c : MapCoord) :
+    nav.isMarkedCombatAt pid r c = true ↔ r.isMelted = false ∧
+      ∃ m ∈ nav.markedCombats, (m.owner = pid ∧ m.relic = r.modelId) ∧ c ∈ m.coords := by
+  simp [RunNavigationState.isMarkedCombatAt, List.any_eq_true]
+
+/-- Advancing the map cannot change which saved coordinates activate a relic.
+    Only map *annotation* is scoped to the acquisition act. -/
+theorem next_act_preserves_marked_combat (s t : Expedition) (map : ActMap) (pid : PlayerId)
+    (r : RelicInstance) (c : MapCoord) (h : s.enterNextAct map = .ok t) :
+    t.nav.isMarkedCombatAt pid r c = s.nav.isMarkedCombatAt pid r c := by
+  simp only [Expedition.enterNextAct, bind, Except.bind, pure, Except.pure] at h
+  split at h <;> cases h
+  rfl
+
 end Sts2Proofs

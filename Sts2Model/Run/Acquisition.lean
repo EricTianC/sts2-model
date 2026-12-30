@@ -260,8 +260,8 @@ private def storeDeckCards (lookup : CardUpgradeLookup) (owner : Player) (hp cou
           cards.mergeSort (fun a b => decide (a.modelId.entry ≤ b.modelId.entry)))
 
 /-- ModifyGeneratedMapLate, AfterMapGenerated, then RemoveStaleVisitedMapCoords.
-    Combat marks are act-local and cleared on act transition. Revalidate them
-    on regeneration, including an immediate path replacement on pickup. -/
+    Revalidate map annotations only in the acquisition act, including an
+    immediate path replacement on pickup (`FurCoat.cs:76–86`). -/
 private def finishGeneratedMap (nav : RunNavigationState) (reg : RunRelicRegistry) :
     Except String RunNavigationState := do
   let m := nav.actMap
@@ -271,7 +271,8 @@ private def finishGeneratedMap (nav : RunNavigationState) (reg : RunRelicRegistr
     for r in p.relics do
       if r.isMelted then continue
       if let .markCombatRooms count := (reg r.modelId).pickup then
-        if nav.markedCombats.any (fun (pid,id,_) => pid == p.playerId && id == r.modelId) then
+        if nav.markedCombats.any (fun m => m.owner == p.playerId && m.relic == r.modelId &&
+            m.actIndex == nav.runState.currentActIndex) then
           updated ← markCombatRooms updated p.playerId r.modelId count
   let (players, marked) := attachSpoilsMapToActMap nav.runState.players updated.actMap nav.runState.currentActIndex
   let visited := nav.visited.filter fun c => (m.getPoint c).isSome

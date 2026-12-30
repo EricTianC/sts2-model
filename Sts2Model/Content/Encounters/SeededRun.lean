@@ -370,7 +370,7 @@ def advancePartyAct (run : PartyRun) : Except String PartyRun := do
     currentActIndex := run.nav.runState.currentActIndex + 1, currentActAncient := none, currentRoom := .map }
   let map ← generateActMap state ⟨id, rooms⟩ run.nav.rules fun m =>
     { run.nav with runState := state, actMap := m, currentCoord := m.startPoint, visited := []
-                   markedCombats := [], unknownOdds := run.nav.unknownOdds.resetToBase }
+                   unknownOdds := run.nav.unknownOdds.resetToBase }
   let seats := run.seats.map fun seat => { seat with progress.phase := .map }
   enterAct { run with
     nav := map.nav, mapRng := some map.mapRng, seats, rooms, actId := id, remainingActs := rest

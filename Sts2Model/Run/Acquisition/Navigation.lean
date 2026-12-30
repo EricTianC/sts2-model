@@ -25,6 +25,15 @@ def PlayerRunRngs.ofSeeded (seeded : PlayerRngSet) : PlayerRunRngs :=
   { rewards := some seeded.rewards, shops := some seeded.shops
     transformations := some seeded.transformations, nonCombatGeneration := some seeded.nonCombatGeneration }
 
+/-- `FurCoat.cs:39–86,127–175`: the acquisition act gates map annotations,
+    not subsequent coordinate checks against the saved pairs. -/
+structure CombatRoomMarks where
+  owner : PlayerId
+  relic : ModelId
+  actIndex : Nat
+  coords : List MapCoord
+  deriving Repr, DecidableEq
+
 /-- Extended run navigation wrapper bundling `RunState`, `UnknownMapPointOdds`, `RelicGrabBag`,
     and visited coordinates on the current `ActMap`. -/
 structure RunNavigationState where
@@ -33,7 +42,7 @@ structure RunNavigationState where
   counts       : PointCounts := {}
   actMap       : ActMap
   eventOnlyAct : Option Nat := none
-  markedCombats : List (PlayerId × ModelId × List MapCoord) := []
+  markedCombats : List CombatRoomMarks := []
   markedCombatHistory : List (Nat × PlayerId × ModelId) := []
   currentCoord : MapCoord
   visited      : List MapCoord := []
@@ -46,6 +55,13 @@ structure RunNavigationState where
   /-- `PlayerCmd.CompleteQuest`: act, total floor, owner, quest card. -/
   completedQuests : List (Nat × Nat × PlayerId × ModelId) := []
   deriving Repr, DecidableEq
+
+/-- Shared by room observations and combat setup. A previous combat's hook
+    counter is not a saved property; use the coordinate of this checkpoint. -/
+def RunNavigationState.isMarkedCombatAt (nav : RunNavigationState) (pid : PlayerId)
+    (r : RelicInstance) (coord : MapCoord) : Bool :=
+  !r.isMelted && nav.markedCombats.any fun m =>
+    m.owner == pid && m.relic == r.modelId && m.coords.contains coord
 
 def RunNavigationState.rngsFor (nav : RunNavigationState) (pid : PlayerId) : PlayerRunRngs :=
   ((nav.playerRngs.find? (·.1 == pid)).map (·.2)).getD {}
@@ -276,17 +292,21 @@ def markCombatRooms (nav : RunNavigationState) (pid : PlayerId) (mid : ModelId) 
   let combat := fun (p : MapPoint) => p.pointType == .monster || p.pointType == .elite
   let attach := fun (coords : List MapCoord) =>
     coords.foldl (fun m c => m.addQuest c mid) nav.actMap
+  let act := nav.runState.currentActIndex
   let marks := nav.markedCombats
-  if let some (_,_,saved) := marks.find? (fun (p,m,_) => p == pid && m == mid) then
-    if saved.all (fun c => (nav.actMap.getPoint c).any combat) then return { nav with actMap := attach saved }
+  let owned := fun (m : CombatRoomMarks) => m.owner == pid && m.relic == mid
+  if let some saved := marks.find? owned then
+    if saved.actIndex == act && saved.coords.all (fun c => (nav.actMap.getPoint c).any combat) then
+      return { nav with actMap := attach saved.coords }
   let eligible := (nav.actMap.points.filter combat).mergeSort fun a b =>
     a.coord.col < b.coord.col || (a.coord.col == b.coord.col && a.coord.row ≤ b.coord.row)
-  let others := marks.filter (fun (p,m,_) => p != pid || m != mid)
+  let others := marks.filter (fun m => !owned m)
   let pool := eligible.filterMap fun p =>
-    if others.any (fun (_,m,cs) => m == mid && cs.contains p.coord) then none else some p.coord
+    if others.any (fun m => m.actIndex == act && m.relic == mid && m.coords.contains p.coord) then none
+    else some p.coord
   let rng := Rng.ofSeed (nav.runState.rngSet.seed + slot.toUInt64 + xxh64String mid.entry)
   let selected := (Rng.unstableShuffle pool rng).1.take count
-  return { nav with markedCombats := others ++ [(pid, mid, selected)], actMap := attach selected }
+  return { nav with markedCombats := others ++ [⟨pid, mid, act, selected⟩], actMap := attach selected }
 
 /-- `SpoilsMap.cs:63–98` (`ModifyGeneratedMapLate` + `AfterMapGenerated`): locate the first
     treasure node on `actMap`, store its coordinate on matching `spoilsMapQuest` deck cards,
