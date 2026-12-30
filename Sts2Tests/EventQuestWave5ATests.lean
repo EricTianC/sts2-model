@@ -127,7 +127,7 @@ private def lanternKeyAct3OverrideTest : Except String Bool := do
   let sAct2 ← startBase 1 (["LANTERN_KEY"] ++ List.replicate 4 "STRIKE_SILENT")
   let act2Excl := sAct2.nav.unknownExclusions vanillaRunRelicRegistry
   let rooms : ActRoomSet := { events := ["THE_LANTERN_KEY", "BYRDONIS_NEST"] }
-  let (pulledAct2, _, _) := rooms.pullNextEvent sAct2.nav.runState sAct2.currentHp sAct2.maxHp vanillaEventRegistry
+  let (pulledAct2, _, _) ← rooms.pullNextEvent sAct2.nav.runState vanillaEventRegistry (sAct2.eventAllowed vanillaEffectEnv)
   let repyBlockedAct2 := !(enterEvent sAct2 "WAR_HISTORIAN_REPY").isOk
   let sAct3 ← startBase 2 (["LANTERN_KEY"] ++ List.replicate 4 "STRIKE_SILENT")
   let act3Excl := sAct3.nav.unknownExclusions vanillaRunRelicRegistry
@@ -135,7 +135,7 @@ private def lanternKeyAct3OverrideTest : Except String Bool := do
   let atEvRoom ← step sAct3 (.enterPoint ⟨3, 1⟩ .event)
   let (enteredRepy, roomsAfter) ← Expedition.enterNextActEvent vanillaEffectEnv atEvRoom rooms
   return act2Excl.isEmpty &&
-    pulledAct2 == some (ModelId.mkEvent "THE_LANTERN_KEY") &&
+    pulledAct2 == ModelId.mkEvent "THE_LANTERN_KEY" &&
     repyBlockedAct2 &&
     act3Excl == [.monster, .elite, .treasure, .shop] &&
     monsterRejectedAct3 &&
@@ -295,18 +295,47 @@ private def spoilsMapEdgeCasesTest : Except String Bool := do
 private def pullNextEventAndRngTest : Except String Bool := do
   let s0 ← startBase 0 (List.replicate 5 "STRIKE_SILENT")
   let rooms0 : ActRoomSet := { events := ["WAR_HISTORIAN_REPY", "BYRDONIS_NEST", "THE_LANTERN_KEY"] }
-  let (ev1, rooms1, rs1) := rooms0.pullNextEvent s0.nav.runState s0.currentHp s0.maxHp vanillaEventRegistry
+  let (ev1, rooms1, rs1) ← rooms0.pullNextEvent s0.nav.runState vanillaEventRegistry (s0.eventAllowed vanillaEffectEnv)
   let rooms1Next := rooms1.markVisited .event
-  let (ev2, _, rs2) := rooms1Next.pullNextEvent rs1 s0.currentHp s0.maxHp vanillaEventRegistry
+  let seen := { s0 with nav.runState := rs1 }
+  let (ev2, _, rs2) ← rooms1Next.pullNextEvent rs1 vanillaEventRegistry (seen.eventAllowed vanillaEffectEnv)
   let sharedSlot0 := ActRoomSet.eventRng 43 true 0 "THE_LANTERN_KEY"
   let sharedSlot2 := ActRoomSet.eventRng 43 true 2 "THE_LANTERN_KEY"
   let privSlot0 := ActRoomSet.eventRng 43 false 0 "BYRDONIS_NEST"
   let privSlot2 := ActRoomSet.eventRng 43 false 2 "BYRDONIS_NEST"
-  return ev1 == some (ModelId.mkEvent "BYRDONIS_NEST") &&
-    ev2 == some (ModelId.mkEvent "THE_LANTERN_KEY") &&
+  return ev1 == ModelId.mkEvent "BYRDONIS_NEST" &&
+    ev2 == ModelId.mkEvent "THE_LANTERN_KEY" &&
     rs2.visitedEventIds == [ModelId.mkEvent "BYRDONIS_NEST", ModelId.mkEvent "THE_LANTERN_KEY"] &&
     sharedSlot0 == sharedSlot2 &&
     privSlot0 != privSlot2
+
+/-- An untradeable inventory and a single unlocked pool exclude candidates *before*
+    the quest override. The same queue wraps after a full rejected cycle. -/
+private def eventQueueEligibilityTest : Except String Bool := do
+  let env := vanillaEffectEnv
+  let fresh := { hero with characterId := ModelId.mkCharacter "IRONCLAD", unlockedEpochIds := some [] }
+  let drawRoom (act : Nat) (cards : List String) := do
+    let s ← atUnknown cards fresh { currentActIndex := act, gold := 100, runSeed := 43 } 75 80 sampleBag
+    step s (.enterPoint ⟨3, 1⟩ .event)
+  let atEv ← drawRoom 1 ["STRIKE_IRONCLAD"]
+  let queue : ActRoomSet :=
+    { events := ["COLORFUL_PHILOSOPHERS", "RANWID_THE_ELDER", "RELIC_TRADER", "BYRDONIS_NEST"] }
+  let (entered, next) ← Expedition.enterNextActEvent env atEv queue
+  let repeated := { atEv with nav.runState.visitedEventIds := [ModelId.mkEvent "BYRDONIS_NEST"] }
+  let (again, wrapped) ← Expedition.enterNextActEvent env repeated { events := ["BYRDONIS_NEST"] }
+  let low := { atEv with currentHp := 18 }
+  let (lastResort, cycled) ← Expedition.enterNextActEvent env low { events := ["COLOSSAL_FLOWER"] }
+  let forced ← drawRoom 2 ["LANTERN_KEY"]
+  let (repy, redirected) ← Expedition.enterNextActEvent env forced queue
+  let bad := Expedition.enterNextActEvent env forced { events := ["UNKNOWN_EVENT_999"] }
+  return next.eventsVisited == 4 && entered.nav.runState.visitedEventIds == [ModelId.mkEvent "BYRDONIS_NEST"] &&
+    wrapped.eventsVisited == 2 && again.nav.runState.visitedEventIds == repeated.nav.runState.visitedEventIds &&
+    !(step low (.enterEvent "COLOSSAL_FLOWER")).isOk && cycled.eventsVisited == 2 &&
+    lastResort.nav.runState.visitedEventIds == [ModelId.mkEvent "COLOSSAL_FLOWER"] &&
+    redirected.eventsVisited == 4 && repy.nav.runState.visitedEventIds == [ModelId.mkEvent "WAR_HISTORIAN_REPY"] &&
+    (match bad with | .error msg => msg == "unknown event: UNKNOWN_EVENT_999" | _ => false) &&
+    !(Expedition.enterNextActEvent env atEv {}).isOk &&
+    !(Expedition.enterNextActEvent env { atEv with personalRelicBag := none } queue).isOk
 
 /-- 12. Wave 5A runtime sanity: 718/718 cards, 110 monsters, 4 quest events, and strict rejections. -/
 private def wave5ACatalogAndRejectionsTest : Except String Bool := do
@@ -334,6 +363,7 @@ def allEventQuestWave5ATests : List (String × Bool) :=
   , ("spoils_map_act2_attach_and_open_treasure_chest_payout", spoilsMapAct2TreasurePayoutTest.toOption == some true)
   , ("spoils_map_poverty_a3_double_copy_blitz_and_silver_crucible", spoilsMapEdgeCasesTest.toOption == some true)
   , ("act_room_set_pull_next_event_skips_disallowed_and_visited", pullNextEventAndRngTest.toOption == some true)
-  , ("wave5a_catalog_718_cards_110_monsters_4_events_sanity", wave5ACatalogAndRejectionsTest.toOption == some true) ]
+  , ("wave5a_catalog_718_cards_110_monsters_4_events_sanity", wave5ACatalogAndRejectionsTest.toOption == some true)
+  , ("event_queue_eligibility_before_quest_and_full_cycle", eventQueueEligibilityTest.toOption == some true) ]
 
 end Sts2Tests.EventQuestWave5ATests

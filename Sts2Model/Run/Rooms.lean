@@ -505,36 +505,38 @@ def isForcedEventForAct (players : List Player) (actIndex : Nat) (eventId : Mode
   players.any fun p => p.isActiveForHooks && p.deck.any fun c =>
     c.forcedEventQuest.any fun q => q.actIndex == actIndex && q.eventId == eventId
 
-private def advanceToValidEvent (events : List String) (runState : RunState)
-    (currentHp maxHp : Nat) (eventReg : EventRegistry) (hasAvailableRelics : Bool)
-    (visited : Nat) : Nat → Nat
-  | 0 => visited
+/-- `RoomSet.cs:119–134`: skip forbidden and visited entries. Exhaustion leaves
+    the cursor one complete cycle ahead; it does not restart the search. -/
+def advanceToValidEvent (events : List String) (runState : RunState)
+    (eventReg : EventRegistry) (eligible : EventSpec → Except String Bool)
+    (cursor : Nat) : Nat → Except String Nat
+  | 0 => .ok cursor
   | fuel + 1 =>
-      match events[visited % events.length]? with
-      | none => visited
-      | some entry =>
-          let mid := ModelId.mkEvent entry
-          let allowed := match eventReg entry with
-            | some spec => spec.isAllowed runState currentHp maxHp hasAvailableRelics
-            | none => true
-          if allowed && !runState.visitedEventIds.contains mid then visited
-          else advanceToValidEvent events runState currentHp maxHp eventReg hasAvailableRelics (visited + 1) fuel
+    match events[cursor % events.length]? with
+    | none => .error "empty event queue"
+    | some id =>
+      match eventReg id with
+      | none => .error s!"unknown event: {id}"
+      | some spec =>
+        match eligible spec with
+        | .error msg => .error msg
+        | .ok allowed =>
+          if allowed && !runState.visitedEventIds.contains (ModelId.mkEvent id) then .ok cursor
+          else advanceToValidEvent events runState eventReg eligible (cursor + 1) fuel
 
-/-- `RoomSet.EnsureNextEventIsValid` (`RoomSet.cs:110–125`) + `ActModel.PullNextEvent` (`ActModel.cs:463–469`):
-    skips disallowed/already-visited events (falling back after a full cycle), applies `Hook.ModifyNextEvent`,
-    and records the resulting event in `runState.visitedEventIds`. -/
-def pullNextEvent (rs : ActRoomSet) (runState : RunState) (currentHp maxHp : Nat)
-    (eventReg : EventRegistry) (hasAvailableRelics : Bool := true) :
-    Option ModelId × ActRoomSet × RunState :=
-  if rs.events.isEmpty then (none, rs, runState)
-  else
-    let visited' := advanceToValidEvent rs.events runState currentHp maxHp eventReg hasAvailableRelics rs.eventsVisited rs.events.length
-    let rs' := { rs with eventsVisited := visited' }
-    match rs'.nextEvent? with
-    | none => (none, rs', runState)
+/-- `ActModel.cs:468–474`: eligibility precedes quest redirection. Reserve the
+    resulting event once, before room entry. The caller visits the room itself. -/
+def pullNextEvent (rs : ActRoomSet) (runState : RunState) (eventReg : EventRegistry)
+    (eligible : EventSpec → Except String Bool) : Except String (ModelId × ActRoomSet × RunState) :=
+  match advanceToValidEvent rs.events runState eventReg eligible rs.eventsVisited rs.events.length with
+  | .error msg => .error msg
+  | .ok cursor =>
+    let next := { rs with eventsVisited := cursor }
+    match next.nextEvent? with
+    | none => .error "empty event queue"
     | some entry =>
-        let finalEv := modifyNextEvent runState.players runState.currentActIndex (ModelId.mkEvent entry)
-        (some finalEv, rs', runState.addVisitedEvent finalEv)
+      let id := modifyNextEvent runState.players runState.currentActIndex (ModelId.mkEvent entry)
+      .ok (id, next, runState.addVisitedEvent id)
 
 end ActRoomSet
 

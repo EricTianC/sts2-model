@@ -148,16 +148,22 @@ def prepareEventLayout (env : EffectEnv) (s : Expedition) (spec : EventSpec) : E
   let (enemies, niche) ← eventCreatures env s (launch s.nav.runState)
   return { s with eventEnemies := some enemies, nav.runState.rngSet.niche := niche }
 
-protected def enterEventRoom (env : EffectEnv) (s : Expedition) (eventId : String) : Except String Expedition := do
-  let p ← s.standardRoomPlayer env .event
-  let some spec := env.eventSpec eventId | throw s!"unknown event: {eventId}"
+/-- Evaluate both parts of `EventModel.IsAllowed` on the same pre-entry seat. -/
+def eventAllowed (env : EffectEnv) (s : Expedition) (spec : EventSpec) : Except String Bool := do
+  let some bag := s.personalRelicBag | throw "missing personal relic bag"
   let context := s.eventContext
-  let forced := ActRoomSet.isForcedEventForAct context.players s.nav.runState.currentActIndex (ModelId.mkEvent spec.id)
-  let hasRelics := (s.personalRelicBag.getD s.nav.grabBag).hasAvailableRelics
-  let allowed := spec.isAllowed context s.currentHp s.maxHp hasRelics &&
+  let hasRelics := bag.hasAvailableRelics
+  return spec.isAllowed context s.currentHp s.maxHp hasRelics &&
     spec.isAllowedWithEnv env.unlockedClasses env.isRelicTradable context s.currentHp s.maxHp hasRelics
-  unless allowed || forced do
-    throw s!"event is not allowed: {spec.id}"
+
+/-- A queue draw has already filtered every seat and applied `ModifyNextEvent`.
+    Do not retest the replacement or the exhausted queue after entry hooks. -/
+protected def beginDrawnEvent (env : EffectEnv) (s : Expedition) (id : ModelId) : Except String Expedition := do
+  let .room := s.phase | throw "action is not allowed in the current expedition phase"
+  let p ← s.standardRoomPlayer env .event
+  unless s.nav.runState.visitedEventIds.contains id do throw "event has not been drawn"
+  let some spec := env.eventSpec id.entry | throw s!"unknown event: {id.entry}"
+  let context := s.eventContext
   let rng0 := ActRoomSet.eventRng s.nav.runState.runSeed spec.isShared s.playerSlot spec.id
   let (vars0, rng1) := match spec.calculateVarsWithEnv with
     | some fn => fn env.unlockedClasses env.isRelicTradable context s.currentHp s.maxHp rng0
@@ -194,11 +200,21 @@ protected def enterEventRoom (env : EffectEnv) (s : Expedition) (eventId : Strin
         nav := nav.setPlayerRngs p.playerId { streams with shops := some rng }
   let entered := { s with
     eventEnemies := none
-    nav := { nav with grabBag := sharedBag, runState := nav.runState.addVisitedEvent (ModelId.mkEvent spec.id) }
+    nav := { nav with grabBag := sharedBag }
     personalRelicBag := personalBag
     phase := .event (.active spec.id "INITIAL" curRng vars) }
   if s.partyControlled then return entered
   prepareEventLayout env entered spec
+
+/-- A direct, named event request has no prior `RoomSet` draw. -/
+protected def enterEventRoom (env : EffectEnv) (s : Expedition) (eventId : String) : Except String Expedition := do
+  let some spec := env.eventSpec eventId | throw s!"unknown event: {eventId}"
+  let id := ModelId.mkEvent eventId
+  unless (← s.eventAllowed env spec) || ActRoomSet.isForcedEventForAct s.eventContext.players
+      s.nav.runState.currentActIndex id do
+    throw s!"event is not allowed: {eventId}"
+  let drawn := { s with nav.runState := s.nav.runState.addVisitedEvent id }
+  drawn.beginDrawnEvent env id
 
 private def launchEventCombat (env : EffectEnv) (s : Expedition) (spec : EventSpec)
     (page : String) (rng : Rng) (vars : InternalData) (launch : EventCombatLaunch) : Except String Expedition := do

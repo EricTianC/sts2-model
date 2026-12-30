@@ -66,13 +66,34 @@ private def unknownCombat : Except String Bool := do
     next.nav.unknownOdds.treasureOdds == Dec.ofScaled 4 2 && next.rooms.eventsVisited == 1
 
 /-- Controlled event queue and geometry isolate the native event and vote streams. -/
-private def eventFixture (id : String) : Except String PartyRun := do
+private def eventStart (ids : List String) : Except String PartyRun := do
   let s ← chosen
   let other ← start a 2 (.standard 10)
-  let updated := { s with
-    nav.actMap := linearActMap [.unknown], rooms.events := ["BRAIN_LEECH",id]
+  return { s with
+    nav.actMap := linearActMap [.unknown], rooms.events := "BRAIN_LEECH" :: ids
     nav.runState.rngSet.unknownMap := other.nav.runState.rngSet.unknownMap }
-  travelParty updated [⟨3,1⟩,⟨3,1⟩]
+
+private def eventFixture (id : String) : Except String PartyRun := do
+  travelParty (← eventStart [id]) [⟨3,1⟩,⟨3,1⟩]
+
+/-- `ColossalFlower.cs:46–49`: the second player's exact HP boundary changes
+    the draw for both seats, without consuming a second map vote. -/
+private def eventQueueHp : Except String Bool := do
+  let base ← eventStart ["COLOSSAL_FLOWER", "DENSE_VEGETATION"]
+  let peer ← base.atSeat 1
+  let travel (hp : Nat) : Except String PartyRun := do
+    let r ← base.updateSeat 1 { peer with currentHp := hp }
+    travelParty r [⟨3,1⟩,⟨3,1⟩]
+  let skipped ← travel 18
+  let kept ← travel 19
+  let both := fun (r : PartyRun) (id : String) => r.seats.all fun seat =>
+    match seat.progress.phase with
+    | .event (.active name ..) => name == id
+    | _ => false
+  return both skipped "DENSE_VEGETATION" && both kept "COLOSSAL_FLOWER" &&
+    skipped.rooms.eventsVisited == 3 && kept.rooms.eventsVisited == 2 &&
+    skipped.mapSelection == kept.mapSelection &&
+    !skipped.nav.runState.visitedEventIds.contains (ModelId.mkEvent "COLOSSAL_FLOWER")
 
 private def shared : Except String Bool := do
   let s ← eventFixture "DENSE_VEGETATION"
@@ -144,7 +165,8 @@ def allPartyRoomTests : List (String × Bool) :=
   , ("party_personal_event_slot_rng", personal)
   , ("party_dread_adds_curses_and_last_dominion", transition ⟨.dread,10⟩)
   , ("party_standard_advances_without_dread", transition (.standard 10))
-  , ("party_double_boss_clears_dominion", removeBoss) ]
+  , ("party_double_boss_clears_dominion", removeBoss)
+  , ("party_event_eligibility_uses_each_seat_once", eventQueueHp) ]
     |>.map fun (name,result) => (name,result.toOption == some true)
 
 end Sts2Tests.PartyRoomTests

@@ -60,24 +60,11 @@ def rollUnknown (run : PartyRun) (reg : RunRelicRegistry) (point : MapPoint) :
     else acc) u
   return (chosen, { run with nav.unknownOdds := odds, nav.runState.rngSet.unknownMap := rng })
 
-private def nextEvent (run : PartyRun) (env : EffectEnv) : Except String (String × ActRoomSet) := do
-  let mut rooms := run.rooms
-  for _ in [:rooms.events.length] do
-    let some id := rooms.nextEvent? | throw "empty event queue"
-    let some spec := env.eventSpec id | throw s!"unknown event: {id}"
-    let mut allowed := !run.nav.runState.visitedEventIds.contains (ModelId.mkEvent id)
-    for i in [:run.seats.length] do
-      let s ← run.atSeat i
-      let some bag := s.personalRelicBag | throw "missing personal relic bag"
-      allowed := allowed && spec.isAllowed s.eventContext s.currentHp s.maxHp bag.hasAvailableRelics &&
-        spec.isAllowedWithEnv env.unlockedClasses env.isRelicTradable s.eventContext
-          s.currentHp s.maxHp bag.hasAvailableRelics
-    if allowed then break
-    rooms := rooms.markVisited .event
-  let some id := rooms.nextEvent? | throw "empty event queue"
-  let rs := run.nav.runState
-  let ev := ActRoomSet.modifyNextEvent rs.players rs.currentActIndex (ModelId.mkEvent id)
-  return (ev.entry, rooms)
+private def eventAllowed (run : PartyRun) (env : EffectEnv) (spec : EventSpec) : Except String Bool := do
+  for i in [:run.seats.length] do
+    let s ← run.atSeat i
+    unless ← s.eventAllowed env spec do return false
+  return true
 
 /-- MerchantRoom.cs:47–65 publishes an inventory while AfterRoomEntered
     and automatic purchases are still pending. No snapshot rollback is needed. -/
@@ -170,8 +157,8 @@ def arrive (run : PartyRun) (env : EffectEnv) (coord : MapCoord)
   let mut event := none
   let mut encounter := none
   if room == .event && pt.pointType != .ancient then
-    let (id, rooms) ← cur.nextEvent env
-    cur := { cur with rooms }
+    let (id, rooms, rs) ← cur.rooms.pullNextEvent cur.nav.runState env.eventSpec (cur.eventAllowed env)
+    cur := { cur with rooms, nav.runState := rs }
     event := some id
   if [.monster,.elite,.boss].contains room then
     let (some id, _) := cur.rooms.pullNextEncounter room | throw "missing encounter in act queue"
@@ -193,7 +180,7 @@ def arrive (run : PartyRun) (env : EffectEnv) (coord : MapCoord)
       let entered ← if pt.pointType == .ancient then ancient before cur.rooms
         else before.step env (.enterPoint coord room)
       let result ← match event with
-        | some id => entered.step env (.enterEvent id)
+        | some id => entered.beginDrawnEvent env id
         | none => pure entered
       cur ← cur.updateSeat slot result
   let arrived := { cur with rooms := cur.rooms.markVisited room, encounter, eventEnemies := none, previousRoom := some room }

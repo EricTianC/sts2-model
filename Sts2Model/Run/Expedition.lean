@@ -182,15 +182,12 @@ def step (env : EffectEnv) (s : Expedition) (action : ExpeditionAction) : Except
   | .finalEvent, .confirmVictory => pure { s with phase := .terminal .victory }
   | _, _ => throw "action is not allowed in the current expedition phase"
 
-/-- Pull the next allowed event from an `ActRoomSet` (applying `Hook.ModifyNextEvent`), enter it in
-    `Expedition`, and advance the room set's event counter (`ActModel.cs:463–469`, `RoomSet.cs:98–125`). -/
+/-- Solo `ActModel.PullNextEvent` followed by entry and `RoomSet.MarkVisited`. -/
 def enterNextActEvent (env : EffectEnv) (s : Expedition) (rooms : ActRoomSet) :
     Except String (Expedition × ActRoomSet) := do
-  let hasRelics := (s.personalRelicBag.getD s.nav.grabBag).hasAvailableRelics
-  let (some evId, rooms1, _) := rooms.pullNextEvent s.nav.runState s.currentHp s.maxHp env.eventSpec hasRelics
-    | throw "act room set has no events"
-  let entered ← s.step env (.enterEvent evId.entry)
-  pure (entered, rooms1.markVisited .event)
+  let (id, next, rs) ← rooms.pullNextEvent s.nav.runState env.eventSpec (s.eventAllowed env)
+  let drawn := { s with nav.runState := rs }
+  return (← drawn.beginDrawnEvent env id, next.markVisited .event)
 
 /-- A final-act boss cannot open combat with invented normal drops, even at the first
     boss point of a double-boss act. Explicit extra rewards are separate. -/

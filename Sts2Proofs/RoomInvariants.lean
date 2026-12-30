@@ -1077,12 +1077,11 @@ theorem forcedEventQuest_forces_event_only_in_target_act
     exact ⟨c, hc, by simp [hq, hActEq]⟩
   simp [RunNavigationState.unknownExclusions, hHas]
 
-/-- `ActModel.PullNextEvent` (`ActModel.cs:463–469`): whenever a non-empty event queue yields an
-    event, it is the `Hook.ModifyNextEvent` image of a queue entry and is recorded in `visitedEventIds`. -/
+/-- `ActModel.cs:468–474`: the visited ID is the quest-adjusted image of a queue entry. -/
 theorem pullNextEvent_records_visit_and_applies_override
-    (rs rs' : ActRoomSet) (runState runState' : RunState) (hp maxHp : Nat)
-    (eventReg : EventRegistry) (hasRelics : Bool) (ev : ModelId)
-    (hPull : rs.pullNextEvent runState hp maxHp eventReg hasRelics = (some ev, rs', runState')) :
+    (rs rs' : ActRoomSet) (runState runState' : RunState)
+    (eventReg : EventRegistry) (eligible : EventSpec → Except String Bool) (ev : ModelId)
+    (hPull : rs.pullNextEvent runState eventReg eligible = .ok (ev, rs', runState')) :
     runState'.visitedEventIds.contains ev = true ∧
     ∃ entry ∈ rs.events, ev = ActRoomSet.modifyNextEvent runState.players runState.currentActIndex (ModelId.mkEvent entry) := by
   unfold ActRoomSet.pullNextEvent at hPull
@@ -1099,8 +1098,9 @@ theorem pullNextEvent_records_visit_and_applies_override
         · assumption
         · simp
       · unfold ActRoomSet.nextEvent? at hNext
-        simp_all only
-        exact ⟨entry, List.mem_of_getElem? hNext, rfl⟩
+        split at hNext
+        · contradiction
+        · exact ⟨entry, List.mem_of_getElem? hNext, rfl⟩
 
 /-- `SpoilsMap.cs:63–98`: attaching `SpoilsMap` to an act map with a treasure node records the
     quest marker on that treasure node. -/
@@ -1434,5 +1434,33 @@ theorem blitz_enemy_scaling (n : Nat) :
     (cfg.has .toughEnemies = true ↔ 3 ≤ n) ∧ (cfg.has .deadlyEnemies = true ↔ 4 ≤ n) ∧
     cfg.has .poverty = false ∧ cfg.has .scarcity = false ∧ cfg.has .doubleBoss = false := by
   simp [RunConfig.has, RunConfig.meets, AscensionLevel.toNat]
+
+/-- Rejections can only advance the cursor, and at most once per inspected slot. -/
+theorem event_cursor_bounds (events : List String) (rs : RunState) (reg : EventRegistry)
+    (eligible : EventSpec → Except String Bool) (start fuel stop : Nat)
+    (h : ActRoomSet.advanceToValidEvent events rs reg eligible start fuel = .ok stop) :
+    start ≤ stop ∧ stop ≤ start + fuel := by
+  induction fuel generalizing start with
+  | zero =>
+    simp [ActRoomSet.advanceToValidEvent] at h
+    omega
+  | succ fuel ih =>
+    rw [ActRoomSet.advanceToValidEvent] at h
+    split at h <;> try contradiction
+    split at h <;> try contradiction
+    split at h <;> try contradiction
+    split at h
+    · cases h; omega
+    · have := ih (start + 1) h
+      omega
+
+/-- The first eligible unvisited slot terminates the search, regardless of the tail. -/
+theorem event_cursor_stops_at_eligible (events : List String) (rs : RunState) (reg : EventRegistry)
+    (eligible : EventSpec → Except String Bool) (cursor fuel : Nat) (id : String) (spec : EventSpec)
+    (entry : events[cursor % events.length]? = some id) (known : reg id = some spec)
+    (allowed : eligible spec = .ok true) (fresh : rs.visitedEventIds.contains (ModelId.mkEvent id) = false) :
+    ActRoomSet.advanceToValidEvent events rs reg eligible cursor (fuel + 1) = .ok cursor := by
+  simp at fresh
+  simp [ActRoomSet.advanceToValidEvent, entry, known, allowed, fresh]
 
 end Sts2Proofs

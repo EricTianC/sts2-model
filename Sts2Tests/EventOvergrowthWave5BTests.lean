@@ -114,7 +114,8 @@ private def luminousChoirTest : Except String Bool := do
   let sNoRelics ← startRun ["STRIKE_SILENT", "DEFEND_SILENT"] [] 70 80 200 0 {}
   let noRelicsBlocked := !(enterEvent sNoRelics "LUMINOUS_CHOIR").isOk
   let rooms : ActRoomSet := { events := ["LUMINOUS_CHOIR", "WELLSPRING"] }
-  let (pulledNoRelics, _, _) := rooms.pullNextEvent sNoRelics.nav.runState 70 80 vanillaEventRegistry false
+  let (pulledNoRelics, _, _) ← rooms.pullNextEvent sNoRelics.nav.runState vanillaEventRegistry
+    (sNoRelics.eventAllowed vanillaEffectEnv)
   let s0 ← startRun ["STRIKE_SILENT", "DEFEND_SILENT", "SURVIVOR"] [] 70 80 149
   let ev ← enterEvent s0 "LUMINOUS_CHOIR"
   let r0 := ActRoomSet.eventRng 43 false 0 "LUMINOUS_CHOIR"
@@ -132,7 +133,7 @@ private def luminousChoirTest : Except String Bool := do
   let poorEv := { ev with nav.runState.gold := 0 }
   let lockedErr := step poorEv (.chooseEventOption 1)
   return lowGoldBlocked && noRelicsBlocked &&
-    pulledNoRelics == some (ModelId.mkEvent "WELLSPRING") &&
+    pulledNoRelics == ModelId.mkEvent "WELLSPRING" &&
     pF.deck.length == 2 && pF.deck.any (·.modelId == ModelId.mkCard "SPORE_MIND") &&
     tribute.nav.runState.gold == 149 - cost &&
     pT.relics.any (·.modelId == expRelic) &&
