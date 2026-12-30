@@ -174,13 +174,19 @@ private def summoned : Bool := Id.run do
 
 private def bosses : Bool := Id.run do
   let .ok plain := room .boss | return false
-  let .ok dread := room .boss 9 true | return false
+  let .ok dread := room .boss 10 true | return false
+  let .ok standard := room .boss 10 | return false
   let .ok crab := start dread "KAISER_CRAB_BOSS" >>= battle | return false
   let .ok normal := start plain "THE_INSATIABLE_BOSS" >>= battle | return false
   let .ok tough := start dread "THE_INSATIABLE_BOSS" >>= battle | return false
+  let .ok liquid := start standard "THE_INSATIABLE_BOSS" >>= advance >>= battle | return false
+  let .ok faster := start dread "THE_INSATIABLE_BOSS" >>= advance >>= battle | return false
+  let sandpit := fun (cs : CombatState) => cs.enemies.map (·.getPowerAmount (.mkPower "SANDPIT_POWER"))
   return slots crab == ["crusher", "rocket"] && moves crab == ["THRASH_MOVE", "CALCULATING_MOVE"] &&
     crab.enemies.map (·.maxHp) == [219, 209] && crab.enemies.all (·.hasPower (ModelId.mkPower "PLATING_POWER")) &&
-    normal.enemies.map (·.maxHp) == [321] && tough.enemies.map (·.maxHp) == [361]
+    normal.enemies.map (·.maxHp) == [321] && tough.enemies.map (·.maxHp) == [361] &&
+    sandpit liquid == [4] && sandpit faster == [3] && moves faster == ["LIQUIFY_GROUND_MOVE"] &&
+    faster.enemies.filterMap (fun c => c.monster.map (·.nextMoveId)) == ["THRASH_MOVE"]
 
 private def hand (cs : CombatState) : Option (Nat × Nat) := do
   let pc ← (cs.findPlayer 1).bind (·.combatState)

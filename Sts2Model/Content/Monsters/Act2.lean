@@ -354,7 +354,9 @@ def act2MonsterDefs : List MonsterDef := [
       { id := "THRASH_MOVE_2", followUpId := "THRASH_MOVE" } ]
   , moves := [
       { moveId := "LIQUIFY_GROUND_MOVE", requiresShuffleRng := true, effect := (do
-        EffectM.applyLinkedPowerToOpponents (mkGenPower "SANDPIT_POWER" .buff .counter .instanced false) (Dec.ofNat 4) false
+        -- TheInsatiable.cs:68–78,135–137. Dread, not ascension, shortens the timer.
+        let timer := if ← EffectM.isDreadMode then 3 else 4
+        EffectM.applyLinkedPowerToOpponents (mkGenPower "SANDPIT_POWER" .buff .counter .instanced false) (Dec.ofNat timer) false
         EffectM.addGeneratedCardsToPlayers "FRANTIC_ESCAPE" [(.draw, .random, .const 3), (.discard, .random, .const 3)] false) },
       { moveId := "THRASH_MOVE", isAttackIntent := true, effect := (EffectM.attackAsc .allAllies { threshold := 9, baseVal := 8, ascVal := 9 } 2 DamageProps.monsterMove true) },
       { moveId := "LUNGING_BITE_MOVE", isAttackIntent := true, effect := (EffectM.attackAsc .allAllies { threshold := 9, baseVal := 28, ascVal := 31 } 1 DamageProps.monsterMove true) },
