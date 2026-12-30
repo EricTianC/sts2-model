@@ -93,6 +93,7 @@ structure TimelineState where
   runHistory       : List RunHistoryEntryEx := []
   attributions     : List DamageAttribution := []
   pendingCards     : List PendingCardChoice := []
+  waitingHooks     : List (Nat × PendingCardChoice) := []
   pendingTurn      : Option PendingCardChoice := none
   cardChoiceError  : Option String := none
   actionError      : Option String := none
@@ -249,14 +250,18 @@ private def applyCardResult (st : TimelineState) (stepIdx : Nat) (act : QueuedAc
       | some choice =>
           let opts : PlayerChoiceOptions := { cancelPlayCardActions := choice.action.cancelsOtherPlays }
           ((st.queueSet.pauseActionForPlayerChoice act.actionId opts).1, choice :: others)
-    { st with
-      combat := some r.combat
-      pendingCards := pending
-      queueSet := queue
-      choiceStream := r.stream
-      choiceSync := r.sync
-      combatHistory := st.combatHistory ++ r.history.map (fun e => { stepIdx := stepIdx, entry := e })
-      attributions := st.attributions ++ r.attributions }
+    match enqueueBranches queue act.actionType st.waitingHooks r.branches with
+    | .error msg => { st with actionError := some s!"step {stepIdx}: {msg}" }
+    | .ok (queues, waitingHooks) =>
+      { st with
+        combat := some r.combat
+        pendingCards := pending
+        waitingHooks
+        queueSet := queues
+        choiceStream := r.stream
+        choiceSync := r.sync
+        combatHistory := st.combatHistory ++ r.history.map (fun e => { stepIdx := stepIdx, entry := e })
+        attributions := st.attributions ++ r.attributions }
 
 private def pendingForAction (st : TimelineState) (id : Nat) : Option PendingCardChoice := do
   let q ← st.queueSet.queues.find? fun q => q.actions.head?.any (·.actionId == id)
@@ -309,7 +314,19 @@ def execQueuedActionHeadless (env : EffectEnv) (st : TimelineState) (stepIdx : N
           let updated := cs.turnReady.map fun r =>
             if r.playerId == act.ownerId then { r with readyForEnemyTurn := true } else r
           { st with combat := some { cs with turnReady := updated } }
-      | .hookAction _ | .voteMapCoord _ _ | .moveMapCoord _ _ | .pickRelic _ | .voteNextAct => st
+      | .hookAction _ =>
+          if let some (_, choice) := st.waitingHooks.find? (·.1 == act.actionId) then
+            applyCardResult { st with waitingHooks := st.waitingHooks.filter (·.1 != act.actionId) } stepIdx act
+              { combat := cs, pending := some (choice.openHook cs), stream := st.choiceStream, sync := st.choiceSync }
+          else if let some choice := st.pendingCards.find? (·.actionOwner == act.ownerId) then
+            match resumeCardPlay env cs choice stepIdx st.choiceStream st.choiceSync true with
+            | .ok next => applyCardResult st stepIdx act next
+            | .error e =>
+                { st with
+                  cardChoiceError := some e
+                  queueSet := (st.queueSet.pauseActionForPlayerChoice act.actionId).1 }
+          else st
+      | .voteMapCoord _ _ | .moveMapCoord _ _ | .pickRelic _ | .voteNextAct => st
 
 /-- Bounded queue drain: repeatedly pick minimum-ID eligible head action via
     `ActionQueueSet.getReadyAction`, mark executing, apply headless command, and pop. -/

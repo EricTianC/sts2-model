@@ -244,6 +244,33 @@ structure HeadlessCardResult where
   sync : PlayerChoiceSynchronizer := {}
   pending : Option PendingCardChoice := none
   error : Option String := none
+  /-- BranchingPlayerChoiceContext.cs:25–43. These selectors have their own
+      queue; their source play/potion must finish without awaiting an answer. -/
+  branches : List PendingCardChoice := []
+
+/-- A selection starts reading its pile only when the hook actually executes,
+    not when another seat reserves the choice (CardSelectCmd.cs:287–308). -/
+def PendingCardChoice.openHook (p : PendingCardChoice) (cs : CombatState) : PendingCardChoice :=
+  { p with candidates := p.action.candidates (p.behaviorReg cs) p.upgradeSpec cs p.chooser }
+
+/-- HookPlayerChoiceContext.cs:188–215. The new action inherits the original
+    context's type, but is neither a card play nor a player-driven action. -/
+def enqueueChoiceHook (qs : ActionQueueSet) (pid : PlayerId) (kind : GameActionType) :
+    Except String (ActionQueueSet × Nat) := do
+  let (q, id, true) := qs.enqueue pid kind false false (.hookAction qs.nextHookId)
+    | throw "cannot queue combat hook"
+  return ({ q with nextHookId := qs.nextHookId + 1 }, id)
+
+def enqueueBranches (qs : ActionQueueSet) (kind : GameActionType)
+    (waiting : List (Nat × PendingCardChoice)) (choices : List PendingCardChoice) :
+    Except String (ActionQueueSet × List (Nat × PendingCardChoice)) := do
+  let mut queues := qs
+  let mut hooks := waiting
+  for choice in choices do
+    let (q, id) ← enqueueChoiceHook queues choice.chooser kind
+    queues := q
+    hooks := hooks ++ [(id, choice)]
+  return (queues, hooks)
 
 private def resolveCardPlaySpec (env : EffectEnv) (cs : CombatState) (pid : PlayerId)
     (card : CardInstance) : Except String CardPlaySpec := do
@@ -869,7 +896,20 @@ private def runCardTasksCore (env : EffectEnv) (actionOwner : PlayerId) (stepIdx
           let owner := if st.combat.currentSide == .enemy then req.chooser else actionOwner
           let (queue, next) := selectEffectCards env (commit st) owner n req deferAutomatic vakuuAutoSelect
             { tail := rest, effect := some (ctx, resume) }
-          runCardTasksCore env owner stepIdx deferAutomatic vakuuAutoSelect n queue next
+          -- CardModel.cs:2128–2131, PotionModel.cs:337–340. OnPlay/OnUse
+          -- splits off at the first remote pause. Keep the effect continuation
+          -- on the target, but run the wrapper and all enclosing tasks now.
+          let branching := match rest with
+            | .finishEffect .. :: _ | .afterPotion .. :: _ => true
+            | _ => false
+          match next.pending with
+          | some p =>
+            if deferAutomatic && branching && p.chooser != owner then
+              let hook := { p with actionOwner := p.chooser, continuation.tail := [] }
+              runCardTasksCore env owner stepIdx deferAutomatic vakuuAutoSelect n rest
+                { next with pending := none, branches := next.branches ++ [hook] }
+            else next
+          | none => runCardTasksCore env owner stepIdx deferAutomatic vakuuAutoSelect n queue next
   | n + 1, .finishEffect play source :: rest, r =>
       match resolveEnchantment env stepIdx r play source rest with
       | .error msg => { r with error := some msg }
@@ -1357,7 +1397,9 @@ def resumeCardPlay (env : EffectEnv) (cs : CombatState) (p : PendingCardChoice)
     (stepIdx : Nat) (stream : ChoiceStream) (sync : PlayerChoiceSynchronizer)
     (deferAutomatic : Bool := false) : Except String HeadlessCardResult := do
   let (ids, rest, sync) ← p.selection cs stream sync
-  let (work, next) := applyChoiceTask env p.actionOwner p.chooser p.action ids (p.continuation.resume ids)
+  -- A thrown potion still credits its creator, not the new hook's owner.
+  let creator := (p.continuation.effect.bind fun (ctx, _) => ctx.creatorPid).getD p.actionOwner
+  let (work, next) := applyChoiceTask env creator p.chooser p.action ids (p.continuation.resume ids)
     { combat := cs, accepted := true, stream := rest, sync }
   let r := runCardTasks env p.actionOwner stepIdx deferAutomatic p.fuel work next
   if let some msg := r.error then throw msg

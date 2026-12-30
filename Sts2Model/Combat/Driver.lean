@@ -11,6 +11,7 @@ structure Driver where
   queues : ActionQueueSet
   sync : PlayerChoiceSynchronizer
   pending : List (Nat × PendingCardChoice) := []
+  waitingHooks : List (Nat × PendingCardChoice) := []
   outcome : CombatOutcome := .ongoing
   awaitingFlush : Bool := false
   deriving Repr, BEq
@@ -44,7 +45,7 @@ def executable (env : EffectEnv) : EffectEnv :=
     cardEffect := fun c => (env.cardEffect c).filter (!·.isOpaque)
     potionEffect := fun id => (env.potionEffect id).filter (!·.isOpaque) }
 
-private def finishAction (s : Driver) (id : Option Nat) (r : HeadlessCardResult) :
+private def finishAction (s : Driver) (parent : Option QueuedAction) (r : HeadlessCardResult) :
     Except String Driver := do
   if let some err := r.error then throw err
   if let some err := r.combat.deathEffectError then throw err
@@ -52,26 +53,38 @@ private def finishAction (s : Driver) (id : Option Nat) (r : HeadlessCardResult)
     if let some p := r.pending then
       throw s!"invalid player choice {cid} for {pid}: expected {p.choiceId} for {p.chooser}"
     throw "unconsumed combat choices"
-  let mut qs := s.queues
+  let (queues, hooks) ← enqueueBranches s.queues (parent.elim .combat (·.actionType)) s.waitingHooks r.branches
+  let mut qs := queues
   let mut pending := s.pending
   if let some choice := r.pending then
-    let actionId ← match id with
-      | some current => pure current
+    let actionId ← match parent with
+      | some current => pure current.actionId
       | none => do
-        let (q, action, true) := qs.enqueue choice.actionOwner .combat false false (.hookAction qs.nextHookId)
-          | throw "cannot queue combat hook"
-        qs := { q.beginExecuting action with nextHookId := qs.nextHookId + 1 }
+        let (q, action) ← enqueueChoiceHook qs choice.actionOwner .combat
+        qs := q.beginExecuting action
         pure action
     let (paused, true) := qs.pauseActionForPlayerChoice actionId
       { cancelPlayCardActions := choice.action.cancelsOtherPlays } | throw "choice has no executing action"
     qs := paused
     pending := pending ++ [(actionId, choice)]
-  else if let some action := id then
-    qs := qs.popAction action
+  else if let some action := parent then
+    qs := qs.popAction action.actionId
+  let mut waitingHooks := []
   if r.outcome != .ongoing then
     qs := qs.combatEnded
     pending := []
-  pure { s with combat := r.combat, queues := qs, sync := r.sync, pending, outcome := r.outcome }
+  else
+    for (action, choice) in hooks do
+      -- A second hook for the same seat cannot open a second selector while
+      -- the first is still up. Revisit it when the earlier action is popped.
+      if qs.queues.any (fun q => q.actions.head?.any (·.actionId == action)) then
+        let (paused, true) := (qs.beginExecuting action).pauseActionForPlayerChoice action
+          { cancelPlayCardActions := choice.action.cancelsOtherPlays } | throw "cannot pause choice hook"
+        qs := paused
+        pending := pending ++ [(action, choice.openHook r.combat)]
+      else waitingHooks := (action, choice) :: waitingHooks
+  pure { s with combat := r.combat, queues := qs, sync := r.sync, pending, outcome := r.outcome,
+                waitingHooks := waitingHooks.reverse }
 
 private def enterPlay (s : Driver) (env : EffectEnv) (pid : PlayerId) :
     Except String Driver := do
@@ -214,11 +227,10 @@ def step (s : Driver) (env : EffectEnv) (pid : PlayerId) (payload : ReplayAction
         unless ok do throw "cannot undo end turn"
         pure { combat := next, sync := s.sync, accepted := true }
     | _ => throw "not a player combat action"
-  let next ← base.finishAction (some id) r
+  let next ← base.finishAction (some action) r
   next.maybeEndPlayerPhase env
 
-/-- The original owner can be paused while another seat chooses. Only a
-    resume that reaches the front of the shared queue can consume an answer. -/
+/-- Only the selector at the front of its seat's queue can consume an answer. -/
 def prepareResume (s : Driver) (old : Nat) : Except String (ActionQueueSet × QueuedAction) := do
   let (qs, id) := s.queues.resumeAction old
   let (qs, some action) := qs.getReadyAction | throw "no action to resume"
@@ -239,18 +251,18 @@ private def resumeChoice (s : Driver) (env : EffectEnv) (pid : PlayerId)
   let phase := ((s.combat.findPlayer action.ownerId).bind (·.combatState)).map (·.phase)
   -- Further selectors in the same play or potion use keep its choice context.
   let deferAutomatic := phase == some .autoPrePlay || phase == some .autoPostPlay ||
-    (action.isPlayerDriven && s.combat.players.length > 1)
+    (action.actionType == .combatPlayPhaseOnly && s.combat.players.length > 1)
   let stream := result.toList.map (fun answer => (pid, choiceId, answer))
   let r ← resumeCardPlay (executable env) s.combat choice id stream s.sync deferAutomatic
   let resumed ← finishAction
-    { s with queues := qs.beginExecuting id, pending := s.pending.filter (·.1 != old) } (some id) r
+    { s with queues := qs.beginExecuting id, pending := s.pending.filter (·.1 != old) } (some action) r
   if s.combat.currentSide == .enemy then
     if resumed.outcome != .ongoing || !resumed.pending.isEmpty then return resumed
     return ← resumed.startPlayerSide env false
   if let .hookAction _ := action.payload then
     let some current := phase | throw "missing suspended player"
     if current == .autoPostPlay then return ← resumed.joinPostPlay env
-    if current != .autoPrePlay then
+    if current != .autoPrePlay && current != .play then
       return ← (← resumed.enterPlay env action.ownerId).maybeEndPlayerPhase env
   resumed.maybeEndPlayerPhase env
 

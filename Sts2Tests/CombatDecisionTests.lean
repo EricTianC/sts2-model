@@ -110,8 +110,9 @@ private def potionOffer : Except String Bool := do
     !view.canSubmit (.usePotion 0 (some 200)) && !view.canSubmit (.discardPotion 1) &&
     !view.canSubmit (.usePotion 2) && view.canSubmit (.usePotion 3 (some 200)) && !view.canSubmit (.usePotion 3) &&
     !view.canSubmit (.usePotion 3 (some 201)) && !(CombatDecision.project discarded env 1).canSubmit (.discardPotion 2) &&
-    owner.actions.isEmpty && owner.choices.isEmpty && chooser.actions.isEmpty &&
-    q.owner == 1 && q.chooser == 2 && q.indexed && q.canSkip && q.minimum == 0 && q.maximum == 1 &&
+    owner.canSubmit .endTurn && owner.choices.isEmpty && chooser.actions.isEmpty &&
+    q.owner == 2 && q.chooser == 2 && q.indexed && q.canSkip && q.minimum == 0 && q.maximum == 1 &&
+    openOffer.queues.nextHookId == 1 && used.queues.nextActionId == discarded.queues.nextActionId + 3 &&
     !owner.canSubmit (answer (.index 0)) && !chooser.canSubmit (answer (.index q.cards.length)) &&
     !chooser.canSubmit (answer (.cards [])) && !chooser.canSubmit (.answerCardChoice 1 q.choiceId (.index 0)) &&
     used.sync.recordedChoices == [(2,q.choiceId,.index 1)] && skipped.sync.recordedChoices == [(2,q.choiceId,.skipped)] &&

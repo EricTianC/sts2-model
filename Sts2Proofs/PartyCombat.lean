@@ -137,6 +137,38 @@ theorem driver_before_flush_preserves_queue (d : Driver) (h : d.awaitingFlush = 
     d.enemyReadyQueues = d.queues := by
   simp [Driver.enemyReadyQueues, h]
 
+/-- A remote selection allocates exactly one fresh hook and action. Even
+    an empty pile consumes the latter again on automatic resumption. -/
+theorem party_choice_hook_ids (qs q : ActionQueueSet) (pid : PlayerId) (kind : GameActionType) (id : Nat)
+    (h : enqueueChoiceHook qs pid kind = .ok (q, id)) :
+    id = qs.nextActionId ∧ q.nextActionId = id + 1 ∧ q.nextHookId = qs.nextHookId + 1 := by
+  have step : ∀ a : ActionQueueSet × Nat × Bool,
+      qs.enqueue pid kind false false (.hookAction qs.nextHookId) = a →
+      a.2.1 = qs.nextActionId ∧ a.1.nextActionId = qs.nextActionId + 1 := by
+    rintro _ rfl
+    unfold ActionQueueSet.enqueue
+    dsimp only
+    split <;> exact ⟨rfl, rfl⟩
+  unfold enqueueChoiceHook at h
+  generalize he : qs.enqueue pid kind false false (.hookAction qs.nextHookId) = a at h
+  obtain ⟨q', id', ok⟩ := a
+  specialize step _ he
+  cases ok with
+  | false => contradiction
+  | true =>
+    change Except.ok (_, id') = Except.ok (q, id) at h
+    injection h with pairs
+    cases pairs
+    exact ⟨step.1, step.2.trans (congrArg (· + 1) step.1.symm), rfl⟩
+
+/-- Opening the next branch refreshes only the candidate pile. It cannot
+    transfer the reservation or let a different seat answer the prompt. -/
+theorem party_choice_hook_owner (p : PendingCardChoice) (cs : CombatState) (pid : PlayerId)
+    (cid : Nat) (answer : ChoiceResult) (h : (p.openHook cs).accepts cs pid cid answer = true) :
+    pid = p.chooser ∧ cid = p.choiceId := by
+  simp [PendingCardChoice.accepts, PendingCardChoice.openHook] at h
+  grind
+
 /-- An action resumed immediately or buffered for later always gets a new ID. -/
 theorem party_resume_fresh (qs : ActionQueueSet) (old : Nat) (h : old < qs.nextActionId) :
     old < (qs.resumeAction old).2 ∧

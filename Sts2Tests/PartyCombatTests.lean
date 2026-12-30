@@ -132,6 +132,31 @@ private def automaticDiscards : Except String Bool := do
     pcs.piles.hand.isEmpty && pcs.piles.discard.map (·.instanceId) == [1002,1001,1000] &&
     (done.combat.findCreature 101).any (·.block == 16)
 
+/-- BranchingPlayerChoiceContext.cs:26–34, COOP67/COOP289. Two plays may
+    target the same seat before it answers. Only the first grid opens; the
+    second sees the remaining forced card. Empty piles still take a hook. -/
+private def remoteDraw : Except String Bool := do
+  let b ← first 2 (.standard 10)
+  let some tutor := instantiateCard "TUTOR" 1 1000 | throw "missing Tutor"
+  let some a := instantiateCard "DEFEND_FOOL" 2 2001 | throw "missing Defend"
+  let some c := instantiateCard "STRIKE_FOOL" 2 2002 | throw "missing Strike"
+  let cs := b.combat.updatePlayer 1 fun p => { p with combatState := p.combatState.map fun pcs =>
+    { pcs with piles.hand := [tutor, { tutor with instanceId := 1001 }, { tutor with instanceId := 1002 }] } }
+  let cs := cs.updatePlayer 2 fun p => { p with combatState := p.combatState.map fun pcs =>
+    { pcs with piles.hand := [], piles.draw := [a, c] } }
+  let paused ← PartyBattle.act { b with combat := cs } env 0 (.playCard 1000 (some 102))
+  let [(id, choice)] := paused.pending | throw "missing remote selector"
+  let queued ← paused.act env 0 (.playCard 1001 (some 102))
+  let done ← queued.act env 1 (.answerCardChoice 2 choice.choiceId (.cards [2002]))
+  let empty ← done.act env 0 (.playCard 1002 (some 102))
+  return id == b.queues.nextActionId + 1 && choice.actionOwner == 2 && choice.chooser == 2 &&
+    paused.queues.nextHookId == b.queues.nextHookId + 1 && !(paused.act env 1 .endTurn).isOk &&
+    queued.pending == paused.pending && queued.waitingHooks.length == 1 &&
+    done.pending.isEmpty && done.waitingHooks.isEmpty && (← hand done 1) == [c,a] &&
+    empty.sync.getChoiceId 2 == choice.choiceId + 3 && empty.sync.recordedChoices == done.sync.recordedChoices &&
+    empty.queues.nextActionId == b.queues.nextActionId + 9 && empty.queues.nextHookId == b.queues.nextHookId + 3 &&
+    empty.queues.queues.all (·.actions.isEmpty) && empty.pending.isEmpty && (← hand empty 0).isEmpty
+
 private def down : Except String Bool := do
   let mut b ← first 2 ⟨.dread,10⟩
   for _ in [:5] do
@@ -373,6 +398,7 @@ def allPartyCombatTests : List (String × Bool) :=
   , ("party_shared_event_fight_once", sharedFight)
   , ("party_discard_while_peer_targets", interleaved)
   , ("party_automatic_discard_resumes", automaticDiscards)
+  , ("party_remote_choice_releases_owner_and_serializes_hooks", remoteDraw)
   , ("party_downed_player_and_defeat", down)
   , ("party_dead_seat_skips_setup_until_victory", partialDeath)
   , ("party_only_downed_owners_effect_defers_cleanup", deferredDeath)

@@ -1044,7 +1044,7 @@ def tl_39_victory_revives_before_healing_relics : Bool := Id.run do
     (won.combat.findPlayer 2).any (·.isActiveForHooks) &&
     outcome == .defeat && (defeated.findCreature 102).any Creature.isDead
 
-def tl_40_sly_tutor_resumes_outer_play : Bool := Id.run do
+def tl_40_sly_tutor_releases_outer_play : Bool := Id.run do
   let some opening := sampleCoopInit.combat | return false
   let survivor : CardInstance :=
     { sampleBashCard with
@@ -1070,7 +1070,7 @@ def tl_40_sly_tutor_resumes_outer_play : Bool := Id.run do
        kind := .combat { eventType := .resumeAction, actionId := some id } } : TimelineEvent)
   let waiting := replayStep vanillaEffectEnv first (resume 1 queued.actionId)
   let some pending := waiting.pendingCards.head? | return false
-  let some nestedAction := (waiting.queueSet.queues.find? (·.ownerId == 1)).bind (·.actions.head?) | return false
+  let some nestedAction := (waiting.queueSet.queues.find? (·.ownerId == 2)).bind (·.actions.head?) | return false
   let answer : ChoiceResult := .cards [sampleStrikePlusCard.instanceId]
   let some paused := waiting.combat | return false
   let answered := replayStep vanillaEffectEnv waiting
@@ -1082,7 +1082,9 @@ def tl_40_sly_tutor_resumes_outer_play : Bool := Id.run do
     match h.entry with
     | .cardPlayFinished _ _ play _ => some (play.cardId, play.isAutoPlay, play.energySpent)
     | _ => none
-  return pending.actionOwner == 1 && pending.accepts paused 2 pending.choiceId answer &&
+  return pending.actionOwner == 2 && pending.accepts paused 2 pending.choiceId answer &&
+    waiting.combatHistory == ended.combatHistory && waiting.queueSet.nextHookId == 1 &&
+    waiting.queueSet.queues.any (fun q => q.ownerId == 1 && q.actions.isEmpty) &&
     !pending.accepts paused 1 pending.choiceId answer &&
     ended.actionError.isNone && ended.cardChoiceError.isNone && ended.pendingCards.isEmpty &&
     completed == [(tutor.instanceId, true, 0), (survivor.instanceId, false, 1)] &&
@@ -1268,7 +1270,7 @@ def tl_46_skittish_scales_only_on_new_enemy_application : Bool := Id.run do
     (both.findCreature 200).any (fun c => c.getPowerAmount model == 17) &&
     (both.findCreature 101).any (fun c => c.getPowerAmount model == 7)
 
-def tl_47_lost_lute_awaits_choice_before_next_observer : Bool := Id.run do
+def tl_47_lost_lute_continues_after_remote_choice : Bool := Id.run do
   let some opening := sampleCoopInit.combat | return false
   let choKi : CardInstance :=
     { sampleBashCard with
@@ -1299,7 +1301,7 @@ def tl_47_lost_lute_awaits_choice_before_next_observer : Bool := Id.run do
   let first := replayStep vanillaEffectEnv { sampleCoopInit with combat := some ready }
     (mkSamplePlayEv 0 1 choKi.instanceId 101)
   let some pending := first.pendingCards.head? | return false
-  let some action := (first.queueSet.queues.find? (·.ownerId == 1)).bind (·.actions.head?) | return false
+  let some action := (first.queueSet.queues.find? (·.ownerId == 2)).bind (·.actions.head?) | return false
   let some paused := first.combat | return false
   let choice := ChoiceResult.cards [sampleStrikePlusCard.instanceId]
   let answered := replayStep vanillaEffectEnv first
@@ -1312,13 +1314,12 @@ def tl_47_lost_lute_awaits_choice_before_next_observer : Bool := Id.run do
     match entry.entry with
     | .cardPlayFinished _ _ play _ => some (play.cardId, play.isAutoPlay, play.energySpent)
     | _ => none
-  return pending.actionOwner == 1 && pending.accepts paused 2 pending.choiceId choice &&
+  return pending.actionOwner == 2 && pending.accepts paused 2 pending.choiceId choice &&
     !pending.accepts paused 1 pending.choiceId choice &&
     ended.actionError.isNone && ended.cardChoiceError.isNone && ended.pendingCards.isEmpty &&
     finished == [(1001, false, 1), (1002, true, 0), (1003, true, 0)] &&
-    (paused.findCreature 101).any (fun c => c.getPowerAmount stretch == 10 && c.block == 13) &&
-    ((paused.findPlayer 1).bind (·.combatState)).any (fun p =>
-      p.piles.draw.isEmpty && p.piles.play.any (·.instanceId == 1003) && p.piles.discard.isEmpty) &&
+    first.combatHistory == ended.combatHistory && paused.findPlayer 1 == final.findPlayer 1 &&
+    (paused.findCreature 101).any (fun c => c.getPowerAmount stretch == 5 && c.block == 18) &&
     (final.findCreature 101).any (fun c => c.getPowerAmount stretch == 5 && c.block == 18) &&
     ((final.findPlayer 1).bind (·.combatState)).any (fun p =>
       p.energy == 2 && p.piles.discard.map (·.instanceId) == [1002, 1003, 1001]) &&
@@ -1392,14 +1393,14 @@ def allTimelineTests : List (String × Bool) :=
   , ("tl_37_only_own_osty_discounts_new_flatten", tl_37_only_own_osty_discounts_new_flatten)
   , ("tl_38_sic_em_revives_only_before_combat_ending", tl_38_sic_em_revives_only_before_combat_ending)
   , ("tl_39_victory_revives_before_healing_relics", tl_39_victory_revives_before_healing_relics)
-  , ("tl_40_sly_tutor_resumes_outer_play", tl_40_sly_tutor_resumes_outer_play)
+  , ("tl_40_sly_tutor_releases_outer_play", tl_40_sly_tutor_releases_outer_play)
   , ("tl_41_rain_shot_finishes_context_after_attachment", tl_41_rain_shot_finishes_context_after_attachment)
   , ("tl_42_recall_retrieves_before_choice", tl_42_recall_retrieves_before_choice)
   , ("tl_43_hobbling_debuffs_follow_impaled_hooks", tl_43_hobbling_debuffs_follow_impaled_hooks)
   , ("tl_44_stretch_spends_only_starting_amount_after_nested_shot", tl_44_stretch_spends_only_starting_amount_after_nested_shot)
   , ("tl_45_vigor_spends_only_the_claimed_amount", tl_45_vigor_spends_only_the_claimed_amount)
   , ("tl_46_skittish_scales_only_on_new_enemy_application", tl_46_skittish_scales_only_on_new_enemy_application)
-  , ("tl_47_lost_lute_awaits_choice_before_next_observer", tl_47_lost_lute_awaits_choice_before_next_observer)
+  , ("tl_47_lost_lute_continues_after_remote_choice", tl_47_lost_lute_continues_after_remote_choice)
   , ("tl_48_stretch_tracks_parry_after_forging", tl_48_stretch_tracks_parry_after_forging) ]
 
 end Sts2Tests
