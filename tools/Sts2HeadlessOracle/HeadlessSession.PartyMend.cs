@@ -23,7 +23,7 @@ internal sealed partial class HeadlessSession
         var manager = RunManager.Instance;
         return LocalContext.IsMe(_player) && !HasPendingRunChoice && _suspendedOperations.Count == 0 &&
             !manager.IsChangingRooms && manager.ActionQueueSet.IsEmpty && !manager.ActionExecutor.IsRunning &&
-            HeadlessBootstrap.SyncCtx.QueueCount == 0 && PendingReplies(manager.PlayerChoiceSynchronizer).Count == 0;
+            HeadlessBootstrap.SyncCtx.QueueCount == 0;
     }
 
     // MendRestSiteOption.OnSelect:81–155 has no headless selector. Only its
@@ -43,6 +43,10 @@ internal sealed partial class HeadlessSession
         var rest = manager.RestSiteSynchronizer;
         var choices = manager.PlayerChoiceSynchronizer;
         uint id = seat < choices.ChoiceIds.Count ? choices.ChoiceIds[seat] : 0;
+        // PlayerChoiceSynchronizer.cs:124–141,171–177 appends and resolves
+        // by (senderId, choiceId). Another player's Smith can still be open.
+        var waiting = PendingReplies(choices);
+        int prior = waiting.Count;
         ulong? local = LocalContext.NetId;
         void EnterTargeter(RestSiteOption option, ulong actor)
         {
@@ -59,11 +63,10 @@ internal sealed partial class HeadlessSession
             rest.BeforePlayerOptionChosen -= EnterTargeter;
         }
         if (task.IsCompleted) task.GetAwaiter().GetResult();
-        var waiting = PendingReplies(choices);
         if (task.IsCompleted || !LocalContext.IsMe(owner) || choices.ChoiceIds[seat] != id + 1 ||
-            waiting.Count != 1 || GetMember(waiting[0], "senderId") is not ulong sender || sender != owner.NetId ||
-            GetUInt(waiting[0], "choiceId") != id)
-            throw new InvalidOperationException("Did not reach exactly one native Mend target selection.");
+            waiting.Count != prior + 1 || GetMember(waiting[prior], "senderId") is not ulong sender ||
+            sender != owner.NetId || GetUInt(waiting[prior], "choiceId") != id)
+            throw new InvalidOperationException("Did not append the native Mend target selection for this player.");
 
         // Send the same wire payload as SyncLocalChoice, then deliver it to
         // the local waiter using the public replay input API. SyncLocalChoice
