@@ -118,6 +118,8 @@ play --id auto-boss --seed CLAW0025 --character DEFECT --ascension 10 \
 - `--worker-timeout` 限制单次 Lean 请求的秒数，默认 30。高节点预算下，一次整场求解可能比普通动作慢得多；例如 `--max-nodes 8000 --max-depth 160 --worker-timeout 150`。超时仍记为 `UNTRUSTED`，不等于耗尽节点预算；保留旧报告，用新 ID 重新采集。
 - 每一步比较可操作集合、房间状态、牌与实例、资源、进度和随机流。挂起的交易先比较预留编号与可选项，完成后再比结算结果。看 `first_divergence`、对应 `frames[step]` 和 `audit.issues`；前缀一致不算整局成功。状态与覆盖口径见[证据分级](../../docs/verification_roadmap.md)。
 - 选择套包时 `option_indices` 指整个包，不是包内牌的位置。水晶球分 `sphere_tool` 与 `sphere_click` 两种动作，点过的中心不能再点。差分会核对隐藏物件，但自动策略只看格子、工具和次数，不读物件位置。
+- `play_cards` 复现一组在队列中连续提交的出牌。可选的 `end_turn_after` 是原生战斗历史序号（正整数），不是脚本下标。它用于恢复动作尚未结束时插入的结束回合；不能把它拆成结算后的单独命令。
+- 事件选牌使用打开提示时的全牌组位置。前序效果可能已经加入诅咒，但未提交的变化还没有写回外层状态。`TRIAL` 再次拒绝时，无头端按关闭放弃确认框处理；这不是确认放弃。自动策略不靠反复打开弹框推进事件。
 
 ### 连续采集和晋升
 
@@ -202,11 +204,19 @@ uv run python -m tools.Sts2Replay.headless --calibrate-recordings reference/stat
 
 ## 单人 UI 校准
 
-`uv run python -m tools.Sts2Replay.headless --calibrate-recordings reference/state_recordings --calibration-combats 1`
+```bash
+# 首战筛查；不是全路线验收
+uv run python -m tools.Sts2Replay.headless --calibrate-recordings reference/state_recordings --calibration-combats 1
+# 直接比较桌面录制与新开的原生无头局，不经过 Lean。短录像在 --route 前。
+uv run python -m tools.Sts2Replay.ui_fidelity --output "$D/desktop" "$SHORT" \
+  --route "$START" "$RESUME" --route "$OTHER_RUN"
+```
+
+一个 `--route` 是一条连续路线，可附一个续录文件。每条路线保存 `frames.jsonl`，`summary.json` 按实际帧位置、状态、RNG 和事件载荷分别统计。核对输入摘要后，先查首个非展示差异及缺帧，再区分“同一位置状态有别”和“事件本身不同步”；后者的 RNG 不应拿来计算同位命中率。非零退出时仍保留诊断。
 
 按原始种子、角色和进阶启动独立自然局。从开局 `canonical_serializable_run.players[0].unlock_state` 读取全解锁老档的纪元、已见遭遇、历史局数与累计 Wongo 点数；不注入生成的幕、房间、战斗结果或 RNG 状态。仅恢复玩家 `UnlockState`，并非复制整个用户档案。缺少开局证据或共同事件不是完整快照时不认证。校准用 `ui_unlock_state` 只适用于不指定首幕的自然局；带此输入的导出不能作为普通 Campaign 场景的可信样本。
 
-依录制的事件选择、地图投票、卡牌网络编号、目标、药水槽、回合与选牌结果驱动原生 worker。投票和移动均走原生队列，直接比较动作号、顺序和暂停状态。仅比较同一程序集下的共同事件帧；检查实例 ID 一一对应、校验游标和补丁账本；不比较进程私有摘要、封装层 FNV 和存档副本。TestMode 跳过 UI 校验器；ScrollBoxes 固定选第一包，GodotTimerTask 使用墙钟而非场景计时器，均不代表 UI 等价。
+依录制的事件选项、地图投票、卡牌网络编号、目标、药水槽、回合与选牌结果驱动原生 worker。投票和移动均走原生队列，直接比较动作号、顺序和暂停状态。仅比较同一程序集下的共同事件帧；检查实例 ID 一一对应、校验游标和补丁账本；不比较进程私有摘要、封装层 FNV 和存档副本。无头端恢复 `ScrollBoxes` 选包和跳过的同步，不默认选第一包。TestMode 仍跳过 UI 校验器，计时与调度也不是场景树的真实帧时序。
 
 `frames_matched` 和 `first_divergence` 始终按严格比较统计。`presentation` 分列意图动画缓存、卡牌 `CalculatedDamage.preview` 和攻击历史显示文本的差异次数及两端首例；`presentation_only_frames` 只计没有其他差异的帧。`first_unexplained_divergence` 继续查找同帧及后续帧中的其他差异，包括实际伤害、动作队列和 RNG。即使只剩展示差异，仍为 `diverged`，命令退出非零。
 
@@ -231,7 +241,9 @@ uv run python -m tools.Sts2Replay.batch_oracle --fuzz 200 --fuzz-seed 20260401 -
 
 历史录像若牌型和附加效果均为 `None`，即使整场没打出该牌，回放也会拒绝。重新审计会分别报告录像配置和请求错误，不覆盖历史批次的可信标记。
 
-`results.jsonl` 的 `status` 是原始差分结果，`audit` 独立报告请求兑现、原生执行和录像完整性。构造牌组在领取遗物前检查，强制抽牌顺序在实际重排后检查；选择按预留编号和实际范围验证。原生测试模式自动选包须有完成凭据。即使 MATCH，任何未通过审计的录像也会保留供排查，且不计入 `trusted_status_counts`。该审计仅涵盖所记录的边界，不证明无头宿主与 UI 完全等价。
+`results.jsonl` 的 `status` 是原始差分结果，`audit` 独立报告请求兑现、原生执行和录像完整性。构造牌组在领取遗物前检查，强制抽牌顺序在实际重排后检查；选择按预留编号和实际范围验证。即使 MATCH，任何未通过审计的录像也会保留供排查，且不计入 `trusted_status_counts`。该审计仅涵盖所记录的边界，不证明无头宿主与 UI 完全等价。
+
+定向场景设置 `"strict_script": true`：`action_script` 中有一步不合法或战斗提前结束导致没有执行完，报告失败，不让自动策略代打后冒充脚本成功。探索场景可以跳过不可用动作；检查 `script_matched` 与 `script_skipped`，不要从请求清单推断实际触发。
 
 `max_steps` 是整场战斗的动作上限，`explore_steps` 是其中使用探索策略的步数（`0..max_steps`）。内置 fuzz 默认探索 12 步，插件默认取 12 与总步数一半向上取整的较小值，手写场景默认保持原策略。之后按合法动作收尾，每回合最多出三张牌，优先攻击低血量目标；显式脚本仍优先。收尾阶段只剩一步时，回答已有选择，否则结束回合，不再打牌或用药。该动作若仍引发选择或未结算，照常标记截断，不追加步数。入战前最多处理 32 次选择与 8 次导航，不消耗战斗动作，所有阶段共用超时。
 
@@ -242,6 +254,40 @@ uv run python -m tools.Sts2Replay.batch_oracle --fuzz 200 --fuzz-seed 20260401 -
 卡牌、受击抽牌和敌方施加的强制选择都可能暂停。按预留编号和玩家回复；不能把“必选一个”当成可跳过，或把尚未消费的回复留给后续战斗。
 
 用 `nav_steps`、`finish_steps`、`stop_reason` 和汇总 `stop_reason_counts` 分析产出。`terminal` 表示有原生结算事件且无待选项，不代表 Lean 一致；`missing_terminal` 表示已离开可操作状态但缺结算，`max_steps` / `pending_choice` 表示截断。旧数据缺失标记为 `unknown`。对拍是否完整仍看 `MATCH`。
+
+## 逐项证据与盲测
+
+从仓库根执行。先构建同一版本的两个工作进程；采集与核验之间不要替换可执行文件、移动工作目录或混用其他版本的旧报告。`D` 指向可写的新目录；只提交去路径的统计与索引，不提交录像、安装文件或账号进度。
+
+```bash
+for group in directed relic-pairs relic-combat; do
+  uv run python -m tools.Sts2Replay.fidelity_probes --group "$group" --out "$D/$group.jsonl"
+  uv run python -m tools.Sts2Replay.batch_oracle --specs "$D/$group.jsonl" \
+    --keep-traces all --workers 2 --out-dir "$D/$group"
+done
+uv run python -m tools.Sts2Replay.fidelity --batch "$D/directed" --pairs "$D/relic-pairs" \
+  --combat-probes "$D/relic-combat" --native-probes --workers 2 \
+  --out "$D/ledger.json" --matrix "$D/index.tsv"
+```
+
+`fidelity` 从原始轨迹复验，拒绝混合身份和重复轨迹。`--run` 可重复传单人报告或只含报告的目录；`--party REPORT NDJSON` 接一对联机证据；同一输入独立重采两次用 `--repeat FIRST SECOND`，不要再把这一对传给 `--run`。`--native-probes` 直接验证原版钩子或标记，不给 Lean 增加匹配数。TSV 每行一个 ID，只有一个示例定位；整个分支集和所有见证要看 JSON。只用上面三组定向输入不能重建完整发布样本。
+
+- `party_coverage --pair REPORT NDJSON --out NEW` 可重复给 `--pair`。按席位区分出牌者、作答者、收牌者、选包与跳过。
+- `mode_matrix collect --seed ABC122 --out-dir NEW` 采集单人模式。`mode_matrix audit REPORT... --out NEW` 还接受同名 `.ndjson` 陪同的多人报告。每日、自订及账号样本不填充普通难度格。
+- `event_paths REPORT... --out NEW` 区分展示、锁定、选择与结算。按 `untried` 条目的原报告、步号和选项下标，运行 `event_paths REPORT --fork STEP:INDEX --fork-dir NEW_DIR --out NEW`。只有走到结算的访问才算路径；换一个条件或继续点下一页可能发现新路径。
+
+以上短名均用 `uv run python -m tools.Sts2Replay.<短名>`。独立验收分四步，不允许先试跑然后重抽：
+
+```bash
+H="$D/holdout"
+uv run python -m tools.Sts2Replay.holdout --out "$H" freeze
+# 各步先在目录外记录上一阶段输出的 SHA-256，再传给下一步
+uv run python -m tools.Sts2Replay.holdout --out "$H" draw "$DESIGN_SHA"
+uv run python -m tools.Sts2Replay.holdout --out "$H" execute "$INPUTS_SHA" --workers 4
+uv run python -m tools.Sts2Replay.holdout --out "$H" verify "$RESULTS_SHA" --workers 4
+```
+
+`freeze` 默认锁定 2,000 战和 330 局的抽样方案、运行库、二进制和比较代码；`draw` 只抽一次随机数，保留完整输入。`execute` 不适应本轮结果；`verify` 重建计划并重新送检原始战斗录像与整局决策。新抽样不是原样复验；失败、截断、缺证据和无法执行都保留在原分母里。
 
 ## 档案与换版
 
