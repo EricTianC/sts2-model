@@ -21,6 +21,7 @@ using MegaCrit.Sts2.Core.Models.Powers;
 using MegaCrit.Sts2.Core.Models.Relics;
 using MegaCrit.Sts2.Core.Nodes;
 using MegaCrit.Sts2.Core.Nodes.Combat;
+using MegaCrit.Sts2.Core.Nodes.CommonUi;
 using MegaCrit.Sts2.Core.Nodes.Rooms;
 using MegaCrit.Sts2.Core.Nodes.Events.Custom.CrystalSphere;
 using MegaCrit.Sts2.Core.Nodes.Vfx;
@@ -181,6 +182,12 @@ internal static class FidelityAndSchedulingPatches
                 PatchCategory.Plumbing,
                 "Omit only local scene presentation (portrait, sound and rumble); keep the complete event callback.");
         }
+
+        PatchLedger.Transpiler("trial-confirm-dialog",
+            AccessTools.DeclaredMethod(typeof(Trial), "DoubleDown"),
+            PatchLedger.M(typeof(FidelityAndSchedulingPatches), nameof(TrialDialogTranspiler)),
+            PatchCategory.Plumbing,
+            "Dismiss the absent abandon popup; the event choice does not itself confirm abandonment.");
 
         // NGame.cs:1305–1308 is only screen trauma. Keep all gameplay before
         // and after each call, including Nab's curse and Combine's removal.
@@ -428,6 +435,19 @@ internal static class FidelityAndSchedulingPatches
     // WaterfallOfObviousSecrets.cs:50, DenseVegetation.cs:91 and Trial.cs:136.
     public static IEnumerable<CodeInstruction> EventSceneTranspiler(IEnumerable<CodeInstruction> instructions) =>
         WithoutScene(instructions, 1);
+
+    // Trial.cs:128–132: the popup is the only effect. Create returns null in
+    // TestMode; OnNoButtonPressed just frees it. Keep Chosen and its history.
+    public static IEnumerable<CodeInstruction> TrialDialogTranspiler(IEnumerable<CodeInstruction> instructions) =>
+        ReplaceCalls(instructions, AccessTools.DeclaredMethod(typeof(NModalContainer), nameof(NModalContainer.Add),
+            [typeof(Godot.Node), typeof(bool)]), PatchLedger.M(typeof(FidelityAndSchedulingPatches),
+            nameof(DismissAbsentPopup)), 1, "trial-confirm-dialog");
+
+    public static void DismissAbsentPopup(NModalContainer? container, Godot.Node? modal, bool showBackstop)
+    {
+        if (container is not null || modal is not null || !showBackstop)
+            throw new InvalidOperationException("Expected the headless Trial confirmation without a scene.");
+    }
 
     // Trial.cs:66,106 removes the previous portrait and assigns the next one.
     public static IEnumerable<CodeInstruction> TrialPortraitTranspiler(IEnumerable<CodeInstruction> instructions) =>

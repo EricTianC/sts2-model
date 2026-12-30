@@ -237,6 +237,15 @@ class RunPolicyTest(unittest.TestCase):
         obs["event_options"][1].update(is_proceed=False, entry="R")
         self.assertEqual(self.decide([first, proceed], obs, "coverage_guided", coverage={"relics": {"R": 2}}), proceed)
 
+    def test_trial_reusable_confirmation_is_not_a_progress_action(self):
+        accept, again = (dict(kind="choose_event_option", index=i) for i in range(2))
+        obs = dict(event_id="TRIAL", event_options=[
+            dict(accept, text_key="TRIAL.pages.REJECT.options.ACCEPT", is_proceed=False),
+            dict(again, text_key="TRIAL.pages.REJECT.options.DOUBLE_DOWN", is_proceed=True)])
+        for policy in ("survival", "adversarial", "coverage_guided"):
+            self.assertEqual(self.decide([again, accept], obs, policy), accept)
+        self.assertEqual(self.decide([accept, again], obs, "scripted", scripted=again), again)
+
     def test_reward_indices_survive_previous_claims_and_skip_does_not_repeat(self):
         obs = {"rewards": [{"kind": "CardReward", "reward_index": 3, "cards": [{"entry": "A"}, {"entry": "B"}],
                             "alternatives": [{"card_index": 2, "alternative": "Skip"}]}]}

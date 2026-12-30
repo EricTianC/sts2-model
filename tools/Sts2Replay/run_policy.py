@@ -699,6 +699,12 @@ def _ranked(actions: list[dict], view: dict, coverage: dict, adversarial: bool, 
     gap = _pressure(view["creatures"]) - player.get("block", 0)
 
     def rank(a: dict) -> tuple:
+        if a["kind"] == "choose_event_option":
+            # Trial.cs:121 marks this reusable modal as IsProceed, but it
+            # doesn't advance the page. A scripted click is still legal.
+            option = _find(view["event_options"], "index", a["index"])
+            if option.get("text_key") == "TRIAL.pages.REJECT.options.DOUBLE_DOWN":
+                return (float("-inf"),)
         if a["kind"] == "answer_choice":
             return float("inf"), 100
         if a["kind"] in ("play_card", "use_potion"):
