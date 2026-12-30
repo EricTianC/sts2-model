@@ -201,7 +201,7 @@ private def testNostalgia : Bool :=
     (pilesOf r2.combat 1).discard.map (·.instanceId) == [21]
 
 -- 7. Gravity & Oblivion capture before play (no self-trigger) and remove at player turn end
-private def testGravityAndOblivion : Bool :=
+private def testGravityAndOblivion : Bool := Id.run do
   let s1 := mkCard! "STRIKE_IRONCLAD" 1 20
   let p1 := mkPlayer 1 101 "NECROBINDER" 5 (hand := [s1])
   let a1 := mkAlly 101 1 "NECROBINDER" 70 70 0 (powers := [mkPow 10 "GRAVITY_POWER" 101 4])
@@ -211,7 +211,15 @@ private def testGravityAndOblivion : Bool :=
   -- Play Strike on e1 (6 dmg): Gravity deals 4 to e1 (70) & e2 (76); Oblivion applies 5 Doom to e1
   let r1 := execPlayCardHeadless vanillaEffectEnv cs0 1 20 (some 200)
   let csEnd := endSide r1.combat .player
-  (findC r1.combat 200).currentHp == 70 &&
+  -- GravityPower.cs:35–50: stacking during a play only benefits later cards.
+  let (started, play) := captureCardPlayObservers cs0 (vanillaBehaviorRegistry cs0) s1
+    { cardId := s1.instanceId, playerId := 1, targetId := some 200 }
+  let gravity := mkPow 0 "GRAVITY_POWER" 101 0
+  let (more, _) := applyPower started (vanillaBehaviorRegistry started) gravity 101 (Dec.ofNat 3) (some 101)
+  let .ok after := dispatchAfterCardPlayed more (vanillaBehaviorRegistry more) s1 play | return false
+  return (findC after 101).getPowerAmount gravity.modelId == 7 &&
+    (findC after 201).currentHp == 76 &&
+    (findC r1.combat 200).currentHp == 70 &&
     (findC r1.combat 201).currentHp == 76 &&
     (findC r1.combat 200).getPowerAmount (ModelId.mkPower "DOOM_POWER") == 5 &&
     !(findC csEnd 101).hasPower (ModelId.mkPower "GRAVITY_POWER") &&

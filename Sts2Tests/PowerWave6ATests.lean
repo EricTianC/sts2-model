@@ -144,12 +144,14 @@ private def testCalcifyAndLeadership : Bool :=
   let (_, rOsty) := damageSingleTarget cs reg 200 (Dec.ofNat 10) DamageProps.card (some 150) none
   -- Ally2 gets Leadership (+3) only => 10 + 3 = 13
   let (_, rAlly2) := damageSingleTarget cs reg 200 (Dec.ofNat 10) DamageProps.card (some 102) none
+  let (_, unpowered) := damageSingleTarget cs reg 200 (Dec.ofNat 10) DamageProps.nonCardUnpowered (some 102) none
   -- Ally1 gets neither (+0) => 10
   let (_, rSelf) := damageSingleTarget cs reg 200 (Dec.ofNat 10) DamageProps.card (some 101) none
   -- Enemy gets neither => 10
   let (_, rEnemy) := damageSingleTarget cs reg 102 (Dec.ofNat 10) DamageProps.monsterMove (some 200) none
   rOsty.map (·.unblockedDamage) == [17] &&
     rAlly2.map (·.unblockedDamage) == [13] &&
+    unpowered.map (·.unblockedDamage) == [10] &&
     rSelf.map (·.unblockedDamage) == [10] &&
     rEnemy.map (·.unblockedDamage) == [10]
 
@@ -173,14 +175,20 @@ private def testConstrictAndMagicBomb : Bool :=
   let p1 := mkPlayer 1 101 "IRONCLAD"
   let ally := mkAlly 101 1 "IRONCLAD" 70 70 0
     (powers := [mkPow 10 "CONSTRICT_POWER" 101 6 .debuff .counter (some 200)])
-  let e1 := mkEnemy 200 50 50 0
-    (powers := [mkPow 11 "MAGIC_BOMB_POWER" 200 12 .debuff .counter (some 101)])
-  let cs0 := mkState [p1] [ally] [e1]
+  -- MagicBombPower.cs:17–28: counter amounts, but a distinct fuse per application.
+  let bomb : PowerInstance :=
+    { instanceId := 0, modelId := ModelId.mkPower "MAGIC_BOMB_POWER", ownerId := 200
+    , powerType := .debuff, stackType := .counter, instanceType := .instanced }
+  let start := mkState [p1] [ally] [mkEnemy 200 50 50]
+  let (one, _) := applyPower start (vanillaBehaviorRegistry start) bomb 200 (Dec.ofNat 5) (some 101)
+  let (cs0, _) := applyPower one (vanillaBehaviorRegistry one) bomb 200 (Dec.ofNat 7) (some 101)
   let csAfterPlayer := endSide cs0 .player
+  let waiting := findC csAfterPlayer 200
   let csAfterEnemy := endSide csAfterPlayer .enemy
   -- Constrict dealt 6 to ally (70 -> 64) and stayed; MagicBomb dealt 12 to e1 (50 -> 38) and removed itself
   let okTurn := (findC csAfterPlayer 101).currentHp == 64 &&
     (findC csAfterPlayer 101).hasPower (ModelId.mkPower "CONSTRICT_POWER") &&
+    waiting.currentHp == 50 && waiting.powers.countP (·.modelId == bomb.modelId) == 2 &&
     (findC csAfterEnemy 200).currentHp == 38 &&
     !(findC csAfterEnemy 200).hasPower (ModelId.mkPower "MAGIC_BOMB_POWER")
   -- Killing enemy 200 removes Constrict from ally 101
