@@ -348,7 +348,15 @@ private def testRegenAndRollingBoulder : Bool :=
           (findC csB 101).getPowerAmount (ModelId.mkPower "ROLLING_BOULDER_POWER") == 10 &&
           (findC afterEnd 200).currentHp == 31 &&
           (findC afterEnd 200).getPowerAmount (ModelId.mkPower "REGEN_POWER") == 5
-  okBoulder
+  -- The first Boulder takes the last enemy. The following Mantle still
+  -- deals self damage before victory; its GainBlock command is gated.
+  let mantle := { mkPow 11 "CRIMSON_MANTLE_POWER" 101 35 with
+    internalData := InternalData.empty.set InternalKey.crimsonMantleSelfDamage (.nat 5) }
+  let seq := mkState [p1] [{ a1 with powers := a1.powers ++ [mantle] }] [{ e1 with currentHp := 5 }]
+  let ends := fun (cs : CombatState) =>
+    cs.hittableEnemies.isEmpty && (findC cs 101).currentHp == 45 && (findC cs 101).block == 0
+  okBoulder && (setupPlayerTurn seq (vanillaBehaviorRegistry seq) 1 0).toOption.any ends &&
+    (setupPlayerTurnResumable vanillaEffectEnv seq 1 0).toOption.any (fun r => r.error.isNone && ends r.combat)
 
 -- 14. SerratedArrows multiplies powered damage vs Impaled targets (including pets) & all 38 Wave 6A IDs resolve
 private def testSerratedArrowsAndRegistry : Bool :=

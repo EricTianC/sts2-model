@@ -1041,7 +1041,7 @@ private def runCardTasksCore (env : EffectEnv) (actionOwner : PlayerId) (stepIdx
         let reg := env.behaviorReg cs0
         match pendingRefs with
         | ref :: refTail =>
-            if cs0.isEnding || isCombatEnding cs0 reg then
+            if cs0.isEnding then
               runCardTasksCore env actionOwner stepIdx deferAutomatic vakuuAutoSelect n
                 (.continueTurnSetup pid baseDraw true [] [] :: rest) r
             else
