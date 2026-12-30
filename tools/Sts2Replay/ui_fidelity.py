@@ -20,6 +20,7 @@ def _totals(reports: list[dict]) -> dict:
     strict = Counter()
     shared = Counter()
     by_event = defaultdict(Counter)
+    episodes = defaultdict(Counter)
     for report in reports:
         # Invalid and unsupported captures can have diagnostic prefixes; never
         # enlarge the measured frame population with them.
@@ -28,11 +29,14 @@ def _totals(reports: list[dict]) -> dict:
         for field in ("frames_total", "frames_matched", "presentation_only_frames", "unexplained_frames",
                       "missing_ui_frames", "missing_oracle_frames"):
             strict[field] += report[field]
+        for key, histogram in report["unexplained_episodes"].items():
+            episodes[key].update(histogram)
         measured = report["ignoring_presentation"]
         shared.update(measured["all"])
         for event, counts in measured["by_ui_event"].items():
             by_event[event].update(counts)
     return dict(statuses=Counter(r["status"] for r in reports), strict=strict,
+                unexplained_episodes=episodes,
                 ignoring_presentation=dict(all=shared, by_ui_event=by_event))
 
 

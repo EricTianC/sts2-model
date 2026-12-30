@@ -71,7 +71,7 @@ class CalibrationTest(unittest.TestCase):
     @staticmethod
     def _report(ui, native):
         result = {"recorder_schema": "sts2_ideal.recorder.v2"}
-        cal._compare(iter(copy.deepcopy(ui)), iter(copy.deepcopy(native)), result)
+        cal._compare(map(copy.deepcopy, ui), map(copy.deepcopy, native), result)
         return result
 
     def test_opening_save_is_input_not_generated_output(self):
@@ -164,10 +164,27 @@ class CalibrationTest(unittest.TestCase):
             self.assertEqual(compare(values, slot)["unexplained_frames"], 1)
         self.assertNotIn("pristine_potion_cache", compare(vars_, dict(slot, id="POTION.ENERGY_POTION"))["presentation"])
 
+    def test_episodes_distinguish_order_from_loss_without_realignment(self):
+        start = self._frame("turn_started")
+        end = self._frame("turn_ended")
+        late = dict(start, combat_step_idx=1)
+        changed = self._frame("turn_started", side="Enemy")
+        report = self._report([start, end, start, late, end, changed, end],
+                              [end, start, start, start, end, start])
+        self.assertEqual((report["frames_matched"], report["unexplained_frames"]), (2, 4))
+        self.assertEqual(report["unexplained_episodes"], {
+            "lengths": {"1": 2, "2": 1},
+            "positions": {"same_positions": 1, "reordered_positions": 1, "same_events_different_positions": 1},
+            "followed_by": {"frames_matched": 2, "missing_oracle_frames": 1},
+        })
+        tail = self._report([end, end], [start, start])["unexplained_episodes"]
+        self.assertEqual(tail["positions"], {"different_events": 1})
+        self.assertEqual(tail["followed_by"], {"end_of_trace": 1})
+
     def test_route_has_one_denominator_even_on_reload_and_invalid_prefix_stays_out(self):
         ui = self._frame("turn_started")
         late = dict(self._frame("turn_started"), seq=2, combat_step_idx=1)
-        report = self._report([ui, late], [ui])
+        report = self._report([ui, late], [late])
         report.update(route=True, status="diverged", sources=[{"sha256": "a"}, {"sha256": "b"}],
                       trace={"sha256": "trace"}, ledger={"sha256": "ledger"},
                       runtime=dict(game_version="v1", game_commit="abc", assembly_sha256="app"),
@@ -177,6 +194,7 @@ class CalibrationTest(unittest.TestCase):
         self.assertEqual(summary["total"]["statuses"], {"diverged": 1, "unsupported": 1})
         self.assertEqual(summary["total"]["strict"]["frames_total"], 2)
         self.assertEqual(summary["routes"]["strict"]["missing_oracle_frames"], 1)
+        self.assertEqual(summary["total"]["unexplained_episodes"]["lengths"], {"1": 1})
         self.assertEqual(summary["total"]["ignoring_presentation"]["by_ui_event"]["turn_started"]["paired"], 1)
         self.assertFalse(summary["short"]["strict"])
         with self.assertRaisesRegex(ValueError, "duplicate UI"):

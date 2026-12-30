@@ -622,9 +622,48 @@ def _measure(counts: Counter, bucket: str, categories: dict) -> None:
         counts["payload_keys_only"] += "payload_values" not in categories
 
 
+class _Episodes:
+    """Maximal runs of paired, unexplained slots. Never move a frame to find a match."""
+
+    def __init__(self):
+        self.counts = dict(lengths=Counter(), positions=Counter(), followed_by=Counter())
+        self._length = 0
+        self._positions = Counter()
+        self._events = Counter()
+
+    def add(self, slot: Record) -> None:
+        self._length += 1
+        left = slot["combat_index"], slot["ui_step"], slot["event_kind"]
+        right = slot["oracle_combat_index"], slot["oracle_step"], slot["oracle_event_kind"]
+        if left != right:
+            self._positions[left] += 1
+            self._positions[right] -= 1
+            self._events[left[2]] += 1
+            self._events[right[2]] -= 1
+
+    def close(self, following: str) -> None:
+        if not self._length:
+            return
+        if any(self._events.values()):
+            kind = "different_events"
+        elif any(self._positions.values()):
+            kind = "same_events_different_positions"
+        elif self._positions:  # zero balances: identical multiset, not identical order
+            kind = "reordered_positions"
+        else:
+            kind = "same_positions"
+        self.counts["lengths"][str(self._length)] += 1
+        self.counts["positions"][kind] += 1
+        self.counts["followed_by"][following] += 1
+        self._length = 0
+        self._positions.clear()
+        self._events.clear()
+
+
 def _compare(ui: Iterator[Record], native: Iterator[Record], result: Record,
              emit: Callable[[Record], None] | None = None) -> None:
     comparison = _Comparison()
+    episodes = _Episodes()
     counts, extra = Counter(), Counter()
     ui_events, oracle_events = Counter(), Counter()
     totals, by_event = Counter(), {}
@@ -705,6 +744,10 @@ def _compare(ui: Iterator[Record], native: Iterator[Record], result: Record,
             if result["first_divergence"] is None:
                 result["strict_prefix_frames"] += 1
         result[bucket] += 1
+        if bucket == "unexplained_frames":
+            episodes.add(slot)
+        else:
+            episodes.close(bucket)
         _measure(totals, bucket, categories)
         event = frame["event_kind"] if left else "missing_ui"
         if event not in by_event:
@@ -713,6 +756,8 @@ def _compare(ui: Iterator[Record], native: Iterator[Record], result: Record,
         if emit is not None:
             emit({**slot, "bucket": bucket, "first": first, "first_unexplained": unexplained,
                   "presentation": sorted(labels), "categories": categories})
+    episodes.close("end_of_trace")
+    result["unexplained_episodes"] = episodes.counts
     # A dropped interior event shifts later strict slots. Report the multiplicity
     # deficit independently; never slide the streams to manufacture matches.
     result.update(ui_shared_events=ui_events, oracle_shared_events=oracle_events,
