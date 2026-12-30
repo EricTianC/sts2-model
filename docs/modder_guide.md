@@ -47,7 +47,7 @@ lake exe sts2sim --export-sample-trace .agent_works/sample_trace.json
 lake exe sts2sim --inspect .agent_works/sample_trace.json --verify --viewer 2 --seek 2
 ```
 
-`--seek 2` 显示前两个事件之后的状态；`--viewer` 用玩家 ID。`--verify` 检查给定的校验点，注意 `checked` 和 `mismatches`。FNV 校验只覆盖选定字段，不证明所有状态一致。`opaqueStep` 是输入提供的增量，不是模型推导出的效果。`--approximate` 只用于探索，不能与 `--verify` 同用。v1 Trace 不是局存档；原生录制、差分和证据审计见 [Sts2Replay](../tools/Sts2Replay/README.md)。
+`--seek 2` 显示前两个事件之后的状态；`--viewer` 用玩家 ID。未知卡牌会在第一次尝试出牌时中止回放，不从面板伤害或格挡猜测效果。`--verify` 检查给定的校验点，注意 `checked` 和 `mismatches`。FNV 校验只覆盖选定字段，不证明所有状态一致。`opaqueStep` 是输入提供的增量，不是模型推导出的效果。v1 Trace 不是局存档；原生录制、差分和证据审计见 [Sts2Replay](../tools/Sts2Replay/README.md)。
 
 ## 队伍重放
 

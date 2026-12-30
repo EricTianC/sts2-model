@@ -419,18 +419,19 @@ def tl_15_strict_card_routing_rejects_unknown_and_halts_replay : Bool :=
       let first := mkSamplePlayEv 37 1 unknown.instanceId 200
       let next := mkSamplePlayEv 38 1 flash.instanceId 200
       let strict := execPlayCardHeadless vanillaEffectEnv cs 1 unknown.instanceId (some 200)
-      let approx := execPlayCardHeadless exploratoryVanillaEffectEnv cs 1 unknown.instanceId (some 200)
-      let approxPlayer := (approx.combat.findPlayer 1).bind (·.combatState)
+      let guardCard :=
+        { unknown with modelId := ModelId.mkCard "UNKNOWN_TEST_BLOCK", cardType := .skill
+                     , gainsBlock := true, baseBlock := Dec.ofNat 12 }
+      let guardCs := cs.updatePlayer 1 fun p =>
+        { p with combatState := some { pcs with piles.hand := [guardCard, flash] } }
+      let guardPlay := execPlayCardHeadless vanillaEffectEnv guardCs 1 guardCard.instanceId (some 200)
       let failed := replayEvents vanillaEffectEnv init [first]
       let flashOnly := replayEvents vanillaEffectEnv init [next]
       let flashPlayer := flashOnly.combat.bind (·.findPlayer 1) |>.bind (·.combatState)
       let msg := s!"unmodeled card: {unknown.modelId.entry}"
       !strict.accepted && strict.error == some msg && strict.combat == cs &&
-      approx.accepted && approx.error.isNone &&
-      (approx.combat.findCreature 200).map (·.currentHp) == some 22 &&
-      approxPlayer.any (fun p =>
-        p.energy == 1 && p.stars == 1 && p.piles.hand == [flash] &&
-        p.piles.discard.map (·.instanceId) == [unknown.instanceId]) &&
+      !guardPlay.accepted && guardPlay.error == some "unmodeled card: UNKNOWN_TEST_BLOCK" &&
+      guardPlay.combat == guardCs &&
       failed.actionError == some s!"step {first.seqIdx}: {msg}" &&
       failed.combat == some cs && replayEvents vanillaEffectEnv init [first, next] == failed &&
       flashOnly.actionError.isNone &&

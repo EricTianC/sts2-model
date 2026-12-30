@@ -593,18 +593,6 @@ def vanillaEffectEnv : EffectEnv :=
   , isRelicAllowedInShops := vanillaIsRelicAllowedInShops
   , curseModifierPool := vanillaCurseModifierPool }
 
-private def approximateCardEffect (card : CardInstance) : Option CardPlaySpec :=
-  if card.cardType == .attack && Dec.zero < card.baseDamage then
-    some { effect := EffectM.dealDamage .chosenTarget card.baseDamage }
-  else if card.gainsBlock && Dec.zero < card.baseBlock then
-    some { effect := EffectM.gainBlock .self card.baseBlock }
-  else none
-
-/-- Opt in to damage/block approximations from explicit card instance data. -/
-def exploratoryVanillaEffectEnv : EffectEnv :=
-  { vanillaEffectEnv with cardEffect := fun card =>
-      (vanillaCardEffect card).orElse fun _ => approximateCardEffect card }
-
 /-- Fixed relic grants must resolve to executable special cards, including explicit empty plays. -/
 theorem relicDeckGrants_modeled :
     eventAncientRunEntries.all (fun (_, b) => match b.pickup with

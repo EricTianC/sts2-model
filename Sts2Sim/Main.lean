@@ -20,13 +20,11 @@ private structure InspectOpts where
   seekStep : Option Nat := none
   viewerId : Option PlayerId := none
   doVerify : Bool := false
-  approximate : Bool := false
 
 private def parseInspectOpts (args : List String) (acc : InspectOpts := {}) : Except String InspectOpts :=
   match args with
   | [] => .ok acc
   | "--verify" :: rest => parseInspectOpts rest { acc with doVerify := true }
-  | "--approximate" :: rest => parseInspectOpts rest { acc with approximate := true }
   | "--seek" :: kStr :: rest =>
       match kStr.toNat? with
       | some k => parseInspectOpts rest { acc with seekStep := some k }
@@ -43,10 +41,7 @@ private def runInspectCommand (tracePath : String) (optArgs : List String) : IO 
       IO.eprintln s!"Error: {e}"
       return 2
   | .ok opts =>
-      if opts.approximate && opts.doVerify then
-        IO.eprintln "Error: --approximate cannot be used with --verify"
-        return 2
-      let env := if opts.approximate then exploratoryVanillaEffectEnv else vanillaEffectEnv
+      let env := vanillaEffectEnv
       let raw ← IO.FS.readFile tracePath
       match parseTraceJson raw with
       | .error e =>
@@ -205,7 +200,7 @@ private def usage : String :=
     , "    Standard: 0–10 (default 0); Dread: 10 only; Blitz: 0–5"
     , "  --worker  (JSON-lines replay worker on stdin/stdout)"
     , "  --export-sample-trace <out.json>"
-    , "  --inspect <trace.json> [--verify] [--seek N] [--viewer P] [--approximate]"
+    , "  --inspect <trace.json> [--verify] [--seek N] [--viewer P]"
     , "  --audit-run-history <history.run>"
     , "  --audit-act-map <current_run.save>"
     , "(Run `lake test` for the Lean regression test suite.)" ]
