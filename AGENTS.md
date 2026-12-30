@@ -142,9 +142,11 @@ dotnet run --no-build --project tools/Sts2VersionAudit/Sts2VersionAudit.csproj -
 
 ---
 
-## 7. 多 Agent Git 协作与反过度工程红线
+## 7. 多人并行开发的附加约束
 
-外部协作者或 Codex / GPT Agent 认领后续波次前，**必须同时遵守 [docs/collaboration.md](docs/collaboration.md) 的完整派单规约**与以下 5 条高优先级约束：
+默认按实际问题直接开发、验证并分逻辑提交，不要求拆波次、建任务卡、按卡开分支或凑测试数量。第 1–6 节的工程、源码、证明和回归约束，以及下列第 1 条的严格错误处理，始终适用。按变更查阅[开发与验收清单](docs/collaboration.md)。
+
+仅在多人或多个 Agent 同时认领同一仓库的内容任务时，按[并行协作约定](docs/collaboration.md#只有多人同时改同一仓库时)划分写入范围，并遵守第 2–5 条附加约束：
 
 1. **严禁静默兜底与臆想防御（Strict Fail-Fast & YAGNI）**：仅按 `reference/sts2/` 真实逻辑建模；未知 ID、未建模行为、缺失命名 RNG 流与非法状态必须返回 `.error`，严禁添加 C# 中不存在的防御分支、兼容垫片（wrapper/shim）或 `getD default` 静默吞错。
 2. **核心引擎默认只读**：`Sts2Model/{Core,Model,Hook,Command,Mechanics,Multiplayer,Combat,Replay,Run}/` 在内容任务卡中严禁修改；确需新增引擎原语时须提交 C# 行号依据并保持最小正交增量。

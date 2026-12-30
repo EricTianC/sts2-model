@@ -45,7 +45,7 @@
 | [scripts/](scripts) | `decompile_reference.py`（参考源码导出）与原版存档/历史只读审计测试 (`test_run_history_audit.py`、`test_act_map_audit.py`) |
 | [tools/Sts2Replay/](tools/Sts2Replay/README.md) | 实录还原、独立战斗与整局差分、多人同局、首差缩减、证据归档与换版重验。 |
 | [contrib/](contrib/README.md) | Mod 模板、回放分析、[局外遗物对照](docs/modder_guide.md#局外遗物对照)、[A10 双首领完整命令](contrib/examples/DoubleBossA10.json) |
-| [docs/](docs/architecture.md) | [架构与扩展指南](docs/architecture.md)、[交接与续做路线图](docs/handoff.md)、[无头差分验证路线图](docs/verification_roadmap.md)、[多 Agent 协作指南](docs/collaboration.md)、[行为覆盖现状](docs/card_extraction_status.md)、[Mod 指南](docs/modder_guide.md)、[源码与定理溯源](docs/traceability.md) |
+| [docs/](docs/architecture.md) | [架构与扩展指南](docs/architecture.md)、[交接与续做路线图](docs/handoff.md)、[无头差分验证路线图](docs/verification_roadmap.md)、[开发与验收清单](docs/collaboration.md)、[行为覆盖现状](docs/card_extraction_status.md)、[Mod 指南](docs/modder_guide.md)、[源码与定理溯源](docs/traceability.md) |
 
 ---
 

@@ -1,6 +1,6 @@
 # 单场差分：从签名到修复验收
 
-本手册处理 `campaign` 的**单场战斗签名**。归因可以在[只读探索](omp_fuzz_runbook.md)期间做；签发、修改和结案需要明确的修复授权，按[协作规约](collaboration.md)分配文件和构建权限。`natural_run` 在单场批次中只比较首战；显式启用 `continuous: true` 的整局报告走[整局回放与归档](../tools/Sts2Replay/README.md)，不能以首战通过代替整局复验。
+本手册处理 `campaign` 的**单场战斗签名**。归因可以在[只读探索](omp_fuzz_runbook.md)期间做；签发、修改和结案需要明确的修复授权。多人同时修改时再[协调写入范围](collaboration.md#只有多人同时改同一仓库时)。`natural_run` 在单场批次中只比较首战；显式启用 `continuous: true` 的整局报告走[整局回放与归档](../tools/Sts2Replay/README.md)，不能以首战通过代替整局复验。
 
 ## 1. 先决定证据能否用于修复
 
