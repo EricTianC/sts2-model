@@ -10,7 +10,6 @@ using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Localization;
 using MegaCrit.Sts2.Core.Modding;
 using MegaCrit.Sts2.Core.Models;
-using MegaCrit.Sts2.Core.Models.Exceptions;
 using MegaCrit.Sts2.Core.Multiplayer.Serialization;
 using MegaCrit.Sts2.Core.Platform;
 using MegaCrit.Sts2.Core.Saves;
@@ -167,23 +166,16 @@ internal static class HeadlessBootstrap
         SyncCtx.Pump();
         AssemblyInfo.Init();
 
-        try { _ = PlatformUtil.PrimaryPlatform; } catch { }
-        try { SaveManager.Instance.InitProfileId(0); } catch { }
-        try { SaveManager.Instance.InitPrefsDataForTest(); } catch { }
+        _ = PlatformUtil.PrimaryPlatform;
+        SaveManager.Instance.InitProfileId(0);
+        SaveManager.Instance.InitPrefsDataForTest();
 
         // 4. Install minimal LocManager & all Fidelity / Scheduling / NetworkGuard / UI-leaf patches.
         InitMinimalLocManager();
         FidelityAndSchedulingPatches.InstallAll();
 
         // 5. Inject vanilla models (+ optional MicroProbe synthetic models).
-        foreach (Type t in AbstractModelSubtypes.All)
-        {
-            try { ModelDb.Inject(t); }
-            catch (Exception ex)
-            {
-                Console.Error.WriteLine($"[WARN] ModelDb.Inject({t.Name}): {ex.GetType().Name}: {ex.Message}");
-            }
-        }
+        InjectModels(AbstractModelSubtypes.All);
         if (extraModels != null) InjectModels(extraModels);
 
         SaveManager.Instance.InitProgressData();
@@ -199,13 +191,11 @@ internal static class HeadlessBootstrap
         _initialized = true;
     }
 
-    private static void InjectModels(Type[] models)
+    private static void InjectModels(IEnumerable<Type> models)
     {
-        foreach (Type t in models)
-        {
-            try { ModelDb.Inject(t); }
-            catch (DuplicateModelException) { }
-        }
+        // ModelDb.Inject already skips registered types. Missing vanilla
+        // content must fail startup, not leave a partial catalog in service.
+        foreach (Type t in models) ModelDb.Inject(t);
     }
 
     private static void InitMinimalLocManager()
@@ -217,8 +207,8 @@ internal static class HeadlessBootstrap
         var tables = new Dictionary<string, LocTable>();
         typeof(LocManager).GetField("_tables", BindingFlags.Instance | BindingFlags.NonPublic)?.SetValue(inst, tables);
         typeof(LocManager).GetField("_engTables", BindingFlags.Instance | BindingFlags.NonPublic)?.SetValue(inst, tables);
-        try { typeof(LocManager).GetProperty("Language")?.SetValue(inst, "eng"); } catch { }
-        try { typeof(LocManager).GetProperty("CultureInfo")?.SetValue(inst, CultureInfo.InvariantCulture); } catch { }
+        typeof(LocManager).GetProperty(nameof(LocManager.Language))!.SetValue(inst, "eng");
+        typeof(LocManager).GetProperty(nameof(LocManager.CultureInfo))!.SetValue(inst, CultureInfo.InvariantCulture);
 
         PatchLedger.Prefix("loc-manager-get-table",
             typeof(LocManager).GetMethod("GetTable", BindingFlags.Instance | BindingFlags.Public, null, new[] { typeof(string) }, null),
@@ -301,7 +291,7 @@ internal static class HeadlessBootstrap
         return new JsonObject
         {
             ["oracle_kind"] = "headless_native_sts2_dll",
-            ["oracle_version"] = "0.4.1-spirehost",
+            ["oracle_version"] = "0.5.0-spirehost",
             ["disk_il_patched"] = false,
             ["real_godot_sharp_loaded"] = true,
             ["null_godot_thunk_count"] = NullGodot.EntryCount,

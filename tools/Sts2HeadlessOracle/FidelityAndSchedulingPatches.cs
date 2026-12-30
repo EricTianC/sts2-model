@@ -20,6 +20,8 @@ using MegaCrit.Sts2.Core.Models.Monsters;
 using MegaCrit.Sts2.Core.Models.Powers;
 using MegaCrit.Sts2.Core.Models.Relics;
 using MegaCrit.Sts2.Core.Nodes;
+using MegaCrit.Sts2.Core.Nodes.Combat;
+using MegaCrit.Sts2.Core.Nodes.Rooms;
 using MegaCrit.Sts2.Core.Nodes.Events.Custom.CrystalSphere;
 using MegaCrit.Sts2.Core.Nodes.Vfx;
 using MegaCrit.Sts2.Core.Platform.Null;
@@ -199,11 +201,11 @@ internal static class FidelityAndSchedulingPatches
             PatchCategory.Plumbing,
             "Remove only the discarded NDebugAudioManager.Play invocation; leave the native wait, gold and event resolution intact.");
 
-        PatchLedger.Finalizer("soul-nexus-after-death",
+        PatchLedger.Transpiler("soul-nexus-after-death",
             AccessTools.DeclaredMethod(typeof(SoulNexus), "AfterDeath", new[] { typeof(Creature) }),
-            PatchLedger.M(typeof(FidelityAndSchedulingPatches), nameof(SwallowNullReference)),
+            PatchLedger.M(typeof(FidelityAndSchedulingPatches), nameof(SoulNexusScene)),
             PatchCategory.Plumbing,
-            "SoulNexus.AfterDeath unsubscribes Creature.Died then touches null NCombatRoom.Instance for VFX.");
+            "Skip only SoulNexus.AfterDeath's visual node lookup when there is no scene.");
     }
 
     private static void InstallFidelityGates()
@@ -414,8 +416,14 @@ internal static class FidelityAndSchedulingPatches
         return false;
     }
 
-    public static Exception? SwallowNullReference(Exception? __exception) =>
-        __exception is NullReferenceException ? null : __exception;
+    // SoulNexus.cs:49–53. Keep the death unsubscription and propagate any
+    // actual fault; the original already handles a missing creature node.
+    public static IEnumerable<CodeInstruction> SoulNexusScene(IEnumerable<CodeInstruction> instructions) =>
+        ReplaceCalls(instructions,
+            AccessTools.DeclaredMethod(typeof(NCombatRoom), nameof(NCombatRoom.GetCreatureNode), [typeof(Creature)]),
+            PatchLedger.M(typeof(FidelityAndSchedulingPatches), nameof(SceneCreature)), 1, "soul-nexus-after-death");
+
+    public static NCreature? SceneCreature(NCombatRoom? room, Creature? creature) => room?.GetCreatureNode(creature);
 
     // WaterfallOfObviousSecrets.cs:50, DenseVegetation.cs:91 and Trial.cs:136.
     public static IEnumerable<CodeInstruction> EventSceneTranspiler(IEnumerable<CodeInstruction> instructions) =>

@@ -57,9 +57,6 @@ internal static class PatchLedger
     internal static void Transpiler(string id, MethodBase? target, MethodInfo transpiler, PatchCategory category, string reason) =>
         Install(id, target, transpiler, "transpiler", category, reason);
 
-    internal static void Finalizer(string id, MethodBase? target, MethodInfo finalizer, PatchCategory category, string reason) =>
-        Install(id, target, finalizer, "finalizer", category, reason);
-
     private static void Install(string id, MethodBase? target, MethodInfo callback, string kind, PatchCategory category, string reason)
     {
         MethodBase t = RequireTarget(id, target);
@@ -68,8 +65,7 @@ internal static class PatchLedger
         _harmony.Patch(t,
             prefix: kind == "prefix" ? patch : null,
             postfix: kind == "postfix" ? patch : null,
-            transpiler: kind == "transpiler" ? patch : null,
-            finalizer: kind == "finalizer" ? patch : null);
+            transpiler: kind == "transpiler" ? patch : null);
     }
 
     internal static void Observe(MethodBase? target, MethodInfo? prefix = null, MethodInfo? postfix = null)
@@ -95,7 +91,7 @@ internal static class PatchLedger
             string id = $"observer-{t.Name}-{t.GetParameters().Length}-{callback.Name}";
             Install(id, t, callback, kind, restoresSkip ? PatchCategory.Fidelity : PatchCategory.Instrumentation,
                 restoresSkip ? "Restore the native screen's canSkip constraint on the local selector."
-                             : "Record native choice and action evidence without changing the result.");
+                             : "Record native actions and effects without changing the result.");
         }
     }
 
