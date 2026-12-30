@@ -121,10 +121,12 @@
 
 | 命题 | 可用的结论 |
 |---|---|
-| [`room_fixed_selection_exact`](../Sts2Proofs/RoomDecision.lean#L9) | 固定配额提示确实出现时，候选多于配额，接受条件等价于 `selectDeckInstances` 原样返回所选 ID。 |
-| [`room_decode_bounds`](../Sts2Proofs/RoomDecision.lean#L26) | 成功解码得到无重复、全在候选内的值；数量在界内或属于允许的空取消。 |
-| [`room_success_was_offered`](../Sts2Proofs/RoomDecision.lean#L41) | `applyRoom` 成功 ⇒ 当前席位存在匹配动作且接受该选择的选项。 |
-| [`room_multiplayer_requires_ballot`](../Sts2Proofs/RoomDecision.lean#L57) | 多席位时，地图、共享事件、宝箱投票不能通过单席位 `applyRoom` 成功。 |
+| [`room_deck_position_sound`](../Sts2Proofs/RoomDecision.lean#L9) | 查到的牌在提示时全牌组的指定位置，实例号与请求一致。 |
+| [`room_event_deck_complete`](../Sts2Proofs/RoomDecision.lean#L24) | 冻结牌组中的每个实例都能查到，包括前序效果刚加入的牌。 |
+| [`room_fixed_selection_exact`](../Sts2Proofs/RoomDecision.lean#L33) | 固定配额提示确实出现时，候选多于配额，接受条件等价于 `selectDeckInstances` 原样返回所选 ID。 |
+| [`room_decode_bounds`](../Sts2Proofs/RoomDecision.lean#L50) | 成功解码得到无重复、全在候选内的值；数量在界内或属于允许的空取消。 |
+| [`room_success_was_offered`](../Sts2Proofs/RoomDecision.lean#L65) | `applyRoom` 成功 ⇒ 当前席位存在匹配动作且接受该选择的选项。 |
+| [`room_multiplayer_requires_ballot`](../Sts2Proofs/RoomDecision.lean#L81) | 多席位时，地图、共享事件、宝箱投票不能通过单席位 `applyRoom` 成功。 |
 
 ### CombatDecision
 
@@ -136,6 +138,16 @@
 | [`combat_choice_answer_sound`](../Sts2Proofs/CombatDecision.lean#L30) | 非自动预留且玩家、选择号匹配时，紧凑选择器接受的回复也通过原 `PendingCardChoice.accepts`。 |
 | [`combat_answer_has_reservation`](../Sts2Proofs/CombatDecision.lean#L52) | 能提交选牌回复 ⇒ 回答者是观察席位，存在 `prepareResume` 成功且接受回复的挂起项；不保证后续效果成功。 |
 
+### 从差分反例回查
+
+| 条件 | 原版依据 | 模型边界与核证 |
+|---|---|---|
+| 审判：先加诅咒再选变形目标；再次拒绝 | `Trial.cs:121–133,189–198`、`CardSelectCmd.cs:419–444`、`EventOption.cs:174–183`、`NAbandonRunConfirmPopup.cs:131–157` | [事件选牌](../Sts2Model/Run/RoomDecision/Domain.lean)使用提示时的牌组；关闭确认框不等于放弃。见上方两条位置定理。 |
+| Tutor 由队友作答，队友可能已准备或没有候选 | `BranchingPlayerChoiceContext.cs:26–32,75–115`、`HookPlayerChoiceContext.cs:178–226`、`CardSelectCmd.cs:286–308,347–350` | [`party_choice_hook_ids`](../Sts2Proofs/PartyCombat.lean#L142) 规定两个计数器递增；[`party_choice_hook_owner`](../Sts2Proofs/PartyCombat.lean#L166) 规定回答者与选择号。 |
+| 一人选择锻造目标时另一人治疗 | `MendRestSiteOption.cs:81–155`、`PlayerChoiceSynchronizer.cs:124–141,171–177` | [队伍营火](../Sts2Model/Run/Party/Choices.lean)中按席位预留选择，不冻结其他席位。 |
+| 战斗奖励经过替换、额外奖励或多张卡牌奖励 | `LastingCandy.cs:151–167`、`CombatRoom.cs:260–270` | [`combat_offer_without_cards`](../Sts2Proofs/PartySettlement.lean#L136) 排除无卡奖励；[`combat_offer_once`](../Sts2Proofs/PartySettlement.lean#L144) 保证后续奖励行不重复推进。 |
+| 沙坑初值与回合开始时最后一个敌人死亡 | `TheInsatiable.cs:68–78,135–137`、`CombatManager.cs:858,954`、`Hook.cs:944–966` | 沙坑按实际变体初始化。滚石击杀最后一敌后，不能把仍会调用的回合开始钩子和已失效的格挡结算一起跳过。 |
+
 ### 战斗搜索
 
 [CombatSearch](../Sts2Model/Run/CombatSearch.lean) 是消费原版动作域的下游算法，不对应原版 AI。解决方案经 [RunSearch](../Sts2Sim/RunSearch.lean) 编码后可从原根重新提交。[`combat_plan_sound`](../Sts2Proofs/CombatSearch.lean#L131)、`combat_search_sound` 与 `combat_check_victory` 只断言成功返回时的执行结果；`combat_check_prefix` 和 `combat_replay_append` 说明可按输入前缀分解。节点或深度耗尽都不是不可胜证明。
@@ -145,7 +157,7 @@
 | 入口 | 参考源或输入 | 能回答的问题 |
 |---|---|---|
 | [Timeline](../Sts2Model/Replay/Timeline.lean) · [TraceCodec](../Sts2Model/Replay/TraceCodec.lean) | `CombatReplay`、`CombatReplayEvent`、`CombatReplayWriter`、`ChecksumTracker`、`NetFullCombatState` | `buildArchive`、`seek`、`forkTimeline`、`switchViewer` 操作 Lean 时间线；`computeStateChecksum` 是模型校验和，不是原生状态等价证明。 |
-| [Wire](../Sts2Model/Replay/TraceCodec/Wire.lean) · [Encode](../Sts2Model/Replay/TraceCodec/Encode.lean) · [Decode](../Sts2Model/Replay/TraceCodec/Decode.lean) · [TraceCodec/Verify](../Sts2Model/Replay/TraceCodec/Verify.lean) | Lean Trace JSON v1 | 线格式、编解码、`verifyTraceChecksums`。`roomDrops` 保留每个接收者的混合掉落顺序；牌的战斗寿命和遗物累计进度独立于可见计数。不同于录制文件；不能从缺少的初始历史推断回合事件，也不能用近似模式做严格验证。 |
+| [Wire](../Sts2Model/Replay/TraceCodec/Wire.lean) · [Encode](../Sts2Model/Replay/TraceCodec/Encode.lean) · [Decode](../Sts2Model/Replay/TraceCodec/Decode.lean) · [TraceCodec/Verify](../Sts2Model/Replay/TraceCodec/Verify.lean) | Lean Trace JSON v1 | 线格式、编解码、`verifyTraceChecksums`。`roomDrops` 保留每个接收者的混合掉落顺序；牌的战斗寿命和遗物累计进度独立于可见计数。不同于录制文件；不能从缺少的初始历史推断回合事件，出牌时不为未知 ID 猜测程序。 |
 | [ReplayWorker](../Sts2Sim/ReplayWorker.lean) · [Session](../Sts2Sim/ReplayWorker/Session.lean) · [Snapshot](../Sts2Sim/ReplayWorker/Snapshot.lean) · [Execution](../Sts2Sim/ReplayWorker/Execution.lean) | `NetCombatCardDb.cs:33–59,105–127`、`PlayCardAction.cs:61–90` | `CombatSession` 保存编号映射；`restoreCombat` / `restoreStep` 从给定起点恢复；`replayCombat` / `runStep` 区分连续战斗与单步。 |
 | [Intents](../Sts2Sim/ReplayWorker/Intents.lean) · [Projection](../Sts2Sim/ReplayWorker/Projection.lean) · [RunProjection](../Sts2Sim/RunProjection.lean) | `MonsterMoveStateMachine`、战斗和局外检查点 | `publishedMove` 与 `checkpointFrame` 观察实际状态，`project` 生成比较视图；不是下一步替换输入。 |
 | [PartyReplay](../Sts2Sim/PartyReplay.lean) · [RunReplay](../Sts2Sim/RunReplay.lean) · [RoomActions](../Sts2Sim/RoomActions.lean) | `RunManager.cs:529–540,911–930,952–1010,1045–1085`、`PlayCardAction.cs:85–89`、`PotionReward.cs:78–91`、`EventSynchronizer.cs:158–193` | 区分投票后、进房前的重载点与中断战斗末态；世界和会话计数分开。 |
