@@ -13,87 +13,74 @@ else:
 Record = dict[str, Any]
 
 
-def try_execute_script_step(
-    client: headless.HeadlessOracleClient,
-    res: Record,
-    step_spec: Record,
-    *,
-    timeout_sec: float | None = None,
-) -> tuple[Record, str] | None:
-    """Attempt to match a guided action_script step against current legal_actions()."""
-    acts = res["legal_actions"]["actions"]
-    kind = step_spec["kind"]
+def _selection(choice: Record, step: Record, plugin: bool) -> Record | None:
+    fields = [k for k in ("option_indices", "combat_card_indices") if k in step]
+    if step.get("skip") is True:
+        return {"skip": True} if not fields and choice["min_select"] == 0 else None
+    if step.get("skip", False) is not False or len(fields) != 1:
+        return None
+    field, = fields
+    indices = step[field]
+    if (not isinstance(indices, list) or not choice["min_select"] <= len(indices) <= choice["max_select"]
+            or any(type(i) is not int or i < 0 for i in indices) or len(set(indices)) != len(indices)):
+        return None
+    opts = choice["options"]
+    if field == "combat_card_indices":
+        if not plugin or not choice["is_combat_pile_choice"] or not set(indices) <= {o["combat_card_index"] for o in opts}:
+            return None
+    elif any(i >= len(opts) for i in indices):
+        return None
+    elif choice["is_combat_pile_choice"]:
+        return {"combat_card_indices": [opts[i]["combat_card_index"] for i in indices]}
+    return {field: indices}
 
+
+def try_execute_action(client: headless.HeadlessOracleClient, res: Record, step: Any, *,
+                       plugin: bool, timeout_sec: float | None = None) -> tuple[Record, str] | None:
+    """Match every supplied selector. An omitted target, but never a stale one, selects the first."""
+    if not isinstance(step, dict):
+        return None
+    kind = step.get("kind")
+    source = "plugin" if plugin else "script"
+    candidates = (a for a in res["legal_actions"]["actions"] if a["kind"] == kind)
     if kind == "answer_choice":
-        choices = [a for a in acts if a["kind"] == "answer_choice"]
-        if not choices:
+        match = next(candidates, None)
+        if match is None or (kwargs := _selection(match["choice"], step, plugin)) is None:
             return None
-        c = choices[0]["choice"]
-        if step_spec.get("skip"):
-            if c["min_select"] > 0:
-                return None
-            return client.step("answer_choice", skip=True, timeout_sec=timeout_sec), "script:answer_choice:skip"
-        opt_indices = step_spec.get("option_indices")
-        if isinstance(opt_indices, list):
-            valid = [i for i in opt_indices if isinstance(i, int) and 0 <= i < len(c["options"])]
-            if len(valid) < c["min_select"] or len(valid) > c["max_select"]:
-                return None
-            if c["is_combat_pile_choice"]:
-                ccis = [c["options"][i]["combat_card_index"] for i in valid]
-                return client.step("answer_choice", combat_card_indices=ccis, timeout_sec=timeout_sec), f"script:answer_choice:{ccis}"
-            return client.step("answer_choice", option_indices=valid, timeout_sec=timeout_sec), f"script:answer_choice:{valid}"
+        label = "skip" if "skip" in kwargs else next(iter(kwargs.values()))
+        return client.step(kind, timeout_sec=timeout_sec, **kwargs), f"{source}:{kind}:{label}"
+    if kind == "end_turn" and next(candidates, None) is not None:
+        return client.step(kind, timeout_sec=timeout_sec), f"{source}:{kind}"
+    if kind not in ("play_card", "use_potion", "discard_potion"):
         return None
-
-    if kind == "play_card":
-        entry_want = str(step_spec.get("entry") or "").strip().upper()
-        plays = [a for a in acts if a["kind"] == "play_card"]
-        pick = next((p for p in plays if not entry_want or p["entry"] == entry_want), None)
-        if pick is None:
-            return None
-        kwargs: Record = {"combat_card_index": pick["combat_card_index"]}
-        if pick["valid_targets"]:
-            t_idx = int(step_spec.get("target_index", 0))
-            if not (0 <= t_idx < len(pick["valid_targets"])):
-                t_idx = 0
-            kwargs["target_id"] = pick["valid_targets"][t_idx]
-        return client.step("play_card", timeout_sec=timeout_sec, **kwargs), f"script:play_card:{pick['entry']}@{pick['combat_card_index']}"
-
-    if kind == "use_potion":
-        entry_want = str(step_spec.get("entry") or "").strip().upper()
-        slot_want = step_spec.get("slot")
-        pots = [a for a in acts if a["kind"] == "use_potion"]
-        pick = next(
-            (
-                p for p in pots
-                if (slot_want is None or p["slot"] == slot_want)
-                and (not entry_want or p["entry"] == entry_want)
-            ),
-            None,
-        )
-        if pick is None:
-            return None
-        kwargs = {"slot": pick["slot"]}
-        if pick["valid_targets"]:
-            t_idx = int(step_spec.get("target_index", 0))
-            if not (0 <= t_idx < len(pick["valid_targets"])):
-                t_idx = 0
-            kwargs["target_id"] = pick["valid_targets"][t_idx]
-        return client.step("use_potion", timeout_sec=timeout_sec, **kwargs), f"script:use_potion:{pick['entry']}@{pick['slot']}"
-
-    if kind == "discard_potion":
-        slot_want = step_spec.get("slot")
-        pots = [a for a in acts if a["kind"] == "discard_potion"]
-        pick = next((p for p in pots if slot_want is None or p["slot"] == slot_want), None)
-        if pick is None:
-            return None
-        return client.step("discard_potion", slot=pick["slot"], timeout_sec=timeout_sec), f"script:discard_potion:{pick['entry']}@{pick['slot']}"
-
-    if kind == "end_turn":
-        if any(a["kind"] == "end_turn" for a in acts):
-            return client.step("end_turn", timeout_sec=timeout_sec), "script:end_turn"
+    play = kind == "play_card"
+    keys = ("hand_index", "combat_card_index") if play and plugin else (() if play else ("slot",))
+    selectors = {k: step[k] for k in keys if k in step}
+    if any(type(i) is not int or i < 0 for i in selectors.values()):
         return None
-
-    return None
+    if "entry" in step:
+        if not isinstance(step["entry"], str):
+            return None
+        selectors["entry"] = step["entry"].strip().upper()
+    if plugin and not selectors and kind != "discard_potion":
+        return None
+    pick = next((a for a in candidates if all(a.get(k) == v for k, v in selectors.items())), None)
+    if pick is None:
+        return None
+    key = "combat_card_index" if play else "slot"
+    kwargs = {key: pick[key]}
+    targets = pick["valid_targets"] if kind != "discard_potion" else []
+    if "target_id" in step:
+        if not plugin or "target_index" in step or type(step["target_id"]) is not int or step["target_id"] not in targets:
+            return None
+        kwargs["target_id"] = step["target_id"]
+    elif targets or "target_index" in step:
+        index = step.get("target_index", 0)
+        if (plugin and "target_index" in step) or type(index) is not int or not 0 <= index < len(targets):
+            return None
+        kwargs["target_id"] = targets[index]
+    label = f"{pick['entry']}@{pick[key]}" if kind != "discard_potion" else pick[key]
+    return client.step(kind, timeout_sec=timeout_sec, **kwargs), f"{source}:{kind}:{label}"
 
 
 def _select_lowest_hp_target(valid_targets: list[int], combat_state: Record | None) -> int:
@@ -304,93 +291,3 @@ def seeded_random_step(
         return client.step("end_turn", timeout_sec=timeout_sec), "rand:end_turn"
 
     return basic_combat_step(client, res, prefer_entries=(), use_potions=use_potions, timeout_sec=timeout_sec)
-
-
-def try_execute_plugin_action(
-    client: headless.HeadlessOracleClient,
-    res: Record,
-    chosen: Any,
-    *,
-    timeout_sec: float | None = None,
-) -> tuple[Record, str] | None:
-    """Validate and execute an action dict returned by a plugin choose_action(); returns None if invalid."""
-    if not isinstance(chosen, dict):
-        return None
-    acts = res["legal_actions"]["actions"]
-    kind = chosen.get("kind")
-
-    if kind == "answer_choice":
-        choices = [a for a in acts if a["kind"] == "answer_choice"]
-        if not choices:
-            return None
-        c = choices[0]["choice"]
-        opts = c["options"]
-        if chosen.get("skip"):
-            if int(c["min_select"]) > 0:
-                return None
-            return client.step("answer_choice", skip=True, timeout_sec=timeout_sec), "plugin:answer_choice:skip"
-        ccis = chosen.get("combat_card_indices")
-        if isinstance(ccis, list) and c["is_combat_pile_choice"]:
-            legal_ccis = {opt["combat_card_index"] for opt in opts}
-            if all(x in legal_ccis for x in ccis) and int(c["min_select"]) <= len(ccis) <= int(c["max_select"]):
-                return client.step("answer_choice", combat_card_indices=ccis, timeout_sec=timeout_sec), f"plugin:answer_choice:{ccis}"
-            return None
-        idxs = chosen.get("option_indices")
-        if isinstance(idxs, list):
-            if all(isinstance(i, int) and 0 <= i < len(opts) for i in idxs) and int(c["min_select"]) <= len(idxs) <= int(c["max_select"]):
-                if c["is_combat_pile_choice"]:
-                    mapped = [opts[i]["combat_card_index"] for i in idxs]
-                    return client.step("answer_choice", combat_card_indices=mapped, timeout_sec=timeout_sec), f"plugin:answer_choice:{mapped}"
-                return client.step("answer_choice", option_indices=idxs, timeout_sec=timeout_sec), f"plugin:answer_choice:{idxs}"
-        return None
-
-    if kind == "play_card":
-        plays = [a for a in acts if a["kind"] == "play_card"]
-        pick = None
-        if "combat_card_index" in chosen:
-            pick = next((p for p in plays if p["combat_card_index"] == chosen["combat_card_index"]), None)
-        elif "hand_index" in chosen:
-            pick = next((p for p in plays if p.get("hand_index") == chosen["hand_index"]), None)
-        elif "entry" in chosen:
-            want = str(chosen["entry"]).strip().upper()
-            pick = next((p for p in plays if p["entry"] == want), None)
-        if pick is None:
-            return None
-        kwargs: Record = {"combat_card_index": pick["combat_card_index"]}
-        if pick["valid_targets"]:
-            tid = chosen.get("target_id")
-            if tid in pick["valid_targets"]:
-                kwargs["target_id"] = tid
-            else:
-                kwargs["target_id"] = pick["valid_targets"][0]
-        return client.step("play_card", timeout_sec=timeout_sec, **kwargs), f"plugin:play_card:{pick['entry']}@{pick['combat_card_index']}"
-
-    if kind == "use_potion":
-        pots = [a for a in acts if a["kind"] == "use_potion"]
-        pick = None
-        if "slot" in chosen:
-            pick = next((p for p in pots if p["slot"] == chosen["slot"]), None)
-        elif "entry" in chosen:
-            want = str(chosen["entry"]).strip().upper()
-            pick = next((p for p in pots if p["entry"] == want), None)
-        if pick is None:
-            return None
-        kwargs = {"slot": pick["slot"]}
-        if pick["valid_targets"]:
-            tid = chosen.get("target_id")
-            kwargs["target_id"] = tid if tid in pick["valid_targets"] else pick["valid_targets"][0]
-        return client.step("use_potion", timeout_sec=timeout_sec, **kwargs), f"plugin:use_potion:{pick['entry']}@{pick['slot']}"
-
-    if kind == "discard_potion":
-        pots = [a for a in acts if a["kind"] == "discard_potion"]
-        pick = next((p for p in pots if chosen.get("slot") is None or p["slot"] == chosen.get("slot")), None)
-        if pick is None:
-            return None
-        return client.step("discard_potion", slot=pick["slot"], timeout_sec=timeout_sec), f"plugin:discard_potion:{pick['entry']}@{pick['slot']}"
-
-    if kind == "end_turn":
-        if any(a["kind"] == "end_turn" for a in acts):
-            return client.step("end_turn", timeout_sec=timeout_sec), "plugin:end_turn"
-        return None
-
-    return None

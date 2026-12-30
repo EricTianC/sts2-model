@@ -232,6 +232,8 @@ def run_chunk(task: Record) -> Record:
                     "finish_steps": exec_info["finish_steps"] if exec_info else 0,
                     "combat_finished": stop_reason == "terminal",
                     "combat_steps": exec_info["combat_steps"] if exec_info else 0,
+                    "script_matched": exec_info["script_matched"] if exec_info else 0,
+                    "script_skipped": exec_info["script_skipped"] if exec_info else 0,
                     "recorded_events": exec_info["recorded_events"] if exec_info else 0,
                     "frames_matched": frames_matched,
                     "frames_total": frames_total,

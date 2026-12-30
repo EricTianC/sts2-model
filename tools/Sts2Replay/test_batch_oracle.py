@@ -17,6 +17,7 @@ from tools.Sts2Replay import (
     recording,
     scenario_execution,
     scenario_fuzz,
+    scenario_policy,
     replay_worker,
     scenario_spec,
 )
@@ -82,6 +83,14 @@ class BatchOracleAndOmpShardsTests(unittest.TestCase):
             )
             self.assertFalse(ok)
             self.assertIn("explore_steps", "; ".join(errors))
+
+        for bad in ({"kind": "play_card", "target_index": True}, {"kind": "play_card", "target_id": 0},
+                    {"kind": "play_card", "entry": "NOT_A_CARD"}, {"kind": "use_potion", "slot": -1},
+                    {"kind": "answer_choice", "option_indices": [1, 1]},
+                    {"kind": "answer_choice", "skip": True, "option_indices": [0]}):
+            ok, errors, _ = scenario_spec.validate_scenario_spec({**valid, "action_script": [bad]}, self.catalog)
+            self.assertFalse(ok, bad)
+            self.assertIn("action_script[0]", "; ".join(errors))
 
         # Unknown card + draw_order exceeding deck + hp > max_hp
         bad = {
@@ -384,6 +393,35 @@ class BatchOracleAndOmpShardsTests(unittest.TestCase):
         client.reset.return_value = _reply({"kind": "end_turn", "turn_number": 1})
         with self.assertRaisesRegex(headless.HeadlessOracleError, "strict action_script"):
             scenario_execution.execute_scenario(client, spec, Path("illegal.sts2rec"))
+
+    def test_strict_script_cannot_shorten_a_choice_or_stop_at_early_lethal(self):
+        client = mock.Mock()
+        client.reset.return_value = _reply(choice={"min_select": 1, "max_select": 2, "is_combat_pile_choice": False,
+                                                 "options": [{"entry": "BASH"}]})
+        spec = dict(id="choice", mode="constructed_combat", character="IRONCLAD", seed="C", strict_script=True,
+                    action_script=[{"kind": "answer_choice", "option_indices": [0, 1]}], max_steps=3)
+        with self.assertRaisesRegex(headless.HeadlessOracleError, "not legal"):
+            scenario_execution.execute_scenario(client, spec, Path("choice.sts2rec"))
+        client.step.assert_not_called()
+        client.reset.return_value = _reply({"kind": "play_card", "entry": "BASH", "combat_card_index": 4,
+                                           "valid_targets": [3, 7]})
+        client.step.return_value = _reply(active=False)
+        spec["action_script"] = [{"kind": "play_card", "entry": "BASH", "target_index": 1}, {"kind": "end_turn"}]
+        with self.assertRaisesRegex(headless.HeadlessOracleError, "stopped after 1/2"):
+            scenario_execution.execute_scenario(client, spec, Path("short.sts2rec"))
+        client.step.assert_called_once()
+        self.assertEqual(client.step.call_args.kwargs["target_id"], 7)
+
+    def test_invalid_explicit_target_never_changes_to_first(self):
+        client = mock.Mock()
+        for kind, key in (("play_card", "combat_card_index"), ("use_potion", "slot")):
+            step = {"kind": kind, "entry": "TEST"}
+            for targets in ([], [8, 9]):
+                reply = _reply({**step, key: 1, "valid_targets": targets})
+                for plugin, selector in ((False, {"target_index": 2}), (True, {"target_id": 4}),
+                                         (False, {"target_index": True}), (True, {"target_id": False})):
+                    self.assertIsNone(scenario_policy.try_execute_action(client, reply, {**step, **selector}, plugin=plugin))
+        client.step.assert_not_called()
 
     def test_plugin_handoff_handles_choice_focus_and_free_card_loop(self) -> None:
         spec = {

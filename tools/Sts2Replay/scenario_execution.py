@@ -141,7 +141,7 @@ def execute_scenario(
             if obs["pending_choice"] is None:
                 finish_plays += 1
         elif script_idx < len(script):
-            stepped = scenario_policy.try_execute_script_step(client, res, script[script_idx], timeout_sec=t_rem)
+            stepped = scenario_policy.try_execute_action(client, res, script[script_idx], plugin=False, timeout_sec=t_rem)
             if stepped is not None:
                 script_idx += 1
                 script_matched += 1
@@ -167,7 +167,7 @@ def execute_scenario(
                 chosen = None
             t_rem = _remaining_timeout(deadline, sid, scenario_timeout_sec)
             if chosen is not None:
-                stepped = scenario_policy.try_execute_plugin_action(client, res, chosen, timeout_sec=t_rem)
+                stepped = scenario_policy.try_execute_action(client, res, chosen, plugin=True, timeout_sec=t_rem)
             if stepped is None:
                 plugin_fallbacks += 1
 
@@ -195,6 +195,8 @@ def execute_scenario(
         obs = res["observation"]
 
     exported = client.export_trace(path=trace_path, timeout_sec=_remaining_timeout(deadline, sid, scenario_timeout_sec))
+    if strict_script and script_matched != len(script):
+        raise headless.HeadlessOracleError(f"{sid}: strict action_script stopped after {script_matched}/{len(script)} steps")
     out: Record = {
         "nav_steps": nav_steps,
         "combat_steps": len(actions_taken),

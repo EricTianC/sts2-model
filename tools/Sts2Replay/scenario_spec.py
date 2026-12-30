@@ -127,6 +127,40 @@ def explore_steps(spec: Record, max_steps: int) -> int:
     return max_steps
 
 
+_SCRIPT_FIELDS = {
+    "play_card": {"entry", "target_index"},
+    "use_potion": {"entry", "slot", "target_index"},
+    "discard_potion": {"entry", "slot"},
+    "answer_choice": {"skip", "option_indices"},
+    "end_turn": set(),
+}
+
+
+def _script_error(step: Any, catalog: Record) -> str | None:
+    kind = step.get("kind") if isinstance(step, dict) else None
+    if not isinstance(kind, str) or kind not in _SCRIPT_FIELDS:
+        return "invalid kind"
+    if step.keys() - _SCRIPT_FIELDS[kind] - {"kind"}:
+        return f"unexpected field for {kind}"
+    for name in ("slot", "target_index"):
+        if name in step and (type(step[name]) is not int or step[name] < 0):
+            return f"invalid {name}"
+    if "entry" in step:
+        pool = "cards" if kind == "play_card" else "potions"
+        if not isinstance(step["entry"], str) or step["entry"].strip().upper() not in catalog[pool]:
+            return f"unknown {pool} entry"
+    if kind == "answer_choice":
+        if step.get("skip") is True:
+            if "option_indices" in step:
+                return "skip cannot select options"
+        else:
+            indices = step.get("option_indices")
+            if (step.get("skip", False) is not False or not isinstance(indices, list)
+                    or any(type(i) is not int or i < 0 for i in indices) or len(set(indices)) != len(indices)):
+                return "expected distinct nonnegative option_indices or skip"
+    return None
+
+
 def validate_scenario_spec(spec: Any, catalog: Record) -> tuple[bool, list[str], Record | None]:
     """Strictly validate a sts2.scenario-spec.v1 object against the v0.115.0 catalog."""
     errors: list[str] = []
@@ -294,10 +328,9 @@ def validate_scenario_spec(spec: Any, catalog: Record) -> tuple[bool, list[str],
         if not isinstance(action_script, list):
             errors.append("'action_script' must be a list")
         else:
-            allowed_kinds = {"play_card", "use_potion", "discard_potion", "end_turn", "answer_choice"}
             for idx, st in enumerate(action_script):
-                if not isinstance(st, dict) or st.get("kind") not in allowed_kinds:
-                    errors.append(f"action_script[{idx}] invalid kind (expected one of {sorted(allowed_kinds)})")
+                if error := _script_error(st, catalog):
+                    errors.append(f"action_script[{idx}] {error}")
 
     max_steps = spec.get("max_steps", 80)
     if type(max_steps) is not int or not (1 <= max_steps <= 250):
