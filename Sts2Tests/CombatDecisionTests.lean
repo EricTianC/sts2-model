@@ -52,9 +52,15 @@ private def handPreflight : Except String Bool := do
   let stale := ExpeditionCombatInput.playCard 11 (some 200)
   -- A recorded queued play still consumes an ID when the card has become unaffordable.
   let cancelled ← defend.step env 1 (.playCard 11 (some 200)) (queued := true)
+  let moved ← defend.step env 1 (.playCard 12 none) (queued := true)
+  let dead := { d with combat.enemies := d.combat.enemies.map fun (c : Creature) => { c with currentHp := 0 } }
+  let target ← dead.step env 1 (.playCard 10 (some 200)) (queued := true)
   return view.actions == [.playCard 10 (some 200), stale, .playCard 12, .playCard 15 (some 102), .endTurn] &&
     !(CombatDecision.project defend env 1).canSubmit stale && !(CombatDecision.submit defend env 1 stale).isOk &&
-    cancelled.queues.nextActionId == defend.queues.nextActionId + 1 && cancelled.combat == defend.combat
+    [cancelled, moved].all (fun q => q.queues.nextActionId == defend.queues.nextActionId + 1 &&
+      q.combat == defend.combat && q.queues.queues.all (·.actions.isEmpty)) &&
+    target.queues.nextActionId == d.queues.nextActionId + 1 && target.combat == dead.combat &&
+    !(dead.step env 1 (.playCard 10 (some 200))).isOk && !(defend.step env 1 (.playCard 12 none)).isOk
 
 private def readiness : Except String Bool := do
   let d := (← first 2 (.standard 10)).toDriver

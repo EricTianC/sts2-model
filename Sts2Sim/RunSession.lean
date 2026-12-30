@@ -299,8 +299,14 @@ private def submit (session : Session) (input : Json) : Except String (Session �
     return ← settle t none session.combatIndex session.saved
   if kind == "play_cards" then
     let plays : List Json ← field input "plays"
-    unless input == Json.mkObj [("kind", toJson kind), ("plays", toJson plays)] do throw "invalid play queue"
-    let t ← point.submitQueue rules 0 (← plays.mapM (decode session.options))
+    fieldsOnly input ["kind", "plays", "end_turn_after"]
+    -- The native executor inserts End on this history callback. Lean replays
+    -- the admitted click at the action boundary, not the recorder's animation clock.
+    let endTurn := (input.getObjVal? "end_turn_after").isOk
+    if endTurn then
+      let ordinal : Nat ← field input "end_turn_after"
+      unless 0 < ordinal && ordinal ≤ 2147483647 do throw "invalid end turn history ordinal"
+    let t ← point.submitQueue rules 0 (← plays.mapM (decode session.options)) endTurn
     return ← settle t session.fight session.combatIndex session.saved
   let a ← decode session.options input
   let saved := match a with | .room (.map c) => some (point.run, c) | _ => session.saved

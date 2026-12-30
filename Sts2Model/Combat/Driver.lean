@@ -197,9 +197,15 @@ def step (s : Driver) (env : EffectEnv) (pid : PlayerId) (payload : ReplayAction
   let deferAutomatic := cs.players.length > 1
   let r ← match action.payload with
     | .playCard id target =>
-        let some card := pcs.piles.hand.find? (·.instanceId == id) | throw "card instance is not in hand"
+        -- PlayCardAction.cs:63–90. Admission was checked at enqueue time.
+        -- A preceding action can move the card or kill its target.
+        let some card := pcs.piles.hand.find? (·.instanceId == id) | do
+          if !queued then throw "card instance is not in hand"
+          return { s with queues := qs.popAction action.actionId }
         let targetType := (env.behaviorReg cs card.modelId).cardTargetType cs card
-        unless legalTarget cs p targetType target do throw s!"invalid target for {card.modelId.entry}"
+        unless legalTarget cs p targetType target do
+          if !queued then throw s!"invalid target for {card.modelId.entry}"
+          return { s with queues := qs.popAction action.actionId }
         let some spec := env.cardEffect card | throw s!"unmodeled card: {card.modelId.entry}"
         if spec.isOpaque then throw s!"unmodeled card operation: {card.modelId.entry}"
         let r := execPlayCardHeadless (executable env) cs p.playerId id

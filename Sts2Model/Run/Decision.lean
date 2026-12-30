@@ -127,24 +127,40 @@ def submit (s : DecisionPoint) (rules : DecisionRules) (slot : Nat) (input : Pla
 
 /-- PlayCardAction.cs:61–90. Admission precedes execution: two clicks made
     before the first effect settles must each be presently legal. The queued
-    play is rechecked in the new state, where it can cancel and consume an ID. -/
-def submitQueue (s : DecisionPoint) (rules : DecisionRules) (slot : Nat) (plays : List PlayerAction) :
-    Except String Transition := do
+    play is rechecked in the new state, where it can cancel and consume an ID.
+    The final click can also be EndPlayerTurnAction during the last play. -/
+def submitQueue (s : DecisionPoint) (rules : DecisionRules) (slot : Nat) (plays : List PlayerAction)
+    (endTurn : Bool := false) : Except String Transition := do
   let .combat battle := s | throw "card queue outside combat"
   let ob ← s.observe rules.env slot
-  unless plays.length ≥ 2 && plays.all ob.domain.admits do throw "unavailable card queue"
+  unless plays.length ≥ (if endTurn then 1 else 2) && plays.all ob.domain.admits &&
+    (!endTurn || ob.domain.admits (.combat .endTurn)) do throw "unavailable card queue"
   let pairs ← plays.mapM fun a => do
     let .combat (.playCard cid target) := a | throw "not a card play"
     pure (cid, target)
   let ids := pairs.map Prod.fst
   unless ids.eraseDups.length == ids.length do throw "duplicate card in queue"
   let mut driver := battle.toDriver
+  let turn := fun (d : Driver) => ((d.combat.findPlayer ob.player).bind (·.combatState)).map (·.turnNumber)
   for (card, target) in pairs do
-    if driver.outcome != .ongoing then break
+    if driver.outcome != .ongoing then
+      -- CombatEnded cancels the admitted tail; IDs survive room settlement.
+      let (qs, _, _) := driver.queues.enqueue ob.player .combatPlayPhaseOnly true true (.playCard card target)
+      driver := { driver with queues := qs }
+    else
+      unless driver.pending.isEmpty do throw "queue interrupted by selection"
+      let queued ← driver.step rules.env ob.player (.playCard card target) true
+      driver ← queued.runToInput rules.env
+  if endTurn then
     unless driver.pending.isEmpty do throw "queue interrupted by selection"
-    let queued ← driver.step rules.env ob.player (.playCard card target) true
-    driver ← queued.runToInput rules.env
+    if driver.outcome != .ongoing || turn driver != turn battle.toDriver then
+      -- EndPlayerTurnAction.cs:29–44 ignores a click from an earlier turn.
+      let (qs, id, _) := driver.queues.enqueue ob.player .combatPlayPhaseOnly true false (.endPlayerTurn true)
+      driver := { driver with queues := qs.popAction id }
+    else
+      driver ← ExpeditionCombatInput.endTurn.apply driver rules.env ob.player
   return { point := ← afterCombat rules.env { battle with toDriver := driver } }
+
 /-- One shared operation joins the complete ballot in native seat order. -/
 def ballot (s : DecisionPoint) (rules : DecisionRules) (votes : List (RoomAction × Option (List Nat))) :
     Except String Transition := do
