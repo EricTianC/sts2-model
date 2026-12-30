@@ -1,4 +1,6 @@
 """False-positive guards for the cross-origin evidence ledger."""
+import csv
+from io import StringIO
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -65,7 +67,7 @@ class FidelityTests(unittest.TestCase):
     def test_party_replay_uses_resolved_tutor_not_the_grant_or_an_earlier_grade(self):
         collector = facts.PartyFacts(1)
         play = dict(step=4, source=0, resumed=8, upgrade=1, teammates=[{'seat': 1}])
-        collector.plays({'cards': {'TUTOR': {'plays': [play]}}})
+        collector.plays({'cards': {'TUTOR': {'plays': [play]}}, 'events': []})
         source = cov._Source('party', 'id', 'test', 'hash', 'TRUNCATED', tuple(collector.facts[0].items()))
         result = cov._render((source,))
         item = result['items']['cards']['TUTOR']
@@ -73,6 +75,28 @@ class FidelityTests(unittest.TestCase):
         self.assertNotIn('base', item['matched'])
         self.assertNotIn('L6', item['levels'])
         self.assertIn('L5', item['levels'])
+
+    def test_scroll_requires_a_committed_selection_or_skip(self):
+        collector = facts.PartyFacts(1)
+        choice = dict(kind='MASSIVE_SCROLL', step=3, source=0)
+        collector.plays(dict(cards={}, events=[choice]))
+        self.assertEqual(collector.facts[0], {})
+        collector.plays(dict(cards={}, events=[dict(choice, resolved=4, picked=[]),
+                                               dict(choice, resolved=6, picked=[['FADE', 0]])]))
+        self.assertEqual({f.branch: n for f, n in collector.facts[0].items()}, {'scroll_skip': 4, 'scroll_pick': 6})
+
+    def test_public_index_keeps_party_step_and_isolated_claims_distinct(self):
+        report = dict(traces={'hash': dict(origin='party', path='/private/game')},
+                      items=dict(relics={'CIRCLET': dict(levels=['L0', 'L1'], marker_probe=dict(copies=2)),
+                                         'MASSIVE_SCROLL': dict(levels=['L0', 'L1'], party={'scroll_pick': ['hash', 7]})}),
+                      missing_branches=dict(relics={'CIRCLET': ['state_change']}))
+        output = StringIO()
+        fidelity._matrix(report, output)
+        self.assertNotIn('/private', output.getvalue())
+        marker, scroll = csv.DictReader(output.getvalue().splitlines(), dialect='excel-tab')
+        self.assertEqual((marker['isolated'], marker['missing'], marker['example']), ('passives', 'state_change', ''))
+        self.assertEqual((scroll['example'], scroll['origin'], scroll['sha256#position']),
+                         ('party:scroll_pick', 'party', 'hash#7'))
 
     def test_stale_or_incomplete_batches_are_not_smaller_successes(self):
         with TemporaryDirectory() as tmp:

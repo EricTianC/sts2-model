@@ -5,6 +5,8 @@ from functools import cache
 import re
 
 from . import monster_moves, protocol, run_coverage as cov, scenario_spec
+from .card_facets import CardFacets
+from .power_facets import PowerFacets
 
 
 @cache
@@ -30,6 +32,8 @@ class Facts:
         self.encounters: dict[str, int] = {}
         self.moves = monster_moves.MoveLedger()
         self.riders: dict[int, str] = {}
+        self.cards = CardFacets()
+        self.powers = PowerFacets()
 
     def _mark(self, family: str, entry: str, kind: str, value: str, seq: int):
         if entry not in catalog()[family]:
@@ -48,6 +52,8 @@ class Facts:
 
     def row(self, row: dict):
         seq, kind = row['seq'], row['event_kind']
+        self.cards.row(row)
+        self.powers.row(row)
         for item in row.get('model_signals', ()):
             self._signal(item, seq)
         if kind == 'combat_setup':
@@ -88,6 +94,10 @@ class Facts:
                                 self.riders[iid] = protocol.tinker_rider(card)
 
     def frames(self, frames: list[dict], *, battle: bool):
+        self.cards.finish(frames, battle=battle)
+        for family, data in (('cards', self.cards), ('powers', self.powers)):
+            for (entry, branch), seq in data.first.items():
+                self._mark(family, entry, 'mechanisms', branch, seq)
         for frame in frames:
             view = frame['observed']
             if battle:
@@ -136,6 +146,11 @@ class PartyFacts:
         self.previous = current
 
     def plays(self, report: dict):
+        for event in report['events']:
+            if event['kind'] == 'MASSIVE_SCROLL' and 'resolved' in event:
+                branch = 'scroll_pick' if event['picked'] else 'scroll_skip'
+                self.facts[event['source']].setdefault(cov._Fact('relics', 'MASSIVE_SCROLL', 'party', branch),
+                                                      event['resolved'])
         for entry, card in report['cards'].items():
             for play in card['plays']:
                 facts = self.facts[play['source']]
@@ -159,6 +174,12 @@ def relic_evidence(row: dict) -> set[str]:
         kinds.add('state_change')
     if row.get('paired'):
         kinds.add('paired')
+    if row.get('combat_probe'):
+        kinds.add('combat_probe')
+    if row.get('native_probe'):
+        kinds.add('native_probe')
+    if row.get('party'):
+        kinds.add('party')
     return kinds
 
 
