@@ -339,7 +339,7 @@ private def checkTheHuntAndRewards : Bool :=
       next == (beforeGold.nextInt 1).2 && next' == next
   twoOk && minionOk && reOk && expOk && ordered
 
-private def checkGrandFinalePaperKraneCunningPotion : Bool :=
+private def checkGrandFinalePaperKraneCunningPotion : Bool := Id.run do
   let gf := mkCard! "GRAND_FINALE" 1 10
   let filler := mkCard! "DEFEND_SILENT" 1 20
   let csNonEmpty := mkState 4242 [mkSilentPlayer 1 101 3 [gf] [filler]] [mkSilentCreature 101 1] [mkEnemy 200 80]
@@ -362,10 +362,10 @@ private def checkGrandFinalePaperKraneCunningPotion : Bool :=
   let csPot := mkState 4242
     [mkSilentPlayer 1 101 3 [] [] [] [] [] [some { modelId := ModelId.mkPotion "CUNNING_POTION" }]]
     [mkSilentCreature 101 1] [mkEnemy 200 80]
-  let (afterPot, used, _, _, _, _) := execUsePotionHeadless vanillaEffectEnv csPot 1 0 (some 101)
+  let .ok { combat := afterPot, .. } := execUsePotionHeadless vanillaEffectEnv csPot 1 0 (some 101) | return false
   let potShivs := (playerPiles afterPot).hand.filter (·.modelId == ModelId.mkCard "SHIV")
-  let potOk := used && potShivs.length == 3 && potShivs.all (fun c => c.upgradeLevel == 1 && c.baseDamage == Dec.ofInt 6)
-  gfOk && kraneOk && potOk
+  let potOk := potShivs.length == 3 && potShivs.all (fun c => c.upgradeLevel == 1 && c.baseDamage == Dec.ofInt 6)
+  return gfOk && kraneOk && potOk
 
 private def checkSilentCardPowers : Bool :=
   -- 1. FLANKING_POWER

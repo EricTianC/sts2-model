@@ -3079,36 +3079,6 @@ def fillOpenPotionSlotsOutOfCombat : EffectM Unit := do
         setCombat cs2
         if !ok then break
 
-/-- Execute an `EffectM Unit` synchronously for potions, monster moves, and direct tests.
-    Automatic card choices run inline; non-automatic choices stop cleanly. -/
-def runSync (ctx : EffectCtx) (st : EffectState) (eff : EffectM Unit) (fuel : Nat := 128) :
-    Except String EffectState :=
-  let rec drive : Nat → EffectStep Unit → Except String EffectState
-    | 0, s => match s with
-        | .done _ st' => .ok st'
-        | .fail msg _ => .error msg
-        | .awaitChoice _ st' _ => .ok st'
-        | .autoPlay _ _ _ _ _ st' _ => .ok st'
-    | _ + 1, .done _ st' => .ok st'
-    | _ + 1, .fail msg _ => .error msg
-    | n + 1, .awaitChoice req st' k =>
-        let cs := st'.combat
-        let reg := ctx.behaviorReg cs
-        let actorAlive := ((cs.findPlayer req.chooser).bind (fun p => cs.findCreature p.creatureId)).any Creature.isAlive
-        if !cs.isInProgress || cs.isEnding || isCombatEnding cs reg || !actorAlive then
-          drive n (k [] ctx st')
-        else
-          let ids := req.action.candidates reg ctx.upgradeSpec cs req.chooser
-          let isOffered := match req.action with | .chooseOfferedCard .. => true | _ => false
-          if !isOffered && automaticCardChoice ids req.minimum req.maximum then
-            let (next, hist) := (applyCardChoice cs ctx.behaviorReg ctx.upgradeSpec req.chooser req.action ids).toOption.getD (cs, [])
-            let stNext := { st' with combat := next, history := st'.history ++ hist }
-            drive n (k ids ctx stNext)
-          else drive n (k [] ctx st')
-    | n + 1, .autoPlay _ _ _ _ _ st' k =>
-        drive n (k ctx st')
-  drive fuel (eff ctx st)
-
 end EffectM
 
 end Sts2Model.Combat

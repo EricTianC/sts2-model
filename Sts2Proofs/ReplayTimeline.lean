@@ -580,12 +580,14 @@ theorem resolvePotionTarget_rejects_dead_player (cs : CombatState) (owner id : C
     resolvePotionTarget cs owner .anyPlayer (some id) = none := by
   simp [resolvePotionTarget, hTarget, hDead]
 
-theorem execUsePotionHeadless_unmodeled_preserves_state (env : EffectEnv) (cs : CombatState)
+theorem unmodeled_potion_rejected_without_consumption (env : EffectEnv) (cs : CombatState)
     (pid : PlayerId) (p : Player) (slot : Nat) (pot : PotionInstance) (target : Option CreatureId)
     (hp : cs.findPlayer pid = some p) (hs : p.potions[slot]? = some (some pot))
     (hu : env.potionEffect pot.modelId = none) :
-    (execUsePotionHeadless env cs pid slot target).1 = cs := by
-  simp [execUsePotionHeadless, execUsePotionResumable, hp, hs, hu] <;> split <;> rfl
+    (execUsePotionResumable env cs pid slot target).combat = cs ∧
+    (execUsePotionHeadless env cs pid slot target).isOk = false := by
+  simp [execUsePotionHeadless, execUsePotionResumable, hp, hs, hu, HeadlessCardResult.requireComplete,
+    Except.isOk, Except.toBool]
 
 theorem execUsePotionResumable_rejects_automatic (env : EffectEnv) (cs : CombatState)
     (pid : PlayerId) (p : Player) (slot : Nat) (pot : PotionInstance) (prog : PotionProgram)
@@ -595,6 +597,24 @@ theorem execUsePotionResumable_rejects_automatic (env : EffectEnv) (cs : CombatS
     let res := execUsePotionResumable env cs pid slot target
     res.accepted = false ∧ res.combat = cs := by
   simp [execUsePotionResumable, hp, hs, he, hAuto]
+
+/-- Success preserves the entire receipt and rules out even a remote branch
+    left over after the owner completed its own queue. -/
+theorem requireComplete_ok_iff (r out : HeadlessCardResult) :
+    r.requireComplete = .ok out ↔
+      r.accepted = true ∧ r.error = none ∧ r.pending = none ∧ r.branches = [] ∧ r = out := by
+  cases he : r.error <;> cases hp : r.pending <;> cases hb : r.branches <;>
+    simp [HeadlessCardResult.requireComplete, he, hp, hb]
+  split <;> simp [*]
+
+theorem requireComplete_reports_chooser (r : HeadlessCardResult) (p : PendingCardChoice)
+    (clean : r.error = none) (waiting : r.pending = some p ∨ r.pending = none ∧ r.branches.head? = some p) :
+    r.requireComplete = .error s!"missing card choice for player {p.chooser}, choice {p.choiceId}" := by
+  rcases waiting with first | ⟨idle, branch⟩
+  · simp [HeadlessCardResult.requireComplete, clean, first]
+  · cases hb : r.branches <;> simp [hb] at branch
+    subst p
+    simp [HeadlessCardResult.requireComplete, clean, idle, hb]
 
 theorem fairyInABottle_shouldDie_false_for_owner (cs : CombatState) (ctx : ListenerCtx) (creature : Creature)
     (hOwner : ctx.ownerId = some creature.id) :

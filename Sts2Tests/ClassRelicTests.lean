@@ -383,13 +383,13 @@ private def testOcarina : Bool :=
   let cs2 := mkState [p2] [mkAlly 101 1 "FOOL" 70 70] [mkEnemy 200]
   let r2 := setupPlayerTurn cs2 (vanillaBehaviorRegistry cs2) 1 0
   match r1, r2 with
-  | .ok s1, .ok s2 =>
+  | .ok s1, .ok s2 => Id.run do
       let hand1 := (playerPiles s1 1).hand
-      let (afterSong, used, _, _, _, _) := execUsePotionHeadless vanillaEffectEnv s1 1 0 none
+      let .ok { combat := afterSong, .. } := execUsePotionHeadless vanillaEffectEnv s1 1 0 none | return false
       let reg := vanillaBehaviorRegistry afterSong
-      hand1.length == 1 && hand1.all (·.hasTag .ki) &&
+      return hand1.length == 1 && hand1.all (·.hasTag .ki) &&
         s1.combatCardGenerationRng.map (·.counter) == some 1 &&
-        used && afterSong.combatCardGenerationRng.map (·.counter) == some 4 &&
+        afterSong.combatCardGenerationRng.map (·.counter) == some 4 &&
         (playerPiles afterSong 1).hand.map (fun c => (c.modelId.entry, effectiveEnergyCost afterSong reg c)) ==
           [("KI_WHIP", 1), ("WAH_CHO", 0), ("WAH_CHO", 0), ("KI_WHIP", 0)] &&
         (playerPiles s2 1).hand.isEmpty && s2.combatCardGenerationRng == cs2.combatCardGenerationRng

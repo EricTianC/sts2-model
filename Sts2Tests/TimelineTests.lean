@@ -340,7 +340,7 @@ def tl_12_lifecycle_thorns_plating_ritual_and_orbs : Bool := Id.run do
     (cs2.findCreature 101).map (·.getPowerAmount (ModelId.mkPower "PLATING_POWER")) == some 1
   return okR1 && okR2
 
-def tl_13_tier2_card_and_potion_effects_and_upgrade : Bool :=
+def tl_13_tier2_card_and_potion_effects_and_upgrade : Bool := Id.run do
   let cP1 : Creature :=
     { id := 101, modelId := ModelId.mkCharacter "SILENT", side := .player, playerId := some 1
     , currentHp := 70, maxHp := 70 }
@@ -362,9 +362,9 @@ def tl_13_tier2_card_and_potion_effects_and_upgrade : Bool :=
   let upg := execPlayCardHeadless vanillaEffectEnv cs0 1 1002 (some 200)
   let (csBase, okB) := (base.combat, base.accepted && base.pending.isNone)
   let (csUpg, okU) := (upg.combat, upg.accepted && upg.pending.isNone)
-  let (csPot1, okP1, _, _, _, _) := execUsePotionHeadless vanillaEffectEnv csBase 1 0 none
-  let (csPot2, okP2, _, _, _, _) := execUsePotionHeadless vanillaEffectEnv csPot1 1 1 (some 200)
-  okB && okU && okP1 && okP2 &&
+  let .ok first := execUsePotionHeadless vanillaEffectEnv csBase 1 0 none | return false
+  let .ok { combat := csPot2, .. } := execUsePotionHeadless vanillaEffectEnv first.combat 1 1 (some 200) | return false
+  return okB && okU &&
   (csBase.findCreature 200).map (·.currentHp) == some 72 &&
   (csBase.findCreature 200).map (·.getPowerAmount (ModelId.mkPower "WEAK_POWER")) == some 1 &&
   (csUpg.findCreature 200).map (·.currentHp) == some 70 &&
@@ -690,23 +690,23 @@ def tl_26_reptile_trinket_tracks_the_potion_owner : Bool := Id.run do
     { p with relics := [{ modelId := ModelId.mkRelic "REPTILE_TRINKET" }],
              potions := [pot "STRENGTH_POTION", pot "FIRE_POTION"] }
   let combat := combat.updatePlayer 2 fun p => { p with potions := [pot "BLOCK_POTION"] }
-  let (allyUsed, allyOk, _, _, _, _) := execUsePotionHeadless vanillaEffectEnv combat 2 0 (some 102)
-  let (drank, ownOk, _, _, _, _) := execUsePotionHeadless vanillaEffectEnv allyUsed 1 0 (some 101)
+  let .ok { combat := allyUsed, .. } := execUsePotionHeadless vanillaEffectEnv combat 2 0 (some 102) | return false
+  let .ok { combat := drank, .. } := execUsePotionHeadless vanillaEffectEnv allyUsed 1 0 (some 101) | return false
   let str := ModelId.mkPower "STRENGTH_POWER"
   let temp := ModelId.mkPower "REPTILE_TRINKET_POWER"
   let bash := execPlayCardHeadless vanillaEffectEnv drank 1 sampleBashCard.instanceId (some 200)
   let .ok (expired, _, _, _, _) := execEnemyTurnHeadless vanillaEffectEnv bash.combat | return false
   let lethal := combat.updateCreature 200 fun c => { c with currentHp := 17 }
-  let (won, lethalOk, hist, _, _, outcome) := execUsePotionHeadless vanillaEffectEnv lethal 1 1 (some 200)
-  return allyOk && ownOk && bash.accepted && lethalOk && outcome == .victory &&
+  let .ok won := execUsePotionHeadless vanillaEffectEnv lethal 1 1 (some 200) | return false
+  return bash.accepted && won.outcome == .victory &&
     (allyUsed.findCreature 101).any (fun c => !c.hasPower temp) &&
     (allyUsed.findCreature 102).any (fun c => c.block == 12 && !c.hasPower temp) &&
     (drank.findPlayer 1).any (fun p => p.potions == [none, pot "FIRE_POTION"]) &&
     (drank.findCreature 101).any (fun c => c.getPowerAmount str == 5 && c.getPowerAmount temp == 3) &&
     (bash.combat.findCreature 200).any (·.currentHp == 21) &&
     (expired.findCreature 101).any (fun c => c.getPowerAmount str == 2 && !c.hasPower temp) &&
-    (won.findCreature 101).any (fun c => !c.hasPower str && !c.hasPower temp) &&
-    hist.map (·.kindName) == ["DamageReceived", "PotionUsed"]
+    (won.combat.findCreature 101).any (fun c => !c.hasPower str && !c.hasPower temp) &&
+    won.history.map (·.kindName) == ["DamageReceived", "PotionUsed"]
 
 def tl_27_unmodeled_potion_halts_without_consuming : Bool := Id.run do
   let some combat := sampleCoopInit.combat | return false
@@ -727,14 +727,14 @@ def tl_28_potion_recipient_is_not_the_owner : Bool := Id.run do
   let combat := combat.updatePlayer 1 fun p =>
     { p with relics := [{ modelId := ModelId.mkRelic "REPTILE_TRINKET" }],
              potions := [pot "RADIANT_TINCTURE", pot "FIRE_POTION", pot "FOCUS_POTION"] }
-  let (buffed, used, _, _, _, _) := execUsePotionHeadless vanillaEffectEnv combat 1 0 (some 102)
-  let (cancelled, invalid, _, _, _, _) := execUsePotionHeadless vanillaEffectEnv buffed 1 1 (some 102)
-  let (afterFocus, focused, _, _, _, _) := execUsePotionHeadless vanillaEffectEnv cancelled 1 2 (some 102)
+  let .ok { combat := buffed, .. } := execUsePotionHeadless vanillaEffectEnv combat 1 0 (some 102) | return false
+  let cancelled := execUsePotionResumable vanillaEffectEnv buffed 1 1 (some 102)
+  let .ok { combat := afterFocus, .. } := execUsePotionHeadless vanillaEffectEnv cancelled.combat 1 2 (some 102) | return false
   let temp := ModelId.mkPower "REPTILE_TRINKET_POWER"
   let hasPowerFrom := fun (cs : CombatState) cid power amount applier =>
     ((cs.findCreature cid).bind fun c => c.getPower (ModelId.mkPower power)).any
       (fun p => p.amount == amount && p.applierId == some applier)
-  return used && !invalid && cancelled == buffed && focused &&
+  return !cancelled.accepted && !cancelled.requireComplete.isOk && cancelled.combat == buffed &&
     ((afterFocus.findPlayer 1).bind (·.combatState)).any (·.energy == 3) &&
     ((afterFocus.findPlayer 2).bind (·.combatState)).any (·.energy == 4) &&
     hasPowerFrom afterFocus 102 "RADIANCE_POWER" 3 101 &&
@@ -813,7 +813,7 @@ def tl_30_buffer_consumes_only_real_hp_loss : Bool := Id.run do
     { p with relics := [{ modelId := ModelId.mkRelic "TUNGSTEN_ROD" }],
              potions := [some { modelId := ModelId.mkPotion "LUCKY_TONIC" }] }
   let combat := combat.updateCreature 101 fun c => { c with block := 5 }
-  let (prepared, used, _, _, _, _) := execUsePotionHeadless vanillaEffectEnv combat 1 0 none
+  let .ok { combat := prepared, .. } := execUsePotionHeadless vanillaEffectEnv combat 1 0 none | return false
   let strike := fun (cs : CombatState) (amount : Dec) =>
     Sts2Model.Command.damageSingleTarget cs (vanillaEffectEnv.behaviorReg cs) 101 amount
       DamageProps.monsterMove (some 200) none
@@ -825,7 +825,7 @@ def tl_30_buffer_consumes_only_real_hp_loss : Bool := Id.run do
   let buffer := ModelId.mkPower "BUFFER_POWER"
   let check := fun (cs : CombatState) hp stacks =>
     (cs.findCreature 101).any (fun c => c.currentHp == hp && c.getPowerAmount buffer == stacks)
-  return used && results.any (fun r => r.receiverId == 101 && r.wasFullyBlocked && r.blockedDamage == 5) &&
+  return results.any (fun r => r.receiverId == 101 && r.wasFullyBlocked && r.blockedDamage == 5) &&
     check rod 80 1 && check fractional 80 1 && check buffered 80 0 && check hit 74 0
 
 def tl_31_health_effects_track_recipient_and_card_source : Bool := Id.run do
@@ -845,14 +845,14 @@ def tl_31_health_effects_track_recipient_and_card_source : Bool := Id.run do
       combatState := some { energy := 3, piles.hand := [flame], piles.draw := drawn } }
   let combat := combat.updateCreature 101 fun c => { c with block := 9 }
   let combat := combat.updateCreature 102 fun c => { c with currentHp := 50, maxHp := 72 }
-  let (juiced, usedFruit, _, _, _, _) := execUsePotionHeadless vanillaEffectEnv combat 1 0 (some 102)
-  let (healed, usedBlood, _, _, _, _) := execUsePotionHeadless vanillaEffectEnv juiced 1 1 (some 102)
-  let (armed, usedTonic, _, _, _, _) := execUsePotionHeadless vanillaEffectEnv healed 1 2 none
-  let played := execPlayCardHeadless vanillaEffectEnv armed 1 flame.instanceId none
+  let .ok juiced := execUsePotionHeadless vanillaEffectEnv combat 1 0 (some 102) | return false
+  let .ok healed := execUsePotionHeadless vanillaEffectEnv juiced.combat 1 1 (some 102) | return false
+  let .ok armed := execUsePotionHeadless vanillaEffectEnv healed.combat 1 2 none | return false
+  let played := execPlayCardHeadless vanillaEffectEnv armed.combat 1 flame.instanceId none
   let doomed := combat.updateCreature 101 fun c => { c with currentHp := 2, maxHp := 2 }
   let died := execPlayCardHeadless vanillaEffectEnv doomed 1 flame.instanceId none
-  return usedFruit && usedBlood && usedTonic && played.accepted &&
-    (healed.findCreature 102).any (fun c => c.currentHp == 70 && c.maxHp == 77) &&
+  return played.accepted &&
+    (healed.combat.findCreature 102).any (fun c => c.currentHp == 70 && c.maxHp == 77) &&
     (played.combat.findCreature 101).any (fun c =>
       c.currentHp == 78 && c.maxHp == 78 && c.block == 9 && c.getPowerAmount (ModelId.mkPower "BUFFER_POWER") == 1) &&
     played.attributions.any (fun a => a.cardModelId == some flame.modelId && a.dealerId == some 101 &&

@@ -391,14 +391,14 @@ private def testBeltBuckle : Bool :=
             [.procurePotion 1 (ModelId.mkPotion "FIRE_POTION")]
           let dex2 := (findCreature csProc 101).getPowerAmount (ModelId.mkPower "DEXTERITY_POWER")
           let sWithPot := { s1 with battle := s1.battle.map fun (d : Sts2Model.Combat.Driver) => { d with combat := csProc } }
-          let (csUsed, usedOk, _, _, _, _) := execUsePotionHeadless vanillaEffectEnv csProc 1 0 (some 200)
-          let dexUse := (findCreature csUsed 101).getPowerAmount (ModelId.mkPower "DEXTERITY_POWER")
-          match sWithPot.step vanillaEffectEnv (.combatInput (.discardPotion 0)) with
-          | .error _ => false
-          | .ok sAfterDiscard =>
+          match execUsePotionHeadless vanillaEffectEnv csProc 1 0 (some 200),
+              sWithPot.step vanillaEffectEnv (.combatInput (.discardPotion 0)) with
+          | .ok used, .ok sAfterDiscard =>
+              let dexUse := (findCreature used.combat 101).getPowerAmount (ModelId.mkPower "DEXTERITY_POWER")
               let dexDiscard := sAfterDiscard.combat.elim 0 fun cs =>
                 (findCreature cs 101).getPowerAmount (ModelId.mkPower "DEXTERITY_POWER")
-              dex1 == 2 && dex2 == 0 && usedOk && dexUse == 2 && dexDiscard == 2
+              dex1 == 2 && dex2 == 0 && dexUse == 2 && dexDiscard == 2
+          | _, _ => false
 
 private def testGorget : Bool :=
   let gorget : RelicInstance := { modelId := ModelId.mkRelic "GORGET", rarity := .common }

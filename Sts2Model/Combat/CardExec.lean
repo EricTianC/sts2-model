@@ -94,17 +94,14 @@ def EffectEnv.toEffectCtx (env : EffectEnv) (actorPid : Option PlayerId) (actorC
   , powerApplier
   , stepIdx }
 
-/-- Synchronous projection for noninteractive effects and direct unit tests. -/
-def runEffectM (env : EffectEnv) (cs : CombatState) (actorPid : Option PlayerId)
-    (actorCid : CreatureId) (chosenTarget : Option CreatureId) (cardSource : Option CardInstance)
-    (stepIdx : Nat) (choiceStream : ChoiceStream) (eff : EffectM Unit)
-    (powerApplier : Option CreatureId := none) (cardPlay : Option CardPlay := none) :
-    CombatState × List CombatHistoryEntryEx × List DamageAttribution × ChoiceStream :=
-  let ctx := env.toEffectCtx actorPid actorCid chosenTarget cardSource cardPlay powerApplier stepIdx
-  let st0 : EffectState := { combat := cs, stream := choiceStream }
-  match EffectM.runSync ctx st0 eff with
-  | .ok st' => (st'.combat, st'.history, st'.attributions, st'.stream)
-  | .error _ => (cs, [], [], choiceStream)
+/-- Room entry and DelicateFrond.cs:12–23 have no action queue or choice context.
+    Never invent an answer or run past a suspended effect in this phase. -/
+private def runOpeningEffect (ctx : EffectCtx) (cs : CombatState) (eff : EffectM Unit) : CombatState :=
+  match eff ctx { combat := cs } with
+  | .done () st => st.combat
+  | .fail msg _ => { cs with deathEffectError := some msg }
+  | .awaitChoice .. => { cs with deathEffectError := some "unexpected player choice before combat" }
+  | .autoPlay .. => { cs with deathEffectError := some "unexpected automatic play before combat" }
 
 /-- Native fresh-room setup only; do not replay on already-running combat snapshots.
     `CombatManager.AfterCreatureAdded` runs before `IsInProgress` and `BeforeCombatStart`. -/
@@ -112,11 +109,7 @@ def runMonsterRoomEntry (env : EffectEnv) (cs : CombatState) : CombatState :=
   let prepared := cs.enemies.foldl (fun state enemy =>
     let mid := (enemy.monster.map (·.modelId)).getD enemy.modelId
     match env.monsterBlueprint mid with
-    | some bp =>
-      let ctx := env.toEffectCtx none enemy.id none none none none 0
-      match EffectM.runSync ctx { combat := state } bp.afterAddedToRoom with
-      | .ok result => result.combat
-      | .error msg => { state with deathEffectError := some msg }
+    | some bp => runOpeningEffect (env.toEffectCtx none enemy.id) state bp.afterAddedToRoom
     | none => state) { cs with isInProgress := false }
   { prepared with isInProgress := cs.isInProgress }
 
@@ -1098,6 +1091,30 @@ def execPlayCardHeadless (env : EffectEnv) (cs : CombatState) (pid : PlayerId)
                     { combat := prepared, accepted := true, history := paymentHistory cs pid pay,
                       stream := choiceStream, sync := sync }
 
+/-- Only an accepted, fully settled action can be projected to a synchronous
+    result. A remote branch can still be waiting after the owner finishes. -/
+def HeadlessCardResult.requireComplete (r : HeadlessCardResult) : Except String HeadlessCardResult :=
+  match r.error, r.pending, r.branches with
+  | some msg, _, _ => .error msg
+  | none, some p, _ | none, none, p :: _ =>
+      .error s!"missing card choice for player {p.chooser}, choice {p.choiceId}"
+  | none, none, [] => if r.accepted then .ok r else .error "combat action was not accepted"
+
+/-- Execute a standalone effect using the same choice IDs, automatic plays and
+    work limit as a card. As in `takeEnemyTurn`, a monster starts on the first
+    seat's queue; an enemy-side choice switches to the actual chooser. -/
+def runEffectM (env : EffectEnv) (cs : CombatState) (actorPid : Option PlayerId)
+    (actorCid : CreatureId) (eff : EffectM Unit) (chosenTarget : Option CreatureId := none)
+    (cardSource : Option CardInstance := none) (cardPlay : Option CardPlay := none)
+    (powerApplier : Option CreatureId := none) (stepIdx : Nat := 0)
+    (choiceStream : ChoiceStream := []) (sync : PlayerChoiceSynchronizer := {}) :
+    Except String HeadlessCardResult := do
+  let some owner := actorPid <|> cs.players.head?.map (·.playerId) | throw "missing combat players"
+  let ctx := env.toEffectCtx actorPid actorCid chosenTarget cardSource cardPlay powerApplier stepIdx
+  let r := runCardTasks env owner stepIdx false cardWorkLimit [.runEffect ctx eff]
+    { combat := cs, accepted := true, stream := choiceStream, sync }
+  r.requireComplete
+
 /-- Execute using a potion at `slotIdx`, supporting resumable `awaitChoice` and nested `autoPlay`. -/
 def execUsePotionResumable (env : EffectEnv) (cs : CombatState) (pid : PlayerId)
     (slotIdx : Nat) (targetId : Option CreatureId) (stepIdx : Nat := 0)
@@ -1139,13 +1156,13 @@ def execUsePotionResumable (env : EffectEnv) (cs : CombatState) (pid : PlayerId)
               { combat := csBefore.beginCardOrPotionEffect pid, accepted := true, stream := choiceStream, sync := sync }
         | none => rejected
 
-/-- Execute using a potion at `slotIdx` headlessly (synchronous wrapper over `execUsePotionResumable`). -/
+/-- A synchronous potion needs every answer, including an explicit empty selection.
+    Use `execUsePotionResumable` to retain the state at a pause. -/
 def execUsePotionHeadless (env : EffectEnv) (cs : CombatState) (pid : PlayerId)
     (slotIdx : Nat) (targetId : Option CreatureId) (stepIdx : Nat := 0)
-    (choiceStream : ChoiceStream := []) :
-    CombatState × Bool × List CombatHistoryEntryEx × List DamageAttribution × ChoiceStream × CombatOutcome :=
-  let r := execUsePotionResumable env cs pid slotIdx targetId stepIdx choiceStream
-  (r.combat, r.accepted && r.error.isNone, r.history, r.attributions, r.stream, r.outcome)
+    (choiceStream : ChoiceStream := []) (sync : PlayerChoiceSynchronizer := {}) :
+    Except String HeadlessCardResult :=
+  (execUsePotionResumable env cs pid slotIdx targetId stepIdx choiceStream sync).requireComplete
 
 private def runPhases (env : EffectEnv) (pid : PlayerId) (stepIdx : Nat)
     (tasks : List CardTask) (r : HeadlessCardResult) (deferAutomatic : Bool := false) :
@@ -1392,8 +1409,7 @@ def execEnemyTurnResumable (env : EffectEnv) (cs : CombatState) (stepIdx : Nat :
 def execEnemyTurnHeadless (env : EffectEnv) (cs : CombatState) (stepIdx : Nat := 0)
     (choiceStream : ChoiceStream := []) :
     Except String (CombatState × List CombatHistoryEntryEx × List DamageAttribution × ChoiceStream × CombatOutcome) := do
-  let r ← execEnemyTurnResumable env cs stepIdx choiceStream
-  if let some p := r.pending then throw s!"missing card choice for player {p.chooser}, choice {p.choiceId}"
+  let r ← (← execEnemyTurnResumable env cs stepIdx choiceStream).requireComplete
   return (r.combat, r.history, r.attributions, r.stream, r.outcome)
 
 /-- Resumable player-turn setup supporting choices both before and after drawing. -/
@@ -1415,9 +1431,7 @@ def prepareCombatOpening (env : EffectEnv) (cs : CombatState) (rs : RunState)
     if !(env.runRelic ctx.ref.modelId).fillPotionsBeforeCombat then return s
     let some pid := ctx.playerId | return { s with deathEffectError := some "missing procurement owner" }
     let some cid := ctx.ownerId | return { s with deathEffectError := some "missing procurement creature" }
-    match EffectM.runSync (env.toEffectCtx (some pid) cid) { combat := s } EffectM.fillOpenPotionSlotsOutOfCombat with
-    | .error msg => return { s with deathEffectError := some msg }
-    | .ok state => return state.combat
+    return runOpeningEffect (env.toEffectCtx (some pid) cid) s EffectM.fillOpenPotionSlotsOutOfCombat
   let opening := runCombatOpeningHooks cs rs env.behaviorReg afterCreatureAdded onStart
   if let some msg := opening.deathEffectError then throw msg
   prepareEnemyIntents env (prepareSideTurn opening (env.behaviorReg opening) .player)

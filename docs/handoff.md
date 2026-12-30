@@ -20,14 +20,14 @@
 | 伤害、格挡、生命、死亡 | [单次命中](../Sts2Model/Command/CreatureCmd.lean#L221) 已把修正值交给[归因](../Sts2Model/Combat/EffectM.lean#L442)，不再重跑监听器。 | 合法零格挡仍可能触发监听；主动清盾、破盾不同。HP 归零不是确认死亡，回执后置反应和批次死亡不能提前。 |
 | 能力施加、叠层、移除 | [PowerCmd](../Sts2Model/Command/PowerCmd.lean#L321) 已区分新实例与叠层。优先核对直接赋值、减时、自动过期与完整移除通知。 | `PowerCmd.cs:105–203,219–255`：新施加与零偏移叠层的记史条件不同，不能把请求量当作实际增量。 |
 | 能量、星数与费用捕获 | [quoteCardPlay](../Sts2Model/Command/CardCmd.lean#L630) 在决策和实际执行时分别报价。同步与可暂停出牌共用 `beginPaidPlay`。 | 能量回调看见旧星数和新能量 X。回调改变余额后，仍扣之前定下的星费；[耳环代付](../Sts2Tests/PowerWave6CTests.lean#L224)后自动出牌不再扣款。 |
-| 抽牌、选牌、暂停恢复 | [逐张入手与记史](../Sts2Model/Command/CardPile.lean#L125)在洗牌监听结束后重读牌堆。[普通命令与可恢复抽牌](../Sts2Model/Command/CardCmd.lean#L385)共用同一批次循环和监听顺序。 | [返回批次不含嵌套抽牌，历史包含](../Sts2Tests/PowerWave6DTests.lean#L627)。选入手牌不算抽牌。`EffectM.runSync` 仍不等于续体驱动；检查真实调用者是否遇到必须作答的手选或自动牌。 |
+| 抽牌、选牌、暂停恢复 | [逐张入手与记史](../Sts2Model/Command/CardPile.lean#L125)在洗牌监听结束后重读牌堆。[普通命令与可恢复抽牌](../Sts2Model/Command/CardCmd.lean#L385)共用同一批次循环和监听顺序。 | [返回批次不含嵌套抽牌，历史包含](../Sts2Tests/PowerWave6DTests.lean#L627)。选入手牌不算抽牌。独立效果和药水须[完成全部选择](../Sts2Model/Combat/CardExec.lean#L1096)才算同步成功；[主动空选不等于没有答复](../Sts2Tests/PotionTests.lean#L243)。 |
 | 回合与终局 | [Driver](../Sts2Model/Combat/Driver.lean#L100) 管跨席汇合，[TurnLoop](../Sts2Model/Combat/TurnLoop.lean#L457) 管清手、换边和终局检查。 | `CombatManager.cs:1640–1701,1881–1904` 有明确屏障。检查自动出牌致死时同批监听的尾部、待败和额外换边，不改成每条命令后立即结算。 |
 
 ### 单次命中的转换边界
 
 `CreatureCmd.cs:285–344,421–457` 每个实际命中只取一次修正伤害。`BeforeDamageReceived` 前的 `GetDamageResults` 用于表现，之后才按反应后的格挡、生命和重定向结算。`DamageHit.basis` 留下前者使用的输入和修正值，不缓存预览回执。死亡攻击者在批次开始前短路，仍返回空伤害回执，但不触发监听、记史或归因；反伤中途击杀不能撤回已开始的批次。
 
-[普通命中](../Sts2Model/Combat/EffectM.lean#L1010) 在批次后置反应前观察生命；[CORRUPTED 自伤](../Sts2Model/Combat/CardExec.lean#L308) 在自伤结算完成后观察。两者共享同一归因函数。核对[命中证明](../Sts2Proofs/DamagePipeline.lean#L617)、[逐击见证](../Sts2Tests/TimelineTests.lean#L1357)及[暂停恢复](../Sts2Tests/PowerWave6DTests.lean#L437)，不能只比最终 HP。
+[普通命中](../Sts2Model/Combat/EffectM.lean#L1010) 在批次后置反应前观察生命；[CORRUPTED 自伤](../Sts2Model/Combat/CardExec.lean#L301) 在自伤结算完成后观察。两者共享同一归因函数。核对[命中证明](../Sts2Proofs/DamagePipeline.lean#L617)、[逐击见证](../Sts2Tests/TimelineTests.lean#L1357)及[暂停恢复](../Sts2Tests/PowerWave6DTests.lean#L437)，不能只比最终 HP。
 
 例：Osty 主动攻击荆棘怪，反伤直接命中 Osty，**先记宠物，再记主人**，即使主人零格挡也保留通知。敌方攻击玩家、Osty 替主人承伤则是另一条路径，先记主人再记宠物。两者不能根据最终 HP 推回。
 

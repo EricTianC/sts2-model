@@ -122,6 +122,7 @@ flowchart TD
    - `generateActRooms` 用 `UpFront` 选定 `ActRoomSet.ancient`。`Expedition.enterNativeAncient` 用独立的 `ActRoomSet.eventRng` 抽出三个显示槽，随后与回放入口 `enterResolvedAncient` 共用当前幕校验、治疗和领取流程。Darv 跨二、三幕，Dusty Tome 展示时另消耗玩家 `Rewards`。`nextItem_mem` 与 `takeRandom_distinct_eligible` 核证候选归属与洗牌截取不重复，`ancient_reset_missing_hp` 和 `ancient_entry_hp_bounds` 核证治疗边界。
    - 遗物拾取可暂停在 `.relicCardChoice`（单张可跳过）、`.relicBundleChoice`（整包必选）或 `.relicCardGrid`（按选择顺序逐张加入），选完恢复原阶段。三者使用玩家 `Rewards` 流，但不是 `CardReward`。`EffectEnv` 提供解锁角色及局外卡池，不沿用战斗生成排除表。随机变换另用 `Transformations`，定牌变换不消耗随机数。
    - `Timeline` 用 `execEnemyTurnResumable` 执行整回合；`Driver` 分席执行到首次暂停或完成。自动出牌和普通出牌共用 `CardTask`；选择后延续原批次和监听者快照，不重放抽牌或样本选择，已结束的战斗保留当次胜负。
+   - 独立效果 `runEffectM` 也走 `CardTask`。同步调用只投影[已经结算的动作](../Sts2Model/Combat/CardExec.lean#L1096)：被拒绝、执行错误、等待本人或队友作答都不能返回成功。怪物入场和开战前填药水没有动作队列，遇到要求暂停的效果直接报错。
    - [CardPlay](../Sts2Model/Model/Card.lean) 同时记录实付 `energySpent` 与结算时的 `resourceEnergyValue`。手动出牌时两者相同；自动出牌实付为零，费用值在出牌时捕获。能力初始化回查历史和后续决定牌堆时读同一个值，不用当前牌面倒推。
    - 敌方行动中的受击抽牌也可暂停。保留当前伤害批次、未完成的攻击和原敌方名单的尾部；最后一个动作完成前不进入玩家回合。
    - 一个准备回合的钩子可多次请求选择，恢复第一个自动选择不能连带消费第二个。重置能量、抽牌修正、抽牌前和玩家回合开始的各个阶段分别取监听快照。最后一个主敌人死亡后，已取快照中仍有效的监听者继续执行，新批次不再启动。直接执行与选牌恢复共用这一边界。

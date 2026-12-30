@@ -196,8 +196,8 @@ private def testFeralAfterChaos : Bool := Id.run do
     let p := { mkPlayer 1 101 "DEFECT" 4 hand [mkCard! entry 1 23] with
                potions := [some { modelId := .mkPotion "DISTILLED_CHAOS" }] }
     let cs := mkState [p] [mkAlly 101 1 "DEFECT"] [mkEnemy 200]
-    let (auto, ok, _, _, _, _) := execUsePotionHeadless vanillaEffectEnv cs 1 0 none
-    unless ok && ((auto.findPlayer 1).bind (·.combatState)).any (·.energy == 4) &&
+    let .ok { combat := auto, .. } := execUsePotionHeadless vanillaEffectEnv cs 1 0 none | return false
+    unless ((auto.findPlayer 1).bind (·.combatState)).any (·.energy == 4) &&
         (pilesOf auto 1).discard.map (·.instanceId) == [23] do return false
     let first := execPlayCardHeadless vanillaEffectEnv auto 1 20 none
     let attack := execPlayCardHeadless vanillaEffectEnv first.combat 1 21 (some 200)
@@ -349,19 +349,19 @@ private def testIterationAndPagestorm : Bool :=
   let (csP1, _) := drawCards csP0 (vanillaBehaviorRegistry csP0) 1 1
   -- Hex grants Ethereal dynamically. The chain reaches the hand cap on both
   -- paths; only the first draw is part of the ordinary turn-start batch.
-  let chain := fun (interactive : Bool) =>
+  let chain := fun (interactive : Bool) => Id.run do
     let cards := (List.range 11).map fun i => mkCard! "DEFEND_SILENT" 1 (30 + i)
     let player := mkPlayer 1 101 "SILENT" 3 (draw := cards)
     let powers := if interactive then mkPow 12 "HELLRAISER_POWER" 101 1 :: aPage.powers else aPage.powers
     let start := mkState [player] [mkAlly 101 1 "SILENT" (powers := powers)] [mkEnemy 200]
     let hex := mkGenPower "HEX_POWER" .debuff .single .none false
     let active := (applyPower start (vanillaBehaviorRegistry start) hex 101 (Dec.ofNat 2) (some 200)).1
-    let (after, _, _, _) := runEffectM vanillaEffectEnv active (some 1) 101 none none 0 []
-      (discard (EffectM.drawFor 1 5 true))
+    let .ok { combat := after, .. } := runEffectM vanillaEffectEnv active (some 1) 101
+      (discard (EffectM.drawFor 1 5 true)) | return false
     let draws := after.history.toList.filterMap fun
       | .cardDrawn _ _ id fromHand _ => some (id, fromHand)
       | _ => none
-    draws == (List.range 10).map (fun i => (30 + i, i == 0)) &&
+    return draws == (List.range 10).map (fun i => (30 + i, i == 0)) &&
       (pilesOf after 1).draw.map (·.instanceId) == [40]
   (pilesOf csI1 1).hand.map (·.instanceId) == [20, 23] &&
     (pilesOf csI2 1).hand.map (·.instanceId) == [20, 23, 21] &&

@@ -668,8 +668,8 @@ private def evalTurnLifecycle (fields : List String) : String := formatDiffResul
       let (s1, _) := damageSingleTarget s (lcEnv.behaviorReg s) target (Dec.ofNat 6) props (some dealer) none
       return (checkWinCondition (checkAllPlayersDead s1) (lcEnv.behaviorReg s1) []).1
     else if tok == "P_UNPOW" then
-      let (s1, _, _, _) := runEffectM lcEnv s (some 1) 101 (some 200) none 0 []
-        (EffectM.dealDamage .chosenTarget (Dec.ofNat 6) 1 DamageProps.nonCardUnpowered)
+      let s1 := (← runEffectM lcEnv s (some 1) 101
+        (EffectM.dealDamage .chosenTarget (Dec.ofNat 6) 1 DamageProps.nonCardUnpowered) (some 200)).combat
       return (checkWinCondition (checkAllPlayersDead s1) (lcEnv.behaviorReg s1) []).1
     else if tok.startsWith "P_VULN:" then
       let amt := parseInt! ((tok.splitOn ":")[1]?.getD "1")
@@ -735,19 +735,20 @@ private def evalTier2Effects (fields : List String) : String := formatDiffResult
         { energy := 5, baseMaxEnergy := 3, stars := 2, turnNumber := 1
         , orbQueue := { capacity := 3 }
         , piles := { hand := initHand, draw := initDraw, discard := initDisc } } }
+  let seed : UInt64 := 424242
   let cs0 : CombatState :=
     { combatId := 1, roundNumber := 1, currentSide := .player, isInProgress := true
     , ascensionLevel := asc, allies := [cP1], enemies := [cE1], players := [p1]
-    , rng := Rng.ofSeed 424242, nextInstanceId := 2000 }
-  let csFinal :=
-    if kind == "CARD" then
+    , rng := Rng.ofSeed seed, nextInstanceId := 2000 }
+  let csFinal ←
+    if kind == "CARD" then do
       let defn? := lookupCardDef entry
       let dummy : CardInstance :=
         { instanceId := 999, modelId := ModelId.mkCard entry, ownerId := 1
         , cardType := .attack, rarity := .common, targetType := .anyEnemy
         , energyCost := CardEnergyCost.mkCanonical 1 (defn?.elim false (·.costsX)), upgradeLevel := if param > 0 then 1 else 0 }
       match vanillaCardEffect dummy with
-      | none => cs0
+      | none => pure cs0
       | some spec =>
           if let some cid := (fields[10]?.getD "-").toNat? then
             let free := { dummy with energyCost := CardEnergyCost.mkCanonical 0 (defn?.elim false (·.costsX)) }
@@ -756,32 +757,37 @@ private def evalTier2Effects (fields : List String) : String := formatDiffResult
               { p with combatState := pcs }
             let r := execPlayCardHeadless vanillaEffectEnv ready 1 free.instanceId (some 200)
             match r.pending with
-            | none => r.combat
+            | none => pure (← r.requireComplete).combat
             | some p =>
-              match resumeCardPlay vanillaEffectEnv r.combat p 0 [(1, p.choiceId, .cards [cid])] r.sync with
-              | .error _ => r.combat
-              | .ok result => result.combat.updatePlayer 1 fun p =>
-                  let pcs := p.combatState.map fun pcs =>
-                    { pcs with piles.discard := pcs.piles.discard.filter (·.instanceId != free.instanceId) }
-                  { p with combatState := pcs }
+              let resumed ← resumeCardPlay vanillaEffectEnv r.combat p 0 [(1, p.choiceId, .cards [cid])] r.sync
+              pure <| (← resumed.requireComplete).combat.updatePlayer 1 fun p =>
+                let pcs := p.combatState.map fun pcs =>
+                  { pcs with piles.discard := pcs.piles.discard.filter (·.instanceId != free.instanceId) }
+                { p with combatState := pcs }
           else
             let play : CardPlay := { cardId := dummy.instanceId, playerId := 1, targetId := some 200 }
-            let (cs1, _, _, _) := runEffectM vanillaEffectEnv cs0 (some 1) 101 (some 200) (some dummy) 0 [] spec.effect
-              (cardPlay := some play)
-            (checkWinCondition (checkAllPlayersDead cs1) (vanillaEffectEnv.behaviorReg cs1) []).1
-    else if kind == "POTION" then
+            let cs1 := (← runEffectM vanillaEffectEnv cs0 (some 1) 101 spec.effect
+              (some 200) (some dummy) (some play)).combat
+            pure (checkWinCondition (checkAllPlayersDead cs1) (vanillaEffectEnv.behaviorReg cs1) []).1
+    else if kind == "POTION" then do
       if let some prog := vanillaEffectEnv.potionEffect (ModelId.mkPotion entry) then
-        if prog.usage == PotionUsage.automatic then cs0
+        if prog.usage == PotionUsage.automatic then pure cs0
         else
           let target := match prog.targetType with
             | .anyEnemy => some 200
             | .anyPlayer | .self => some 101
             | _ => none
-          let (cs1, _, _, _) := runEffectM vanillaEffectEnv cs0 (some 1) 101 target none 0 [] prog.effect
-            (if prog.powerFromTarget then target else none)
-          (checkWinCondition (checkAllPlayersDead cs1) (vanillaEffectEnv.behaviorReg cs1) []).1
-      else cs0
-    else cs0
+          -- This legacy projection has no potion answer. Observe the state at
+          -- the first prompt or completion; `found` reports registration only.
+          let ready := { cs0 with
+            players := [{ p1 with potions := [some { modelId := ModelId.mkPotion entry }] }]
+            combatCardGenerationRng := some (RunRngSet.fromNativeSeed seed).combatCardGeneration }
+          let r := execUsePotionResumable vanillaEffectEnv ready 1 0 target
+          if let some msg := r.error then throw msg
+          unless r.accepted do throw s!"rejected potion: {entry}"
+          pure r.combat
+      else pure cs0
+    else pure cs0
   let csFinal ← if kind != "MONSTER" then pure csFinal else
     let rounds := max 1 (min 5 param)
     (List.range rounds).foldlM (fun s _ => (execEnemyTurnHeadless vanillaEffectEnv s).map Prod.fst) csFinal
@@ -810,7 +816,7 @@ private def generatedCardTags (piles : PlayerPiles) (firstId : Nat) : String :=
       some s!"{c.modelId.entry}:{flag .exhaust}{flag .retain}{flag .unplayable}{flag .ethereal}{upgrade}"
   if labels.isEmpty then "-" else String.intercalate "," labels
 
-private def evalTier2Card (fields : List String) : String := Id.run do
+private def evalTier2Card (fields : List String) : String := formatDiffResult do
   let arg := fun i => fields[i]?.getD "-"
   let num := fun i => parseNat! (arg i)
   let mode := arg 1
@@ -995,14 +1001,12 @@ private def evalTier2Card (fields : List String) : String := Id.run do
   let cs := (arg 28).toList.foldl (fun state tag =>
     if tag == 'L' || tag == 'F' then channelOrb state (env.behaviorReg state) 1 (if tag == 'L' then .lightning else .frost)
     else state) (begin false 70 (if arg 24 == "team-ko" then 0 else 70))
-  let cs := (arg 32).toList.foldl (fun state tag =>
-    if tag == '-' then state
-    else
-      let pid := if tag == 'A' then 2 else 1
-      let cid := if pid == 1 then 101 else 102
-      let model := if tag == 'V' then "VOID" else "SADNESS"
-      (runEffectM env state (some pid) cid none none 0 []
-        (EffectM.addGeneratedCard model .discard 1 .bottom)).1) cs
+  let cs ← (arg 32).toList.foldlM (fun state tag => do
+    if tag == '-' then return state
+    let pid := if tag == 'A' then 2 else 1
+    let cid := if pid == 1 then 101 else 102
+    let model := if tag == 'V' then "VOID" else "SADNESS"
+    return (← runEffectM env state (some pid) cid (EffectM.addGeneratedCard model .discard 1 .bottom)).combat) cs
   let priorActions := arg 35
   let cs := if priorActions.contains 'A' || priorActions.contains 'F' then cs.updatePlayer 2 fun p =>
     let draws := [{ basic 1111 "DEFEND_IRONCLAD" .skill 1 with ownerId := 2 }]
@@ -1059,14 +1063,14 @@ private def evalTier2Card (fields : List String) : String := Id.run do
     | _ => state) cs
   let effectSpec := if mode == "EFFECT" then vanillaCardEffect { card with upgradeLevel := if num 3 > 0 then 1 else 0 } else none
   if mode == "EFFECT" && effectSpec.isNone then return s!"MISSING_GENERATED_CARD:{entry}"
-  let (ok, played) := if let some spec := effectSpec then
+  let (ok, played) ← if let some spec := effectSpec then do
     let ready := cs.updatePlayer 1 fun p =>
       let combatState := p.combatState.map fun (pcs : PlayerCombatState) =>
         { pcs with piles := { pcs.piles with hand := tail, play := [card] } }
       { p with combatState }
     let play : CardPlay := { cardId := card.instanceId, playerId := 1, targetId := some target }
-    (true, (runEffectM env ready (some 1) 101 (some target) (some card) 0 [] spec.effect
-      (cardPlay := some play)).1)
+    let r ← runEffectM env ready (some 1) 101 spec.effect (some target) (some card) (some play)
+    pure (true, r.combat)
   else
     let r := execPlayCardHeadless env cs 1 999 (some target)
     let answer := match arg 25 with
@@ -1075,10 +1079,13 @@ private def evalTier2Card (fields : List String) : String := Id.run do
       | csv => (parseCsvStrings csv).mapM String.toNat?
     match r.pending, answer with
     | some p, some ids =>
-        match resumeCardPlay env r.combat p 0 [(p.chooser, p.choiceId, .cards ids)] r.sync with
-        | .ok result => (result.pending.isNone, result.combat)
-        | .error _ => (false, r.combat)
-    | _, _ => (r.accepted && r.pending.isNone, r.combat)
+        -- A rejected answer is a negative witness (status 0 at the prompt),
+        -- not an execution failure after a legal answer has been accepted.
+        if !p.accepts r.combat p.chooser p.choiceId (.cards ids) then pure (false, r.combat)
+        else do
+          let result ← resumeCardPlay env r.combat p 0 [(p.chooser, p.choiceId, .cards ids)] r.sync
+          pure (result.pending.isNone, result.combat)
+    | _, _ => pure (r.accepted && r.pending.isNone, r.combat)
   let value := fun (s : CombatState) id => (s.findCreature id).getD default
   let mut result := played
   if ok && mode == "NEXT" then

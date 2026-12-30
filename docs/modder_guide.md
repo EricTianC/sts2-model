@@ -95,6 +95,8 @@ lake env lean --run contrib/examples/RunRelicComparison.lean
 
 自定义洗牌监听直接返回 `chooseDrawToHand`，无需另设交互标志。有手选或自动牌时用 `setupPlayerTurnResumable` 或 `execPlayCardHeadless`，把 `pending` 交给 `resumeCardPlay`。不要从头重放整个批次。
 
+**同步还是暂停？** 已知全部答案时，`runEffectM env cs (some pid) cid effect` 和 `execUsePotionHeadless env cs pid slot target` 都返回 `Except String HeadlessCardResult`。用 `choiceStream` 传答案，用 `sync` 传现有选择编号；成功后从结果读取 `combat`、`history`、`attributions`、`stream` 和 `sync`。不要再按元组解构或调用旧的 `EffectM.runSync`。缺答案时返回错误，不提供半结算的状态。需要展示药水候选时用 `execUsePotionResumable`。例如 [Ashwater](../Sts2Tests/PotionTests.lean#L243) 允许选择零张，但仍须提交 `.cards []`；什么都不提交表示仍在等待。
+
 ## 队伍重放
 
 `lake exe sts2sim --seeded-replay 种子 [选项] 动作文件 角色...` 从 Neow 开始，用**原版环境**重演动作文本，不加载上面的 `modEffectEnv`。种子为非空 ASCII，去首尾空白、转大写并将 O/I 换成 0/1。按席位给 1–4 个角色，默认全解锁、已发现；换位会改变个人随机流。标准模式默认 A0，`--ascension N` 取 0–10，`--a10` 等价于 `--ascension 10`；`--dread` 固定 10，`--blitz` 取 0–5。选项放在动作文件之前，`-` 表示标准输入。

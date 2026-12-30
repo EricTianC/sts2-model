@@ -163,10 +163,10 @@ private def cubexConstructTest : Bool :=
   -- Inside live combat (`isInProgress = true`), `CubexConstruct.AfterAddedToRoom` grants 13 Block + 1 Artifact
   let liveOk := match lookupVanillaMonster (ModelId.mkMonster "CUBEX_CONSTRUCT") with
     | none => false
-    | some bp =>
-        let (csLive, _, _, _) := runEffectM vanillaEffectEnv raw none 200 none none 0 [] bp.afterAddedToRoom
-        let cLive := (csLive.findCreature 200).getD default
-        cLive.block == 13 && cLive.getPowerAmount (ModelId.mkPower "ARTIFACT_POWER") == 1
+    | some bp => Id.run do
+        let .ok live := runEffectM vanillaEffectEnv raw none 200 bp.afterAddedToRoom | return false
+        return (live.combat.findCreature 200).any fun c =>
+          c.block == 13 && c.getPowerAmount (ModelId.mkPower "ARTIFACT_POWER") == 1
   -- Turn 1: CHARGE_UP_MOVE (+2 Str)
   let t1 := enemyTurn! cs0
   -- Turn 2: REPEATER_BLAST_MOVE (7 + 2 = 9 dmg, +2 Str -> 4)

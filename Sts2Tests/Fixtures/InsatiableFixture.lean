@@ -104,7 +104,7 @@ private def linkedTargets (seed : CombatState) : Except String String := do
     { seed with allies := [hero, other, pet, unrelated, otherPet]
                 enemies := [{ enemy with powers := [pit, second] }]
                 players := seed.players ++ [another] }
-  let (escaped, _, _, _) := runEffectM vanilla s (some 3) 3 none none 0 [] (EffectM.modifyPowerTargetingActor sandpit Dec.one)
+  let escaped := (← runEffectM vanilla s (some 3) 3 (EffectM.modifyPowerTargetingActor sandpit Dec.one)).combat
   let reg := vanilla.behaviorReg escaped
   let (ticked, _) := runSideTurnStartLifecycle { escaped with currentSide := .enemy } reg .enemy
   let health ← ([1, 3, 4, 5, 6] : List CreatureId).mapM fun id => do return (← creature ticked id).currentHp
@@ -121,8 +121,9 @@ def cycleVector (ascension : Nat) : Except String String := do
   let enemy ← creature cs 2
   let some blueprint := vanilla.monsterBlueprint bossId | throw "missing Insatiable blueprint"
   let (turnEnd, _) ← runSideTurnEndLifecycle cs (vanilla.behaviorReg cs) .player
-  let (placed, generated, _, _) := runEffectM vanilla turnEnd none 2 (some 1) none 0 []
-    ((blueprint.moveEffects "LIQUIFY_GROUND_MOVE").elim (pure ()) (·.effect))
+  let some move := blueprint.moveEffects "LIQUIFY_GROUND_MOVE" | throw "missing Liquify Ground"
+  let result ← runEffectM vanilla turnEnd none 2 move.effect (some 1)
+  let placed := result.combat
   let beforeDraw ← piles placed
   let found := (beforeDraw.draw ++ beforeDraw.discard).filter (·.modelId == escapeCard)
   unless found.length == 6 && found.all (fun c => c.ownerId == 1 && c.deckVersionId.isNone &&
@@ -166,7 +167,7 @@ def cycleVector (ascension : Nat) : Except String String := do
     | none => pure delayed.currentHp
   let phase := if delayed.phase == .combat then "combat" else if delayed.phase == .terminal .defeat then "defeat" else "other"
   let csv := fun (xs : List Nat) => String.intercalate "," (xs.map toString)
-  let additions := generated.filter fun | .cardGenerated .. => true | _ => false
+  let additions := result.history.filter fun | .cardGenerated .. => true | _ => false
   let initialId := applied.instanceId + 1
   return s!"{enemy.maxHp}:{startRun.nav.runState.rngSet.niche.counter}|{digits initialId beforeDraw.draw}:{digits initialId beforeDraw.discard}|{additions.length}:{placed.shuffleRng.elim 0 (·.counter)}|{csv hp}|{String.intercalate "," (counts.map toString)}|{String.intercalate "," moves}|{escaped}|defeat:{run.currentHp}|{phase}:{delayedHp}|{← linkedTargets cs}"
 

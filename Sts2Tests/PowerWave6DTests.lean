@@ -633,14 +633,14 @@ private def nestedDrawAccounting : Except String Bool := do
   for powers in [[page], [page, hellraiser]] do
     let start := mkState [mkPlayer (draw := cards)] [mkAlly (powers := powers)] [mkEnemy 200]
     let (cmd, batch) := drawCards start (vanillaBehaviorRegistry start) 1 2 true
-    let (after, history, _, _) := runEffectM vanillaEffectEnv start (some 1) 101 none none 0 []
-      (discard (EffectM.drawFor 1 2 true))
+    let effect ← runEffectM vanillaEffectEnv start (some 1) 101 (discard (EffectM.drawFor 1 2 true))
+    let after := effect.combat
     let opening ← setupPlayerTurnResumable vanillaEffectEnv start 1 2
     let rules := after.history.toList.filterMap fun
       | .cardDrawn _ 1 id flag _ => some (id, flag)
       | _ => none
     unless batch.map (·.instanceId) == [20,22] && after == cmd && rules == expected &&
-        auditDraws history == expected && auditDraws opening.history == expected &&
+        auditDraws effect.history == expected && auditDraws opening.history == expected &&
         (pilesOf opening.combat 1).hand.map (·.instanceId) == [20,21,22] &&
         (pilesOf opening.combat 1).draw.map (·.instanceId) == [23] do return false
     let swift := { defend 24 with enchantment := some { modelId := ModelId.mkEnchantment "SWIFT", amount := 2 } }
@@ -651,14 +651,13 @@ private def nestedDrawAccounting : Except String Bool := do
         auditDraws r.history == [(20,false), (21,false), (22,false)] do return false
   -- Fiddle vetoes only the nested request. The last hand slot stops it too,
   -- but in that case even the second opening card stays in the draw pile.
-  let restricted := fun (hand : List CardInstance) (relics : List RelicInstance) =>
+  let restricted := fun (hand : List CardInstance) (relics : List RelicInstance) => do
     let player := { mkPlayer (hand := hand) (draw := cards) with relics }
     let cs := mkState [player] [mkAlly (powers := [page])] [mkEnemy 200]
-    let (next, hist, _, _) := runEffectM vanillaEffectEnv cs (some 1) 101 none none 0 []
-      (discard (EffectM.drawFor 1 2 true))
-    (auditDraws hist, (pilesOf next 1).draw.map (·.instanceId))
-  return restricted [] [{ modelId := ModelId.mkRelic "FIDDLE" }] == ([(20,true),(21,true)], [22,23]) &&
-    restricted ((List.range 9).map (fun i => defend (100+i))) [] == ([(20,true)], [21,22,23])
+    let r ← runEffectM vanillaEffectEnv cs (some 1) 101 (discard (EffectM.drawFor 1 2 true))
+    return (auditDraws r.history, (pilesOf r.combat 1).draw.map (·.instanceId))
+  return (← restricted [] [{ modelId := ModelId.mkRelic "FIDDLE" }]) == ([(20,true),(21,true)], [22,23]) &&
+    (← restricted ((List.range 9).map (fun i => defend (100+i))) []) == ([(20,true)], [21,22,23])
 
 /-- A Stratagem selection is a move, not a draw. The next listener must see
     the selected card, and resumption must not recycle or draw a second time. -/
@@ -698,6 +697,28 @@ private def shuffleSelectionWindow : Except String Bool := do
   return last.pending.isNone && auditDraws last.history == [] &&
     (pilesOf last.combat 1).hand.map (·.instanceId) == (List.range 8).map (100 + ·) ++ [21]
 
+/-- A standalone draw still runs the early Strike, then waits for Stratagem
+    before resolving the next draw. The unused answer belongs to another seat. -/
+private def synchronousDrawChoices : Except String Bool := do
+  let player := mkPlayer (draw := [strike 20]) (discard := [defend 21])
+  let cs := mkState [player] [mkAlly (powers := [hellraiser, stratagem])] [mkEnemy 200]
+  let run := fun answers => runEffectM vanillaEffectEnv cs (some 1) 101
+    (discard (EffectM.drawFor 1 2 false)) (choiceStream := answers)
+  let .error missing := run [] | return false
+  let .error invalid := run [(1, 0, .cards [99])] | return false
+  let r ← run [(2, 0, .cards [42]), (1, 0, .cards [20])]
+  let forced ← runEffectM vanillaEffectEnv
+    (mkState [mkPlayer (discard := [defend 21])] [mkAlly (powers := [stratagem])] [mkEnemy 200])
+    (some 1) 101 (discard (EffectM.drawFor 1 1 false))
+  return missing == "missing card choice for player 1, choice 0" &&
+    invalid == "invalid card choice for player 1, choice 0" &&
+    r.stream == [(2, 0, .cards [42])] && r.sync.recordedChoices == [(1, 0, .cards [20])] &&
+    autoIds r == [20] && (findC r.combat 200).currentHp == 74 &&
+    auditDraws r.history == [(20,false), (21,false)] &&
+    (pilesOf r.combat 1).hand.map (·.instanceId) == [20,21] &&
+    forced.sync.recordedChoices.isEmpty && (forced.sync.reserveChoiceId 1).2 == 1 &&
+    auditDraws forced.history == [] && (pilesOf forced.combat 1).hand == [defend 21]
+
 def allPowerWave6DTests : List (String × Bool) :=
   [ ("wave6d_aggression_pulls_and_upgrades_discard_attacks", testAggression)
   , ("wave6d_calamity_generates_attacks_on_attack_play", testCalamity)
@@ -732,6 +753,7 @@ def allPowerWave6DTests : List (String × Bool) :=
       emptyHandShuffleResume.toOption == some true && swiftDrawResume.toOption == some true)
   , ("draw_batch_excludes_nested_but_audit_includes_each_draw", nestedDrawAccounting.toOption == some true)
   , ("shuffle_choice_is_not_a_draw_and_updates_later_listeners", shuffleSelectionWindow.toOption == some true)
+  , ("synchronous_draw_plays_strike_and_requires_shuffle_answer", synchronousDrawChoices.toOption == some true)
   ]
 
 end Sts2Tests.PowerWave6DTests

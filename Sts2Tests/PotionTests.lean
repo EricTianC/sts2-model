@@ -239,7 +239,33 @@ private def checkHandAndPileChoicePotions : Bool :=
 
   ashOk && gamOk && dropOk && memOk && touchOk
 
-private def checkDirectAndCharacterPotions : Bool :=
+/-- Ashwater.cs:23–32: selecting zero cards is a decision, not an absent answer. -/
+private def synchronousPotion : Except String Bool := do
+  let hand := [mkCard! "STRIKE_IRONCLAD" 1 10, mkCard! "DEFEND_IRONCLAD" 1 11]
+  let player := mkPlayer 1 101 "IRONCLAD" 3 0 hand [] [] [] [mkPot "ASHWATER", mkPot "POWER_POTION"]
+  let cs := mkState 7777 [player] [mkAlly 101] [mkEnemy 200]
+  let (sync, _) := PlayerChoiceSynchronizer.reserveChoiceId {} 1
+  let run := fun answers => execUsePotionHeadless vanillaEffectEnv cs 1 0 none 0 answers sync
+  let .error absent := run [] | return false
+  let .error wrong := run [(1, 1, .cards [11,11])] | return false
+  let empty ← run [(1, 1, .cards [])]
+  let answer : ChoiceStream := [(1, 1, .cards [11])]
+  let direct ← run answer
+  let paused := execUsePotionResumable vanillaEffectEnv cs 1 0 none (sync := sync)
+  let some p := paused.pending | return false
+  let resumed ← resumeCardPlay vanillaEffectEnv paused.combat p 0 answer paused.sync
+  let .error rng := execUsePotionHeadless vanillaEffectEnv { cs with combatCardGenerationRng := none } 1 1 none
+    | return false
+  return absent == "missing card choice for player 1, choice 1" &&
+    wrong == "invalid card choice for player 1, choice 1" && rng == "missing combatCardGenerationRng" &&
+    (playerPiles empty.combat 1).hand == hand && empty.sync.recordedChoices == [(1,1,.cards [])] &&
+    empty.history.any (fun | .potionUsed .. => true | _ => false) &&
+    (empty.combat.findPlayer 1).any (·.potions == [none, mkPot "POWER_POTION"]) &&
+    (playerPiles direct.combat 1).exhaust.map (·.instanceId) == [11] &&
+    direct.stream.isEmpty && direct.combat == resumed.combat && direct.sync == resumed.sync &&
+    direct.history == paused.history ++ resumed.history
+
+private def checkDirectAndCharacterPotions : Bool := Id.run do
   let reg := vanillaBehaviorRegistry default
   -- 1. BLESSING_OF_THE_FORGE: upgrades hand cards
   let s1 := mkCard! "STRIKE_IRONCLAD" 1 10
@@ -247,16 +273,16 @@ private def checkDirectAndCharacterPotions : Bool :=
   let d1 := mkCard! "DEFEND_IRONCLAD" 1 12
   let csForge := mkState 7777 [mkPlayer 1 101 "IRONCLAD" 6 0 [s1, s2] [d1] [] [] [mkPot "BLESSING_OF_THE_FORGE"]]
     [mkAlly 101] [mkEnemy 200]
-  let (afterForge, okForge, _, _, _, _) := execUsePotionHeadless vanillaEffectEnv csForge 1 0 none
-  let forgeOk := okForge && (playerPiles afterForge 1).hand.all (·.upgradeLevel == 1) &&
+  let .ok { combat := afterForge, .. } := execUsePotionHeadless vanillaEffectEnv csForge 1 0 none | return false
+  let forgeOk := (playerPiles afterForge 1).hand.all (·.upgradeLevel == 1) &&
     (playerPiles afterForge 1).draw.all (·.upgradeLevel == 0)
 
   -- 2. BOTTLED_POTENTIAL: hand -> draw -> shuffle -> draw 5
   let hand6 := (List.range 6).map fun i => mkCard! "STRIKE_IRONCLAD" 1 (20 + i)
   let csPot := mkState 7777 [mkPlayer 1 101 "IRONCLAD" 6 0 hand6 [] [] [] [mkPot "BOTTLED_POTENTIAL"]]
     [mkAlly 101] [mkEnemy 200]
-  let (afterPot, okPot, _, _, _, _) := execUsePotionHeadless vanillaEffectEnv csPot 1 0 none
-  let potOk := okPot && (playerPiles afterPot 1).hand.length == 5 &&
+  let .ok { combat := afterPot, .. } := execUsePotionHeadless vanillaEffectEnv csPot 1 0 none | return false
+  let potOk := (playerPiles afterPot 1).hand.length == 5 &&
     (playerPiles afterPot 1).draw.length == 1 &&
     (afterPot.shuffleRng.map (·.counter)).getD 0 > (csPot.shuffleRng.map (·.counter)).getD 0
 
@@ -264,8 +290,8 @@ private def checkDirectAndCharacterPotions : Bool :=
   let dr3 := [mkCard! "STRIKE_IRONCLAD" 1 30, mkCard! "DEFEND_IRONCLAD" 1 31, mkCard! "STRIKE_IRONCLAD" 1 32]
   let csChaos := mkState 7777 [mkPlayer 1 101 "IRONCLAD" 3 0 [] dr3 [] [] [mkPot "DISTILLED_CHAOS"]]
     [mkAlly 101] [mkEnemy 200 80]
-  let (afterChaos, okChaos, _, _, _, _) := execUsePotionHeadless vanillaEffectEnv csChaos 1 0 none
-  let chaosOk := okChaos && (findCreature afterChaos 200).currentHp == 68 &&
+  let .ok { combat := afterChaos, .. } := execUsePotionHeadless vanillaEffectEnv csChaos 1 0 none | return false
+  let chaosOk := (findCreature afterChaos 200).currentHp == 68 &&
     (findCreature afterChaos 101).block == 5 &&
     (playerPiles afterChaos 1).discard.length == 3
 
@@ -274,8 +300,8 @@ private def checkDirectAndCharacterPotions : Bool :=
   let glDraw := (List.range 12).map fun i => mkCard! "DEFEND_IRONCLAD" 1 (50 + i)
   let csGlow := mkState 7777 [mkPlayer 1 101 "IRONCLAD" 6 0 glHand glDraw [] [] [mkPot "GLOWWATER_POTION"]]
     [mkAlly 101] [mkEnemy 200]
-  let (afterGlow, okGlow, _, _, _, _) := execUsePotionHeadless vanillaEffectEnv csGlow 1 0 none
-  let glowOk := okGlow && (playerPiles afterGlow 1).exhaust.length == 2 &&
+  let .ok { combat := afterGlow, .. } := execUsePotionHeadless vanillaEffectEnv csGlow 1 0 none | return false
+  let glowOk := (playerPiles afterGlow 1).exhaust.length == 2 &&
     (playerPiles afterGlow 1).hand.length == 10 && (playerPiles afterGlow 1).draw.length == 2
 
   -- 5. FORTIFIER (unpowered block x3 even with Dexterity), POTION_SHAPED_ROCK (15 dmg), FOUL_POTION (all non-pets 12 dmg), DEPRECATED_POTION
@@ -287,74 +313,73 @@ private def checkDirectAndCharacterPotions : Bool :=
     , currentHp := 20, maxHp := 20 }
   let csFoul := mkState 7777 [p1Combat]
     [mkAlly 101 1 "NECROBINDER" 70 70 10 [mkDexterityPower 5 101], osty] [mkEnemy 200 80]
-  let (afterFort, okFort, _, _, _, _) := execUsePotionHeadless vanillaEffectEnv csFoul 1 0 (some 101)
-  let (afterRock, okRock, _, _, _, _) := execUsePotionHeadless vanillaEffectEnv afterFort 1 1 (some 200)
-  let (afterFoul, okFoul, _, _, _, _) := execUsePotionHeadless vanillaEffectEnv afterRock 1 2 none
-  let (afterDep, okDep, _, _, _, _) :=
-    execUsePotionHeadless vanillaEffectEnv (mkState 7777 [p1Dep] [mkAlly 101] [mkEnemy 200]) 1 0 (some 200)
-  let directOk := okFort && (findCreature afterFort 101).block == 30 &&
-    okRock && (findCreature afterRock 200).currentHp == 65 &&
-    okFoul && (findCreature afterFoul 101).block == 18 && (findCreature afterFoul 101).currentHp == 70 &&
+  let .ok fort := execUsePotionHeadless vanillaEffectEnv csFoul 1 0 (some 101) | return false
+  let .ok rock := execUsePotionHeadless vanillaEffectEnv fort.combat 1 1 (some 200) | return false
+  let .ok { combat := afterFoul, .. } := execUsePotionHeadless vanillaEffectEnv rock.combat 1 2 none | return false
+  let .ok dep := execUsePotionHeadless vanillaEffectEnv (mkState 7777 [p1Dep] [mkAlly 101] [mkEnemy 200])
+    1 0 (some 200) | return false
+  let directOk := (findCreature fort.combat 101).block == 30 &&
+    (findCreature rock.combat 200).currentHp == 65 &&
+    (findCreature afterFoul 101).block == 18 && (findCreature afterFoul 101).currentHp == 70 &&
     (findCreature afterFoul 150).currentHp == 20 && (findCreature afterFoul 200).currentHp == 53 &&
-    okDep && (afterDep.findPlayer 1).any (·.potions == [none])
+    (dep.combat.findPlayer 1).any (·.potions == [none])
 
   -- 6. OROBIC_ACID, BOTTLED_SONG, COSMIC_CONCOCTION, CRYSTALLINE_EUPHORIA, POT_OF_GHOULS, POTION_OF_CAPACITY, ESSENCE_OF_DARKNESS
   let csChars := mkState 7777
     [mkPlayer 1 101 "DEFECT" 6 0 [mkCard! "STRIKE_DEFECT" 1 70, mkCard! "ZAP" 1 71] [] [] []
       [mkPot "OROBIC_ACID", mkPot "BOTTLED_SONG", mkPot "COSMIC_CONCOCTION"]]
     [mkAlly 101 1 "DEFECT"] [mkEnemy 200]
-  let (afterOrob, okOrob, _, _, _, _) := execUsePotionHeadless vanillaEffectEnv csChars 1 0 none
+  let .ok { combat := afterOrob, .. } := execUsePotionHeadless vanillaEffectEnv csChars 1 0 none | return false
   let orobCards := (playerPiles afterOrob 1).hand.drop 2
-  let orobOk := okOrob && orobCards.length == 3 &&
+  let orobOk := orobCards.length == 3 &&
     (orobCards.map (·.cardType)) == [.attack, .skill, .power] &&
     orobCards.all (fun c => effectiveEnergyCost afterOrob reg c == 0 && defectPoolCardIds.contains c.modelId.entry)
 
-  let (afterSong, okSong, _, _, _, _) := execUsePotionHeadless vanillaEffectEnv csChars 1 1 none
+  let .ok { combat := afterSong, .. } := execUsePotionHeadless vanillaEffectEnv csChars 1 1 none | return false
   let songCards := (playerPiles afterSong 1).hand.drop 2
-  let songOk := okSong && songCards.length == 3 &&
+  let songOk := songCards.length == 3 &&
     ((songCards.zip [CardTag.wah, CardTag.cho, CardTag.ki]).all (fun (c, tag) =>
       c.hasTag tag && effectiveEnergyCost afterSong reg c == 0 && foolPoolCardIds.contains c.modelId.entry))
 
-  let (afterCosm, okCosm, _, _, _, _) := execUsePotionHeadless vanillaEffectEnv csChars 1 2 none
+  let .ok { combat := afterCosm, .. } := execUsePotionHeadless vanillaEffectEnv csChars 1 2 none | return false
   let cosmCards := (playerPiles afterCosm 1).hand.drop 2
-  let cosmOk := okCosm && cosmCards.length == 3 &&
+  let cosmOk := cosmCards.length == 3 &&
     cosmCards.all (fun c => c.upgradeLevel == 1 && colorlessPoolCardIds.contains c.modelId.entry)
 
   let csFool := mkState 7777
     [mkPlayer 1 101 "FOOL" 6 0 [mkCard! "JEST" 1 80] [] [] [] [mkPot "CRYSTALLINE_EUPHORIA", mkPot "POT_OF_GHOULS"]]
     [mkAlly 101 1 "FOOL"] [mkEnemy 200]
-  let (afterCrys, okCrys, _, _, _, _) := execUsePotionHeadless vanillaEffectEnv csFool 1 0 none
+  let .ok { combat := afterCrys, .. } := execUsePotionHeadless vanillaEffectEnv csFool 1 0 none | return false
   let crysHand := (playerPiles afterCrys 1).hand.drop 1
-  let crysOk := okCrys && (playerPiles afterCrys 1).hand.length == 10 &&
+  let crysOk := (playerPiles afterCrys 1).hand.length == 10 &&
     (crysHand.take 3).all (·.modelId == ModelId.mkCard "JOY") &&
     (crysHand.drop 3).all (·.modelId == ModelId.mkCard "SADNESS")
 
-  let (afterGhouls, okGhouls, _, _, _, _) := execUsePotionHeadless vanillaEffectEnv csFool 1 1 none
-  let ghoulsOk := okGhouls &&
+  let .ok { combat := afterGhouls, .. } := execUsePotionHeadless vanillaEffectEnv csFool 1 1 none | return false
+  let ghoulsOk :=
     ((playerPiles afterGhouls 1).hand.drop 1).map (·.modelId) == [ModelId.mkCard "SOUL", ModelId.mkCard "SOUL"]
 
   let csOrb := mkState 7777
     [mkPlayer 1 101 "DEFECT" 6 0 [] [] [] [] [mkPot "POTION_OF_CAPACITY", mkPot "ESSENCE_OF_DARKNESS"]]
     [mkAlly 101 1 "DEFECT"] [mkEnemy 200]
-  let (afterCap, okCap, _, _, _, _) := execUsePotionHeadless vanillaEffectEnv csOrb 1 0 none
-  let (afterDark, okDark, _, _, _, _) := execUsePotionHeadless vanillaEffectEnv afterCap 1 1 none
-  let orbQ := (afterDark.findPlayer 1 |>.bind (·.combatState)).map (·.orbQueue)
-  let orbOk := okCap && okDark &&
-    orbQ.any (fun q => q.capacity == 5 && q.orbs.length == 5 && q.orbs.all (·.kind == .dark))
+  let .ok cap := execUsePotionHeadless vanillaEffectEnv csOrb 1 0 none | return false
+  let .ok dark := execUsePotionHeadless vanillaEffectEnv cap.combat 1 1 none | return false
+  let orbQ := (dark.combat.findPlayer 1 |>.bind (·.combatState)).map (·.orbQueue)
+  let orbOk := orbQ.any (fun q => q.capacity == 5 && q.orbs.length == 5 && q.orbs.all (·.kind == .dark))
 
-  forgeOk && potOk && chaosOk && glowOk && directOk && orobOk && songOk && cosmOk && crysOk && ghoulsOk && orbOk
+  return forgeOk && potOk && chaosOk && glowOk && directOk && orobOk && songOk && cosmOk && crysOk && ghoulsOk && orbOk
 
-private def checkAmbergrisExtraTurnAndEntropicBrew : Bool :=
+private def checkAmbergrisExtraTurnAndEntropicBrew : Bool := Id.run do
   let regAt := vanillaBehaviorRegistry
   -- 1. AMBERGRIS: heals 50% maxHp, applies EXTRA_TURN_POWER (1), keeps player turn on endPlayerTurnPhaseTwo, decrements power!
   let csAmb := mkState 7777 [mkPlayer 1 101 "SILENT" 6 0 [] [] [] [] [mkPot "AMBERGRIS"]]
     [mkAlly 101 1 "SILENT" 20 80] [mkEnemy 200]
-  let (afterAmb, okAmb, _, _, _, _) := execUsePotionHeadless vanillaEffectEnv csAmb 1 0 (some 101)
+  let .ok { combat := afterAmb, .. } := execUsePotionHeadless vanillaEffectEnv csAmb 1 0 (some 101) | return false
   let afterTurn1 := endPlayerTurnPhaseTwo afterAmb (regAt afterAmb)
   let extraOk := match afterTurn1 with
     | .ok (csNext, .ongoing) =>
         let afterTurn2 := endPlayerTurnPhaseTwo csNext (regAt csNext)
-        okAmb && (findCreature afterAmb 101).currentHp == 60 &&
+        (findCreature afterAmb 101).currentHp == 60 &&
         (findCreature afterAmb 101).getPowerAmount (ModelId.mkPower "EXTRA_TURN_POWER") == 1 &&
         csNext.currentSide == .player && csNext.roundNumber == 1 &&
         (csNext.findPlayer 1 |>.bind (·.combatState)).any (·.turnNumber == 2) &&
@@ -393,7 +418,7 @@ private def checkAmbergrisExtraTurnAndEntropicBrew : Bool :=
   let oocPool := vanillaOutOfCombatPotionPool (mkPlayer 1 101 "IRONCLAD")
   let poolOk := oocPool.any (·.1 == "FRUIT_JUICE") && oocPool.any (·.1 == "REGEN_POTION")
 
-  extraOk && filledOk && rMissingNcg.error.isSome && sozuOk && wireOk && poolOk
+  return extraOk && filledOk && rMissingNcg.error.isSome && sozuOk && wireOk && poolOk
 
 private def checkFairyInABottle : Bool :=
   let regAt := vanillaBehaviorRegistry
@@ -404,7 +429,7 @@ private def checkFairyInABottle : Bool :=
   let p2Ally := mkPlayer 2 102 "SILENT" 6 0 [] [] [] [] [none, none, none]
   let cs0 := mkState 7777 [p1Fairy, p2Ally] [mkAlly 101 1 "IRONCLAD" 10 70, mkAlly 102 2 "SILENT" 10 60] [mkEnemy 200]
   let rManual := execUsePotionResumable vanillaEffectEnv cs0 1 0 (some 101)
-  let (_, okManual, _, _, _, _) := execUsePotionHeadless vanillaEffectEnv cs0 1 0 (some 101)
+  let manual := execUsePotionHeadless vanillaEffectEnv cs0 1 0 (some 101)
 
   -- 2. Lethal hit triggers slot 0 first -> heals floor(70 * 0.30) = 21, consumes slot 0, keeps slot 1, triggers REPTILE_TRINKET
   let (csAfterHit1, _) := damageSingleTarget cs0 (regAt cs0) 101 (Dec.ofInt 25) DamageProps.monsterMove (some 200) none
@@ -435,7 +460,7 @@ private def checkFairyInABottle : Bool :=
   let (csForceKilled, killed) := Sts2Model.Command.kill cs0 (regAt cs0) 101 (force := true)
   let forceOk := killed && (findCreature csForceKilled 101).isDead
 
-  !rManual.accepted && !okManual && save1Ok && save2Ok && die3Ok && minHealOk && allyIsolationOk && forceOk
+  !rManual.accepted && !manual.isOk && save1Ok && save2Ok && die3Ok && minHealOk && allyIsolationOk && forceOk
 
 private def checkTimelineAndExpeditionResumablePotion : Bool :=
   -- 1. Timeline pause & resume on ATTACK_POTION
@@ -504,16 +529,17 @@ private def forgeDagger : Bool := Id.run do
   let buffed := { dagger with energyCost := dagger.energyCost.setThisTurn 1, baseDamage := Dec.ofNat 13 }
   let cs := mkState 7777 [mkPlayer 1 101 "IRONCLAD" 6 0 [buffed] [] [] [] [mkPot "BLESSING_OF_THE_FORGE"]]
     [mkAlly 101] [mkEnemy 200]
-  let (after, ok, _, _, _, _) := execUsePotionHeadless vanillaEffectEnv cs 1 0 none
+  let .ok { combat := after, .. } := execUsePotionHeadless vanillaEffectEnv cs 1 0 none | return false
   let [up] := (playerPiles after 1).hand | return false
   let played := execPlayCardHeadless vanillaEffectEnv after 1 10 (some 200)
-  return ok && up.upgradeLevel == 2 && up.energyCost == buffed.energyCost && played.accepted &&
+  return up.upgradeLevel == 2 && up.energyCost == buffed.energyCost && played.accepted &&
     (played.combat.findCreature 200).any (·.currentHp == 62)
 
 def allPotionTests : List (String × Bool) :=
   [ ("potion_inventory_68_complete", checkInventoryComplete)
   , ("potion_generated_choice_potions", checkGeneratedChoicePotions)
   , ("potion_hand_pile_choice_potions", checkHandAndPileChoicePotions)
+  , ("potion_missing_answer_is_not_an_empty_selection", synchronousPotion.toOption == some true)
   , ("potion_direct_and_character_potions", checkDirectAndCharacterPotions)
   , ("forge_dagger_next_level_preserves_live_modifiers", forgeDagger)
   , ("potion_ambergris_extra_turn_and_entropic_brew", checkAmbergrisExtraTurnAndEntropicBrew)
