@@ -8,6 +8,72 @@ namespace Sts2StateRecorder;
 // Read already-rolled offers and spawns. Never generate, populate or reroll to build a snapshot.
 internal static class RunDecisionExtractor
 {
+    internal static JsonObject? WithInputKind(string eventKind, JsonObject? payload)
+    {
+        string? kind = eventKind switch
+        {
+            "map_vote_changed" => "map_vote",
+            "event_option_chosen" => "event_choose",
+            "event_vote_changed" => "event_vote",
+            "merchant_entry_purchased" or "merchant_purchase_failed" => MerchantInputKind(payload),
+            "rest_site_option_before" => "rest_choose",
+            "reward_selected" => "reward_pick",
+            "card_reward_rerolled" => "reward_reroll",
+            "rewards_set_skipped" => "reward_skip",
+            "treasure_votes_changed" => "treasure_vote",
+            _ => null
+        };
+        if (kind == null) return payload;
+        payload ??= new JsonObject();
+        if (!payload.ContainsKey("input_kind")) payload["input_kind"] = kind;
+        return payload;
+    }
+
+    private static string MerchantInputKind(JsonObject? payload)
+    {
+        string? entryClass = payload?["entry_before"]?["entry_class"]?.GetValue<string>()
+            ?? payload?["entry_class"]?.GetValue<string>();
+        return entryClass?.Contains("CardRemoval", StringComparison.Ordinal) == true
+            ? "merchant_purge" : "merchant_buy";
+    }
+
+    internal static JsonObject EventBegan(object? synchronizer)
+    {
+        object? canonical = GetMember(synchronizer, "_canonicalEvent");
+        JsonArray players = new();
+        if (GetMember(synchronizer, "Events") is IEnumerable events)
+        {
+            foreach (object? ev in events)
+            {
+                if (ev == null) continue;
+                JsonArray options = new();
+                if (GetMember(ev, "CurrentOptions") is IEnumerable offers)
+                {
+                    foreach (object? option in offers)
+                    {
+                        if (option == null) continue;
+                        options.Add(new JsonObject
+                        {
+                            ["index"] = options.Count, ["text_key"] = GetString(option, "TextKey"),
+                            ["relic_id"] = FormatModelId(GetMember(option, "Relic")),
+                            ["is_locked"] = GetBool(option, "IsLocked"), ["was_chosen"] = GetBool(option, "WasChosen")
+                        });
+                    }
+                }
+                players.Add(new JsonObject
+                {
+                    ["owner_net_id"] = NetIdOf(GetMember(ev, "Owner")), ["event_id"] = FormatModelId(ev),
+                    ["is_finished"] = GetBool(ev, "IsFinished"), ["options"] = options
+                });
+            }
+        }
+        return new JsonObject
+        {
+            ["event_id"] = FormatModelId(canonical), ["is_shared"] = GetBool(canonical, "IsShared"),
+            ["player_events"] = players
+        };
+    }
+
     internal static JsonObject RunInputs(object? run)
     {
         JsonArray players = new();

@@ -1,4 +1,7 @@
 using System.Text.Json.Nodes;
+using MegaCrit.Sts2.Core.Combat;
+using MegaCrit.Sts2.Core.Combat.History.Entries;
+using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Events;
 using MegaCrit.Sts2.Core.GameActions;
 using MegaCrit.Sts2.Core.Models;
@@ -98,19 +101,6 @@ internal sealed partial class HeadlessSession
                 ["is_locked"] = opt.IsLocked, ["was_chosen"] = opt.WasChosen, ["is_proceed"] = opt.IsProceed
             });
         return options;
-    }
-
-    private void RecordRunEvent(EventModel ev)
-    {
-        RecordEvent("event_began", new JsonObject
-        {
-            ["event_id"] = FormatModelId(ev), ["is_shared"] = ev.IsShared,
-            ["player_events"] = new JsonArray(new JsonObject
-            {
-                ["event_id"] = FormatModelId(ev), ["owner_net_id"] = NetIdOf(ev.Owner),
-                ["is_finished"] = ev.IsFinished, ["options"] = EventOptions(ev)
-            })
-        }, includeFullState: true);
     }
 
     private static bool CanManagePotion(PotionModel potion) => !potion.IsQueued && !potion.Owner.Creature.IsDead
@@ -226,12 +216,17 @@ internal sealed partial class HeadlessSession
 
     private void StepPlayCards(JsonObject req)
     {
-        if (req.Any(p => p.Key is not ("cmd" or "id" or "kind" or "plays"))
-            || req["plays"] is not JsonArray { Count: >= 2 } plays)
-            throw new ArgumentException("play_cards requires two or more play_card actions.");
+        int after = 0;
+        if (req.TryGetPropertyValue("end_turn_after", out var ordinal)
+            && (ordinal is not JsonValue number || !number.TryGetValue(out after) || after < 1))
+            throw new ArgumentException("end_turn_after requires a positive combat history ordinal.");
+        if (req.Any(p => p.Key is not ("cmd" or "id" or "kind" or "plays" or "end_turn_after"))
+            || req["plays"] is not JsonArray plays || plays.Count < (after > 0 ? 1 : 2))
+            throw new ArgumentException("play_cards requires two or more actions beginning with a card.");
 
         // Admit the entire queue against one offer before touching the executor.
         JsonArray legal = LegalActions()["actions"]!.AsArray();
+        if (after > 0) MatchRunAction("end_turn", new JsonObject(), legal);
         if (plays.Count > legal.Count) throw new ArgumentException("Too many queued cards for this offer.");
         var cards = new HashSet<uint>();
         var actions = new PlayCardAction[plays.Count];
@@ -253,7 +248,40 @@ internal sealed partial class HeadlessSession
         RunManager manager = RunManager.Instance;
         ActionExecutor executor = manager.ActionExecutor;
         if (executor.IsPaused) throw new InvalidOperationException("Action executor is already paused.");
+        // UI input can land *during* a lethal play. Dispatch on the observed
+        // history ordinal, not on an HP prediction or a known outcome. The
+        // native queue decides whether this click executes or is cancelled.
+        var history = CombatManager.Instance.History;
+        int entries = 0;
+        EndPlayerTurnAction? end = null;
+        CardModel? generated = null;
+        IReadOnlyList<CardPile>? piles = null;
+        void EnqueueEnd()
+        {
+            end = new EndPlayerTurnAction(_player!, _player!.PlayerCombatState!.TurnNumber);
+            manager.ActionQueueSynchronizer.RequestEnqueue(end);
+        }
+        void OnAdded(CardModel card)
+        {
+            if (card == generated && end == null && executor.CurrentlyRunningAction == actions[^1])
+                EnqueueEnd();
+        }
+        void OnHistory()
+        {
+            if (executor.CurrentlyRunningAction != actions[^1] || ++entries != after) return;
+            // CardPileCmd.cs:307–310,505–511 records generation *before*
+            // AddInternal. A UI click during the tween sees the inserted card
+            // and the consumed shuffle draw, not an ownerless intermediate.
+            if (history.Entries.Last() is CardGeneratedEntry entry)
+            {
+                generated = entry.Card;
+                piles = generated.Owner.PlayerCombatState!.AllPiles;
+                foreach (var pile in piles) pile.CardAdded += OnAdded;
+            }
+            else EnqueueEnd();
+        }
         _admittedPlays = actions;
+        if (after > 0) history.Changed += OnHistory;
         try
         {
             executor.Pause();
@@ -270,9 +298,14 @@ internal sealed partial class HeadlessSession
                 executor.Unpause();
             }
             PumpToQuiescence();
+            if (after > 0 && end == null)
+                throw new InvalidOperationException($"Last play did not reach history ordinal {after}.");
         }
         finally
         {
+            if (after > 0) history.Changed -= OnHistory;
+            if (piles != null)
+                foreach (var pile in piles) pile.CardAdded -= OnAdded;
             _admittedPlays = null;
             _cancelledPlay = null;
         }

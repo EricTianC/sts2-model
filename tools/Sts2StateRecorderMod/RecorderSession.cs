@@ -288,13 +288,7 @@ internal sealed class RecorderSession : IDisposable
             return;
         }
 
-        string? inputKind = InputKindFor(eventKind, payload);
-        if (inputKind != null)
-        {
-            payload ??= new JsonObject();
-            if (!payload.ContainsKey("input_kind"))
-                payload["input_kind"] = inputKind;
-        }
+        payload = RunDecisionExtractor.WithInputKind(eventKind, payload);
 
         JsonObject envelope = new()
         {
@@ -369,32 +363,6 @@ internal sealed class RecorderSession : IDisposable
             or "rest_site_option_after" or "rewards_set_began" or "reward_selected"
             or "reward_resolved" or "rewards_set_skipped" or "rewards_skipped_during_room_exit"
             or "card_reward_rerolled" or "treasure_votes_changed" or "treasure_relics_awarded";
-    }
-
-    private static string? InputKindFor(string eventKind, JsonObject? payload) => eventKind switch
-    {
-        "map_vote_changed" => "map_vote",
-        "event_option_chosen" => "event_choose",
-        "event_vote_changed" => "event_vote",
-        "merchant_entry_purchased" or "merchant_purchase_failed" =>
-            MerchantInputKind(payload),
-        "rest_site_option_before" => "rest_choose",
-        "reward_selected" => "reward_pick",
-        "card_reward_rerolled" => "reward_reroll",
-        "rewards_set_skipped" => "reward_skip",
-        "treasure_votes_changed" => "treasure_vote",
-        _ => null
-    };
-
-    private static string MerchantInputKind(JsonObject? payload)
-    {
-        string? entryClass = null;
-        if (payload?["entry_before"] is JsonObject before)
-            entryClass = before["entry_class"]?.GetValue<string>();
-        entryClass ??= payload?["entry_class"]?.GetValue<string>();
-        return entryClass != null && entryClass.Contains("CardRemoval", StringComparison.Ordinal)
-            ? "merchant_purge"
-            : "merchant_buy";
     }
 
     private static string SanitizeFileName(string input)

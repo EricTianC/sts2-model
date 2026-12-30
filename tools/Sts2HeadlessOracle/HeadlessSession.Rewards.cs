@@ -206,10 +206,12 @@ internal sealed partial class HeadlessSession
         JsonObject Evidence() => new()
         {
             ["player_net_id"] = NetIdOf(reward.Player), ["set_id"] = screen.Set.Id,
-            ["set_instance_id"] = InstanceIdOf(screen.Set), ["reward_index"] = screen.ActiveIndex,
+            ["set_instance_id"] = InstanceIdOf(screen.Set),
             ["reward_states"] = RunDecisionExtractor.RewardStates(sync), ["reward"] = RunDecisionExtractor.Reward(reward)
         };
-        RecordEvent("reward_selected", Evidence(), includeFullState: true);
+        JsonObject selected = Evidence();
+        selected["reward_index"] = screen.ActiveIndex;
+        RecordEvent("reward_selected", selected, includeFullState: true);
         if (reward is CardReward)
         {
             var selectors = RunManager.Instance.CardSelectorStack;

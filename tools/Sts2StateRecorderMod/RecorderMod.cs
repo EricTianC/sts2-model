@@ -774,54 +774,9 @@ public static class RecorderMod
 
     private static void Postfix_EventSynchronizer_BeginEvent(object? __instance)
     {
-        object? canonicalEvent = GetMember(__instance, "_canonicalEvent");
-        JsonObject payload = new()
-        {
-            ["event_id"] = FormatModelId(canonicalEvent),
-            ["is_shared"] = GetBool(canonicalEvent, "IsShared")
-        };
-
-        JsonArray playerEventsArr = new();
-        if (GetMember(__instance, "Events") is IEnumerable events)
-        {
-            foreach (object? ev in events)
-            {
-                if (ev != null)
-                {
-                    JsonArray optsArr = new();
-                    if (GetMember(ev, "CurrentOptions") is IEnumerable opts)
-                    {
-                        int optIdx = 0;
-                        foreach (object? opt in opts)
-                        {
-                            if (opt != null)
-                            {
-                                optsArr.Add(new JsonObject
-                                {
-                                    ["index"] = optIdx++,
-                                    ["text_key"] = GetString(opt, "TextKey"),
-                                    ["relic_id"] = FormatModelId(GetMember(opt, "Relic")),
-                                    ["is_locked"] = GetBool(opt, "IsLocked"),
-                                    ["was_chosen"] = GetBool(opt, "WasChosen")
-                                });
-                            }
-                        }
-                    }
-                    playerEventsArr.Add(new JsonObject
-                    {
-                        ["owner_net_id"] = GetULong(GetMember(ev, "Owner"), "NetId")?.ToString(CultureInfo.InvariantCulture),
-                        ["event_id"] = FormatModelId(ev),
-                        ["is_finished"] = GetBool(ev, "IsFinished"),
-                        ["options"] = optsArr
-                    });
-                }
-            }
-        }
-        payload["player_events"] = playerEventsArr;
-
         _session?.RecordEvent(
             eventKind: "event_began",
-            payload: payload,
+            payload: RunDecisionExtractor.EventBegan(__instance),
             includeFullState: true,
             includeCanonicalSave: false);
     }

@@ -363,8 +363,10 @@ internal sealed partial class HeadlessSession : IDisposable
             postfix: Observer(nameof(ObserverPatches.Postfix_EventBegan)));
         PatchLedger.Observe(AccessTools.Method(typeof(EventSynchronizer), "GetChosenOption"),
             postfix: Observer(nameof(ObserverPatches.Postfix_EventChoice)));
+        PatchLedger.Observe(AccessTools.DeclaredMethod(typeof(RunManager), "InitializeNewRun"),
+            postfix: Observer(nameof(ObserverPatches.Postfix_NewRun)));
         PatchLedger.Observe(AccessTools.Method(typeof(RewardsSetSynchronizer), nameof(RewardsSetSynchronizer.BeginRewardsSet)),
-            postfix: Observer(nameof(ObserverPatches.Postfix_RewardSet)));
+            prefix: Observer(nameof(ObserverPatches.Prefix_RewardSet)));
         PatchLedger.Observe(typeof(PlayerChoiceSynchronizer).GetMethod("ReserveChoiceId", BindingFlags.Public | BindingFlags.Instance),
             postfix: Observer(nameof(ObserverPatches.Postfix_ReserveChoiceId)));
         PatchLedger.Observe(AccessTools.Method(typeof(CardSelectCmd), nameof(CardSelectCmd.FromChooseACardScreen)),
@@ -533,8 +535,7 @@ internal sealed partial class HeadlessSession : IDisposable
                 {
                     ["player_net_id"] = NetIdOf(args[0]),
                     ["old_vote"] = ConvertArbitraryValueToJson(args[1], 2),
-                    ["new_vote"] = ConvertArbitraryValueToJson(args[2], 2),
-                    ["input_kind"] = "map_vote"
+                    ["new_vote"] = ConvertArbitraryValueToJson(args[2], 2)
                 }, includeFullState: true));
         }
 
@@ -682,7 +683,7 @@ internal sealed partial class HeadlessSession : IDisposable
         internal static void Postfix_EventBegan(EventSynchronizer __instance)
         {
             if (_active is { _continuous: true, _recordingEnabled: true } s)
-                s.RecordRunEvent(__instance.GetLocalEvent());
+                s.RecordEvent("event_began", RunDecisionExtractor.EventBegan(__instance), includeFullState: true);
         }
 
         internal static void Postfix_EventChoice(EventSynchronizer __instance, Player player, EventModel eventModel,
@@ -700,10 +701,19 @@ internal sealed partial class HeadlessSession : IDisposable
             }, includeFullState: true);
         }
 
-        internal static void Postfix_RewardSet(RewardsSetSynchronizer __instance, RewardsSet set)
+        // Same boundaries as RecorderMod.cs:737,902. GenerateRooms consumes
+        // UpFront after this callback; BeginRewardsSet increments nextId.
+        internal static void Postfix_NewRun()
+        {
+            if (_active is { _continuous: true, _recordingEnabled: true } s)
+                s.RecordEvent("run_initialized_new", null, includeFullState: true, drainHistoryFirst: false);
+        }
+
+        internal static void Prefix_RewardSet(RewardsSetSynchronizer __instance, RewardsSet set)
         {
             if (_active is not { _continuous: true, _recordingEnabled: true } s) return;
             var payload = RunDecisionExtractor.RewardSet(set);
+            payload["set_id"] = __instance.GetNextRewardIds().Single();
             payload["reward_states"] = RunDecisionExtractor.RewardStates(__instance);
             s.RecordEvent("rewards_set_began", payload, includeFullState: true);
         }
@@ -842,8 +852,8 @@ internal sealed partial class HeadlessSession : IDisposable
         };
         if (_seq == 0)
             envelope["version_metadata"] = HeadlessBootstrap.CaptureIdentity();
-        if (payload != null)
-            envelope["payload"] = payload;
+        if (RunDecisionExtractor.WithInputKind(eventKind, payload) is { } recorded)
+            envelope["payload"] = recorded;
         if (audit != null)
             envelope["oracle_audit"] = audit;
         DrainSignals(envelope);
@@ -958,7 +968,6 @@ internal sealed partial class HeadlessSession : IDisposable
         RunManager.Instance.SetUpNewSingleplayer(runState, shouldSave: _continuous, dailyTime: launch.DailyTime);
         BindPerRunSynchronizers();
         SetUpRunSelectors();
-        if (_continuous) RecordEvent("run_initialized_new", null, includeFullState: true);
 
         RunSync(StartRun(runState, player, mode, req));
         PumpToQuiescence();
@@ -1780,6 +1789,18 @@ internal sealed partial class HeadlessSession : IDisposable
             ["path"] = outPath != null ? Path.GetFullPath(outPath) : null
         };
         if (_continuous) result["oracle_audit"] = CaptureRunAudit();
+        if (_uiCalibration)
+        {
+            // PotionModel.DynamicVars is lazy. Inspect independent copies only
+            // after export, not the live slots, and never alter a recorded frame.
+            var pristine = new JsonObject();
+            foreach (var model in ModelDb.AllPotions)
+            {
+                var vars = StateSnapshotExtractor.ExtractDynamicVarSet(model.ToMutable().DynamicVars);
+                if (vars != null) pristine.Add(model.Id.ToString(), vars);
+            }
+            result["pristine_potion_vars"] = pristine;
+        }
         if (inline)
         {
             var arr = new JsonArray();
