@@ -109,6 +109,9 @@ structure CombatState where
   currentSide      : CombatSide := .player
   isInProgress     : Bool := true
   isEnding         : Bool := false
+  /-- EndEnemyTurn can publish CombatEnded before its final SwitchSides.
+      Keep that checkpoint intact; only the room observes the increment. -/
+  switchAfterCombat : Bool := false
   allies           : List Creature := []
   enemies          : List Creature := []
   /-- Native encounter order, including positions not occupied at combat setup. -/
@@ -171,6 +174,10 @@ namespace CombatState
 def config (cs : CombatState) : RunConfig := ⟨cs.gameMode, cs.ascensionLevel⟩
 def isDread (cs : CombatState) : Bool := cs.gameMode == .dread
 def isBlitz (cs : CombatState) : Bool := cs.gameMode == .blitz
+
+/-- CombatManager.cs:1152–1157,1982–2019. Extra turns need not equal the round. -/
+def turnNumberOnExit (cs : CombatState) (pcs : PlayerCombatState) : Nat :=
+  if cs.switchAfterCombat then pcs.turnNumber + 1 else pcs.turnNumber
 
 def takesPlayerTurn (cs : CombatState) (pid : PlayerId) : Bool :=
   cs.extraTurnPlayers.isEmpty || cs.extraTurnPlayers.contains pid

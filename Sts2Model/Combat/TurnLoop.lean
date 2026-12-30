@@ -207,9 +207,10 @@ def afterModifyingHandDraw (cs : CombatState) (reg : BehaviorRegistry)
 
 def afterEnergyReset (cs : CombatState) (reg : BehaviorRegistry) (pid : PlayerId)
     (modSubscribers : List (ModId × ModelId)) : CombatState :=
+  -- Hook.cs:566–578 starts a fresh enumeration for the late pass. A kill
+  -- finishes the current snapshot but suppresses the next one.
   let runPhase (s : CombatState) (hook : HookBehavior → ListenerCtx → Player → List HookEffect) :=
-    if !s.isInProgress || s.isEnding then s
-    else runSnapshotHooks (snapshotCombatListeners s modSubscribers) s fun acc ref =>
+    runSnapshotHooks (turnHookListeners s reg modSubscribers) s fun acc ref =>
       match acc.findPlayer pid with
       | none => acc
       | some p =>
@@ -490,7 +491,7 @@ def endPlayerTurnPhaseOne (cs : CombatState) (reg : BehaviorRegistry)
 private def runSideEndHookPhase (cs : CombatState) (reg : BehaviorRegistry)
     (side : CombatSide) (participants : List CreatureId) (modSubscribers : List (ModId × ModelId))
     (hook : HookBehavior → ListenerCtx → CombatState → CombatSide → List CreatureId → List HookEffect) : CombatState :=
-  runSnapshotHooks (snapshotCombatListeners cs modSubscribers) cs fun s ref =>
+  runSnapshotHooks (turnHookListeners cs reg modSubscribers) cs fun s ref =>
     executeHookEffects s reg (hook (reg ref.modelId) (resolveListenerCtx s ref) s side participants) modSubscribers
 
 private def cleanupTurnCosts (pcs : PlayerCombatState) : PlayerCombatState :=
@@ -502,12 +503,12 @@ private def cleanupTurnCosts (pcs : PlayerCombatState) : PlayerCombatState :=
 private def runAfterSideTurnEnd (cs : CombatState) (reg : BehaviorRegistry)
     (side : CombatSide) (participants : List CreatureId)
     (modSubscribers : List (ModId × ModelId)) : CombatState :=
-  let next := runSnapshotHooks (snapshotCombatListeners cs modSubscribers) cs fun s ref =>
+  let next := runSnapshotHooks (turnHookListeners cs reg modSubscribers) cs fun s ref =>
     let hook := reg ref.modelId
     let ctx := resolveListenerCtx s ref
     let next := executeHookEffects s reg (hook.afterSideTurnEnd ctx s side participants) modSubscribers
     executeCardPileHookSteps next reg (hook.afterSideTurnEndPile ctx s side participants) modSubscribers
-  let late := runSnapshotHooks (snapshotCombatListeners next modSubscribers) next fun s ref =>
+  let late := runSnapshotHooks (turnHookListeners next reg modSubscribers) next fun s ref =>
     let effects := (reg ref.modelId).afterSideTurnEndLate (resolveListenerCtx s ref) s side participants
     executeHookEffects s reg effects modSubscribers
   checkAllPlayersDead late
@@ -726,6 +727,15 @@ def beginCombat (cs : CombatState) (rs : RunState)
   let ready ← start.players.foldlM (fun s p => setupPlayerTurn s (registry s) p.playerId) start
   return runSideTurnStartLifecycle ready (registry ready) .player
 
+/-- CombatManager.cs:450–456,1142–1157. Only the win check *inside*
+    EndEnemyTurn proceeds to SwitchSides after closing combat. The checks
+    after individual enemy moves return directly instead (1527–1531). -/
+def checkEnemyTurnEnd (cs : CombatState) (reg : BehaviorRegistry)
+    (mods : List (ModId × ModelId)) : CombatState × CombatOutcome :=
+  let (checked, outcome) := checkWinCondition cs reg mods
+  if outcome == .ongoing then (checked, outcome)
+  else ({ checked with switchAfterCombat := true }, outcome)
+
 /-- Finish the side's hooks, stopping on the player side at the native
     ReadyToBeginEnemyTurnAction barrier (CombatManager.cs:1684–1701). -/
 def runSideTurnEndHooks (cs : CombatState) (reg : BehaviorRegistry) (side : CombatSide)
@@ -736,7 +746,7 @@ def runSideTurnEndHooks (cs : CombatState) (reg : BehaviorRegistry) (side : Comb
       else (cs.getTeammatesOf side).filterMap fun c => if c.isAlive then some c.id else none
     let phase := fun s hook => runSideEndHookPhase s reg side participants modSubscribers hook
     let sampled := phase cs (·.beforeSideTurnEndVeryEarly)
-    let early := runSnapshotHooks (snapshotCombatListeners sampled modSubscribers) sampled fun s ref =>
+    let early := runSnapshotHooks (turnHookListeners sampled reg modSubscribers) sampled fun s ref =>
       let hook := reg ref.modelId
       let ctx := resolveListenerCtx s ref
       let next := executeHookEffects s reg (hook.beforeSideTurnEndEarly ctx s side participants) modSubscribers
@@ -745,21 +755,20 @@ def runSideTurnEndHooks (cs : CombatState) (reg : BehaviorRegistry) (side : Comb
           pcs.piles.hand.map (·.instanceId)
         handIds.foldl (fun st' cid => (exhaustCard st' reg pid cid false modSubscribers).1) st) next
     let normal := phase early (·.beforeSideTurnEnd)
+    if side == .enemy then
+      -- CombatManager.cs:1821–1830 retains the same participants and cleans
+      -- up temporary costs before the enemy side's only win check.
+      let cleaned := { normal with players := normal.players.map fun p =>
+        { p with combatState := p.combatState.map cleanupTurnCosts } }
+      let after := runAfterSideTurnEnd cleaned reg side participants modSubscribers
+      return checkEnemyTurnEnd after reg modSubscribers
     let (checked, outcome) := checkWinCondition (checkAllPlayersDead normal) reg modSubscribers
     if !checked.isInProgress then return (checked, outcome)
-    else if side == .player then
-      let (ended, outcome) := checkWinCondition (checkAllPlayersDead (endPlayerTurnPhaseOne checked reg modSubscribers))
-        reg modSubscribers
-      if !ended.isInProgress then return (ended, outcome)
-      else
-        let beforeFlush := runBeforeFlush ended reg modSubscribers
-        return checkWinCondition (checkAllPlayersDead beforeFlush) reg modSubscribers
-    else
-      let cleaned := { checked with players := checked.players.map fun p =>
-        { p with combatState := p.combatState.map cleanupTurnCosts } }
-      let afterParticipants := (cleaned.getTeammatesOf side).filterMap fun c => if c.isAlive then some c.id else none
-      let after := runAfterSideTurnEnd cleaned reg side afterParticipants modSubscribers
-      return checkWinCondition after reg modSubscribers
+    let (ended, outcome) := checkWinCondition (checkAllPlayersDead (endPlayerTurnPhaseOne checked reg modSubscribers))
+      reg modSubscribers
+    if !ended.isInProgress then return (ended, outcome)
+    let beforeFlush := runBeforeFlush ended reg modSubscribers
+    return checkWinCondition (checkAllPlayersDead beforeFlush) reg modSubscribers
 
 /-- Non-interactive callers also cross the barrier and flush the hand. -/
 def runSideTurnEndLifecycle (cs : CombatState) (reg : BehaviorRegistry) (side : CombatSide)

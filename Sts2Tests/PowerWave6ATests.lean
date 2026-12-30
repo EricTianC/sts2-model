@@ -378,6 +378,21 @@ private def testRegenAndRollingBoulder : Bool :=
   okBoulder && (setupPlayerTurn seq (vanillaBehaviorRegistry seq) 1 0).toOption.any ends &&
     (setupPlayerTurnResumable vanillaEffectEnv seq 1 0).toOption.any (fun r => r.error.isNone && ends r.combat)
 
+/-- Spinner evokes the first Glass during AfterEnergyReset. Only a surviving
+    primary enemy lets the Phylactery's separate late pass grow Osty. -/
+private def spinnerBeforeSummon : Bool :=
+  let owner := mkPlayer 1 101 "NECROBINDER" 3 4
+    (orbs := [.mkDefault 30 .glass, .mkDefault 31 .frost, .mkDefault 32 .frost])
+    (relics := [{ modelId := ModelId.mkRelic "BOUND_PHYLACTERY", rarity := .starter }])
+  let hero := mkAlly 101 1 "NECROBINDER" (powers := [mkPow 10 "SPINNER_POWER" 101 1])
+  let reset := fun hp =>
+    let cs := mkState [owner] [hero, mkOsty 150 1 1] [mkEnemy 200 hp]
+    setupPlayerTurnEnergy cs (vanillaBehaviorRegistry cs) 1
+  let lethal := reset 8
+  let live := reset 9
+  lethal.hittableEnemies.isEmpty && (findC lethal 150).maxHp == 1 &&
+    (findC live 200).currentHp == 1 && (findC live 150).maxHp == 2 && (findC live 150).currentHp == 2
+
 -- 14. SerratedArrows multiplies powered damage vs Impaled targets (including pets) & all 38 Wave 6A IDs resolve
 private def testSerratedArrowsAndRegistry : Bool :=
   let p1 := mkPlayer 1 101 "FOOL"
@@ -434,6 +449,7 @@ def allPowerWave6ATests : List (String × Bool) :=
   , ("wave6a_friendship_genesis_and_turn_start_stat_buffs", testTurnStartStatAndResourcePowers)
   , ("wave6a_insatiable_lagavulin_and_you_are_mine_dominions", testDominionPowers)
   , ("wave6a_regen_multiplayer_scale_and_rolling_boulder", testRegenAndRollingBoulder)
+  , ("spinner_lethal_prevents_late_phylactery_summon", spinnerBeforeSummon)
   , ("wave6a_serrated_arrows_impaled_and_38_power_registry", testSerratedArrowsAndRegistry)
   ]
 

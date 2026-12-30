@@ -2898,4 +2898,22 @@ theorem unceasingTop_draw_iff_active_owner (ctx : ListenerCtx) (cs : CombatState
         (pcs.phase = .autoPrePlay ∨ pcs.phase = .play ∨ pcs.phase = .autoPostPlay) := by
   cases h : pcs.phase <;> simp [unceasingTopBehavior, active, h]
 
+/-- An ending combat has no listeners in either reset pass, even before
+    CheckWinCondition has finalized the result. -/
+theorem ending_suppresses_energy_reset_hooks (cs : CombatState) (reg : BehaviorRegistry)
+    (pid : PlayerId) (mods : List (ModId × ModelId)) (ending : isCombatEnding cs reg mods = true) :
+    afterEnergyReset cs reg pid mods = cs := by
+  simp [afterEnergyReset, turnHookListeners, ending, runSnapshotHooks]
+
+/-- Enemy-side closure cannot rewrite the last combat frame. The room sees
+    exactly one more turn for each player, not the combat's global round. -/
+theorem enemy_end_preserves_checkpoint (cs closed : CombatState) (reg : BehaviorRegistry)
+    (mods : List (ModId × ModelId)) (outcome : CombatOutcome) (terminal : outcome ≠ .ongoing)
+    (result : checkWinCondition cs reg mods = (closed, outcome)) :
+    let exit := checkEnemyTurnEnd cs reg mods
+    exit.2 = outcome ∧ exit.1.players = closed.players ∧ exit.1.currentSide = closed.currentSide ∧
+      exit.1.roundNumber = closed.roundNumber ∧
+      ∀ pcs, exit.1.turnNumberOnExit pcs = pcs.turnNumber + 1 := by
+  cases outcome <;> simp_all [checkEnemyTurnEnd, CombatState.turnNumberOnExit]
+
 end Sts2Proofs

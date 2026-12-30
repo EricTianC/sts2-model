@@ -275,6 +275,27 @@ private def revive : Except String Bool := do
   return won.outcome == .victory && !won.queues.isInCombat &&
     (won.combat.findCreature 101).any (·.currentHp == 1) && won.combat.players.all (·.isActiveForHooks)
 
+/-- Poison wins at enemy start, Doom during EndEnemyTurn. Both record the
+    same combat turn; only the latter switches sides before rewards. -/
+private def enemyExitTurns : Except String Bool := do
+  let b ← first 2 (.standard 10)
+  let cs := b.combat.updatePlayer 2 fun p => { p with combatState := p.combatState.map fun pcs =>
+    { pcs with turnNumber := 3 } }
+  let finish := fun (name : String) => do
+    let power := mkGenPower name .debuff .counter .none false
+    let marked := cs.enemies.foldl (fun s c =>
+      (applyPower s (env.behaviorReg s) power c.id (Dec.ofNat c.currentHp) none).1) cs
+    let one ← PartyBattle.act { b with combat := marked } env 0 .endTurn
+    let won ← one.act env 1 .endTurn
+    unless won.outcome == .victory && won.combat.currentSide == .enemy && won.combat.roundNumber == 1 &&
+        won.combat.players.filterMap (fun p => p.combatState.map (·.turnNumber)) == [1,3] do
+      throw s!"unexpected combat checkpoint for {name}"
+    let run ← won.settle env
+    return run.seats.map (·.progress.lastCombatTurn)
+  let poison ← finish "POISON_POWER"
+  let doom ← finish "DOOM_POWER"
+  return poison == [1,3] && doom == [2,4]
+
 private def powers : Except String Bool := do
   let b ← withDominion "KAISER_CRAB_DOMINION"
   let e :: _ := b.combat.enemies | throw "no enemies"
@@ -404,6 +425,7 @@ def allPartyCombatTests : List (String × Bool) :=
   , ("party_only_downed_owners_effect_defers_cleanup", deferredDeath)
   , ("party_spores_include_downed_players_not_pets", sporesAfterDeath)
   , ("party_victory_revives_downed", revive)
+  , ("party_doom_switches_after_checkpoint_but_poison_does_not", enemyExitTurns)
   , ("party_first_application_and_queen", powers)
   , ("party_final_act_boss", finalBoss) ]
     |>.map fun (name,result) => (name,result.toOption == some true)
