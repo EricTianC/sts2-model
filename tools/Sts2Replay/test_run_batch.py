@@ -60,6 +60,7 @@ class NaturalBatchTests(unittest.TestCase):
             rows.append(row)
         totals = run_batch._totals(rows)
         self.assertEqual(totals['terminal'], {'victory': 1})
+        self.assertEqual(totals['ascensions'], {'10': len(rows)})
         self.assertEqual(totals['signatures'], {'last': 1})
         self.assertEqual(totals['double_boss'], [])
         self.assertEqual(set(totals['statuses'].values()), {1})

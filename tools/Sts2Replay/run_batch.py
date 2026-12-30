@@ -80,7 +80,7 @@ def _totals(rows: list[dict]) -> dict:
                 matched_decisions=sum(phases.values()), signatures=dict(signatures),
                 last_act=dict(Counter(str(r['act']) for r in rows)), policies=dict(Counter(r['policy'] for r in rows)),
                 characters=dict(Counter(r['config']['character'] for r in rows)),
-                ascensions=dict(Counter(r['config']['ascension'] for r in rows)),
+                ascensions=dict(Counter(str(r['config']['ascension']) for r in rows)),
                 double_boss=[r['id'] for r in rows if len(set(r['final_bosses'])) == 2])
 
 
