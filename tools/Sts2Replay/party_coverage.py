@@ -306,13 +306,20 @@ class Ledger:
                 self.events.append(dict(ref, kind='treasure_vote', votes=votes))
 
 
-def audit(pairs: list[tuple[Path, Path]], identity: dict, run: Callable) -> dict:
+def audit(pairs: list[tuple[Path, Path]], identity: dict, run: Callable, *, on_view: Callable | None = None) -> dict:
+    """Optional consumer receives (source index, step, matched view); publish only after all inputs pass."""
     cards = multiplayer_cards()
     sources, events = [], []
     digests, ids = set(), set()
     for report_path, trace_path in pairs:
         ledger = Ledger(cards, len(sources))
-        report = verify(report_path, trace_path, run, identity, ledger.frame)
+
+        def observe(step, action, native, view):
+            ledger.frame(step, action, native, view)
+            if on_view is not None:
+                on_view(ledger.source, step, view)
+
+        report = verify(report_path, trace_path, run, identity, observe)
         _require(report['trace_sha256'] not in digests and report['id'] not in ids, 'duplicate party evidence')
         digests.add(report['trace_sha256'])
         ids.add(report['id'])
