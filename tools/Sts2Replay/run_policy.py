@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from copy import deepcopy
 from math import perm
 import random
@@ -555,7 +555,18 @@ def _cost(card: dict, view: dict) -> int:
     return max(0, amount) + max(0, star or 0)
 
 
-def _combat_rank(action: dict, view: dict, coverage: dict, adversarial: bool, low_hp: bool, gap: int) -> tuple:
+def _played_this_turn(index: int, history: Sequence[dict]) -> bool:
+    for action in reversed(history):
+        if action["kind"] == "play_card":
+            if action["combat_card_index"] == index:
+                return True
+        elif action["kind"] not in ("answer_choice", "use_potion", "discard_potion"):
+            break
+    return False
+
+
+def _combat_rank(action: dict, view: dict, coverage: dict, adversarial: bool, low_hp: bool, gap: int,
+                 history: Sequence[dict]) -> tuple:
     target = _find(view["creatures"], "combat_id", action["target_id"]) if "target_id" in action else {}
     hp = target.get("current_hp", 0) + target.get("block", 0)
     potion = action["kind"] == "use_potion"
@@ -586,6 +597,11 @@ def _combat_rank(action: dict, view: dict, coverage: dict, adversarial: bool, lo
     attack = card["type"] == "Attack"
     block = card.get("gains_block") or card.get("Block")
     damage = card.get("Damage") or 0
+    # A free guard can return to hand forever. Its hand slot may change,
+    # and rising block makes exact-state cycle detection ineffective.
+    if (gap <= 0 and block and not cost and not attack and not damage
+            and _played_this_turn(action["combat_card_index"], history)):
+        return (float("-inf"),)
     if adversarial:
         # Push resource boundaries and compose hooks on already affected
         # targets. Replay and delayed exhaustion are visible card properties.
@@ -684,7 +700,8 @@ def _divine(actions: list[dict], board: dict, adversarial: bool) -> dict:
     return (min if adversarial else max)(clicks, key=area)
 
 
-def _ranked(actions: list[dict], view: dict, coverage: dict, adversarial: bool, survival: bool) -> dict:
+def _ranked(actions: list[dict], view: dict, coverage: dict, adversarial: bool, survival: bool,
+            history: Sequence[dict]) -> dict:
     if "crystal_sphere" in view:
         return _divine(actions, view["crystal_sphere"], adversarial)
     deck = None
@@ -708,7 +725,7 @@ def _ranked(actions: list[dict], view: dict, coverage: dict, adversarial: bool, 
         if a["kind"] == "answer_choice":
             return float("inf"), 100
         if a["kind"] in ("play_card", "use_potion"):
-            return _combat_rank(a, view, coverage, adversarial, low_hp, gap)
+            return _combat_rank(a, view, coverage, adversarial, low_hp, gap, history)
         if deck is not None:
             if a["kind"] == "claim_reward":
                 return 0, _reward(a, view, deck)
@@ -734,9 +751,10 @@ def _ranked(actions: list[dict], view: dict, coverage: dict, adversarial: bool, 
 
 def choose(policy: str, observation: dict, actions: list[dict], *, rng: random.Random,
            scripted: dict | None = None, coverage: dict | None = None,
-           search: Callable[[list[dict]], dict] | None = None) -> dict:
+           search: Callable[[list[dict]], dict] | None = None, history: Sequence[dict] = ()) -> dict:
     """Choose one canonical command, never step either engine.
 
+    `history` contains already submitted public commands, not snapshots.
     `coverage` is run_coverage.priorities(...). A search callback gets an
     isolated, ordered domain list (not the observation) and returns a proposal;
     any omniscient lookahead must be supplied separately by the caller.
@@ -761,7 +779,8 @@ def choose(policy: str, observation: dict, actions: list[dict], *, rng: random.R
             priorities = coverage if policy == "coverage_guided" and coverage is not None else {}
             if not isinstance(priorities, dict):
                 raise PolicyError("expected run coverage priorities")
-            proposed = _ranked(domains, visible(observation), priorities, policy == "adversarial", policy == "survival")
+            proposed = _ranked(domains, visible(observation), priorities, policy == "adversarial",
+                               policy == "survival", history)
         return resolve(domains, proposed)
     except PolicyError:
         raise

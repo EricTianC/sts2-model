@@ -194,6 +194,25 @@ class RunPolicyTest(unittest.TestCase):
         block_pot = {"kind": "use_potion", "slot": 2, "entry": "BLOCK_POTION"}
         self.assertEqual(self.decide([block_pot, END], obs), END)
 
+    def test_free_returning_guard_stops_at_pressure_without_disabling_manual_replays(self):
+        obs = combat()
+        state = obs["state_snapshot"]["combat_state"]
+        card = state["players"][0]["piles"]["Hand"][1]
+        card.update(entry="PARTICLE_WALL", energy_cost={"amount_to_spend": 0}, star_cost={"current": 0})
+        wall = play(1, card["entry"])
+        actions = [wall, END]
+        history = [dict(wall, hand_index=0), {"kind": "answer_choice", "choice_id": 2, "option_indices": [0]}]
+        self.assertEqual(self.decide(actions, obs, history=history), wall)
+        state["creatures"][0]["block"] = 17
+        for policy in ("survival", "coverage_guided", "adversarial"):
+            with self.subTest(policy=policy):
+                self.assertEqual(self.decide(actions, obs, policy, history=history), END)
+        self.assertEqual(self.decide(actions, obs, "scripted", scripted=wall, history=history), wall)
+        self.assertEqual(self.decide(actions, obs, history=[*history, END]), wall)
+        self.assertEqual(self.decide(actions, obs, history=[dict(wall, combat_card_index=12)]), wall)
+        card["star_cost"]["current"] = 2
+        self.assertEqual(self.decide(actions, obs, history=history), wall)
+
     def test_x_effective_cost_and_resource_boundaries(self):
         obs = combat()
         seat = obs["state_snapshot"]["combat_state"]["players"][0]

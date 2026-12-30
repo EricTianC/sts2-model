@@ -113,9 +113,10 @@ def _play(report: dict, client, run: Callable, *, limit: int, script: Iterable[d
                             raise ValueError("combat ended before the checked witness")
                         action = run_policy.choose(policy, obs, view["legal"], rng=rng, search=lambda _: move)
                     else:
-                        action = run_policy.choose("survival", obs, view["legal"], rng=rng)
+                        action = run_policy.choose("survival", obs, view["legal"], rng=rng, history=report["actions"])
                 else:
-                    action = run_policy.choose(policy, obs, view["legal"], rng=rng, coverage=coverage)
+                    action = run_policy.choose(policy, obs, view["legal"], rng=rng, coverage=coverage,
+                                               history=report["actions"])
             run_views.check_action(view, action)
         except StopIteration:
             return

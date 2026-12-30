@@ -230,6 +230,7 @@ def _script(client, actions: list[dict], step: int, index: int, key: str):
     for i in range(step):
         yield actions[i]
     rng = random.Random(0)
+    history = []
     first = True
     while True:
         raw = client.legal_actions()
@@ -244,7 +245,9 @@ def _script(client, actions: list[dict], step: int, index: int, key: str):
         else:
             obs = client.observe()
             obs['event_options'] = options
-            yield run_policy.choose('survival', obs, run_decisions.native_domains(raw), rng=rng)
+            action = run_policy.choose('survival', obs, run_decisions.native_domains(raw), rng=rng, history=history)
+            history.append(action)
+            yield action
 
 
 def _explore(source: dict, row: dict, requests: list[str], directory: Path, limit: int):
