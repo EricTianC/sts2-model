@@ -140,6 +140,8 @@ uv run python -m tools.Sts2Replay.run_campaign recheck --dir "$D/archive" --id r
 
 投影字段变更后，旧报告仍能按原摘要、原生事件、决策位置和合法动作核对输入，但旧结果标为 `STALE`，不给当前覆盖或晋升计分。同一原生版本和补丁账本下，`run_campaign recheck` 用原配置和输入重跑两端。比较原生结果时，按现行规则从封存的旧录像重新提取观察值，避免把字段口径变化认作 `NATIVE_CHANGED`；同一口径下实际状态变化仍会阻止晋升。账本或程序集变更则另建归档，不改旧锁。
 
+重放 `TSPZLQCG1MEA` 一类免费回手组合时，区分合法动作和自动策略。`survival`、`coverage_guided`、`adversarial`（及 `search` 回退到生存策略时）在估计格挡已足后，不再优先重复同回合打过的零费、无可见伤害的非攻击防御牌。用战斗牌实例号跟踪，不依赖手牌槽。脚本仍可继续叠盾；不改变 `random_legal` 的采样域。直接调用 `run_policy.choose` 时，`history=` 传入本局已经提交的命令序列，不要传快照或未来动作。
+
 ### 多人同局对照
 
 ```bash
@@ -214,6 +216,8 @@ uv run python -m tools.Sts2Replay.ui_fidelity --output "$D/desktop" "$SHORT" \
 
 一个 `--route` 是一条连续路线，可附一个续录文件。每条路线保存 `frames.jsonl`，`summary.json` 按实际帧位置、状态、RNG 和事件载荷分别统计。核对输入摘要后，先查首个非展示差异及缺帧，再区分“同一位置状态有别”和“事件本身不同步”；后者的 RNG 不应拿来计算同位命中率。非零退出时仍保留诊断。
 
+`unexplained_episodes` 在每条路线内统计连续的非展示差异段。`lengths` 是长度直方图；`followed_by` 区分严格匹配、仅展示差异、缺帧和录像结束。`positions` 按事件种类、战斗号、战斗步号三元组区分原序相同、仅三元组重排、只剩事件种类及各自次数相同、事件次数不同。不会为凑出匹配而移动帧，也不把缺帧或录像结束算作恢复。
+
 按原始种子、角色和进阶启动独立自然局。从开局 `canonical_serializable_run.players[0].unlock_state` 读取全解锁老档的纪元、已见遭遇、历史局数与累计 Wongo 点数；不注入生成的幕、房间、战斗结果或 RNG 状态。仅恢复玩家 `UnlockState`，并非复制整个用户档案。缺少开局证据或共同事件不是完整快照时不认证。校准用 `ui_unlock_state` 只适用于不指定首幕的自然局；带此输入的导出不能作为普通 Campaign 场景的可信样本。
 
 依录制的事件选项、地图投票、卡牌网络编号、目标、药水槽、回合与选牌结果驱动原生 worker。投票和移动均走原生队列，直接比较动作号、顺序和暂停状态。仅比较同一程序集下的共同事件帧；检查实例 ID 一一对应、校验游标和补丁账本；不比较进程私有摘要、封装层 FNV 和存档副本。无头端恢复 `ScrollBoxes` 选包和跳过的同步，不默认选第一包。TestMode 仍跳过 UI 校验器，计时与调度也不是场景树的真实帧时序。
@@ -275,6 +279,7 @@ uv run python -m tools.Sts2Replay.fidelity --batch "$D/directed" --pairs "$D/rel
 - `party_coverage --pair REPORT NDJSON --out NEW` 可重复给 `--pair`。按席位区分出牌者、作答者、收牌者、选包与跳过。
 - `mode_matrix collect --seed ABC122 --out-dir NEW` 采集单人模式。`mode_matrix audit REPORT... --out NEW` 还接受同名 `.ndjson` 陪同的多人报告。每日、自订及账号样本不填充普通难度格。
 - `event_paths REPORT... --out NEW` 区分展示、锁定、选择与结算。按 `untried` 条目的原报告、步号和选项下标，运行 `event_paths REPORT --fork STEP:INDEX --fork-dir NEW_DIR --out NEW`。只有走到结算的访问才算路径；换一个条件或继续点下一页可能发现新路径。
+  `claims[].picked.alternative` 表示跳过、重掷等动作，不是取得一张牌；以本次命令前的原生菜单为准。一次 `confirm_victory` 会产生零至多句对白再加一个 `PROCEED`，这些按钮要按顺序验证，但不计为玩家分支。普通事件一次选择仍只允许一条回执。
 
 以上短名均用 `uv run python -m tools.Sts2Replay.<短名>`。独立验收分四步，不允许先试跑然后重抽：
 
