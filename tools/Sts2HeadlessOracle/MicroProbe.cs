@@ -221,7 +221,8 @@ internal static class MicroProbe
         CharacterModel? character = null,
         IReadOnlyList<ModifierModel>? modifiers = null,
         int playerHp = 80,
-        int enemyHp = 100)
+        int enemyHp = 100,
+        bool launch = false)
     {
         Player player = character switch
         {
@@ -246,6 +247,8 @@ internal static class MicroProbe
         // Strip starting relics so isolated micro-probes test only the exact vector inputs.
         foreach (RelicModel r in player.Relics.ToList())
             player.RemoveRelicInternal(r, silent: true);
+        // Hook.AfterSideTurnEnd returns early without the local seat set by RunManager.Launch.
+        if (launch) RunManager.Instance.Launch();
 
         var cs = new CombatState(encounter: null, runState: run, modifiers: mods);
         cs.AddPlayer(player);
@@ -280,6 +283,97 @@ internal static class MicroProbe
         PowerCmd.Apply(new BlockingPlayerChoiceContext(), power, target, amount, applier, null, silent: true)
             .GetAwaiter().GetResult();
         HeadlessBootstrap.SyncCtx.Pump();
+    }
+
+    // Declared in AbstractModelSubtypes, with no grant site in v0.115.0.
+    // Install via the native command and exercise the actual hooks. These are not run witnesses.
+    internal static JsonObject ProbeUngrantedPowers()
+    {
+        var health = new RunHealth();
+        var probes = new JsonObject();
+        static void Complete(Task task)
+        {
+            HeadlessBootstrap.SyncCtx.Pump();
+            if (!task.IsCompleted) throw new InvalidOperationException("Suspended isolated power probe");
+            task.GetAwaiter().GetResult();
+        }
+        static void Check(bool ok, string id)
+        {
+            if (!ok) throw new InvalidOperationException($"Unexpected isolated power behavior: {id}");
+        }
+        {
+            var (_, cs, player, owner, target) = MakeBasicCombat(launch: true);
+            var card = cs.CreateCard<DefendIronclad>(player);
+            var play = new CardPlay
+            {
+                Card = card, Player = player, Target = null, ResultPile = PileType.Discard,
+                Resources = new ResourceInfo { EnergySpent = 1, EnergyValue = 1, StarsSpent = 0, StarValue = 0 },
+                IsAutoPlay = false, PlayIndex = 0, PlayCount = 1
+            };
+            ApplyPowerSync(ModelDb.Power<GravityPower>().ToMutable(), owner, 4, owner);
+            Complete(Hook.BeforeCardPlayed(cs, play));
+            ApplyPowerSync(ModelDb.Power<GravityPower>().ToMutable(), owner, 3, owner);
+            int stacked = owner.GetPowerAmount<GravityPower>();
+            int hp = target.CurrentHp;
+            Complete(Hook.AfterCardPlayed(cs, new BlockingPlayerChoiceContext(), play));
+            int loss = hp - target.CurrentHp;
+            Complete(Hook.AfterSideTurnEnd(cs, CombatSide.Player, [owner]));
+            Check(stacked == 7 && loss == 4 && !owner.HasPower<GravityPower>(),
+                $"GravityPower stacked={stacked} loss={loss} remaining={owner.GetPowerAmount<GravityPower>()}");
+            probes[ModelDb.Power<GravityPower>().Id.Entry] =
+                new JsonObject { ["stack"] = stacked, ["captured_damage"] = loss, ["expired"] = !owner.HasPower<GravityPower>() };
+        }
+        {
+            var (run, cs, _, target, owner) = MakeBasicCombat(launch: true);
+            var ally = cs.CreateCreature((MonsterModel)ModelDb.Monster<BigDummy>().ToMutable(), CombatSide.Enemy, null);
+            cs.AddCreature(ally);
+            decimal Damage(Creature from, ValueProp props) =>
+                Hook.ModifyDamage(run, cs, target, from, 10, props, null, null,
+                    ModifyDamageHookType.All, CardPreviewMode.None, out _);
+            decimal baseline = Damage(ally, ValueProp.Move);
+            ApplyPowerSync(ModelDb.Power<LeadershipPower>().ToMutable(), owner, 3, owner);
+            decimal other = Damage(ally, ValueProp.Move);
+            decimal self = Damage(owner, ValueProp.Move);
+            decimal unpowered = Damage(ally, ValueProp.Unpowered);
+            Check(baseline == 10 && other == 13 && self == 10 && unpowered == 10, nameof(LeadershipPower));
+            probes[ModelDb.Power<LeadershipPower>().Id.Entry] =
+                new JsonObject { ["baseline"] = baseline, ["ally"] = other, ["self"] = self, ["unpowered"] = unpowered };
+        }
+        {
+            var (_, cs, _, caster, victim) = MakeBasicCombat(launch: true);
+            ApplyPowerSync(ModelDb.Power<MagicBombPower>().ToMutable(), victim, 5, caster);
+            ApplyPowerSync(ModelDb.Power<MagicBombPower>().ToMutable(), victim, 7, caster);
+            int instances = victim.GetPowerInstances<MagicBombPower>().Count();
+            int hp = victim.CurrentHp;
+            Complete(Hook.AfterSideTurnEnd(cs, CombatSide.Player, [caster]));
+            Check(victim.CurrentHp == hp && instances == 2, nameof(MagicBombPower));
+            Complete(Hook.AfterSideTurnEnd(cs, CombatSide.Enemy, [victim]));
+            int loss = hp - victim.CurrentHp;
+            Check(loss == 12 && !victim.HasPower<MagicBombPower>(), nameof(MagicBombPower));
+            probes[ModelDb.Power<MagicBombPower>().Id.Entry] = new JsonObject
+                { ["instances"] = instances, ["damage"] = loss, ["expired"] = !victim.HasPower<MagicBombPower>() };
+        }
+        {
+            var (_, cs, player, owner, enemy) = MakeBasicCombat(launch: true);
+            ApplyPowerSync(ModelDb.Power<NoEnergyGainPower>().ToMutable(), owner, 1, enemy);
+            int energy = player.PlayerCombatState!.Energy;
+            Complete(PlayerCmd.GainEnergy(3, player));
+            int blocked = player.PlayerCombatState.Energy - energy;
+            Complete(Hook.AfterSideTurnEnd(cs, CombatSide.Player, [owner]));
+            Complete(PlayerCmd.GainEnergy(3, player));
+            int restored = player.PlayerCombatState.Energy - energy;
+            Check(blocked == 0 && restored == 3 && !owner.HasPower<NoEnergyGainPower>(), nameof(NoEnergyGainPower));
+            probes[ModelDb.Power<NoEnergyGainPower>().Id.Entry] =
+                new JsonObject { ["while_active"] = blocked, ["after_expiry"] = restored };
+        }
+        HeadlessBootstrap.SyncCtx.Pump();
+        var receipt = health.Capture();
+        Check(receipt["healthy"]!.GetValue<bool>(), receipt.ToJsonString());
+        return new JsonObject
+        {
+            ["schema"] = "sts2.ungranted-powers.v1", ["identity"] = HeadlessBootstrap.CaptureIdentity(),
+            ["health"] = receipt, ["probes"] = probes
+        };
     }
 
     private static string EvalDmgPipe(string[] fields)

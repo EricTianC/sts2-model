@@ -67,6 +67,14 @@ internal static class Program
             return report["total_mismatched"]!.GetValue<int>() == 0 ? 0 : 1;
         }
 
+        if (args.Count == 1 && args[0] == "--probe-ungranted-powers")
+        {
+            HeadlessBootstrap.EnsureInitialized(dataDir);
+            protocolOut.WriteLine(MicroProbe.ProbeUngrantedPowers().ToJsonString());
+            protocolOut.Flush();
+            return 0;
+        }
+
         if (args.Count == 1 && args[0] == "--probe-run-relics")
         {
             HeadlessBootstrap.EnsureInitialized(dataDir);
@@ -90,7 +98,7 @@ internal static class Program
             return RunWorkerLoop(protocolOut);
         }
 
-        Console.Error.WriteLine("Usage: Sts2HeadlessOracle [--data-dir <dir>] (--info | --probe-micro [tsv...] | --probe-run-relics | --self-check-health | --worker)");
+        Console.Error.WriteLine("Usage: Sts2HeadlessOracle [--data-dir <dir>] (--info | --probe-micro [tsv...] | --probe-run-relics | --probe-ungranted-powers | --self-check-health | --worker)");
         return 2;
     }
 

@@ -117,6 +117,18 @@ private def testBorrowedTime : Bool :=
   cost == Dec.ofNat 3 &&
     !(findC csEnd 101).hasPower (ModelId.mkPower "BORROWED_TIME_POWER")
 
+-- NoEnergyGainPower.cs:19–39. Prevent only the owner's gain, until that owner's turn ends.
+private def testNoEnergyGain : Bool := Id.run do
+  let p := mkPlayer 1 101
+  let peer := mkPlayer 2 102
+  let debuff := mkPow 10 "NO_ENERGY_GAIN_POWER" 101 1 .debuff .single (some 200)
+  let cs := mkState [p, peer] [mkAlly 101 1 (powers := [debuff]), mkAlly 102 2] [mkEnemy 200]
+  let gain := fun s player => modifyEnergyGain s (vanillaBehaviorRegistry s) player (Dec.ofNat 3)
+  let .ok (opponent, _) := runSideTurnEndLifecycle cs (vanillaBehaviorRegistry cs) .enemy | return false
+  let .ok (done, _) := runSideTurnEndLifecycle opponent (vanillaBehaviorRegistry opponent) .player | return false
+  return gain cs p == Dec.zero && gain cs peer == Dec.ofNat 3 && gain opponent p == Dec.zero &&
+    gain done p == Dec.ofNat 3 && (done.findCreature 101).any (!·.hasPower debuff.modelId)
+
 -- 4. Calcify boosts Osty powered attacks only; Leadership boosts ally powered attacks excluding self
 private def testCalcifyAndLeadership : Bool :=
   let p1 := mkPlayer 1 101 "NECROBINDER"
@@ -402,6 +414,7 @@ def allPowerWave6ATests : List (String × Bool) :=
   [ ("wave6a_cruelty_and_debilitate_vulnerable_weak_stacking", testCrueltyAndDebilitate)
   , ("wave6a_aeonglass_dominion_adds_wither_to_top_of_draw", testAeonglassDominion)
   , ("wave6a_borrowed_time_cost_increase_and_turn_end_removal", testBorrowedTime)
+  , ("no_energy_gain_expires_only_at_owner_turn_end", testNoEnergyGain)
   , ("wave6a_calcify_and_leadership_powered_attack_bonuses", testCalcifyAndLeadership)
   , ("calcify_summoned_osty_death_and_revival", calcifySummonedOsty)
   , ("wave6a_colossus_halves_vulnerable_attacker_and_decrements", testColossus)
