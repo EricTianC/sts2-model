@@ -232,6 +232,29 @@ uv run python -m tools.Sts2Replay.ui_fidelity --output "$D/desktop" "$SHORT" \
 
 录制要求：v0.115.0 / 5b7e59a8，仅启用当前 RecorderMod，`STS2_RECORDER_SNAPSHOT_MODE=full`、默认 v2 压缩；单人 Standard、无修改器、全解锁老档、新开局、推荐 A0。能设种子且仍为 Standard 时用 `AUDIT001`，否则保留游戏生成种子。首份 Silent 打 Survivor 手选弃牌；再录 Defect 充能/激发、Fool 射箭/回收、Necrobinder 召唤、Regent 星费、Ironclad 连续两战。可选补网格空选与多选、败北、药水。不要裁剪或从存档中途继续，正常结束录制后提交原始 `.sts2rec`；不必手删首战后事件。
 
+### 决策前状态与规则边界
+
+先按上节运行 `ui_fidelity`。它因真实差异退出非零时，仍可单独分析留存目录：
+
+```bash
+uv run python -m tools.Sts2Replay.ui_alignment "$D/desktop" --output "$D/alignment.json"
+jq '.total, .excluded' "$D/alignment.json"
+jq '.captures[] | {sources, endpoints: .outcome, cuts: .rule.boundaries.findings}' "$D/alignment.json"
+```
+
+在原工作目录执行，保留原录制路径。分析器不启动游戏、无头进程或 Lean。它核对源文件和 `oracle.ndjson` 摘要、运行时、版本、原生健康记录、重载偏移和清单，并重新生成逐槽账本与 `frames.jsonl` 逐字节摘要核对。缺少 `same_position_state_fields` 的旧版账本需另目录重采，不能用旧汇总猜测。输出 `sts2.ui-alignment.v1` 不覆盖已有文件。未经测量的输入列在 `excluded`；任何排除、`different` 或 `unknown` 都使总命令退出非零，**不改变各项各自的结论**。
+
+| 项 | 如何读 `captures[]` |
+|---|---|
+| `runtime` | 原始共同协议按槽严格比较。即使只差动画缓存也不相等。`episodes` 给出每个连续差异段两端起始 `seq`、位置序列、动作类和字段。 |
+| `rule` | `events` 在每次启动或续录内，按战斗号和事件种类核对第 n 次载荷与同一动作实例的前驱；不按值找配对。`order` 查全局事件和历史游标顺序，仅把入队与执行完成通知从这一列分离。`history_rng` 检查每条同序战斗历史的已登记流。`boundaries` 查开局、房间、投票、奖励、战斗、回合、玩家动作执行前、选牌与终局等边界的完整共同状态。`events.findings`、`boundaries.findings` 可逐个回查。 |
+| `decision` | 对照无头命令**之前**的 `run_decision`，`menus` 比全部可选输入，`resources` 比点击前的资源和实体；两者均相同才算一次匹配。分母为非终局菜单数，非点击数。缺帧、只录到已选结果或没有相应局外菜单均为未知。 |
+| `outcome` | `combats` 比遭遇、胜负证据和 `combat_ended` 的共同状态；`run` 比双方 `run_ended` 的胜负和共同状态。中断不计败北；一个终点吻合不能覆盖中途分歧。 |
+
+要取桌面菜单，请在启动游戏前设置 `STS2_RECORDER_DESKTOP_DECISIONS=1`、`STS2_RECORDER_SNAPSHOT_MODE=full`，见[录制器说明](../Sts2StateRecorderMod/README.md#17-单人桌面决策见证可选)。战斗见证按启动段、战斗号、席位、入队动作号与实际输入关联；选择见证按同一范围内的预留选择号关联。仅 `FromCombatPile` 用战斗卡编号消除显示排序；按位置应答的网格保留原下标。数量按候选数截断上限，取消与零张确认分开。一次 `play_cards` 仅有一张命令前菜单，不能拿它证明后续点击；多出的桌面见证列在 `unpaired_desktop`。资源投影不含抽牌顺序、牌面文案或完整费用钩子，不能当作策略输入或完整 UI 的证明。
+
+遇到同时存在差异和证据缺失的情形，先报 `different`，并分项保留 `unknown`。各分母有交集，不相加。具体依据和同批录像结果见[规则等价复验](../../docs/fidelity_v01150.md#规则等价复验)。
+
 ## 批量独立战斗
 
 按场景指定遭遇、初始牌组或物品，适合验证某张牌和目标组合。不替代从牌组初始状态出发的自然局。

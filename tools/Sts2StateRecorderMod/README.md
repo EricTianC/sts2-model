@@ -81,6 +81,8 @@ uv run python tools/Sts2Replay/recording.py "<录制目录>/run_example.sts2rec"
 
 启动游戏前设置 `STS2_RECORDER_DESKTOP_DECISIONS=1`。建议与 `STS2_RECORDER_SNAPSHOT_MODE=full` 同用，并只加载本录制器。默认不开启。`desktop_decision` 是独立的无快照帧，不提前读取战斗历史，也不替换增量基准。它不是玩家输入；仍按原有动作和应答事件回放。未启用、旧录像、没有打开选择界面、延期入队或钩子不可用都可能没有见证，**缺帧不能按空菜单计算**。
 
+**决策前资源**：`payload.resources` 单独记录幕、总楼层、生命、生命上限、金币和含空位与排队标志的药水栏。战斗中另记轮次、阵营、行动权限、玩家阶段、回合号、能量、星数、整手牌的网络编号、牌名和升级数，以及场上生物的编号、模型、生命、格挡和能力层数。战斗外 `resources.combat` 为 `null`。它不读取抽牌顺序，不另取完整快照；未能完整读取时资源证据缺失，不能凭菜单相同判定状态相同。该数据仅供[双端核对](../Sts2Replay/README.md#决策前状态与规则边界)，含内部编号，不是策略输入。下例均省略 `resources`。
+
 **普通战斗**：在原生手动出牌、使用药水、弃药或结束回合的入口，先于入队特效、药水 `BeforeUse`、按钮禁用取样。仅当同一次同步调用实际触发相应 `action_enqueued` 时才写出，按本段的 `(combat_index, player_net_id, action_id)` 关联 `action.owner_id`、`action.action_id`；不把被取消或尚未执行的动作当作执行结果。以下是 `payload` 示例：
 
 ```json
