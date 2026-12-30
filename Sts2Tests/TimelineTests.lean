@@ -1132,6 +1132,8 @@ def tl_41_rain_shot_finishes_context_after_attachment : Bool := Id.run do
     ((splash.combat.findPlayer 1).bind (·.combatState)).any (fun p =>
       p.arrows.any (·.status == .retrieved)) &&
     result.accepted && counter result.combat == some 6 &&
+    result.attributions.map (fun a => (a.targetId, a.baseDamage.toNat, a.modifiedDamage.toNat)) ==
+      [(200, 12, 17), (201, 17, 17)] &&
     result.combat.enemies.map (fun c => (c.currentHp, c.block)) == [(34, 3), (17, 0), (34, 0)] &&
     (result.combat.findCreature 101).any (fun c => !c.hasPower vigor) &&
     !(result.history.any fun h => match h with | .creatureAttacked .. => true | _ => false) &&
@@ -1352,6 +1354,114 @@ def tl_48_stretch_tracks_parry_after_forging : Bool := Id.run do
     preview buff.combat { blade with instanceId := 9999 } == some 14 &&
     (withParry.combat.findCreature 101).any (fun c => c.block == 24 && !c.hasPower stretchPowerId)
 
+private def receivedHits (history : List CombatHistoryEntryEx) : List DamageResult :=
+  history.filterMap fun
+    | .damageReceived _ _ _ _ _ r => some r
+    | _ => none
+
+private def dealtHits (cs : CombatState) : List DamageResult :=
+  cs.history.toList.filterMap fun
+    | .damageDealt _ _ r => some r
+    | _ => none
+
+/-- Empty receipts and actual zero damage differ in both histories and in listener effects. -/
+private def skippedOrZeroHit : Bool := Id.run do
+  let some cs := sampleCoopInit.combat | return false
+  let witness := ModelId.mkRelic "RECEIVED_WITNESS"
+  let behavior (s : CombatState) (mid : ModelId) : Sts2Model.Hook.HookBehavior :=
+    if mid == witness then
+      { afterDamageReceived := fun _ _ _ _ _ => [.setRelicCounter 2 witness 1] }
+    else vanillaEffectEnv.behaviorReg s mid
+  let ready := cs.updatePlayer 2 fun p => { p with relics := [{ modelId := witness }] }
+  let dead := ready.updateCreature 101 fun c => { c with currentHp := 0 }
+  let run (s : CombatState) (amount : Dec) :=
+    EffectM.dealDamage (.creature 200) amount 1 DamageProps.card false
+      { actorCid := 101, behaviorReg := behavior } { combat := s }
+  let .done _ skipped := run dead (Dec.ofNat 9) | return false
+  let .done _ zero := run ready Dec.zero | return false
+  let direct (s : CombatState) (amount : Dec) :=
+    Sts2Model.Command.damageSingleTarget s (behavior s) 200 amount DamageProps.card (some 101) none
+  let (unchanged, receipts) := direct dead (Dec.ofNat 9)
+  let (notified, real) := direct ready Dec.zero
+  return unchanged == dead && skipped.combat == dead && skipped.history.isEmpty && skipped.attributions.isEmpty &&
+    receipts == [{ receiverId := 200, originalTargetId := 200, props := DamageProps.card }] &&
+    zero.combat == notified && receivedHits zero.history == real && dealtHits notified == real &&
+    real.map (·.unblockedDamage) == [0] && zero.attributions.map (·.modifiedDamage) == [Dec.zero] &&
+    (notified.findPlayer 2).any (·.relics.any (fun r => r.modelId == witness && r.counter == 1))
+
+/-- A mod can observe the amount even though vanilla Wuppy only checks the powered flag.
+    With pre-block redirection disabled, Osty takes only the amount left after block. -/
+private def redirectedHit : Bool := Id.run do
+  let some cs := sampleCoopInit.combat | return false
+  let witness := ModelId.mkRelic "REDIRECT_WITNESS"
+  let cs := cs.updateCreature 101 fun c => { c with block := 3 }
+  let cs := cs.updateCreature 200 fun c => { c with powers := [mkStrengthPower 3 c.id] }
+  let check (s : CombatState) (id : CreatureId) (pre : Bool) : Bool := Id.run do
+    let behavior (state : CombatState) (mid : ModelId) : Sts2Model.Hook.HookBehavior :=
+      if mid == witness then
+        { modifyPreBlockDamageTarget := fun _ t cur amount _ _ =>
+            if t.id == 101 && amount == Dec.ofNat 8 then some id else cur }
+      else vanillaEffectEnv.behaviorReg state mid
+    let ctx : EffectCtx := { actorCid := 200, behaviorReg := behavior }
+    let .done _ out := EffectM.dealDamage (.creature 101) (Dec.ofNat 5) 1 DamageProps.monsterMove false
+      ctx { combat := s } | return false
+    let (sync, rs) := Sts2Model.Command.damageSingleTarget s (behavior s) 101 (Dec.ofNat 5)
+      DamageProps.monsterMove (some 200) none
+    let [attr] := out.attributions | return false
+    let blocked := if pre then 0 else 3
+    return sync == out.combat && sync.rng == cs.rng && receivedHits out.history == rs && dealtHits sync == rs &&
+      rs.map (fun r => (r.receiverId, r.blockedDamage, r.unblockedDamage)) == [(101, blocked, 0), (id, 0, 8 - blocked)] &&
+      attr.targetId == 101 && attr.modifiedDamage == Dec.ofNat 8 && attr.dealerStrength == 3 &&
+      attr.targetHpBefore == 80 && attr.targetHpAfter == 80 && attr.unblockedDamage == 8 - blocked &&
+      (sync.findCreature 101).any (·.block == 3 - blocked) && (sync.findCreature id).any (·.currentHp == 12 + blocked)
+  let pet : Creature :=
+    { id := 151, modelId := ModelId.mkMonster "WUPPY", petOwnerId := some 1, side := .player
+    , currentHp := 20, maxHp := 20 }
+  let pre := cs.updatePlayer 1 fun p => { p with relics := [{ modelId := witness }] }
+  let (summoned, _) := summonOsty cs (vanillaEffectEnv.behaviorReg cs) 1 (Dec.ofNat 20)
+  let some osty := findOsty summoned 1 | return false
+  return check { pre with allies := pre.allies ++ [pet] } pet.id true && check summoned osty.id false
+
+private def lethalThornsDuringBatch : Bool := Id.run do
+  let some cs := sampleCoopInit.combat | return false
+  let cs := cs.updateCreature 101 fun c => { c with currentHp := 2, powers := [mkStrengthPower 3 c.id] }
+  let thorny := { sampleCoopGuardian with powers := [mkThornsPower 2 200] }
+  let cs := { cs with enemies := [thorny, { sampleCoopGuardian with id := 201 }] }
+  let ctx := vanillaEffectEnv.toEffectCtx (some 1) 101
+  let .done _ out := EffectM.dealDamage .allEnemies (Dec.ofNat 5) 1 DamageProps.card false ctx { combat := cs }
+    | return false
+  let (sync, rs) := Sts2Model.Command.damage cs (ctx.behaviorReg cs) [200,201] (Dec.ofNat 5) DamageProps.card (some 101)
+  let [first, second] := out.attributions | return false
+  return sync == out.combat && out.combat.rng == cs.rng && (sync.findCreature 101).any Creature.isDead &&
+    (dealtHits sync).map (·.receiverId) == [101,200,201] && receivedHits out.history == rs &&
+    first.targetId == 200 && first.dealerStrength == 3 && first.modifiedDamage == Dec.ofNat 8 &&
+    first.targetHpAfter == 26 && second.targetId == 201 && second.unblockedDamage > 0
+
+/-- A listener distinguishes a real CardPlay from a preview. Self damage reports HP
+    after its own heal callback, while the ordinary hit reports HP before callbacks. -/
+private def corruptedPlayDamage : Bool := Id.run do
+  let some cs := sampleCoopInit.combat | return false
+  let witness := ModelId.mkRelic "PLAY_DAMAGE_WITNESS"
+  let card := { sampleBashCard with enchantment := some { modelId := ModelId.mkEnchantment "CORRUPTED", amount := 1 } }
+  let behavior (s : CombatState) (mid : ModelId) : Sts2Model.Hook.HookBehavior :=
+    if mid == witness then
+      { modifyDamageAdditive := fun _ _ _ props _ source play =>
+          if props == DamageProps.cardHpLoss && source.any (·.instanceId == card.instanceId) &&
+              play.any (·.cardId == card.instanceId) then Dec.one else Dec.zero
+        afterDamageReceived := fun _ _ _ _ _ => [.healReceiver 1] }
+    else vanillaEffectEnv.behaviorReg s mid
+  let cs := cs.updatePlayer 1 fun p =>
+    { p with relics := [{ modelId := witness }], combatState := some { energy := 3, piles.hand := [card] } }
+  let cs := cs.updateCreature 101 fun c => { c with block := 7 }
+  let out := execPlayCardHeadless { vanillaEffectEnv with behaviorReg := behavior } cs 1 card.instanceId (some 200)
+  let [attack, selfHit] := out.attributions | return false
+  return out.accepted && out.error.isNone && receivedHits out.history == dealtHits out.combat &&
+    attack.targetId == 200 && attack.targetHpAfter == 22 && (out.combat.findCreature 200).any (·.currentHp == 23) &&
+    selfHit.targetId == 101 && selfHit.dealerId == some 101 && selfHit.cardModelId == some card.modelId &&
+    selfHit.baseDamage == Dec.ofNat 2 && selfHit.modifiedDamage == Dec.ofNat 3 &&
+    selfHit.unblockedDamage == 3 && selfHit.targetHpBefore == 80 && selfHit.targetHpAfter == 78 &&
+    (out.combat.findCreature 101).any (fun c => c.currentHp == 78 && c.block == 7)
+
 def allTimelineTests : List (String × Bool) :=
   [ ("tl_01_concurrent_queues_player_choice_pause_resume", tl_01_concurrent_queues_player_choice_pause_resume)
   , ("tl_02_early_resume_buffered_before_pause", tl_02_early_resume_buffered_before_pause)
@@ -1402,6 +1512,10 @@ def allTimelineTests : List (String × Bool) :=
   , ("tl_45_vigor_spends_only_the_claimed_amount", tl_45_vigor_spends_only_the_claimed_amount)
   , ("tl_46_skittish_scales_only_on_new_enemy_application", tl_46_skittish_scales_only_on_new_enemy_application)
   , ("tl_47_lost_lute_continues_after_remote_choice", tl_47_lost_lute_continues_after_remote_choice)
-  , ("tl_48_stretch_tracks_parry_after_forging", tl_48_stretch_tracks_parry_after_forging) ]
+  , ("tl_48_stretch_tracks_parry_after_forging", tl_48_stretch_tracks_parry_after_forging)
+  , ("damage_skipped_dealer_vs_zero_hit", skippedOrZeroHit)
+  , ("damage_redirect_receipts_and_zero_spill", redirectedHit)
+  , ("damage_lethal_thorns_during_committed_batch", lethalThornsDuringBatch)
+  , ("damage_corrupted_play_and_heal_timing", corruptedPlayDamage) ]
 
 end Sts2Tests

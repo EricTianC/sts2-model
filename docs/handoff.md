@@ -12,24 +12,22 @@
 
 ## 六个转换域的结构审计
 
-先看[九条录像的规则等价复验](fidelity_v01150.md#规则等价复验)。实机与原生宿主的时序问题不能靠修改 Lean 消除。以下是只读审计，**结构分叉不等于已证实的原版行为错误**。优先复用命令已经算出的事实，不建第二套世界状态，也不把[整局 Transition](architecture.md#对局执行边界)倒灌给战斗层。
+先看[九条录像的规则等价复验](fidelity_v01150.md#规则等价复验)。实机与原生宿主的时序问题不能靠修改 Lean 消除。**结构分叉不等于已证实的原版行为错误**。优先复用命令已经算出的事实，不建第二套世界状态，也不把[整局 Transition](architecture.md#对局执行边界)倒灌给战斗层。
 
 | 语义域 | 可收拢的位置 | 必须分开的边界 |
 |---|---|---|
 | 移牌、生成、归堆与身份 | [CardPile](../Sts2Model/Command/CardPile.lean#L23) 已有普通插入和首次登记；[CardCmd](../Sts2Model/Command/CardCmd.lean#L70) 组织生成和变换。 | 批量物化、生成历史、入堆和通知有先后。移动、初始牌序与新入战登记不是同一动作，不能按实例号推网络编号。 |
-| 伤害、格挡、生命、死亡 | [单次命中](../Sts2Model/Command/CreatureCmd.lean#L226) 与 [归因](../Sts2Model/Combat/EffectM.lean#L442) 重复计算修正伤害，见下方试点。 | 合法零格挡仍可能触发监听；主动清盾、破盾不同。HP 归零不是确认死亡，回执后置反应和批次死亡不能提前。 |
+| 伤害、格挡、生命、死亡 | [单次命中](../Sts2Model/Command/CreatureCmd.lean#L226) 已把修正值交给[归因](../Sts2Model/Combat/EffectM.lean#L442)，不再重跑监听器。 | 合法零格挡仍可能触发监听；主动清盾、破盾不同。HP 归零不是确认死亡，回执后置反应和批次死亡不能提前。 |
 | 能力施加、叠层、移除 | [PowerCmd](../Sts2Model/Command/PowerCmd.lean#L321) 已区分新实例与叠层。优先核对直接赋值、减时、自动过期与完整移除通知。 | `PowerCmd.cs:105–203,219–255`：新施加与零偏移叠层的记史条件不同，不能把请求量当作实际增量。 |
 | 能量、星数与费用捕获 | [canPlay 和 spendResources](../Sts2Model/Command/CardCmd.lean#L658) 可复用同一报价计算，但入队和支付时要重新取值。 | `CardModel.cs:1998–2034` 先扣能量并发回调，再扣星。Lean 同时扣两者，需用能读到星数的消费者核实；自动出牌还须区分是否已付费。 |
 | 抽牌、选牌、暂停恢复 | [基本抽牌](../Sts2Model/Command/CreatureCmd.lean#L23)、[命令](../Sts2Model/Command/CardCmd.lean#L422)、[可暂停路径](../Sts2Model/Combat/EffectM.lean#L946) 可共用洗牌回调后重读牌堆、单张入手与记史。 | 逐张监听和任务尾仍由各解释器负责。[同步解释器](../Sts2Model/Combat/EffectM.lean#L3121) 对手选可续以空答，对自动牌可跳过；须先找实际调用见证，不能代表可恢复执行。动作所有者未必是答题席。 |
 | 回合与终局 | [Driver](../Sts2Model/Combat/Driver.lean#L100) 管跨席汇合，[TurnLoop](../Sts2Model/Combat/TurnLoop.lean#L457) 管清手、换边和终局检查。 | `CombatManager.cs:1640–1701,1881–1904` 有明确屏障。检查自动出牌致死时同批监听的尾部、待败和额外换边，不改成每条命令后立即结算。 |
 
-### 伤害试点的准入条件
+### 单次命中的转换边界
 
-`CreatureCmd.cs:285–344,421–457` 每目标只取一次修正伤害，但在 `BeforeDamageReceived` 前后两次计算 `GetDamageResults`。前者用于表现，后者实际生效。适合传给归因的是**已经求出的修正值**，不是缓存整份命中结果。
+`CreatureCmd.cs:285–344,421–457` 每个实际命中只取一次修正伤害。`BeforeDamageReceived` 前的 `GetDamageResults` 用于表现，之后才按反应后的格挡、生命和重定向结算。`DamageHit.basis` 留下前者使用的输入和修正值，不缓存预览回执。死亡攻击者在批次开始前短路，仍返回空伤害回执，但不触发监听、记史或归因；反伤中途击杀不能撤回已开始的批次。
 
-1. 同时覆盖 [damageBatch](../Sts2Model/Combat/EffectM.lean#L1046) 和 [CORRUPTED 自伤](../Sts2Model/Combat/CardExec.lean#L323)。前者在批次后置反应前取命中后生命，后者在自伤结算完成后取值。死亡攻击者可能有空伤害回执却没有运行修改器，先明确该分支的对外契约，不补零。
-2. 证明命中结果投影保持，以及实际执行修改器时归因采用同一修正值。维护[回合机证明](../Sts2Proofs/TurnMachine.lean#L477)，不复制一份旧结算器作为规范。
-3. 定向比对直通和暂停恢复、只应用上限、转移给 Wuppy 或 Osty、零溢出、反伤中途击杀及附魔自伤。逐击查规则状态、回执顺序、两套历史、归因、队列与 RNG；单独测量普通路径和带审计路径的重复求值与开销。只有确实减少重复、增强可证明性质或改善性能且没有行为回退，才推广到下一个域。
+[普通命中](../Sts2Model/Combat/EffectM.lean#L1048) 在批次后置反应前观察生命；[CORRUPTED 自伤](../Sts2Model/Combat/CardExec.lean#L323) 在自伤结算完成后观察。两者共享同一归因函数。核对[命中证明](../Sts2Proofs/DamagePipeline.lean#L617)、[逐击见证](../Sts2Tests/TimelineTests.lean#L1357)及[暂停恢复](../Sts2Tests/PowerWave6DTests.lean#L437)，不能只比最终 HP。下一个领域也应先找到实际重复求值或可观察的反例，再决定是否提取局部转换。
 
 ## 按手头材料选工作
 

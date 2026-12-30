@@ -340,10 +340,8 @@ private def resolveEnchantment (env : EffectEnv) (stepIdx : Nat) (r : HeadlessCa
   | some (.block owner amount) =>
     return finish [.blockGained enchanted.roundNumber enchanted.currentSide owner amount
       BlockProps.card (some played.instanceId)] []
-  | some (.selfDamage owner amount props results) =>
-    let some target := r.combat.findCreature owner | return beginAfterPlay env { r with combat := enchanted } play played rest
-    let (hist, attr) := describeDamageHit r.combat enchanted reg stepIdx (some owner) target
-      amount props (some played) .all results
+  | some (.selfDamage basis results) =>
+    let (hist, attr) := describeDamageHit r.combat enchanted stepIdx basis results
     let active := r.combat.isInProgress && !r.combat.isEnding && !isCombatEnding r.combat reg
     return finish (if active then hist else []) [attr]
 

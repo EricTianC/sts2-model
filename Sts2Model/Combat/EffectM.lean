@@ -439,19 +439,16 @@ def dealerHasPaperPhrog (cs : CombatState) (dealer : Creature) : Bool :=
   | some p => p.relics.any fun r => !r.isMelted && r.modelId == ModelId.mkRelic "PAPER_PHROG"
   | none   => false
 
-def describeDamageHit (cs csAfter : CombatState) (reg : BehaviorRegistry) (stepIdx : Nat)
-    (dealerCid : Option CreatureId) (target : Creature) (amount : Dec) (props : ValueProp)
-    (cardSource : Option CardInstance) (hookType : ModifyDamageHookType) (results : List DamageResult)
-    (cardPlay : Option CardPlay := none) :
-    List CombatHistoryEntryEx × DamageAttribution :=
-  let dealer := dealerCid.bind cs.findCreature
-  let (modified, _) := modifyDamage cs reg (some target) dealer amount props cardSource hookType [] cardPlay
+def describeDamageHit (cs csAfter : CombatState) (stepIdx : Nat) (basis : DamageBasis)
+    (results : List DamageResult) : List CombatHistoryEntryEx × DamageAttribution :=
+  let ⟨target, dealerCid, dealer, source, props, amount, modified⟩ := basis
+  let cardModelId := source.map (·.modelId)
   let attr : DamageAttribution :=
     { round := cs.roundNumber
     , stepIdx
     , dealerId := dealerCid
     , targetId := target.id
-    , cardModelId := cardSource.map (·.modelId)
+    , cardModelId
     , baseDamage := amount
     , props
     , dealerStrength := dealer.elim 0 (·.getPowerAmount (ModelId.mkPower "STRENGTH_POWER"))
@@ -465,7 +462,7 @@ def describeDamageHit (cs csAfter : CombatState) (reg : BehaviorRegistry) (stepI
     , targetHpBefore := target.currentHp
     , targetHpAfter := (csAfter.findCreature target.id).elim target.currentHp (·.currentHp) }
   let history := results.map fun r =>
-    .damageReceived cs.roundNumber cs.currentSide r.receiverId dealerCid (cardSource.map (·.modelId)) r
+    .damageReceived cs.roundNumber cs.currentSide r.receiverId dealerCid cardModelId r
   (history, attr)
 
 /-- Test eligibility as each teammate is reached; earlier callbacks can change it. -/
@@ -768,8 +765,10 @@ instance : MonadExceptOf String EffectM where
 @[inline] def emitHistory (hs : List CombatHistoryEntryEx) : EffectM Unit :=
   fun _ st => .done () { st with history := st.history ++ hs }
 
-@[inline] def emitAttributions (ats : List DamageAttribution) : EffectM Unit :=
-  fun _ st => .done () { st with attributions := st.attributions ++ ats }
+private def emitDamageHit (cs : CombatState) (hit : DamageHit) (basis : DamageBasis) : EffectM Unit :=
+  fun ctx st =>
+    let (history, attr) := describeDamageHit cs hit.combat ctx.stepIdx basis hit.results
+    .done () { st with history := st.history ++ history, attributions := st.attributions ++ [attr] }
 
 def resolveTargets (tgt : EffectTarget) : EffectM (List CreatureId) := fun ctx st =>
   let (ids, cs') := resolveEffectTargets st.combat ctx.actorCid ctx.chosenTarget tgt
@@ -1032,31 +1031,34 @@ private def settleEffectDamage (fuel : Nat) (hit : CombatState × List DamageRes
 
 private def killEffect (cs : CombatState) (tid : CreatureId) : EffectM CombatState := do
   let ctx ← getCtx
-  let react := fun s tids amt props d =>
-    let reg := ctx.behaviorReg s
-    settleEffectDamage 128 (resolveReactionHits s reg tids amt props d []) reg d none
+  let react := fun (s : CombatState) tids amt props (d : Option CreatureId) =>
+    if (d.bind s.findCreature).any Creature.isDead then pure s
+    else
+      let reg := ctx.behaviorReg s
+      settleEffectDamage 128 (resolveReactionHits s reg tids amt props d []) reg d none
   Prod.fst <$> killM cs (ctx.behaviorReg cs) tid false [] (some drawReaction) (some react)
 
 private def reactionHit (cs : CombatState) (dealer : Option CreatureId) (tid : CreatureId)
     (amount : Dec) (props : ValueProp) : EffectM CombatState := do
   let reg := (← getCtx).behaviorReg cs
   let hit := resolveDamageHit cs reg tid amount props dealer none .all [] (fun _ _ _ => none)
-  settleEffectDamage 128 hit reg dealer none
+  if hit.basis.isNone then return hit.combat
+  settleEffectDamage 128 (hit.combat, hit.results) reg dealer none
 
 private def damageBatch (ids : List CreatureId) (dealer : Option CreatureId) (amt : Dec)
     (props : ValueProp) (source : Option CardInstance) (hookType : ModifyDamageHookType)
     (cardPlay : Option CardPlay) : EffectM (List DamageResult) := do
   let ctx ← getCtx
   let initial ← getCombat
-  let committed := !ids.tail.isEmpty && !(dealer.bind initial.findCreature).any Creature.isDead
+  -- The dealer commits the whole batch, even if a reaction kills it before the next target.
+  if (dealer.bind initial.findCreature).any Creature.isDead then
+    return ids.map (emptyDamageResult · props)
   let mut results := []
   let mut state := initial
   for tid in ids do
-    let some target := state.findCreature tid | continue
-    if target.isDead then continue
     let reg := ctx.behaviorReg state
-    let (hit, rs) ← resolveDamageHitM state reg tid amt props dealer source hookType []
-      (dealerAlreadyChecked := committed) (cardPlay := cardPlay) fun t modified d => do
+    let hit ← resolveDamageHitM state reg tid amt props dealer source hookType []
+      (dealerAlreadyChecked := true) (cardPlay := cardPlay) fun t modified d => do
         let effects := collectBeforeDamageReceivedEffects state reg t modified props d []
         if effects.isEmpty then return none
         let mut reacted := state
@@ -1064,11 +1066,10 @@ private def damageBatch (ids : List CreatureId) (dealer : Option CreatureId) (am
           if let .dealDamage who victim amount pr := effect then
             reacted ← reactionHit reacted who victim amount pr
         return some reacted
-    let (hs, attr) := describeDamageHit state hit reg ctx.stepIdx dealer target amt props source hookType rs cardPlay
-    emitHistory hs
-    emitAttributions [attr]
-    state := hit
-    results := rs.reverseAux results
+    let some basis := hit.basis | continue
+    emitDamageHit state hit basis
+    state := hit.combat
+    results := hit.results.reverseAux results
   let batch := results.reverse
   let next ← settleEffectDamage 128 (state, batch) (ctx.behaviorReg state) dealer source
   setCombat (drainPowerReactions next (ctx.behaviorReg next) []

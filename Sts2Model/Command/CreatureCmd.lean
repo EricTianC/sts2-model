@@ -101,13 +101,13 @@ def addGeneratedCardsBasic (cs : CombatState) (reg : BehaviorRegistry) (pid : Pl
     (subs : List (ModId × ModelId)) : CombatState :=
   (onGenerate.getD (fun s p e pi po n => addGeneratedCardsBasic s reg p e pi po n subs)) cs pid entry pile pos count
 
-/-- Stage 1 of `damageSingleTargetCore`: PreBlock redirection (Wuppy). -/
+/-- `CreatureCmd.GetDamageResults`: redirection and the pet's loss both use modified damage. -/
 def damagePreBlockStage (cs : CombatState) (reg : BehaviorRegistry)
     (originalTarget : Creature) (originalTargetId : CreatureId)
-    (amount modifiedAmt : Dec) (props : ValueProp) (dealer : Option Creature)
+    (modifiedAmt : Dec) (props : ValueProp) (dealer : Option Creature)
     (cardSource : Option CardInstance) (modSubscribers : List (ModId × ModelId)) :
     CombatState × Dec × List DamageResult :=
-  match (modifyPreBlockDamageTarget cs reg originalTarget amount props dealer modSubscribers).bind cs.findCreature with
+  match (modifyPreBlockDamageTarget cs reg originalTarget modifiedAmt props dealer modSubscribers).bind cs.findCreature with
   | none => (cs, modifiedAmt, [])
   | some preTarget =>
       let (wAmt, _) :=
@@ -218,8 +218,25 @@ def damageOverkillStage (cs3 : CombatState) (reg : BehaviorRegistry)
             , wasFullyBlocked := fullyBlocked }
           (reacted, [resZero])
 
-private def emptyDamageResult (tid : CreatureId) (props : ValueProp) : DamageResult :=
-  ⟨tid, tid, props, 0, 0, 0, 0, false, false, false⟩
+/-- `CreatureCmd.cs:291–294`: a dead dealer returns receipts, but no hit took place. -/
+def emptyDamageResult (tid : CreatureId) (props : ValueProp) : DamageResult :=
+  { receiverId := tid, originalTargetId := tid, props }
+
+/-- Inputs as seen by `ModifyDamage`, before `BeforeDamageReceived` can change either creature. -/
+structure DamageBasis where
+  target : Creature
+  dealerId : Option CreatureId
+  dealer : Option Creature
+  source : Option CardInstance
+  props : ValueProp
+  base : Dec
+  modified : Dec
+
+/-- Only a real hit (including zero damage) has a basis. Receipts alone cannot tell. -/
+structure DamageHit where
+  combat : CombatState
+  results : List DamageResult
+  basis : Option DamageBasis
 
 -- `CreatureCmd.Damage` checks dealer life before starting, then takes the modified
 -- amount before invoking BeforeDamageReceived. A reaction cannot cancel that hit.
@@ -229,24 +246,25 @@ private def emptyDamageResult (tid : CreatureId) (props : ValueProp) : DamageRes
     (hookType : ModifyDamageHookType) (modSubscribers : List (ModId × ModelId))
     (beforeReceived : Creature → Dec → Option Creature → m (Option CombatState))
     (dealerAlreadyChecked : Bool := false) (cardPlay : Option CardPlay := none) :
-    m (CombatState × List DamageResult) := do
+    m DamageHit := do
   let dealer := dealerId.bind cs.findCreature
   if !dealerAlreadyChecked && dealer.any Creature.isDead then
-    return (cs, [emptyDamageResult originalTargetId props])
+    return ⟨cs, [emptyDamageResult originalTargetId props], none⟩
   else match cs.findCreature originalTargetId with
-    | none => return (cs, [])
+    | none => return ⟨cs, [], none⟩
     | some originalTarget =>
-        if originalTarget.isDead then return (cs, [])
+        if originalTarget.isDead then return ⟨cs, [], none⟩
         else
           let (modifiedAmt, _) :=
             modifyDamage cs reg (some originalTarget) dealer amount props cardSource hookType modSubscribers cardPlay
+          let basis : DamageBasis := ⟨originalTarget, dealerId, dealer, cardSource, props, amount, modifiedAmt⟩
           let reacted ← beforeReceived originalTarget modifiedAmt dealer
           let started := reacted.getD cs
           let target := reacted.elim originalTarget (fun s => (s.findCreature originalTargetId).getD originalTarget)
           let dealer := reacted.elim dealer fun s => dealer.map (fun d => (s.findCreature d.id).getD d)
           let blockHolderId := (target.petOwnerId.bind started.findPlayer).map (·.creatureId) |>.getD originalTargetId
           let (cs1, dmgAfterPre, preResults) :=
-            damagePreBlockStage started reg target originalTargetId amount modifiedAmt props dealer cardSource modSubscribers
+            damagePreBlockStage started reg target originalTargetId modifiedAmt props dealer cardSource modSubscribers
           let (cs2, blockedDec, holderBroken, fullyBlocked) :=
             damageBlockStage cs1 blockHolderId dmgAfterPre props
           let blkBroken := if blockHolderId == originalTargetId then holderBroken
@@ -268,15 +286,14 @@ private def emptyDamageResult (tid : CreatureId) (props : ValueProp) : DamageRes
           let cs5 := if cs4.isInProgress && !cs4.isEnding then
             allRes.foldl (fun (acc : CombatState) r => acc.recordHistory (.damageDealt turn dealerId r)) cs4
           else cs4
-          return (cs5, allRes)
+          return ⟨cs5, allRes, some basis⟩
 
 @[inline] def resolveDamageHit (cs : CombatState) (reg : BehaviorRegistry)
     (originalTargetId : CreatureId) (amount : Dec) (props : ValueProp)
     (dealerId : Option CreatureId) (cardSource : Option CardInstance)
     (hookType : ModifyDamageHookType) (modSubscribers : List (ModId × ModelId))
     (beforeReceived : Creature → Dec → Option Creature → Option CombatState)
-    (dealerAlreadyChecked : Bool := false) (cardPlay : Option CardPlay := none) :
-    CombatState × List DamageResult :=
+    (dealerAlreadyChecked : Bool := false) (cardPlay : Option CardPlay := none) : DamageHit :=
   resolveDamageHitM (m := Id) cs reg originalTargetId amount props dealerId cardSource hookType
     modSubscribers beforeReceived dealerAlreadyChecked cardPlay
 
@@ -405,7 +422,7 @@ def loseMaxHpAfterHit (cs : CombatState) (reg : BehaviorRegistry) (tid : Creatur
       let next := if lost == 0 then cs else
         let hit := resolveDamageHit cs reg tid (Dec.ofNat lost) DamageProps.nonCardHpLoss
           none none .all subs (fun _ _ _ => none)
-        hit.2.foldl (fun s r => afterHpLost s r.receiverId r.unblockedDamage) hit.1
+        hit.results.foldl (fun s r => afterHpLost s r.receiverId r.unblockedDamage) hit.combat
       next.updateCreature tid (·.setMaxHpInternal (Dec.ofNat (max 1 cap)))
 
 /-- Unlike `AfterDamageReceived`, this hook sees a lethal or fully blocked result. -/
@@ -1110,9 +1127,8 @@ def resolveReactionHits (cs : CombatState) (reg : BehaviorRegistry) (targets : L
     (amount : Dec) (props : ValueProp) (dealer : Option CreatureId)
     (subs : List (ModId × ModelId)) : CombatState × List DamageResult :=
   let batch := targets.foldl (fun (s, rs) tid =>
-    let (hit, results) := resolveDamageHit s reg tid amount props
-      dealer none .all subs (fun _ _ _ => none) true
-    (hit, results.reverseAux rs)) (cs, [])
+    let hit := resolveDamageHit s reg tid amount props dealer none .all subs (fun _ _ _ => none) true
+    (hit.combat, hit.results.reverseAux rs)) (cs, [])
   (batch.1, batch.2.reverse)
 
 def dealReactionDamageToTargets (cs : CombatState) (reg : BehaviorRegistry) (targets : List CreatureId)
@@ -1197,6 +1213,16 @@ def finishDamage (hit : CombatState × List DamageResult) (reg : BehaviorRegistr
     (some fun s tids amt props dealer => dealReactionDamageToTargets s reg tids amt props dealer modSubscribers)
     (some fun s tid => (kill s reg tid false modSubscribers onDraw).1)
 
+/-- A skipped hit must not dispatch `AfterDamageGiven` or `AfterDamageReceived`. -/
+@[inline] def DamageHit.finish (hit : DamageHit) (reg : BehaviorRegistry)
+    (subs : List (ModId × ModelId))
+    (onDraw : Option (CombatState → PlayerId → Nat → CombatState) := none)
+    (onGenerate : Option (CombatState → PlayerId → String → PileType → CardPilePosition → Nat → CombatState) := none) :
+    CombatState × List DamageResult :=
+  match hit.basis with
+  | none => (hit.combat, hit.results)
+  | some b => finishDamage (hit.combat, hit.results) reg b.dealerId b.source subs onDraw onGenerate
+
 /-- Resolve single-target damage without re-dispatching `BeforeDamageReceived`. -/
 def damageSingleTargetCore (cs : CombatState) (reg : BehaviorRegistry)
     (originalTargetId : CreatureId) (amount : Dec) (props : ValueProp)
@@ -1206,8 +1232,9 @@ def damageSingleTargetCore (cs : CombatState) (reg : BehaviorRegistry)
     (onDraw : Option (CombatState → PlayerId → Nat → CombatState) := none)
     (onGenerate : Option (CombatState → PlayerId → String → PileType → CardPilePosition → Nat → CombatState) := none) :
     CombatState × List DamageResult :=
-  finishDamage (resolveDamageHit cs reg originalTargetId amount props dealerId cardSource hookType modSubscribers
-    (fun _ _ _ => none) false cardPlay) reg dealerId cardSource modSubscribers onDraw onGenerate
+  let hit := resolveDamageHit cs reg originalTargetId amount props dealerId cardSource hookType modSubscribers
+    (fun _ _ _ => none) false cardPlay
+  hit.finish reg modSubscribers onDraw onGenerate
 
 /-- Resolve one hit up through recording results, without the batch's after callbacks. -/
 def damageHitWithBeforeReceived (cs : CombatState) (reg : BehaviorRegistry)
@@ -1218,7 +1245,7 @@ def damageHitWithBeforeReceived (cs : CombatState) (reg : BehaviorRegistry)
     (cardPlay : Option CardPlay := none)
     (onDraw : Option (CombatState → PlayerId → Nat → CombatState) := none)
     (onGenerate : Option (CombatState → PlayerId → String → PileType → CardPilePosition → Nat → CombatState) := none) :
-    CombatState × List DamageResult :=
+    DamageHit :=
   resolveDamageHit cs reg originalTargetId amount props dealerId cardSource hookType modSubscribers
     (dealerAlreadyChecked := dealerAlreadyChecked) (cardPlay := cardPlay) fun target modifiedAmt dealer =>
     let effects := collectBeforeDamageReceivedEffects cs reg target modifiedAmt props dealer modSubscribers
@@ -1238,8 +1265,9 @@ def damageSingleTarget (cs : CombatState) (reg : BehaviorRegistry)
     (onDraw : Option (CombatState → PlayerId → Nat → CombatState) := none)
     (onGenerate : Option (CombatState → PlayerId → String → PileType → CardPilePosition → Nat → CombatState) := none) :
     CombatState × List DamageResult :=
-  finishDamage (damageHitWithBeforeReceived cs reg originalTargetId amount props
-    dealerId cardSource hookType modSubscribers false cardPlay onDraw onGenerate) reg dealerId cardSource modSubscribers onDraw onGenerate
+  let hit := damageHitWithBeforeReceived cs reg originalTargetId amount props
+    dealerId cardSource hookType modSubscribers false cardPlay onDraw onGenerate
+  hit.finish reg modSubscribers onDraw onGenerate
 
 /-- Damage multiple targets sequentially. Ref: `CreatureCmd.Damage`. -/
 def damage (cs : CombatState) (reg : BehaviorRegistry)
@@ -1254,8 +1282,8 @@ def damage (cs : CombatState) (reg : BehaviorRegistry)
     (cs, targetIds.map (emptyDamageResult · props))
   else
     let (state, revResults) := targetIds.foldl (fun (accState, accRes) tid =>
-      let (s', rs) := damageHitWithBeforeReceived accState reg tid amount props dealerId cardSource hookType modSubscribers true cardPlay onDraw onGenerate
-      (s', rs.reverseAux accRes)) (cs, [])
+      let hit := damageHitWithBeforeReceived accState reg tid amount props dealerId cardSource hookType modSubscribers true cardPlay onDraw onGenerate
+      (hit.combat, hit.results.reverseAux accRes)) (cs, [])
     finishDamage (state, revResults.reverse) reg dealerId cardSource modSubscribers onDraw onGenerate
 
 /-- Ref: `CreatureCmd.LoseBlock`. -/

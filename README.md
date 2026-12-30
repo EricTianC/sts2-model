@@ -12,6 +12,7 @@
 - **四库严格单向分层**：`Sts2Model`（纯无 UI 引擎 + 原版内容库）、`Sts2Proofs`（独立形式化证明）、`Sts2Tests`（`lake test` 回归套）与 `Sts2Sim`（种子 CLI 与回放 Worker）彼此严格解耦；外围工具与下游复盘/求解示例归档于 [contrib/](contrib/README.md)，绝不侵入核心库。
 - **纯净可信证明内核**：`Sts2Model/`、`Sts2Proofs/`、`Sts2Tests/` 与 `Sts2Sim/` 代码主体无 `sorry`、自定义 `axiom` 或 `native_decide`。
 - **一等续体 `EffectM` 与 718 个 `CardDef`**：支持选牌暂停、嵌套自动出牌与确定性回放。[`allCardDefs_allModeled`](Sts2Model/Content/Cards/Verify.lean) 核对定义覆盖，`lake exe sts2sim --audit-card-programs` 逐张检查。继承空实现、不可打出、不能升级与未知 ID 是不同情况；实际出牌和触发证据见[还原度报告](docs/fidelity_v01150.md)。
+- **逐击归因**：结算和回放共享修正伤害，区分一次命中、多名接收者和未发生的命中。见[命中边界](docs/handoff.md#单次命中的转换边界)。
 - **战斗牌实例**：支持 Dingy Dagger 按等级累加伤害、Compact 批量变换及新牌入战时的 Hex / Ringing 附着。见[升级规则](docs/modder_guide.md)与[牌堆语义](docs/architecture.md)。
 - **统一私有状态 `InternalData` & O(1) `Registry`**：能力、遗物与卡牌的动态私有状态统一由按键严格排序的 [InternalData](Sts2Model/Model/InternalData.lean) 管理；[Content/Registry.lean](Sts2Model/Content/Registry.lean) 以 `Std.HashMap` 汇编 `vanillaEffectEnv` 与 `vanillaBehaviorRegistry`，新增内容无需修改核心引擎。
 - **纯 Lean 回归**：`lake test` 执行单元与见证测试及 **881 条**活跃语料（625 条原生 `v0.115.0` Micro、196 条自洽 `InternalContract`、60 条非引擎 `QUEUE_SET` 矩阵）。[历史合成向量](Sts2Tests/Data/)（`v0.113.1`，2,205 条）只通过 `lake exe sts2test --legacy` 独立诊断，见[验证路线](docs/verification_roadmap.md)。

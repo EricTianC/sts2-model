@@ -833,7 +833,7 @@ def startCardSegment (cs : CombatState) (reg : BehaviorRegistry) (card : CardIns
 
 inductive CardEnchantmentStep where
   | block (owner : CreatureId) (amount : Int)
-  | selfDamage (owner : CreatureId) (amount : Dec) (props : ValueProp) (results : List DamageResult)
+  | selfDamage (basis : DamageBasis) (results : List DamageResult)
   | draw (owner : PlayerId) (cards : List CardInstance)
   | awaitDraw (owner : PlayerId) (count : Nat)
 
@@ -875,11 +875,11 @@ def runCardEnchantmentOnPlay (cs : CombatState) (reg : BehaviorRegistry) (card :
     return (next, none)
   if enchantment.modelId == ModelId.mkEnchantment "CORRUPTED" then
     let some owner := cs.findPlayer card.ownerId | return (cs, none)
-    let amount := Dec.ofNat 2
-    let props := DamageProps.cardHpLoss
-    let (next, damaged) := damageSingleTarget cs reg owner.creatureId amount props
-      (some owner.creatureId) (some card) .all subs
-    return (next, some (.selfDamage owner.creatureId amount props damaged))
+    -- Corrupted.cs:30–33 passes both the card and the current play to CreatureCmd.Damage.
+    let hit := damageHitWithBeforeReceived cs reg owner.creatureId (Dec.ofNat 2) DamageProps.cardHpLoss
+      (some owner.creatureId) (some card) .all subs (cardPlay := some play)
+    let (next, results) := hit.finish reg subs
+    return (next, hit.basis.map (.selfDamage · results))
   return (cs, none)
 
 /-- Run an ordinary after-play listener against the current played instance. -/

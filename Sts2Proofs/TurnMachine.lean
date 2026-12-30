@@ -390,9 +390,9 @@ private theorem foldl_recordHistory_players (xs : List DamageResult) (dealerId :
   | cons _ _ ih => exact ih _
 
 private theorem damagePreBlockStage_players (cs : CombatState) (reg : BehaviorRegistry)
-    (orig : Creature) (oid : CreatureId) (amt modAmt : Dec) (props : ValueProp) (d : Option Creature)
+    (orig : Creature) (oid : CreatureId) (amt : Dec) (props : ValueProp) (d : Option Creature)
     (card : Option CardInstance) (subs : List (ModId × ModelId)) :
-    (damagePreBlockStage cs reg orig oid amt modAmt props d card subs).1.players = cs.players := by
+    (damagePreBlockStage cs reg orig oid amt props d card subs).1.players = cs.players := by
   unfold damagePreBlockStage
   cases (modifyPreBlockDamageTarget cs reg orig amt props d subs).bind cs.findCreature <;> rfl
 
@@ -483,7 +483,7 @@ private theorem resolveDamageHit_preserves_orbCapacities (cs : CombatState) (reg
     (before : Creature → Dec → Option Creature → Option CombatState)
     (hBefore : ∀ t a d, playerOrbCapacities ((before t a d).getD cs) ⊑ₒ playerOrbCapacities cs)
     (checked : Bool := false) :
-    playerOrbCapacities (resolveDamageHit cs reg tid amt props dealerId cardSource hookType modSubscribers before checked).1 ⊑ₒ
+    playerOrbCapacities (resolveDamageHit cs reg tid amt props dealerId cardSource hookType modSubscribers before checked).combat ⊑ₒ
       playerOrbCapacities cs := by
   unfold resolveDamageHit resolveDamageHitM
   dsimp only
@@ -495,9 +495,10 @@ private theorem resolveDamageHit_preserves_orbCapacities (cs : CombatState) (reg
       dsimp only
       split
       · rfl
-      · have step (x : Id (Option CombatState)) (f : Option CombatState → CombatState × List DamageResult) :
+      · have step (x : Id (Option CombatState)) (f : Option CombatState → DamageHit) :
             (x >>= fun v => pure (f v) : Id _) = f x := rfl
         rw [step]
+        dsimp only
         have history (xs : List DamageResult) (dealer : Option CreatureId) (turn : CombatTurnStamp)
             (s : CombatState) :
             playerOrbCapacities (if s.isInProgress && !s.isEnding then
@@ -1504,9 +1505,8 @@ private theorem dealReactionDamageToTargets_preserves_orbCapacities (cs : Combat
     playerOrbCapacities (dealReactionDamageToTargets cs reg targets amount props dealer subs) ⊑ₒ playerOrbCapacities cs := by
   have preserve : ∀ (tids : List CreatureId) (acc : CombatState × List DamageResult),
       playerOrbCapacities (tids.foldl (fun (s, rs) tid =>
-        let (hit, results) := resolveDamageHit s reg tid amount props
-          dealer none .all subs (fun _ _ _ => none) true
-        (hit, results.reverseAux rs)) acc).1 ⊑ₒ playerOrbCapacities acc.1 := by
+        let hit := resolveDamageHit s reg tid amount props dealer none .all subs (fun _ _ _ => none) true
+        (hit.combat, hit.results.reverseAux rs)) acc).1 ⊑ₒ playerOrbCapacities acc.1 := by
     intro tids
     induction tids with
     | nil => intro acc; rfl
@@ -1599,6 +1599,14 @@ private theorem finishDamage_preserves_orbCapacities (hit : CombatState × List 
     (some fun s tid => (kill s reg tid false subs none).1)
     (fun _ hf => by cases hf; intro s tid; exact kill_preserves_orbCapacities s reg tid false subs)
 
+private theorem finishHit_preserves_orbCapacities (hit : DamageHit) (reg : BehaviorRegistry)
+    (subs : List (ModId × ModelId)) :
+    playerOrbCapacities (hit.finish reg subs).1 ⊑ₒ playerOrbCapacities hit.combat := by
+  unfold DamageHit.finish
+  split
+  · rfl
+  · exact finishDamage_preserves_orbCapacities (hit.combat, hit.results) _ _ _ _
+
 private theorem damageSingleTargetCore_preserves_orbCapacities (cs : CombatState) (reg : BehaviorRegistry)
     (tid : CreatureId) (amt : Dec) (props : ValueProp) (dealerId : Option CreatureId)
     (cardSource : Option CardInstance) (hookType : ModifyDamageHookType)
@@ -1606,13 +1614,13 @@ private theorem damageSingleTargetCore_preserves_orbCapacities (cs : CombatState
     playerOrbCapacities (damageSingleTargetCore cs reg tid amt props dealerId cardSource hookType modSubscribers).1 ⊑ₒ
       playerOrbCapacities cs := by
   unfold damageSingleTargetCore
-  refine slotsTrans (finishDamage_preserves_orbCapacities _ _ _ _ _) ?_
+  refine slotsTrans (finishHit_preserves_orbCapacities _ _ _) ?_
   exact resolveDamageHit_preserves_orbCapacities cs reg tid amt props dealerId cardSource hookType modSubscribers _ (fun _ _ _ => slotsRefl _)
 private theorem damageHitWithBeforeReceived_preserves_orbCapacities (cs : CombatState) (reg : BehaviorRegistry)
     (tid : CreatureId) (amt : Dec) (props : ValueProp) (dealerId : Option CreatureId)
     (cardSource : Option CardInstance) (hookType : ModifyDamageHookType)
     (modSubscribers : List (ModId × ModelId)) (checked : Bool := false) :
-    playerOrbCapacities (damageHitWithBeforeReceived cs reg tid amt props dealerId cardSource hookType modSubscribers checked).1 ⊑ₒ
+    playerOrbCapacities (damageHitWithBeforeReceived cs reg tid amt props dealerId cardSource hookType modSubscribers checked).combat ⊑ₒ
       playerOrbCapacities cs := by
   unfold damageHitWithBeforeReceived
   apply resolveDamageHit_preserves_orbCapacities
@@ -1633,7 +1641,7 @@ private theorem damageSingleTarget_preserves_orbCapacities (cs : CombatState) (r
     playerOrbCapacities (damageSingleTarget cs reg tid amt props dealerId cardSource hookType subs).1 ⊑ₒ
       playerOrbCapacities cs := by
   unfold damageSingleTarget
-  exact slotsTrans (finishDamage_preserves_orbCapacities _ _ _ _ _) (damageHitWithBeforeReceived_preserves_orbCapacities _ _ _ _ _ _ _ _ _ _)
+  exact slotsTrans (finishHit_preserves_orbCapacities _ _ _) (damageHitWithBeforeReceived_preserves_orbCapacities _ _ _ _ _ _ _ _ _ _)
 private theorem damage_preserves_orbCapacities (cs : CombatState) (reg : BehaviorRegistry)
     (tids : List CreatureId) (amt : Dec) (props : ValueProp) (dealerId : Option CreatureId)
     (cardSource : Option CardInstance) (hookType : ModifyDamageHookType)
@@ -1642,8 +1650,8 @@ private theorem damage_preserves_orbCapacities (cs : CombatState) (reg : Behavio
       playerOrbCapacities cs := by
   have preserve : ∀ (targets : List CreatureId) (acc : CombatState × List DamageResult),
       playerOrbCapacities (targets.foldl (fun (s, rs) target =>
-        let (hit, results) := damageHitWithBeforeReceived s reg target amt props dealerId cardSource hookType modSubscribers true
-        (hit, results.reverseAux rs)) acc).1 ⊑ₒ playerOrbCapacities acc.1 := by
+        let hit := damageHitWithBeforeReceived s reg target amt props dealerId cardSource hookType modSubscribers true
+        (hit.combat, hit.results.reverseAux rs)) acc).1 ⊑ₒ playerOrbCapacities acc.1 := by
     intro targets
     induction targets with
     | nil => intro acc; rfl

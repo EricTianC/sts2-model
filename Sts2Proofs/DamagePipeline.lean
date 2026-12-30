@@ -580,14 +580,14 @@ theorem conductorsBatonPower_powered_and_unpowered (ctx : ListenerCtx)
     and the overkill forwarded into the owner's block stage, and forwards zero on non-lethal hits. -/
 theorem damagePreBlockStage_overkill_conservation (cs : CombatState) (reg : BehaviorRegistry)
     (originalTarget preTarget : Creature) (originalTargetId : CreatureId)
-    (amount modifiedAmt : Dec) (props : ValueProp) (dealer : Option Creature)
+    (modifiedAmt : Dec) (props : ValueProp) (dealer : Option Creature)
     (cardSource : Option CardInstance) (subs : List (ModId × ModelId))
     (hAlive : 0 < preTarget.currentHp)
-    (hRedirect : (modifyPreBlockDamageTarget cs reg originalTarget amount props dealer subs).bind cs.findCreature = some preTarget) :
+    (hRedirect : (modifyPreBlockDamageTarget cs reg originalTarget modifiedAmt props dealer subs).bind cs.findCreature = some preTarget) :
     let wAmt := (modifyHpLost cs reg originalTarget modifiedAmt props dealer cardSource HpLossHookPhase.wuppyOnly subs).1
     let hpLoss : Nat := Int.toNat (max 0 (Dec.clamp wAmt Dec.zero (Dec.ofNat Creature.statCap)).truncate)
     let (_, dmgAfterPre, results) :=
-      Sts2Model.Command.damagePreBlockStage cs reg originalTarget originalTargetId amount modifiedAmt props dealer cardSource subs
+      Sts2Model.Command.damagePreBlockStage cs reg originalTarget originalTargetId modifiedAmt props dealer cardSource subs
     ∃ resW : DamageResult, results = [resW] ∧
       dmgAfterPre = Dec.ofNat resW.overkillDamage ∧
       resW.unblockedDamage = min preTarget.currentHp hpLoss ∧
@@ -609,5 +609,56 @@ theorem damagePreBlockStage_overkill_conservation (cs : CombatState) (reg : Beha
     omega
   · intro hSurv
     simp [Creature.loseHpInternal, hSurv]
+
+open Sts2Model.Command Sts2Model.Combat
+
+/-- A committed hit keeps the pre-reaction value, even when a callback replaces the state.
+    The caller chooses whether to observe HP immediately or after settlement. -/
+theorem damageHit_attribution (cs observed : CombatState) (reg : BehaviorRegistry)
+    (tid : CreatureId) (target : Creature) (amount : Dec) (props : ValueProp)
+    (dealer : Option CreatureId) (source : Option CardInstance) (mask : ModifyDamageHookType)
+    (subs : List (ModId × ModelId)) (play : Option CardPlay) (step : Nat)
+    (before : Creature → Dec → Option Creature → Option CombatState) (checked : Bool)
+    (eligible : (!checked && (dealer.bind cs.findCreature).any Creature.isDead) = false)
+    (found : cs.findCreature tid = some target) (alive : target.isDead = false) :
+    let hit := resolveDamageHit cs reg tid amount props dealer source mask subs before checked play
+    ∃ b, hit.basis = some b ∧
+      let attr := (describeDamageHit cs observed step b hit.results).2
+      attr.targetHpBefore = target.currentHp ∧
+      attr.modifiedDamage = (modifyDamage cs reg (some target) (dealer.bind cs.findCreature)
+        amount props source mask subs play).1 ∧ Dec.nonneg attr.modifiedDamage := by
+  simp only [resolveDamageHit, resolveDamageHitM, eligible, found, alive, Bool.false_eq_true, ↓reduceIte]
+  refine ⟨_, rfl, rfl, rfl, ?_⟩
+  exact Dec.nonneg_maxZero _
+
+/-- Even a zero spill retains its position: the external history projects exactly
+    the receipts returned after callbacks, not a reconstruction from net HP changes. -/
+theorem damageHit_receipts (cs observed : CombatState) (reg : BehaviorRegistry)
+    (hit : DamageHit) (b : DamageBasis) (applied : hit.basis = some b)
+    (step : Nat) (subs : List (ModId × ModelId)) :
+    ((describeDamageHit cs observed step b hit.results).1.filterMap fun
+      | .damageReceived _ _ _ _ _ result => some result
+      | _ => none) = (hit.finish reg subs).2 := by
+  have settled : (hit.finish reg subs).2 = hit.results := by
+    unfold DamageHit.finish
+    rw [applied]
+    rfl
+  rw [settled]
+  unfold describeDamageHit
+  dsimp only
+  induction hit.results with
+  | nil => rfl
+  | cons _ _ ih => exact congrArg (List.cons _) ih
+
+/-- The dead-dealer receipt carries no permission to run post-hit effects. -/
+theorem damageSingleTarget_dead_dealer (cs : CombatState) (reg : BehaviorRegistry)
+    (tid : CreatureId) (amount : Dec) (props : ValueProp) (dealer : Option CreatureId)
+    (source : Option CardInstance) (mask : ModifyDamageHookType) (subs : List (ModId × ModelId))
+    (play : Option CardPlay) (dead : (dealer.bind cs.findCreature).any Creature.isDead = true) :
+    damageSingleTarget cs reg tid amount props dealer source mask subs play =
+      (cs, [emptyDamageResult tid props]) := by
+  unfold damageSingleTarget damageHitWithBeforeReceived resolveDamageHit resolveDamageHitM
+  simp only [dead, Bool.not_false, Bool.true_and, ↓reduceIte]
+  rfl
 
 end Sts2Proofs
