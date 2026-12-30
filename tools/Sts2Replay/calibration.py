@@ -31,7 +31,7 @@ _MAP_ACTIONS = {"VoteForMapCoordAction", "MoveToMapCoordAction"}
 # for separately, not matched to an unrelated adjacent headless snapshot.
 _UI_ONLY = {
     "map_changed", "card_select_cmd_choice", "rewards_skipped_during_room_exit",
-    "action_just_before_finished", "checksum_generated", "rng_consumed",
+    "action_just_before_finished", "checksum_generated", "rng_consumed", "desktop_decision",
     "rest_site_began", "rest_site_option_before", "rest_site_option_after",
     "merchant_entered", "merchant_entry_purchased", "merchant_exited",
     "treasure_votes_changed", "treasure_relics_awarded",
@@ -558,7 +558,7 @@ def _presentation(diff: Record, a: Record, b: Record, pristine: Record) -> str |
     track = _PRESSURE_ANIMATION.fullmatch(path)
     if track and diff.get("value_type") == "int" and int(diff["ui"]) > int(diff["oracle"]) >= 0:
         left, right = (frame["state_snapshot"]["combat_state"]["creatures"][int(track[1])] for frame in (a, b))
-        if left["model_id"] == right["model_id"] and left["combat_id"] == right["combat_id"]:
+        if left["model_id"] == right["model_id"] == "MONSTER.WATERFALL_GIANT" and left["combat_id"] == right["combat_id"]:
             return "monster_animation_track"
     flash = _RELIC_FLASH.fullmatch(path)
     if flash and _flash_matches(flash, a, b):
@@ -576,6 +576,10 @@ def _presentation(diff: Record, a: Record, b: Record, pristine: Record) -> str |
                 f"Rd {entry['round_number']} ({entry['current_side']} turn): {text}."):
             return None
     return "localized_attack_text"
+
+
+def _field_path(path: str) -> str:
+    return re.sub(r"\[\d+\]", "[]", path)
 
 
 def _categories(diff: Record) -> Iterator[str]:
@@ -661,7 +665,8 @@ class _Episodes:
 
 
 def _compare(ui: Iterator[Record], native: Iterator[Record], result: Record,
-             emit: Callable[[Record], None] | None = None) -> None:
+             emit: Callable[[Record], None] | None = None, *,
+             observe: Callable[[Record, tuple | None, tuple | None], None] | None = None) -> None:
     comparison = _Comparison()
     episodes = _Episodes()
     counts, extra = Counter(), Counter()
@@ -732,9 +737,9 @@ def _compare(ui: Iterator[Record], native: Iterator[Record], result: Record,
         # Keep the first example per category, but also expose *all* affected fields.
         # A bag shift may change dozens of slots: count each field once per frame.
         if state_paths and "sequence" not in categories:
-            fields = {re.sub(r"\[\d+\]", "[]", path) for path in state_paths}
+            fields = {_field_path(path) for path in state_paths}
             state_counts.update(fields)
-            if emit is not None:
+            if emit is not None or observe is not None:
                 slot["same_position_state_fields"] = sorted(fields)
         if "rng" in categories and "sequence" in categories:
             categories["rng_at_different_position"] = categories["rng"]
@@ -765,9 +770,13 @@ def _compare(ui: Iterator[Record], native: Iterator[Record], result: Record,
         if event not in by_event:
             by_event[event] = Counter()
         _measure(by_event[event], bucket, categories)
-        if emit is not None:
-            emit({**slot, "bucket": bucket, "first": first, "first_unexplained": unexplained,
-                  "presentation": sorted(labels), "categories": categories})
+        if emit is not None or observe is not None:
+            slot.update(bucket=bucket, first=first, first_unexplained=unexplained,
+                        presentation=sorted(labels), categories=categories)
+            if emit is not None:
+                emit(slot)
+            if observe is not None:
+                observe(slot, left, right)
     episodes.close("end_of_trace")
     result["unexplained_episodes"] = episodes.counts
     # A dropped interior event shifts later strict slots. Report the multiplicity

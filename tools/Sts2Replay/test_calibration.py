@@ -268,6 +268,10 @@ class CalibrationTest(unittest.TestCase):
         report = self._report([setup], [oracle])
         self.assertEqual(report["presentation_only_frames"], 0)
         self.assertTrue(report["first_unexplained_divergence"]["path"].endswith(".steamEruptionDamage"))
+        fields["steamEruptionDamage"] -= 1
+        for frame in (setup, oracle):
+            frame["state_snapshot"]["combat_state"]["creatures"][0]["model_id"] = "MONSTER.OTHER"
+        self.assertEqual(self._report([setup], [oracle])["unexplained_frames"], 1)
 
     def test_counter_flash_requires_equal_gameplay_counter_and_valid_display(self):
         frame = self._frame("combat_history_entry", history_entry={})
