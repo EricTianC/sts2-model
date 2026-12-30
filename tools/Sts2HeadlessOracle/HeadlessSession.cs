@@ -367,6 +367,8 @@ internal sealed partial class HeadlessSession : IDisposable
             postfix: Observer(nameof(ObserverPatches.Postfix_NewRun)));
         PatchLedger.Observe(AccessTools.Method(typeof(RewardsSetSynchronizer), nameof(RewardsSetSynchronizer.BeginRewardsSet)),
             prefix: Observer(nameof(ObserverPatches.Prefix_RewardSet)));
+        PatchLedger.Observe(AccessTools.Method(typeof(RewardsSetSynchronizer), "SkipRewardsSet"),
+            prefix: Observer(nameof(ObserverPatches.Prefix_SkipRewardsSet)));
         PatchLedger.Observe(typeof(PlayerChoiceSynchronizer).GetMethod("ReserveChoiceId", BindingFlags.Public | BindingFlags.Instance),
             postfix: Observer(nameof(ObserverPatches.Postfix_ReserveChoiceId)));
         PatchLedger.Observe(AccessTools.Method(typeof(CardSelectCmd), nameof(CardSelectCmd.FromChooseACardScreen)),
@@ -716,6 +718,16 @@ internal sealed partial class HeadlessSession : IDisposable
             payload["set_id"] = __instance.GetNextRewardIds().Single();
             payload["reward_states"] = RunDecisionExtractor.RewardStates(__instance);
             s.RecordEvent("rewards_set_began", payload, includeFullState: true);
+        }
+
+        // Same prefix as the desktop recorder, whether the source is a
+        // nonterminal Skip button or BeforeLeavingRoom after a travel vote.
+        internal static void Prefix_SkipRewardsSet(object setState)
+        {
+            if (_active is not { _continuous: true, _recordingEnabled: true } s) return;
+            if (GetMember(setState, "set") is not RewardsSet set)
+                throw new InvalidOperationException("Missing skipped reward set.");
+            s.RecordEvent("rewards_set_skipped", RunDecisionExtractor.RewardSet(set), includeFullState: true);
         }
 
         [HarmonyPrefix]

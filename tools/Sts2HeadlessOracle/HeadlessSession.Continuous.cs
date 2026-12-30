@@ -56,7 +56,7 @@ internal sealed partial class HeadlessSession
         RunAudit audit = _audit!;
         audit.ThrowIfFaulted();
         JsonObject health = audit.CaptureHealth();
-        return new JsonObject
+        var result = new JsonObject
         {
             ["version"] = 2,
             ["mode"] = audit.Mode,
@@ -67,6 +67,8 @@ internal sealed partial class HeadlessSession
             ["pending_choice_id"] = _pendingChoice?.ChoiceId,
             ["pending_operations"] = _suspendedOperations.Count
         };
+        if (_roomExitRewards != null) result["room_exit_reward_id"] = _roomExitRewards.Set.Id;
+        return result;
     }
 
     private void ObserveRun(JsonObject obs, AbstractRoom? room)

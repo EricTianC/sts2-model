@@ -291,7 +291,7 @@ internal static class HeadlessBootstrap
         return new JsonObject
         {
             ["oracle_kind"] = "headless_native_sts2_dll",
-            ["oracle_version"] = "0.5.0-spirehost",
+            ["oracle_version"] = "0.5.1-spirehost",
             ["disk_il_patched"] = false,
             ["real_godot_sharp_loaded"] = true,
             ["null_godot_thunk_count"] = NullGodot.EntryCount,

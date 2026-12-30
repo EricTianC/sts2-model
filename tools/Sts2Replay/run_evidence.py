@@ -209,6 +209,12 @@ def _terminal(obs: dict, snap: dict, won: bool, action: dict, legal: dict) -> No
     _equal(proof['killed_by_event'], None if won else obs['event_id'], 'terminal event')
 
 
+def _reward_identity(set_id: int, rewards: list[dict]) -> list:
+    _require(oracle_audit._nat(set_id) and any(r['successfully_selected'] is False for r in rewards),
+             'no unclaimed room rewards')
+    return [set_id, [[r['reward_instance_id'], r['successfully_selected']] for r in rewards]]
+
+
 class _Trace:
     """The native run spans multiple fights and can interrupt one by loading a real save."""
 
@@ -243,6 +249,7 @@ class _Trace:
         self.ended: bool | None = None
         self.end_site = None
         self.inputs: list[dict] = []
+        self.reward_page = self.exit_reward = None
         self.play_start = self.timed_end = None
         self.cancelled = self.finishing = None
         self.audit = self._audit()
@@ -403,6 +410,8 @@ class _Trace:
                 self.timed_end = (self.play_start[0], self.history - self.play_start[1])
         elif kind in ('map_vote_changed', 'event_option_chosen', 'player_choice_received', 'run_cleanup'):
             self.inputs.append({'kind': kind, 'payload': row['payload'], 'audit': row.get('oracle_audit')})
+        elif self.exit_reward is not None and kind in ('rewards_set_skipped', 'room_exited'):
+            self.inputs.append({'kind': kind, 'payload': row.get('payload')})
 
     def _command(self, action: dict) -> None:
         kind = action['kind']
@@ -447,7 +456,55 @@ class _Trace:
                            [self.pending['source'], self.pending['min_select'], self.pending['max_select'],
                             len(self.pending['options'])], 'offer bounds')
                 _equal(evidence['selected'], action['option_indices'], 'choice selection')
+        if self.exit_reward is not None:
+            self._check_departure(kind)
         self.inputs.clear()
+
+    def _check_departure(self, kind: str) -> None:
+        # _command already required a map vote as the first input for map travel.
+        events = [e for e in self.inputs if e.get('kind') in ('room_exited', 'rewards_set_skipped')]
+        if kind in ('discard_potion', 'reload_room'):
+            _require(not events, 'premature reward skip')
+            if kind == 'reload_room':
+                self.exit_reward = None
+            return
+        _require(kind in ('select_map_node', 'advance_act')
+                 and [e['kind'] for e in events[:2]] == ['rewards_set_skipped', 'room_exited']
+                 and all(e['kind'] == 'room_exited' for e in events[2:]), 'missing or misordered room reward skip')
+        payload = events[0]['payload']
+        _require(payload['player_net_id'] == '1' and payload['disallow_skipping'] is False, 'illegal room reward skip')
+        _equal(_reward_identity(payload['set_id'], payload['rewards']), self.exit_reward, 'skipped reward set')
+        self.exit_reward = None
+
+    def _rewards(self, obs: dict, legal: dict, action: dict | None) -> None:
+        audit, pending = obs['oracle_audit'], obs['pending_choice']
+        depth, offers = audit['reward_depth'], obs['rewards']
+        _require(oracle_audit._nat(depth) and oracle_audit._nat(audit['pending_operations'])
+                 and (depth > 0) == (obs['reward_set_id'] is not None)
+                 and type(audit['rewards_complete']) is bool and isinstance(offers, list),
+                 'invalid reward or pending operation counters')
+        if 'room_exit_reward_id' in audit:
+            # A hidden combat offer is not an arbitrary incomplete operation.
+            # Bind it to the previous visible set, then to the actual skip on exit.
+            if self.exit_reward is None:
+                _require(action is not None and action['kind'] == 'proceed_rewards' and self.reward_page is not None,
+                         'missing visible combat reward set')
+                self.exit_reward = self.reward_page
+            _equal(audit['room_exit_reward_id'], self.exit_reward[0], 'room exit reward id')
+            kinds = {a['kind'] for a in legal['actions']}
+            _require(not depth and not offers and not audit['rewards_complete'] and not audit['pending_operations']
+                     and pending is None and obs['room_type'] == 'CombatRoom' and not obs['in_combat']
+                     and (kinds == {'advance_act'} or kinds - {'discard_potion'} == {'select_map_node'}),
+                     'invalid room exit reward boundary')
+        else:
+            _require(self.exit_reward is None, 'lost pending room reward')
+            if not depth:
+                _require(audit['rewards_complete'] and not offers
+                         and (pending is not None or obs.get('crystal_sphere') is not None or not audit['pending_operations']),
+                         'unresolved native operation')
+        self.reward_page = None
+        if depth == 1 and obs['room_type'] == 'CombatRoom' and not audit['rewards_complete']:
+            self.reward_page = _reward_identity(obs['reward_set_id'], offers)
 
     def decision(self, row: dict) -> tuple[dict, dict]:
         payload, snap = row['payload'], row['state_snapshot']
@@ -482,14 +539,7 @@ class _Trace:
             if pending['source'] == 'FromChooseABundleScreen':
                 _require(pending['cancelable'] is False and pending['min_select'] == pending['max_select'] == 1,
                          'missing mandatory bundle pick')
-        _require(oracle_audit._nat(audit['reward_depth']) and oracle_audit._nat(audit['pending_operations'])
-                 and (audit['reward_depth'] > 0) == (obs['reward_set_id'] is not None)
-                 and type(audit['rewards_complete']) is bool and isinstance(obs['rewards'], list),
-                 'invalid reward or pending operation counters')
-        if not audit['reward_depth']:
-            _require(audit['rewards_complete'] and not obs['rewards']
-                     and (pending is not None or obs.get('crystal_sphere') is not None or not audit['pending_operations']),
-                     'unresolved native operation')
+        self._rewards(obs, legal, payload['action'])
         choices = snap['synchronizer_ids']['choice_ids']
         if choices or self.audit.reserved:
             _equal(choices, [len(self.audit.reserved)], 'choice cursor')

@@ -28,6 +28,7 @@ internal sealed partial class HeadlessSession
     }
 
     private readonly Stack<RewardScreen> _runRewards = new();
+    private RewardScreen? _roomExitRewards;
     private CombatRoom? _wonRoom;
     private Func<RewardsSet, Task>? _previousRewardSelector;
     private bool HasOpenRunRewards => _runRewards.Count != 0;
@@ -61,6 +62,7 @@ internal sealed partial class HeadlessSession
         _pendingChoice?.Cancel();
         _pendingChoice = null;
         while (_queuedChoices.TryDequeue(out var choice)) choice.Cancel();
+        if (_roomExitRewards != null) DetachRoomRewards().Closed.TrySetCanceled();
         while (_runRewards.TryPop(out var screen)) screen.Closed.TrySetCanceled();
         HeadlessBootstrap.SyncCtx.Pump();
         while (_suspendedOperations.Count > 0)
@@ -163,17 +165,35 @@ internal sealed partial class HeadlessSession
             actions.Add(new JsonObject { ["kind"] = "proceed_rewards", ["set_id"] = set.Id });
     }
 
+    private RewardScreen DetachRoomRewards()
+    {
+        RunManager.Instance.RewardsSetSynchronizer.RewardsSkippedDuringRoomExit -= FinishRoomRewards;
+        var screen = _roomExitRewards!;
+        _roomExitRewards = null;
+        return screen;
+    }
+
+    private void FinishRoomRewards() => DetachRoomRewards().Closed.SetResult();
+
     private Task ProceedRewards()
     {
-        RewardScreen screen = _runRewards.Peek();
+        RewardScreen screen = _runRewards.Pop();
         var sync = RunManager.Instance.RewardsSetSynchronizer;
-        if (!sync.IsRewardsSetCompleted(screen.Set))
+        bool pending = !sync.IsRewardsSetCompleted(screen.Set);
+        // NRewardsScreen.cs:566–634. Opening the map hides the combat offer,
+        // but only ExitCurrentRoom calls BeforeLeavingRoom and runs OnSkipped.
+        // Keep the native test selector suspended until that callback, including
+        // when Proceed itself initiates travel (Blitz or a parent event).
+        if (screen.Terminal && pending)
         {
-            RecordEvent("rewards_set_skipped", RunDecisionExtractor.RewardSet(screen.Set), includeFullState: true);
-            sync.SkipLocalRewardsSet();
+            _roomExitRewards = screen;
+            sync.RewardsSkippedDuringRoomExit += FinishRoomRewards;
         }
-        _runRewards.Pop();
-        screen.Closed.SetResult();
+        else
+        {
+            if (pending) sync.SkipLocalRewardsSet();
+            screen.Closed.SetResult();
+        }
         return screen.Terminal && !AtActExit
             ? RunManager.Instance.ProceedFromTerminalRewardsScreenAsync() : Task.CompletedTask;
     }

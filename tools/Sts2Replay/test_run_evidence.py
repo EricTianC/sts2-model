@@ -134,6 +134,46 @@ class RunEvidenceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'one native event selection'):
             run_evidence.event_selection(dict(kind='choose_event_option', index=0), [first, end])
 
+    def test_unclaimed_combat_reward_is_skipped_after_vote_before_room_exit(self):
+        reward = dict(reward_instance_id=12, successfully_selected=False)
+        audit = dict(reward_depth=1, pending_operations=0, rewards_complete=False)
+        offer = dict(oracle_audit=audit, pending_choice=None, room_type='CombatRoom', in_combat=False,
+                     reward_set_id=0, rewards=[reward])
+        hidden = dict(offer, oracle_audit=dict(audit, reward_depth=0, room_exit_reward_id=0),
+                      reward_set_id=None, rewards=[])
+        proceed = dict(kind='proceed_rewards')
+        move = dict(kind='select_map_node', col=1, row=2)
+        travel = dict(actions=[move, dict(kind='discard_potion')])
+        vote = dict(kind='map_vote_changed', payload=dict(player_net_id='1', new_vote=dict(coord=dict(col=1, row=2))))
+        skip = dict(kind='rewards_set_skipped', payload=dict(player_net_id='1', set_id=0, rewards=[reward],
+                                                            disallow_skipping=False))
+        exit_room = dict(kind='room_exited')
+
+        def waiting():
+            trace = run_evidence._Trace(self.report)
+            trace._rewards(offer, dict(actions=[proceed]), None)
+            trace._rewards(hidden, travel, proceed)
+            return trace
+
+        trace = waiting()
+        trace.inputs = [vote, skip, exit_room]
+        trace._command(move)
+        self.assertIsNone(trace.exit_reward)
+        wrong = dict(skip, payload=dict(skip['payload'], rewards=[dict(reward, reward_instance_id=13)]))
+        for events in ([vote, exit_room], [skip, vote, exit_room], [vote, exit_room, skip],
+                       [vote, skip, skip, exit_room], [vote, wrong, exit_room]):
+            with self.subTest(events=events), self.assertRaises(ValueError):
+                trace = waiting()
+                trace.inputs = events
+                trace._command(move)
+        with self.assertRaisesRegex(ValueError, 'missing visible'):
+            run_evidence._Trace(self.report)._rewards(hidden, travel, proceed)
+        with self.assertRaisesRegex(ValueError, 'invalid room exit'):
+            waiting()._rewards(hidden, dict(actions=[proceed]), dict(kind='discard_potion'))
+        with self.assertRaisesRegex(ValueError, 'lost pending'):
+            closed = dict(hidden, oracle_audit=dict(audit, rewards_complete=True, reward_depth=0))
+            waiting()._rewards(closed, travel, dict(kind='discard_potion'))
+
     def test_missing_setup_is_not_a_trusted_standard_run(self):
         del self.rows[-1]['payload']['observation']['run_progress']['seed']
         self.repack()
