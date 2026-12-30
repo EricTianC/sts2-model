@@ -425,7 +425,8 @@ def _battle_frame(frame: dict, before: dict, commands: list[dict]) -> dict:
     return {**frame, 'action': action, 'observed': view(frame['observed']), 'predicted': view(frame['predicted'])}
 
 
-def _scan(path: Path, frames: list[dict], *, battle=False) -> tuple[tuple[_Fact, int], ...]:
+def _scan(path: Path, frames: list[dict], *, battle=False, on_row=None) -> tuple[tuple[_Fact, int], ...]:
+    """Expose envelopes only up to the last checkpoint, never the trailing native cleanup."""
     scan = _Scan()
     history, commands = [], []
     pending = iter(frames)
@@ -433,6 +434,8 @@ def _scan(path: Path, frames: list[dict], *, battle=False) -> tuple[tuple[_Fact,
     before = {}
     for line in recording.recording_lines(path):
         row = json.loads(line)
+        if on_row is not None and frame is not None:
+            on_row(row)
         if row['event_kind'] == 'combat_history_entry':
             history.append((row['seq'], row['payload']['history_entry']))
         if battle and row['event_kind'] == 'action_before_execute' and row['combat_index'] == 1:
@@ -460,7 +463,7 @@ def _digest(value) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True, allow_nan=False, separators=(',', ':')).encode()).hexdigest()
 
 
-def _validated(report: dict, path: Path) -> _Source:
+def _validated(report: dict, path: Path, *, on_row=None) -> _Source:
     _require(isinstance(report, dict) and report.get('schema') == 'sts2.run-differential.v1'
              and report.get('status') in ('MATCH', 'TRUNCATED', 'UNSUPPORTED', 'DIVERGED')
              and isinstance(report.get('audit'), dict) and report['audit'].get('trusted') is True
@@ -473,7 +476,7 @@ def _validated(report: dict, path: Path) -> _Source:
     _require(issues == [], f'invalid run evidence: {issues}')
     _require(all(isinstance(report.get(k), str) and report[k].strip() for k in ('id', 'capture_id', 'trace_sha256'))
              and report.get('oracle') and report.get('verifier'), 'missing run identity')
-    facts = _scan(path, report['frames'])
+    facts = _scan(path, report['frames'], on_row=on_row)
     return _Source('run', _digest([report['oracle'], report['verifier']]), report['id'], report['trace_sha256'],
                    report['status'], facts)
 
@@ -513,33 +516,37 @@ def collect(report: dict, *, trace_path: Path | None = None,
     return _render((source,))
 
 
-def collect_battle(row: dict, *, trace_path: Path) -> dict:
-    """Import one batch_worker row, not a spec, bucket summary or unaudited claim.
-
-    Requires the retained trace and current replay worker. Only recorder events
-    and matched state deltas count, even for a constructed_combat setup.
-    """
+def _replay_battle(row: dict, path: Path, run=None) -> tuple[dict, dict | None]:
     _require(isinstance(row, dict) and isinstance(row.get('audit'), dict) and batch_evidence.trusted(row)
              and row.get('combat_finished') is True and isinstance(row.get('spec'), dict), 'untrusted battle')
     spec = row['spec']
     _require(all(k in spec and spec[k] == row.get(k) for k in ('id', 'mode', 'seed', 'character'))
              and spec['mode'] in ('natural_run', 'constructed_combat'), 'battle identity mismatch')
-    path = Path(trace_path)
     audit = oracle_audit.audit_trace(path, spec)
     _require(audit['trusted'] is True and _equal(audit, row['audit']), 'battle trace failed audit')
-    report = differential.analyze(path, 1)
+    if run is None:
+        report, request = differential.analyze(path, 1), None
+    else:
+        report, request = differential.analyze_with_worker(path, 1, run)
     frames = report['frames']
     _require(batch_evidence.classify_status(report) == row.get('status')
              and _equal(len(frames), row.get('frames_total'))
              and _equal(sum(f['differences'] == [] for f in frames), row.get('frames_matched')),
              'battle replay does not reproduce batch row')
+    return report, request
+
+
+def collect_battle(row: dict, *, trace_path: Path) -> dict:
+    """Import one retained batch trace, never the setup spec or aggregate coverage."""
+    path = Path(trace_path)
+    report, _ = _replay_battle(row, path)
     meta = report['version_metadata']
     oracle = [meta['oracle_kind'], meta['oracle_version'], meta['runtime']['game_version'],
               meta['runtime']['game_commit'], meta['runtime']['assembly_sha256'], meta['patch_ledger']['hash']]
     with path.open('rb') as stream:
         digest = hashlib.file_digest(stream, 'sha256').hexdigest()
     source = _Source('battle', _digest([oracle, differential.verifier_identity()]), row['id'], digest,
-                     row['status'], _scan(path, frames, battle=True))
+                     row['status'], _scan(path, report['frames'], battle=True))
     return _render((source,))
 
 
