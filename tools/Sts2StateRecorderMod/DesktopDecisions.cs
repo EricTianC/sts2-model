@@ -164,8 +164,13 @@ internal static class DesktopDecisions
         IList? order = ReferenceEquals(selection.SimpleScreen, __instance) ? selection.SimpleOrder : null;
         selection.SimpleScreen = null;
         selection.SimpleOrder = null;
+        bool native = NativeRules.Value;
+        IDictionary? ids = native ? CardIds : null;
         JsonObject payload = DesktopChoice.Menu(selection.Source, netId, choiceId,
-            NativeRules.Value ? __instance : null, player, order, CardIds);
+            native ? __instance : null, player, native ? order : null, ids);
+        if (native)
+            payload["resources"] = DesktopResources.Read(StateSnapshotExtractor.GetRunState(), player,
+                StateSnapshotExtractor.GetCombatManagerInstance(), ids);
         Write(selection.File, payload);
     }
 

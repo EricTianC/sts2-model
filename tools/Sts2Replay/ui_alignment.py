@@ -155,7 +155,7 @@ def _total(cases: list[dict]) -> dict:
     for case in cases:
         result["runtime"]["strict"].update(case["runtime"]["strict"])
     for axis, parts in (("rule", ("events", "order", "boundaries", "history_rng")),
-                        ("outcome", ("combats", "run")), ("decision", (None,))):
+                        ("outcome", ("combats", "run")), ("decision", (None, "menus", "resources"))):
         for part in parts:
             counts, by_kind = Counter(), defaultdict(Counter)
             for case in cases:

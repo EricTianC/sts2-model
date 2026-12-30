@@ -147,6 +147,32 @@ internal static partial class Program
         Check(Choice("FromHand", Screen(true))["choice"]!["options"] == null &&
             Choice("FromHand", Screen())["unknown"]!.ToJsonString() == "[\"options\",\"bounds\"]",
             "peeking and missing registration must not appear as complete hand menus");
+        var run = new { CurrentActIndex = 2, TotalFloor = 38 };
+        var enemy = new { CombatId = 2u, ModelId = "MONSTER.SHRINKER_BEETLE", CurrentHp = 17, MaxHp = 38,
+            Block = 2, Powers = new[] { new { Id = new ModelId("STRENGTH_POWER"), Amount = -1 } } };
+        var chooser = new
+        {
+            Creature = new { CurrentHp = 11, MaxHp = 70, CombatState = new { RoundNumber = 4,
+                CurrentSide = "Player", Creatures = new[] { enemy } } },
+            Gold = 43, PotionSlots = new CombatModel?[] { null, new("FIRE_POTION", "AnyEnemy", true) { IsQueued = true } },
+            PlayerCombatState = new { Phase = "Play", TurnNumber = 4, Energy = 0, Stars = 2, Hand = pile }
+        };
+        ids[hidden] = 42;
+        Check(DesktopResources.Read(run, chooser, new CombatManager(), ids) == null,
+            "a missing hand ID invalidates the decision state even when the card is not a candidate");
+        ids[last] = 0;
+        var resources = DesktopResources.Read(run, chooser, new CombatManager(), ids)!;
+        pileCards.RemoveAt(1);
+        Check(resources["combat"]!["hand"]![1]!["combat_card_index"]!.GetValue<uint>() == 42 &&
+            resources["combat"]!["hand"]![2]!["current_upgrade_level"]!.GetValue<int>() == 1 &&
+            resources["combat"]!["energy"]!.GetValue<int>() == 0 &&
+            resources["combat"]!["creatures"]![0]!["powers"]![0]!["amount"]!.GetValue<int>() == -1 &&
+            JsonNode.DeepEquals(resources["potion_slots"], JsonNode.Parse("""[null,{"entry":"FIRE_POTION","is_queued":true}]""")),
+            "pending selection freezes the full hand, sparse queued potions and negative power amounts before answering");
+        var outside = DesktopResources.Read(run, chooser, new { IsInProgress = false, IsEnding = false }, null)!;
+        Check(outside["combat"] == null && outside["total_floor"]!.GetValue<int>() == 38 &&
+            outside["current_hp"]!.GetValue<int>() == 11 && outside["gold"]!.GetValue<int>() == 43,
+            "a deck choice outside combat does not reuse the previous battle");
         object offer = Card("DISCOVERY", 1, null);
         var required = Choice("FromChooseACardScreen", new { _cards = new[] { offer }, _canSkip = false });
         var optional = Choice("FromChooseACardScreen", new { _cards = new[] { offer }, _canSkip = true });

@@ -76,6 +76,44 @@ def _difference(witness: dict, offer: list) -> tuple[str, dict]:
     return "match", {}
 
 
+def _resources(row: dict) -> dict:
+    """Same fields as DesktopResources.Read, from the pre-command snapshot, not the ensuing enqueue."""
+    snapshot = row["state_snapshot"]
+    run = snapshot["run_state"]
+    player, = run["players"]
+    view = {k: run[k] for k in ("current_act_index", "total_floor")}
+    view.update({k: player[k] for k in ("current_hp", "max_hp", "gold")})
+    view["potion_slots"] = [dict(entry=p["entry"], is_queued=p["is_queued"]) if p["has_potion"] else None
+                            for p in player["potion_slots"]]
+    view["combat"] = None
+    if row["payload"]["observation"]["in_combat"]:
+        battle = snapshot["combat_state"]
+        seat, = battle["players"]
+        combat = {k: battle[k] for k in ("round_number", "current_side", "player_actions_disabled")}
+        combat.update({k: seat[k] for k in ("turn_number", "phase", "energy", "stars")})
+        combat["hand"] = [{k: c[k] for k in ("combat_card_index", "entry", "current_upgrade_level")}
+                          for c in seat["piles"]["Hand"]]
+        combat["creatures"] = [
+            {**{k: c[k] for k in ("combat_id", "model_id", "current_hp", "max_hp", "block")},
+             "powers": [dict(entry=p["entry"], amount=p["amount"]) for p in c["powers"]]}
+            for c in battle["creatures"]]
+        view["combat"] = combat
+    return view
+
+
+def _resources_difference(witness: dict, native: dict) -> tuple[str, dict]:
+    if witness.get("resources") is None:
+        return "unknown", dict(reason="no desktop decision resources")
+    missing = None
+    for diff in cal._Comparison().differences(witness["resources"], native, "resources"):
+        if "ui_only_keys" not in diff:
+            return "different", diff
+        missing = missing or diff
+    if missing:
+        return "unknown", dict(reason="incomplete decision resources", **missing)
+    return "match", {}
+
+
 def _key(epoch: int, row: dict, domain: str, owner: str, number: int) -> tuple:
     if owner != "1" or domain not in ("combat", "choice"):
         raise ValueError("expected solo combat or choice witness")
@@ -94,11 +132,14 @@ class Decisions:
         self._anchors = {}
         self._offers = {}
         self._measure = Measure()
+        self._menus = Measure()
+        self._resources = Measure()
         self._reasons = Counter()
         self._terminal = 0
 
     def _unknown(self, domain: str, reason: str, **loc) -> None:
-        self._measure.add(domain, "unknown", reason=reason, **loc)
+        for measure in (self._measure, self._menus, self._resources):
+            measure.add(domain, "unknown", reason=reason, **loc)
         self._reasons[reason] += 1
 
     def desktop(self, rows: Iterator[dict]) -> Iterator[dict]:
@@ -142,9 +183,9 @@ class Decisions:
                     self._terminal += 1
                 elif obs["pending_choice"] is not None:
                     key = _key(epoch, row, "choice", "1", obs["pending_choice"]["choice_id"])
-                    self._offer(key, row["seq"], actions, None)
+                    self._offer(key, row["seq"], actions, None, _resources(row))
                 elif obs["in_combat"]:
-                    pending = row["seq"], actions, row["combat_index"]
+                    pending = row["seq"], actions, row["combat_index"], _resources(row)
                 else:
                     self._unknown("run", "no desktop run menu", oracle_seq=row["seq"])
             elif pending and kind == "action_enqueued" and p["action"].get("input_kind") in _COMBAT:
@@ -154,19 +195,19 @@ class Decisions:
                 key = _key(epoch, row, "combat", action["owner_id"], action["action_id"])
                 if key[2] != pending[2]:
                     raise ValueError("combat click belongs to a different encounter")
-                self._offer(key, pending[0], pending[1], _click(action))
+                self._offer(key, pending[0], pending[1], _click(action), pending[3])
                 pending = None
             yield row
         if pending:
             self._unknown("combat", "no subsequent combat click", oracle_seq=pending[0])
 
-    def _offer(self, key: tuple, seq: int, actions: list, click: tuple | None) -> None:
+    def _offer(self, key: tuple, seq: int, actions: list, click: tuple | None, resources: dict) -> None:
         if key in self._offers:
             raise ValueError(f"duplicate native decision {key}")
-        self._offers[key] = seq, actions, click
+        self._offers[key] = seq, actions, click, resources
 
     def finish(self) -> dict:
-        for key, (seq, actions, click) in self._offers.items():
+        for key, (seq, actions, click, resources) in self._offers.items():
             domain = key[0]
             if key not in self._witnesses:
                 self._unknown(domain, "no desktop witness", oracle_seq=seq)
@@ -175,13 +216,21 @@ class Decisions:
             if key not in self._anchors or run_decisions.key(self._anchors[key]) != run_decisions.key(click):
                 self._unknown(domain, "unbound or different input", ui_seq=ui_seq, oracle_seq=seq)
                 continue
-            status, detail = _difference(p, actions)
+            menu, state = _difference(p, actions), _resources_difference(p, resources)
+            loc = dict(ui_seq=ui_seq, oracle_seq=seq)
+            self._menus.add(domain, menu[0], **loc, **menu[1])
+            self._resources.add(domain, state[0], **loc, **state[1])
+            # A measured difference in either channel outranks a gap in the other.
+            status, detail = state if state[0] == "different" or menu[0] == "match" else menu
             if status == "unknown":
                 self._reasons[detail["reason"]] += 1
-            self._measure.add(domain, status, ui_seq=ui_seq, oracle_seq=seq, **detail)
+            self._measure.add(domain, status, **loc, **detail)
         unpaired = Counter(key[0] for key in self._witnesses)
         report = self._measure.report()
-        if unpaired and report["status"] == "match":
-            report["status"] = "unknown"
+        report.update(menus=self._menus.report(), resources=self._resources.report())
+        if unpaired:
+            for part in (report, report["menus"], report["resources"]):
+                if part["status"] == "match":
+                    part["status"] = "unknown"
         report.update(unpaired_desktop=unpaired, reasons=self._reasons, terminal_observations=self._terminal)
         return report

@@ -168,8 +168,22 @@ def _decisions(ui, host):
 
 
 def _decision(actions, choice=None):
-    return _row("run_decision", observation=dict(in_combat=True, pending_choice=choice,
-                run_progress={"terminal": None}), legal_actions={"actions": actions})
+    row = _row("run_decision", observation=dict(in_combat=True, pending_choice=choice,
+               run_progress={"terminal": None}), legal_actions={"actions": actions})
+    run, battle = (row["state_snapshot"][k] for k in ("run_state", "combat_state"))
+    run.update(current_act_index=0, total_floor=2)
+    run["players"][0].update(max_hp=70, gold=21, potion_slots=[{"has_potion": False}])
+    seat = dict(phase="Play", turn_number=1, energy=2, stars=0, piles={"Hand": []})
+    battle.update(players=[seat], current_side="Player", round_number=1)
+    battle["creatures"][0].update(model_id="CHARACTER.SILENT", current_hp=20, max_hp=70, block=1, powers=[])
+    return row
+
+
+def _resources():
+    return dict(current_act_index=0, total_floor=2, current_hp=20, max_hp=70, gold=21, potion_slots=[None],
+                combat=dict(phase="Play", turn_number=1, energy=2, stars=0, current_side="Player", round_number=1,
+                            player_actions_disabled=False, hand=[], creatures=[dict(combat_id=1,
+                                model_id="CHARACTER.SILENT", current_hp=20, max_hp=70, block=1, powers=[])]))
 
 
 class NativeDecisionsTest(unittest.TestCase):
@@ -180,7 +194,7 @@ class NativeDecisionsTest(unittest.TestCase):
                      card_model_id="CARD.STRIKE", combat_card_index=9, target_id=1))
         end = dict(kind="end_turn", turn_number=1)
         ui = _row("desktop_decision", domain="combat", player_net_id="1", action_id=5,
-                  actions=[end, dict(action, valid_targets=[2, 1])], unknown=[])
+                  actions=[end, dict(action, valid_targets=[2, 1])], unknown=[], resources=_resources())
         native = [_decision([action, end]), click, _decision([end])]
         self.assertEqual(_decisions([click], native)["counts"], {"unknown": 2})
         # No snapshot on the optional witness; it must neither add a strict
@@ -199,13 +213,36 @@ class NativeDecisionsTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "duplicate desktop decision"):
             _decisions([click, ui, ui], native)
 
+    def test_identical_menu_does_not_certify_a_different_pre_click_state(self):
+        end = dict(kind="end_turn", turn_number=1)
+        click = _row("action_enqueued", action=dict(action_id=0, owner_id="1", input_kind="end_turn", turn_number=1))
+        witness = _row("desktop_decision", domain="combat", player_net_id="1", action_id=0, actions=[end], unknown=[])
+        offer = _decision([end])
+        host = [offer, click]
+        ui = [click, witness]
+        missing = _decisions(ui, host)
+        self.assertEqual((missing["menus"]["status"], missing["status"]), ("match", "unknown"))
+        witness["payload"]["resources"] = _resources()
+        # No energy-dependent card in the hand. The discrepancy would be lost
+        # if we matched only menus or read back the state on action_enqueued.
+        offer["state_snapshot"]["combat_state"]["players"][0]["energy"] = 3
+        drift = _decisions(ui, host)
+        self.assertEqual(drift["status"], "different")
+        self.assertEqual(drift["resources"]["first"]["different"]["path"], "resources.combat.energy")
+        del witness["payload"]["resources"]["gold"]
+        self.assertEqual(_decisions(ui, host)["status"], "different")
+        witness["payload"]["resources"]["gold"] = 21
+        witness["payload"]["resources"]["combat"]["energy"] = 3
+        self.assertEqual(_decisions(ui, host)["status"], "match")
+
     def test_batch_cannot_reuse_a_menu_and_continuation_cannot_reuse_an_id(self):
         end = dict(kind="end_turn", turn_number=1)
         def submit(n):
             return _row("action_enqueued", action=dict(action_id=n, owner_id="1", input_kind="end_turn", turn_number=1))
 
         def witness(n):
-            return _row("desktop_decision", domain="combat", player_net_id="1", action_id=n, actions=[end], unknown=[])
+            return _row("desktop_decision", domain="combat", player_net_id="1", action_id=n, actions=[end],
+                        unknown=[], resources=_resources())
 
         host = [_decision([end]), submit(3), submit(4)]
         ui = [submit(3), witness(3), submit(4), witness(4)]
@@ -222,7 +259,7 @@ class NativeDecisionsTest(unittest.TestCase):
                       cancelable=False, options=options)
         host = [_decision([dict(kind="answer_choice", choice=choice)], choice)]
         reserve = _row("player_choice_reserved", player_net_id="1", choice_id=7)
-        witness = _row("desktop_decision", domain="choice", player_net_id="1", choice_id=7, unknown=[],
+        witness = _row("desktop_decision", domain="choice", player_net_id="1", choice_id=7, unknown=[], resources=_resources(),
                        choice=dict(choice, max_select=2, options=[dict(card, option_index=i)
                                    for i, card in enumerate(reversed(options))]))
         offered = witness["payload"]["choice"]

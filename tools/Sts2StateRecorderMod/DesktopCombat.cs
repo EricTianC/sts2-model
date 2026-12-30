@@ -34,6 +34,7 @@ internal readonly record struct DesktopCombat(object Run, object Player, object?
             GetBool(GetMember(hand, "PeekButton"), "IsPeeking") != false)
             return Unknown();
 
+        var resources = DesktopResources.Read(GetMember(Run, "State"), Player, Manager, CardIds);
         JsonArray actions = new(), unknown = new();
         if (GetBool(hand, "_isDisabled") != false || !Cards(actions, combat, playerState))
         {
@@ -46,7 +47,10 @@ internal readonly record struct DesktopCombat(object Run, object Player, object?
             unknown.Add("end_turn");
         else if (enabled)
             actions.Add(new JsonObject { ["kind"] = "end_turn", ["turn_number"] = turn });
-        return new JsonObject { ["domain"] = "combat", ["actions"] = actions, ["unknown"] = unknown };
+        return new JsonObject
+        {
+            ["domain"] = "combat", ["actions"] = actions, ["unknown"] = unknown, ["resources"] = resources
+        };
     }
 
     private bool Cards(JsonArray actions, object combat, object? playerState)
