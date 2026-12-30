@@ -255,8 +255,10 @@ private def resumeChoice (s : Driver) (env : EffectEnv) (pid : PlayerId)
   let (qs, action) ← s.prepareResume old
   let id := action.actionId
   let phase := ((s.combat.findPlayer action.ownerId).bind (·.combatState)).map (·.phase)
-  -- Further selectors in the same play or potion use keep its choice context.
-  let deferAutomatic := phase == some .autoPrePlay || phase == some .autoPostPlay ||
+  -- Setup uses the same hook context across *all* start listeners. Even an
+  -- empty second selector pauses the resumed action (CombatManager.cs:799–845;
+  -- HookPlayerChoiceContext.cs:178–227). Solo plays still select inline.
+  let deferAutomatic := phase == some .start || phase == some .autoPrePlay || phase == some .autoPostPlay ||
     (action.actionType == .combatPlayPhaseOnly && s.combat.players.length > 1)
   let stream := result.toList.map (fun answer => (pid, choiceId, answer))
   let r ← resumeCardPlay (executable env) s.combat choice id stream s.sync deferAutomatic

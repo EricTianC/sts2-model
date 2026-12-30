@@ -67,6 +67,32 @@ private def automaticMittens : Except String Bool := do
     (← state empty).piles.exhaust.length == 1 && strength empty == some 2 &&
     empty.choiceSync.getChoiceId 1 == 2
 
+/-- Tyranny takes the only remaining card. Mittens still pauses and resumes
+    the same setup hook with an empty hand before granting its Strength. -/
+private def chainedAutomatic : Except String Bool := do
+  let first ← fight ["TOASTY_MITTENS"] 2
+  let some offered := first.pendingCard | return false
+  let card :: _ := offered.candidates | return false
+  let played ← answer first offered.choiceId (.cards [card])
+  let some d := played.battle | return false
+  let env := vanillaEffectEnv
+  let power := mkGenPower "TYRANNY_POWER" .buff .counter .none false
+  let cs := (Sts2Model.Command.applyPower d.combat (env.behaviorReg d.combat) power 101 Dec.one none).1
+  let ready ← { d with combat := cs }.step env 1 (.endPlayerTurn true)
+  let start ← ready.advanceTurn env []
+  let [(firstAction, a)] := start.pending | return false
+  let mid ← start.resumeAutomatic env 1 a.choiceId
+  let [(secondAction, b)] := mid.pending | return false
+  let done ← mid.resumeAutomatic env 1 b.choiceId
+  let some pcs := (done.combat.findPlayer 1).bind (·.combatState) | return false
+  return a.automatic && a.candidates.length == 1 && b.automatic && b.candidates.isEmpty &&
+    firstAction != secondAction && b.choiceId == a.choiceId + 1 &&
+    !(mid.resumeAutomatic env 1 a.choiceId).isOk && !(mid.answer env 1 b.choiceId (.cards [])).isOk &&
+    strength { played with battle := some mid } == some 1 &&
+    strength { played with battle := some done } == some 2 &&
+    pcs.piles.exhaust.length == 2 && pcs.phase == .play && done.pending.isEmpty &&
+    done.sync.recordedChoices == played.choiceSync.recordedChoices
+
 private def paradox : Except String Bool := do
   let first ← fight ["CHOICES_PARADOX"]
   let some cs := first.combat | return false
@@ -114,6 +140,7 @@ private def energy : Except String Bool := do
 def allEventRelicWave4B7CombatTests : List (String × Bool) :=
   [ ("toasty_mittens_recurring_choice_rejection_and_replay", mittens.toOption == some true)
   , ("toasty_mittens_automatic_singleton_and_empty_hand_strength", automaticMittens.toOption == some true)
+  , ("tyranny_and_mittens_suspend_both_automatic_choices", chainedAutomatic.toOption == some true)
   , ("choices_paradox_distinct_mandatory_grid_retains_without_reroll", paradox.toOption == some true)
   , ("choices_paradox_full_hand_and_ordered_mittens_resume", fullAndChained.toOption == some true)
   , ("prismatic_gem_stacks_with_paels_flesh_from_turn_three", energy.toOption == some true) ]
