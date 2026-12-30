@@ -316,10 +316,15 @@ def specs() -> list[Record]:
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, required=True, help="New .jsonl file for batch_oracle --specs")
+    parser.add_argument("--group", choices=("directed", "relic-pairs", "relic-combat"), default="directed")
     args = parser.parse_args(argv)
     if args.out.suffix.lower() != ".jsonl":
         parser.error("--out must name a .jsonl file")
-    scenarios = specs()
+    if args.group == "directed":
+        scenarios = specs()
+    else:
+        from . import relic_combat, relic_pairs
+        scenarios = relic_pairs.specs() if args.group == "relic-pairs" else relic_combat.specs()
     try:
         with args.out.open("x", encoding="utf-8") as stream:
             for scenario in scenarios:
