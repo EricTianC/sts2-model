@@ -148,4 +148,41 @@ theorem combat_offer_once (reg : Sts2Model.Hook.RunRelicRegistry) (p : Player)
   have yes : rows.any Expedition.isCardReward = true := List.any_eq_true.mpr ⟨r, h, card⟩
   simp [Expedition.countCombatOffer, List.any_append, yes]
 
+/-- Vintage preserves row count and consumes exactly one draw per replaced
+    card menu, including when the requested rarity is absent from the bag. -/
+theorem vintage_draws (s : Expedition) (common : RelicGrabBag) (bag : Option RelicGrabBag) (rng : Rng)
+    (rows : List ExpeditionReward) :
+    (s.vintageRewards common bag rng rows).1.length = rows.length ∧
+    (s.vintageRewards common bag rng rows).2.2.2.counter =
+      rng.counter + rows.countP Expedition.isCardReward := by
+  induction rows generalizing common bag rng with
+  | nil => simp [Expedition.vintageRewards]
+  | cons row rows ih =>
+    have draw : (s.pullRewardRelic common bag rng).2.2.2.counter = rng.counter + 1 := by
+      simp [Expedition.pullRewardRelic, CardRarityOddsF32.nextFloat, Rng.nextDouble]
+    cases hit : Expedition.isCardReward row <;> simp [Expedition.vintageRewards, hit, ih, draw]
+    omega
+
+/-- Neither a linked set nor a special card is a top-level CardReward.
+    A completed replacement pass cannot tick any card-offer counter. -/
+theorem vintage_no_offer (reg : Sts2Model.Hook.RunRelicRegistry) (p : Player) (s : Expedition)
+    (common : RelicGrabBag) (bag : Option RelicGrabBag) (rng : Rng) (rows : List ExpeditionReward) :
+    Expedition.countCombatOffer reg p (s.vintageRewards common bag rng rows).1 = p.relics := by
+  apply combat_offer_without_cards
+  induction rows generalizing common bag rng with
+  | nil => simp [Expedition.vintageRewards]
+  | cons row rows ih =>
+    intro other member
+    rw [Expedition.vintageRewards] at member
+    split at member
+    · rcases List.mem_cons.mp member with eq | rest
+      · subst other
+        simp [Expedition.isCardReward]
+      · exact ih _ _ _ _ rest
+    · rename_i kept
+      rcases List.mem_cons.mp member with eq | rest
+      · subst other
+        exact Bool.eq_false_iff.mpr kept
+      · exact ih _ _ _ _ rest
+
 end Sts2Proofs
