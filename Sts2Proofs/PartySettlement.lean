@@ -132,4 +132,20 @@ theorem party_reload_keeps_item (r : PartyRun) (i j : Nat) (p : Player) (item : 
       some { item with disabledUntilReload := false } := by
   simp [PartyRun.newSession, List.getElem?_map, owner, Player.reloadRelics, slot]
 
+/-- A replaced or entirely non-card reward set cannot tick any combat offer counter. -/
+theorem combat_offer_without_cards (reg : Sts2Model.Hook.RunRelicRegistry) (p : Player)
+    (rows : List ExpeditionReward) (h : ∀ row ∈ rows, Expedition.isCardReward row = false) :
+    Expedition.countCombatOffer reg p rows = p.relics := by
+  have no : rows.any Expedition.isCardReward = false := by
+    simpa [List.any_eq_false] using h
+  simp [Expedition.countCombatOffer, no]
+
+/-- A second card row or an extra linked reward cannot advance a relic twice. -/
+theorem combat_offer_once (reg : Sts2Model.Hook.RunRelicRegistry) (p : Player)
+    (rows : List ExpeditionReward) (r : ExpeditionReward) (extra : List ExpeditionReward)
+    (h : r ∈ rows) (card : Expedition.isCardReward r = true) :
+    Expedition.countCombatOffer reg p (rows ++ extra) = Expedition.countCombatOffer reg p rows := by
+  have yes : rows.any Expedition.isCardReward = true := List.any_eq_true.mpr ⟨r, h, card⟩
+  simp [Expedition.countCombatOffer, List.any_append, yes]
+
 end Sts2Proofs

@@ -127,9 +127,18 @@ private def rewards : Except String Bool := do
   let (replaced, _) ← drops (s.setRoom .monster)
   let (elite, _) ← drops (s.setRoom .elite)
   let .gold value :: _ := orig | throw "normal encounter has no gold"
+  let p ← s.singlePlayer
+  let id := ModelId.mkRelic "LASTING_CANDY"
+  let candy : RelicInstance := { modelId := id, rarity := .uncommon, counter := (env.runRelic id).initialCounter }
+  let count (kind : RoomType) : Except String Int := do
+    let (_, _, _, [item], _) ← Expedition.resolveCombatRewards env (s.setRoom kind)
+      { p with relics := [candy] } (s.nav.rngsFor p.playerId).rewards {} | throw "missing Candy"
+    pure item.counter
+  let monster ← count .monster
+  let eliteCounter ← count .elite
   return replaced.contains (.gold (2 * value)) && (cards replaced).isEmpty &&
     replaced.any (fun row => match row with | .relic _ => true | _ => false) &&
-    (cards elite).map (·.2.1) == [.rare, .rare, .rare]
+    (cards elite).map (·.2.1) == [.rare, .rare, .rare] && monster == 0 && eliteCounter == 1
 
 def allRunModeTests : List (String × Bool) :=
   [("mode_first_encounter_without_neow", tutorial), ("mode_daily_date_to_deck", daily),
