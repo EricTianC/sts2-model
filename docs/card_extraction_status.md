@@ -2,6 +2,8 @@
 
 基准：STS2 `v0.115.0`（`5b7e59a8`）。下表统计的是 **Lean 中的定义或注册项**。源码清单回答“有哪些类”，目录定理回答“登记了哪些 ID”，运行时查找回答“这个实例有无程序”。三者都不能证明任意局面与 C# 等价。具体调用链与反例边界见[溯源表](traceability.md)，差分与录制证据见[验证说明](verification_roadmap.md)。
 
+核查具体条目时，在[逐项证据表](fidelity_v01150.tsv)按 `family` 和 `entry` 定位。`presence` 只说明见过；`matched` 中的 `base` 和 `upgraded` 才是匹配区间内的出牌。没有重写 `OnPlay` 的牌要看 `signals`、`mechanisms` 和单独的 `isolated` 探针，不能把它们计作未打出的升级牌。各列限制见[还原度报告](fidelity_v01150.md)。
+
 ## 如何核对一张牌
 
 1. 在[源码清单](model_behavior_inventory.json)按 `kind = Card` 和 `id` 找到 `source`、`directBase` 与 `overrides`。先看构造、`OnUpgrade`、`OnPlay`，再追 `CardModel.OnPlayWrapper`、命令及监听。未覆盖方法可能从基类继承。
@@ -18,7 +20,7 @@
 | 遗物 | 316 | [目录](../Sts2Model/Catalog/Verify.lean)：`allRelics_count`、`allRelics_nodup`。[局外注册](../Sts2Model/Content/Relics/Run.lean)：`allCatalogRelics_perm`、`allCatalogRelics_modeled`。战斗监听另查 `relicEntries`，不能把两表相加。 |
 | 能力 | 303 | [目录](../Sts2Model/Catalog/Verify.lean)：`allPowers_count`、`allPowers_nodup`。[注册表](../Sts2Model/Content/Registry.lean)：`powerEntries_length`（281）与 [临时属性映射](../Sts2Model/Content/Powers/Temporary.lean)（22），合并后 `allCatalogPowers_perm`、`allCatalogPowers_modeled`。 |
 | 药水 `PotionDef` | 68 | [Potions/Verify](../Sts2Model/Content/Potions/Verify.lean)：`allPotionDefs_length`、`allPotionDefs_nodup`。自动触发的 Fairy in a Bottle 另有[死亡保护钩子](../Sts2Model/Content/Potions/Hooks.lean)，不另算一种药水。 |
-| 怪物 `MonsterDef` | 114 | [Monsters/Verify](../Sts2Model/Content/Monsters/Verify.lean)：`allMonsterDefs_length`、`allMonsterDefs_nodup`、`allMonsterDefs_wellFormed`。源码清单有 **122** 个 Monster 类，不以类数代替蓝图数；良构也不等于所有招式都经原生验证。 |
+| 怪物 `MonsterDef` | 114 | [Monsters/Verify](../Sts2Model/Content/Monsters/Verify.lean)：`allMonsterDefs_length`、`allMonsterDefs_nodup`、`allMonsterDefs_wellFormed`。其中 112 个 ID 与 122 个原版类同名，含普通遭遇池的全部 102 个 ID；另两个是合成示例 `COOP_GUARDIAN`、`CULTIST`。宠物等无独立蓝图的实体及招式证据见[报告](fidelity_v01150.md)。 |
 | 普通与共享事件 | 62 | [注册表](../Sts2Model/Content/Registry.lean)：`vanillaEventEntries_length`、`vanillaEventEntries_nodup`。跨池事件按 ID 去重；古神单列。 |
 | 幕遭遇 | 80 | [Overgrowth](../Sts2Model/Content/Encounters/Overgrowth.lean) 22、[Underdocks](../Sts2Model/Content/Encounters/Underdocks.lean) 20、[Hive](../Sts2Model/Content/Encounters/Hive.lean) 20、[Glory](../Sts2Model/Content/Encounters/Glory.lean) 18。两种首幕是备选，不能把表长当作一次旅程的房间数。 |
 | 古神 | 8 | [`ancientSpecsForAct_exact`](../Sts2Model/Content/Encounters/Ancients.lean#L243) 列出三幕候选；Darv 跨幕去重。`ancientPickups_registered` 核对拾取登记。 |

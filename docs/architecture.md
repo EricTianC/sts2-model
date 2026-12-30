@@ -99,7 +99,7 @@ flowchart TD
 
 3. **五合一 `CardDef` 与 718 全量造牌**（[Sts2Model/Content/Types.lean](../Sts2Model/Content/Types.lean)、[Sts2Model/Content/Cards/](../Sts2Model/Content/Cards/Verify.lean)）
    - 每张卡聚合为单一 `CardDef`（静态属性、默认实例化、`CardUpgradeSpec`（上限、升级操作、降级时保留的成长）、`onPlay : Option (Bool → CardPlaySpec)`、及关联钩子），按原版卡池拆分 9 个文件（`Ironclad` / `Silent` / `Defect` / `Necrobinder` / `Regent` / `Fool` / `Colorless` / `Tokens` / `Special`）。
-   - `instantiateCard` 唯一覆盖全部 **718 张卡牌**（`v0.115.0`），且 **`718/718`（100%）** 均具备基础与升级双变体可执行 `onPlay`（经 `allCardDefs_allModeled` 纯内核核证）。`Guilty` / `Byrdonis Egg` 等继承空 `OnPlay` 显式标记，与未知卡牌 ID 严格区分。
+   - `instantiateCard` 覆盖 **718 张卡牌**（`v0.115.0`）。`allCardDefs_allModeled` 的结论限于定义；`Guilty` / `Byrdonis Egg` 等继承空 `OnPlay` 显式标记，与未知 ID 严格区分。判断行为看[实际出牌、选取和被动触发](fidelity_v01150.md)，不能用升级布尔参数推断每张牌都能升级。
 
 4. **`HashMap` O(1) `Registry` 与字符/遭遇模板**（[Sts2Model/Content/Registry.lean](../Sts2Model/Content/Registry.lean)、[Sts2Model/Content/Characters/SharedPools.lean](../Sts2Model/Content/Characters/SharedPools.lean)）
    - `vanillaBehaviorRegistry` 与 `vanillaEffectEnv` 通过编译期证明 `Nodup`、运行期 `Std.HashMap` 实现 O(1) 查表。
@@ -128,7 +128,7 @@ flowchart TD
 
 ## 3. 扩展新内容与版本追赶流程
 
-- **补齐/新增卡牌行为**：原版卡牌已达 **`718 / 718`（100%）** 全覆盖（含全部 6 角色池、Colorless、Tokens 与 Special，详见 [交接与续做路线图](./handoff.md)）。编辑对应卡池文件中 `CardDef` 的 `onPlay`；如需自定义卡牌钩子，同步挂入 [Content/Cards/Hooks.lean](../Sts2Model/Content/Cards/Hooks.lean)。
+- **补齐/新增卡牌行为**：718 个原版 `CardDef` 均有主动程序或显式继承的空程序；后者仍可能有手牌、抽取或回合结束效果。编辑对应卡池中 `onPlay` 或 [Content/Cards/Hooks.lean](../Sts2Model/Content/Cards/Hooks.lean)，按[行为证据](./fidelity_v01150.md)分别核对可打出、升级与被动效果。
 - **新增遗物 / 能力 / 药水 / 怪物**：在 `Sts2Model/Content/{Relics,Powers,Potions,Monsters}/` 对应文件中添加实现，并在 [Content/Registry.lean](../Sts2Model/Content/Registry.lean)（或对应 `Verify.lean`）完成注册；全量 `Nodup` 由内核分块 `isStrictlySorted` + `decide` 自动验证。
 - **新增可玩角色 / 古神 / 遭遇**：6 名原版可玩角色已全量建模；新增扩展角色可仿照 [Content/Characters/SharedPools.lean](../Sts2Model/Content/Characters/SharedPools.lean) 定义 `CharacterPoolData` 并经 `toTemplate` 派生，古神/事件仿照 [Content/Encounters/Ancients.lean](../Sts2Model/Content/Encounters/Ancients.lean) 编写 `AncientSpec`。
 - **原版游戏版本更新雷达**：使用 [scripts/decompile_reference.py](../scripts/decompile_reference.py) 反编译新版 `sts2.dll` 后，运行：
