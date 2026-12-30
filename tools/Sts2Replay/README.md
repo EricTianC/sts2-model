@@ -218,6 +218,8 @@ uv run python -m tools.Sts2Replay.ui_fidelity --output "$D/desktop" "$SHORT" \
 
 `unexplained_episodes` 在每条路线内统计连续的非展示差异段。`lengths` 是长度直方图；`followed_by` 区分严格匹配、仅展示差异、缺帧和录像结束。`positions` 按事件种类、战斗号、战斗步号三元组区分原序相同、仅三元组重排、只剩事件种类及各自次数相同、事件次数不同。不会为凑出匹配而移动帧，也不把缺帧或录像结束算作恢复。
 
+用 `ignoring_presentation.same_position_state_fields` 查同位槽内**全部**有差异的状态字段，避免只看首差漏掉同时变化的字段。数组下标合并为 `[]`，列表长度或对象缺键记在容器上。每个字段每槽最多计一次，一槽可涉及多个字段，所以不能直接相加当作差异槽数。`frames.jsonl` 在对应槽写出排序后的 `same_position_state_fields`，可按整组字段分桶，再用 `ui_seq`、`oracle_seq` 回查原值。错位、缺帧、仅载荷或仅展示差异不会进入该直方图，仍计入各自的严格结果。
+
 按原始种子、角色和进阶启动独立自然局。从开局 `canonical_serializable_run.players[0].unlock_state` 读取全解锁老档的纪元、已见遭遇、历史局数与累计 Wongo 点数；不注入生成的幕、房间、战斗结果或 RNG 状态。仅恢复玩家 `UnlockState`，并非复制整个用户档案。缺少开局证据或共同事件不是完整快照时不认证。校准用 `ui_unlock_state` 只适用于不指定首幕的自然局；带此输入的导出不能作为普通 Campaign 场景的可信样本。
 
 依录制的事件选项、地图投票、卡牌网络编号、目标、药水槽、回合与选牌结果驱动原生 worker。投票和移动均走原生队列，直接比较动作号、顺序和暂停状态。仅比较同一程序集下的共同事件帧；检查实例 ID 一一对应、校验游标和补丁账本；不比较进程私有摘要、封装层 FNV 和存档副本。无头端恢复 `ScrollBoxes` 选包和跳过的同步，不默认选第一包。TestMode 仍跳过 UI 校验器，计时与调度也不是场景树的真实帧时序。

@@ -667,8 +667,10 @@ def _compare(ui: Iterator[Record], native: Iterator[Record], result: Record,
     counts, extra = Counter(), Counter()
     ui_events, oracle_events = Counter(), Counter()
     totals, by_event = Counter(), {}
+    state_counts, state_paths = Counter(), set()
     pristine = result.get("pristine_potion_vars", {})
-    result["ignoring_presentation"] = {"all": totals, "by_ui_event": by_event}
+    result["ignoring_presentation"] = {"all": totals, "by_ui_event": by_event,
+                                       "same_position_state_fields": state_counts}
     result.update(frames_matched=0, frames_total=0, ui_only_events=counts, oracle_only_events=extra,
                   first_divergence=None, strict_prefix_frames=0, presentation_only_frames=0,
                   presentation={}, first_unexplained_divergence=None, unexplained_frames=0,
@@ -707,6 +709,7 @@ def _compare(ui: Iterator[Record], native: Iterator[Record], result: Record,
             diffs = ({"path": "missing UI frame" if not left else "missing Oracle frame"},)
         first = unexplained = None
         categories, labels = {}, set()
+        state_paths.clear()
         for diff in diffs:
             first = first or diff
             if result["first_divergence"] is None:
@@ -724,6 +727,15 @@ def _compare(ui: Iterator[Record], native: Iterator[Record], result: Record,
                     result["first_unexplained_divergence"] = {**slot, **diff}
                 for category in _categories(diff):
                     categories.setdefault(category, diff)
+                    if category == "state":
+                        state_paths.add(diff["path"])
+        # Keep the first example per category, but also expose *all* affected fields.
+        # A bag shift may change dozens of slots: count each field once per frame.
+        if state_paths and "sequence" not in categories:
+            fields = {re.sub(r"\[\d+\]", "[]", path) for path in state_paths}
+            state_counts.update(fields)
+            if emit is not None:
+                slot["same_position_state_fields"] = sorted(fields)
         if "rng" in categories and "sequence" in categories:
             categories["rng_at_different_position"] = categories["rng"]
         for label in labels:

@@ -181,6 +181,26 @@ class CalibrationTest(unittest.TestCase):
         self.assertEqual(tail["positions"], {"different_events": 1})
         self.assertEqual(tail["followed_by"], {"end_of_trace": 1})
 
+    def test_same_position_drift_includes_secondary_fields_not_repeated_indices(self):
+        ui = self._frame("action_after_execute")
+        ui["state_snapshot"]["run_state"]["players"] = [
+            {"relics": ["B"], "relic_grab_bag": {"Common": ["A", "C", "D"]}}]
+        native = copy.deepcopy(ui)
+        player = native["state_snapshot"]["run_state"]["players"][0]
+        player["relics"].clear()
+        player["relic_grab_bag"]["Common"].insert(1, "B")
+        report, slots = {"recorder_schema": "sts2_ideal.recorder.v2"}, []
+        cal._compare(map(copy.deepcopy, [ui, dict(ui, seq=2)]),
+                     map(copy.deepcopy, [native, dict(native, seq=2, combat_step_idx=1)]), report, slots.append)
+        fields = ["state_snapshot.run_state.players[]." + name for name in
+                  ("relic_grab_bag.Common", "relic_grab_bag.Common[]", "relics")]
+        self.assertEqual(slots[0]["same_position_state_fields"], fields)
+        self.assertNotIn("same_position_state_fields", slots[1])
+        self.assertEqual(report["unexplained_frames"], 2)
+        report["status"] = "diverged"
+        totals = ui_fidelity._totals([report, dict(report, status="unsupported")])
+        self.assertEqual(totals["ignoring_presentation"]["same_position_state_fields"], dict.fromkeys(fields, 1))
+
     def test_route_has_one_denominator_even_on_reload_and_invalid_prefix_stays_out(self):
         ui = self._frame("turn_started")
         late = dict(self._frame("turn_started"), seq=2, combat_step_idx=1)

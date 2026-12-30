@@ -19,6 +19,7 @@ def _digest(path: Path) -> dict:
 def _totals(reports: list[dict]) -> dict:
     strict = Counter()
     shared = Counter()
+    state_fields = Counter()
     by_event = defaultdict(Counter)
     episodes = defaultdict(Counter)
     for report in reports:
@@ -33,11 +34,13 @@ def _totals(reports: list[dict]) -> dict:
             episodes[key].update(histogram)
         measured = report["ignoring_presentation"]
         shared.update(measured["all"])
+        state_fields.update(measured["same_position_state_fields"])
         for event, counts in measured["by_ui_event"].items():
             by_event[event].update(counts)
     return dict(statuses=Counter(r["status"] for r in reports), strict=strict,
                 unexplained_episodes=episodes,
-                ignoring_presentation=dict(all=shared, by_ui_event=by_event))
+                ignoring_presentation=dict(all=shared, by_ui_event=by_event,
+                                           same_position_state_fields=state_fields))
 
 
 def _summary(reports: list[dict]) -> dict:
