@@ -143,6 +143,26 @@ class CalibrationTest(unittest.TestCase):
         self.assertEqual(report["first_unexplained_divergence"]["ui_seq"], 2)
         self.assertTrue(report["first_unexplained_divergence"]["path"].endswith(".instance_id"))
 
+    def test_potion_cache_requires_all_native_values_and_identical_slot_model(self):
+        vars_ = {"StrengthPower": {"base": 2, "enchanted": 2, "preview": 2}}
+        slot = {"id": "POTION.STRENGTH_POTION", "slot_index": 0, "has_potion": True, "dynamic_vars": None}
+        source = self._frame("combat_began")
+
+        def compare(values, native):
+            ui, worker = copy.deepcopy(source), copy.deepcopy(source)
+            ui["state_snapshot"]["run_state"]["players"] = [{"potion_slots": [dict(slot, dynamic_vars=values)]}]
+            worker["state_snapshot"]["run_state"]["players"] = [{"potion_slots": [native]}]
+            report = {"recorder_schema": "sts2_ideal.recorder.v2", "pristine_potion_vars": {slot["id"]: vars_}}
+            cal._compare(iter([ui]), iter([worker]), report)
+            return report
+
+        claim = compare(vars_, slot)
+        self.assertEqual((claim["frames_matched"], claim["presentation"]["pristine_potion_cache"]["frames"]), (0, 1))
+        for changed in ({"base": 3}, {"enchanted": 3}, {"preview": 3}, {"base": True}):
+            values = {"StrengthPower": {**vars_["StrengthPower"], **changed}}
+            self.assertEqual(compare(values, slot)["unexplained_frames"], 1)
+        self.assertNotIn("pristine_potion_cache", compare(vars_, dict(slot, id="POTION.ENERGY_POTION"))["presentation"])
+
     def test_fractional_preview_mixed_with_rng_and_missing_terminal_event(self):
         card = {"dynamic_vars": {"Block": {"base": 5, "preview": Decimal("3.75")}}}
         turn = self._frame("action_before_execute", action={"card_snapshot": card})

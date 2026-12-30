@@ -483,6 +483,7 @@ class _Comparison:
                "ui_type": type(ui).__name__, "oracle_type": type(native).__name__}
 
 
+_POTION_CACHE = re.compile(r"state_snapshot\.run_state\.players\[(\d+)\]\.potion_slots\[(\d+)\]\.dynamic_vars")
 _INTENT_CACHE = re.compile(
     r"(?:state_snapshot\.combat_state\.creatures\[\d+\]\.monster\.next_move|payload\.move)"
     r"\.intents\[\d+\]\.fields\.cachedAnimationName")
@@ -526,9 +527,22 @@ def _flash_matches(match: re.Match, a: Record, b: Record) -> bool:
             and left["dynamic_vars"]["Cards"]["base"] == right["dynamic_vars"]["Cards"]["base"])
 
 
-def _presentation(diff: Record, a: Record, b: Record) -> str | None:
+def _presentation(diff: Record, a: Record, b: Record, pristine: Record) -> str | None:
     """Diagnostic labels only. Every difference still fails strict calibration."""
     path = diff["path"]
+    # NPotionHolder.cs:283 and PotionModel.cs:47–52,133–143. Hovering
+    # materializes the dictionary. Require the *entire* native unmodified
+    # base/enchanted/preview set, not just plausible preview values.
+    potion = _POTION_CACHE.fullmatch(path)
+    if potion and diff.get("ui_type") == "dict" and diff.get("oracle_type") == "NoneType":
+        seat, index = map(int, potion.groups())
+        left, right = (frame["state_snapshot"]["run_state"]["players"][seat]["potion_slots"][index]
+                       for frame in (a, b))
+        reference = pristine.get(left.get("id"))
+        if (reference and left["id"] == right.get("id") and left.get("slot_index") == right.get("slot_index") == index
+                and left.get("has_potion") is right.get("has_potion") is True
+                and next(_Comparison().differences(left["dynamic_vars"], reference), None) is None):
+            return "pristine_potion_cache"
     # AbstractIntent.GetAnimation caches the prefix when NIntent renders it.
     if (_INTENT_CACHE.fullmatch(path) and diff.get("ui_type") == "str"
             and diff.get("oracle_type") == "NoneType"):
@@ -614,6 +628,7 @@ def _compare(ui: Iterator[Record], native: Iterator[Record], result: Record,
     counts, extra = Counter(), Counter()
     ui_events, oracle_events = Counter(), Counter()
     totals, by_event = Counter(), {}
+    pristine = result.get("pristine_potion_vars", {})
     result["ignoring_presentation"] = {"all": totals, "by_ui_event": by_event}
     result.update(frames_matched=0, frames_total=0, ui_only_events=counts, oracle_only_events=extra,
                   first_divergence=None, strict_prefix_frames=0, presentation_only_frames=0,
@@ -657,7 +672,7 @@ def _compare(ui: Iterator[Record], native: Iterator[Record], result: Record,
             first = first or diff
             if result["first_divergence"] is None:
                 result["first_divergence"] = {**slot, **diff}
-            label = _presentation(diff, left[1], right[1]) if left and right else None
+            label = _presentation(diff, left[1], right[1], pristine) if left and right else None
             if label:
                 group = result["presentation"].get(label)
                 if group is None:
@@ -830,6 +845,7 @@ def _replay(path: Path, open_client: Callable, result: Record, combats: int | No
             raise
         export = client.export_trace(path=trace, fmt="ndjson")
         result["export"] = {key: export[key] for key in ("session_id", "event_count", "combat_count", "oracle_audit")}
+        result["pristine_potion_vars"] = export["pristine_potion_vars"]
         issues = oracle_audit.terminal_health_issues(export["oracle_audit"])
         if issues:
             raise RuntimeError(f"unhealthy Oracle export: {issues}")
